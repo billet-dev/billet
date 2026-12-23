@@ -305,6 +305,7 @@ func TestAStartIsRefusedAsItShouldBe(t *testing.T) {
 		"its application gone": {api.ErrNoApplication, `{}`, http.StatusUnauthorized,
 			api.CodeUnauthenticated, ""},
 		"no room":            {api.ErrNoBrowserRoom, `{}`, http.StatusServiceUnavailable, api.CodeUnavailable, "5"},
+		"no golden":          {api.ErrNoBrowserGolden, `{}`, http.StatusServiceUnavailable, api.CodeUnavailable, ""},
 		"could not be read":  {errors.New("ledger"), `{}`, http.StatusServiceUnavailable, api.CodeUnavailable, ""},
 		"every golden stale": {api.ErrBrowserGoldenStale, `{}`, http.StatusConflict, api.CodeConflict, ""},
 		"a list no node enforces": {api.ErrAllowedHostsNotEnforced, `{"allowed_hosts": ["a.example"]}`,

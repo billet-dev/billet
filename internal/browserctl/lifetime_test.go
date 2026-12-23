@@ -92,7 +92,7 @@ func TestASessionTooLongIsRefusedOnlyWhenEveryGoldenSaysSo(t *testing.T) {
 	// again, and what that golden met is still said.
 	unread := errors.New("the commit's answer was lost")
 	if err := walkAnswer(unread, []error{room}); !errors.Is(err, unread) || errors.Is(err, alloc.ErrNoCapacity) ||
-		!strings.Contains(err.Error(), room.Error()) {
+		!strings.Contains(err.Error(), room.Error()) || !strings.HasSuffix(err.Error(), unread.Error()) {
 		t.Errorf("a walk that ended on a write not read = %v, want it, saying the room and never being it", err)
 	}
 }

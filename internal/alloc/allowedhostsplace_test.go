@@ -361,17 +361,21 @@ func TestAnAwayHostThatCouldNeverRunTheGoldenIsNotWaitedFor(t *testing.T) {
 	for name, tc := range map[string]struct {
 		image, set string
 		want       error
+		guests     []config.GuestOS
 	}{
-		"the golden's":    {browserImage, ``, ErrBrowserHostStarting},
-		"another kind's":  {browserImage, `, provider = 'lambda-microvm'`, ErrNoEnforcingHost},
-		"another store's": {browserImage, `, golden_store = 'another-store'`, ErrNoEnforcingHost},
+		"the golden's":             {browserImage, ``, ErrBrowserHostStarting, nil},
+		"another kind's":           {browserImage, `, provider = 'lambda-microvm'`, ErrNoEnforcingHost, nil},
+		"its own, for macOS alone": {browserImage, ``, ErrNoEnforcingHost, []config.GuestOS{config.GuestMacOS}},
+		"another store's":          {browserImage, `, golden_store = 'another-store'`, ErrNoEnforcingHost, nil},
 		"an alias golden's, below its wire": {"browser-image@verified",
-			fmt.Sprintf(`, wire_version = %d`, GoldenFingerprintWireVersion-1), ErrNoEnforcingHost},
+			fmt.Sprintf(`, wire_version = %d`, GoldenFingerprintWireVersion-1), ErrNoEnforcingHost, nil},
 		"an alias golden's, at its wire": {"browser-image@verified",
-			fmt.Sprintf(`, wire_version = %d`, GoldenFingerprintWireVersion), ErrBrowserHostStarting},
+			fmt.Sprintf(`, wire_version = %d`, GoldenFingerprintWireVersion), ErrBrowserHostStarting, nil},
 	} {
 		a, epoch := newBrowserAllocator(t, nil)
 		g := publishedBrowserGoldenOf(t, a, epoch, tc.image)
+
+		a.limits.Nodes = map[string]config.NodePolicy{wsHost: {Name: wsHost, GuestOS: tc.guests}}
 
 		listed := aSessionRequest(newApp(t, a), g)
 		listed.AllowedHosts = []string{"example.com"}

@@ -280,9 +280,10 @@ func walkAnswer(err error, tried []error) error {
 	}
 
 	// WHAT ENDED THE WALK IS ITS ANSWER, those before it said in its words alone: a write whose outcome
-	// was not read, answered as the no room an older golden met, would tell the caller to ask again.
+	// was not read, answered as the no room an older golden met, would tell the caller to ask again. Its
+	// words come last, where a refusal's reason is read from.
 	if !errors.Is(err, alloc.ErrNoCapacity) && len(tried) > 0 {
-		return fmt.Errorf("%w (after no room for another golden: %s)", err, errors.Join(tried...).Error())
+		return fmt.Errorf("after no room for another golden (%s): %w", errors.Join(tried...).Error(), err)
 	} else if len(tried) > 1 {
 		return errors.Join(tried...)
 	}

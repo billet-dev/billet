@@ -328,7 +328,7 @@ func (a *Allocator) createSessionTx(ctx context.Context, tx *sql.Tx, req Browser
 			starting, err = a.enforcingHostAwayTx(ctx, tx, func(n ledgerdb.ListBrowserHostsNotPlaceableRow) bool {
 				kind := config.ProviderKind(n.Provider)
 				if kind != golden.Provider || n.GoldenStore != golden.StoreID || (!golden.Shared && !present[n.Name]) ||
-					int(n.WireVersion) < minWire || !strict.admits(n.Name) ||
+					int(n.WireVersion) < minWire || !strict.admits(n.Name) || !a.allowsGuestOS(n.Name, config.GuestLinux) ||
 					(!golden.PinnedImage() && n.WireVersion < GoldenFingerprintWireVersion) {
 					return false
 				}
