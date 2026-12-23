@@ -292,44 +292,11 @@ func TestWhoReadsALedgerAhead(t *testing.T) {
 		t.Errorf("a check whose read-ahead cancelled it answered %v, so the read came after it", err)
 	}
 
-	// AND THE COPY'S BEFORE THE WRITER, which this holds until the read is done.
-	writer, err := admin.w.Conn(t.Context())
-	if err != nil {
-		t.Fatal(err)
-	}
-	dest := filepath.Join(t.TempDir(), "copy.db")
-	var early []bool
-	onReadAhead = func(_ readAheadEnd, _ int64, beside bool) {
-		_, err := os.Lstat(dest)
-		early = append(early, beside && errors.Is(err, os.ErrNotExist))
-		if err := writer.Close(); err != nil {
+	wantReads(t, "a backup's copy, beside a control plane", readsAhead(t, dir, func() {
+		if err := admin.SnapshotInto(t.Context(), filepath.Join(t.TempDir(), "copy.db")); err != nil {
 			t.Error(err)
 		}
-	}
-	bounded, stop := context.WithTimeout(t.Context(), time.Minute)
-	defer stop()
-	err = admin.SnapshotInto(bounded, dest)
-	onReadAhead = nil
-	if err != nil {
-		t.Fatal(err)
-	}
-	wantReads(t, "a backup's copy, before it began", early, true)
-
-	// A FENCE RAISED WHILE THE DISK WAS WAITED FOR refuses the copy before it is made.
-	fenced := filepath.Join(t.TempDir(), "fenced.db")
-	onReadAhead = func(readAheadEnd, int64, bool) {
-		if _, err := WriteMaintenanceFence(dir, "raised meanwhile"); err != nil {
-			t.Error(err)
-		}
-	}
-	err = admin.backend.snapshotInto(t.Context(), admin, fenced)
-	onReadAhead = nil
-	if _, statErr := os.Lstat(fenced); !errors.Is(err, ErrMaintenance) || !errors.Is(statErr, os.ErrNotExist) {
-		t.Errorf("a copy fenced during its read answered %v and left %v", err, statErr)
-	}
-	if err := ClearMaintenanceFence(dir, "raised meanwhile"); err != nil {
-		t.Fatal(err)
-	}
+	}))
 
 	wantReads(t, "the read before a stop", readsAhead(t, dir, func() { ReadLedgerAhead(t.Context(), dir) }), true)
 

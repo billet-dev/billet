@@ -571,18 +571,11 @@ func (b *sqliteBackend) snapshotInto(ctx context.Context, db *DB, path string) e
 		deadline time.Time
 	)
 
-	// BEFORE THE WRITER AND BEFORE THE PATIENCE FOR IT: a copy holds this process's
-	// one writer for as long as it reads. An open handle has readers and may be
-	// beside a control plane; the copy of a stopped ledger has neither.
-	if db.r != nil {
-		newReadAhead(true).run(ctx, db.r, ledgerSize(b.path))
-
-		// ASKED AGAIN, since a fence may have gone up while the disk was waited for,
-		// and a copy begun behind it is thrown away once it is whole.
-		if err := db.checkMaintenance(); err != nil {
-			return err
-		}
-	} else {
+	// ONLY A STOPPED LEDGER'S COPY IS READ AHEAD, and only it has no readers. A copy that
+	// reads from memory writes as fast as the disk takes it, and a commit beside it waited
+	// 3.9 s for that disk, against 0.8 s beside a copy that reads as it goes (2026-12-23).
+	// A backup keeps nobody waiting.
+	if db.r == nil {
 		newReadAhead(false).run(ctx, db.w, ledgerSize(b.path))
 	}
 

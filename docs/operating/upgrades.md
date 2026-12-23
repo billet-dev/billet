@@ -164,6 +164,7 @@ What to expect:
 - **It needs memory for the whole ledger.** billet skips the read unless the memory Linux says is available exceeds the ledger's size by 128 MiB, and stops if that changes. A controller whose ledger has outgrown its memory upgrades as slowly as before; give it more memory. It is also skipped on macOS, which has no such figure.
 - **It leaves a running control plane the disk.** Beside one, billet rests after each 4 MiB for as long as those took to read.
 - **It never takes longer than three minutes**, or a quarter of the time its caller has left.
+- **A backup does not do it.** `billet local backup` copies the ledger of a running control plane, and a copy made from memory writes so fast that the control plane's own writes wait for the disk: 3.9 seconds in a test, against 0.8 without it.
 - **The upgrade says what became of it**, on a line that starts `the ledger, before the control plane stops`.
 
 The host role's own upgrade does not read ahead before its stop, so its first read is part of the downtime.
