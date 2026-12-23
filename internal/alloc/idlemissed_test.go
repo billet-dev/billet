@@ -271,6 +271,67 @@ func TestASlotOverdueAtAStartIsCountedOnce(t *testing.T) {
 	}
 }
 
+// A SLOT AN EARLIER PROCESS FIRED LATE AND NEVER COUNTED is counted by the next, from the lateness
+// that counts and once; and a firing whose time cannot be read is an error, never one on time.
+func TestASlotFiredLateBeforeThisStartIsCounted(t *testing.T) {
+	f := newKeepAliveFixture(t)
+	ctx := t.Context()
+
+	if _, err := f.a.RecordLateKeepAlives(ctx, f.clock.Now().Add(-time.Hour), 5*time.Minute, nil); err != nil {
+		t.Fatalf("RecordLateKeepAlives: %v", err)
+	}
+
+	k := f.set(t, f.readyContext(t, "fired"))
+	f.clock.advance(k.NextAt.Add(5 * time.Minute).Sub(f.clock.Now()))
+
+	if _, _, err := f.a.FireKeepAlive(ctx, f.fireOf(t, k, 100*time.Hour, 100)); err != nil {
+		t.Fatalf("FireKeepAlive: %v", err)
+	}
+
+	firedAt := f.clock.Now()
+	f.clock.advance(time.Hour)
+
+	told := 0
+	notices := func(IdleMissed) ([]AlertNotice, error) {
+		told++
+
+		return []AlertNotice{{Destination: "oncall", Payload: []byte(`{}`)}}, nil
+	}
+
+	setFiredAt(t, f, k.ContextID, "yesterday")
+
+	if _, err := f.a.RecordLateKeepAlives(ctx, f.clock.Now(), 5*time.Minute, notices); !errors.Is(err, ErrIdleUnreadable) {
+		t.Errorf("a firing with no time answered %v", err)
+	}
+
+	setFiredAt(t, f, k.ContextID, ts(firedAt))
+
+	for range 2 {
+		if _, err := f.a.RecordLateKeepAlives(ctx, f.clock.Now(), 5*time.Minute, notices); err != nil {
+			t.Fatalf("RecordLateKeepAlives: %v", err)
+		}
+
+		f.clock.advance(time.Minute)
+	}
+
+	if m := missedOf(t, f.a).Missed; told != 1 || len(m) != 1 || m[0].Missed != 1 || !m[0].DueAt.Equal(k.NextAt) {
+		t.Errorf("told %d times and recorded %+v", told, m)
+	}
+}
+
+func setFiredAt(t *testing.T, f keepAliveFixture, contextID, at string) {
+	t.Helper()
+
+	if err := f.a.db.Tx(t.Context(), func(tx *sql.Tx) error {
+		_, err := tx.ExecContext(t.Context(), `UPDATE browser_keepalive_runs SET created_at = ? WHERE context_id = ?`,
+			at, contextID)
+
+		return err
+	}); err != nil {
+		t.Fatalf("set when the slot fired: %v", err)
+	}
+}
+
 // pauseKeepAlive pauses contextID's keep-alive, as a run no asking again changes does.
 func pauseKeepAlive(t *testing.T, f keepAliveFixture, contextID string) {
 	t.Helper()

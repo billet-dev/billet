@@ -148,15 +148,16 @@ func TestAQueueThatCannotBeReadIsNotEmpty(t *testing.T) {
 		is     error
 	}{
 		"refused": {status: http.StatusBadRequest, reply: `{"__type":"com.amazonaws.sqs#QueueDoesNotExist","message":"r-SECRET"}`,
-			want: "SQS refused it: 400 QueueDoesNotExist"},
+			want: "SQS answered 400 QueueDoesNotExist"},
 		"refused in words": {status: http.StatusBadRequest, reply: `{"__type":"r-SECRET <b>"}`,
-			want: "SQS refused it: 400 with no code billet repeats"},
-		"nothing":  {status: http.StatusOK, is: ErrBadAnswer},
-		"null":     {status: http.StatusOK, reply: `null`, is: ErrBadAnswer},
-		"a list":   {status: http.StatusOK, reply: `[]`, is: ErrBadAnswer},
-		"other":    {status: http.StatusOK, reply: `{"Messages":7}`, is: ErrBadAnswer},
-		"cut off":  {status: http.StatusOK, reply: `{"Messages":[`, want: "parse"},
-		"redirect": {status: http.StatusFound, is: awsjson.ErrRedirected},
+			want: "SQS answered 400 with no code billet repeats"},
+		"failed after it may have received": {status: http.StatusBadGateway, reply: `SECRET`, want: "SQS answered 502"},
+		"nothing":                           {status: http.StatusOK, is: ErrBadAnswer},
+		"null":                              {status: http.StatusOK, reply: `null`, is: ErrBadAnswer},
+		"a list":                            {status: http.StatusOK, reply: `[]`, is: ErrBadAnswer},
+		"other":                             {status: http.StatusOK, reply: `{"Messages":7}`, is: ErrBadAnswer},
+		"cut off":                           {status: http.StatusOK, reply: `{"Messages":[`, is: awsjson.ErrUndecodable},
+		"redirect":                          {status: http.StatusFound, is: awsjson.ErrRedirected},
 	} {
 		t.Run(name, func(t *testing.T) {
 			c, got := newFake(t, tc.status, tc.reply)
@@ -174,6 +175,17 @@ func TestAQueueThatCannotBeReadIsNotEmpty(t *testing.T) {
 				t.Errorf("asked %d times, not once", len(*got))
 			}
 		})
+	}
+}
+
+// A REQUEST THAT NEVER REACHED SQS is said in billet's words alone.
+func TestARequestThatFailedIsSaidInOurWords(t *testing.T) {
+	c, _ := newFake(t, http.StatusOK, `{}`)
+	c.endpoint = "http://127.0.0.1:1/SECRET"
+
+	if _, err := c.Receive(t.Context(), 0, time.Minute); err == nil || strings.Contains(err.Error(), "SECRET") ||
+		!strings.Contains(err.Error(), "before SQS answered") {
+		t.Errorf("answered %v", err)
 	}
 }
 

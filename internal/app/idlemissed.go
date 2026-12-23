@@ -24,16 +24,17 @@ const (
 	// room or the window while it does is not taken for one that came due while it was down. An
 	// idle stop is never begun with a slot due or nearly so, so what a stop leaves unrecorded holds none.
 	idleServedEvery = 5 * time.Minute
-	// idleQueueEvery is how often the dead-letter queue is read: at every start, and then again,
-	// since a message an earlier process received and did not delete is hidden from that first
-	// read. One that failed is read again after idleServedEvery.
+	// idleQueueEvery is how often the dead-letter queue is read. A read that follows a start or a read
+	// that failed is confirmed by another after idleServedEvery, since a message received and not
+	// deleted is hidden from it for idleQueueHide.
 	idleQueueEvery = time.Hour
 	// idleQueueWait is how long one receive waits for a message, which makes SQS ask every server
 	// that could hold one, and idleQueueHide how long what it answers is hidden from the next.
 	idleQueueWait = 10 * time.Second
 	idleQueueHide = 2 * time.Minute
-	// idleQueueReceives bounds one read of the queue.
-	idleQueueReceives = 100
+	// idleQueueReceives bounds one read of the queue, which idleQueueHide does in time: past it what
+	// the read left is answered again, and the control plane has said nothing of running meanwhile.
+	idleQueueReceives = 1000
 )
 
 // wakeQueue is the dead-letter queue failed wakes land in (awssqs).
@@ -119,8 +120,8 @@ func idleWakeNames(prefix string) *regexp.Regexp {
 // reads the queue every idleQueueEvery, until ctx ends.
 func (m *idleMissed) run(ctx context.Context) {
 	var (
-		counted  bool
-		nextRead time.Time
+		counted, readBefore bool
+		nextRead            time.Time
 	)
 
 	for {
@@ -142,8 +143,13 @@ func (m *idleMissed) run(ctx context.Context) {
 				}
 			}
 
-			if !m.now().Before(nextRead) && m.readQueue(ctx) {
-				nextRead = m.now().Add(idleQueueEvery)
+			if !m.now().Before(nextRead) {
+				read := m.readQueue(ctx)
+				if read && readBefore {
+					nextRead = m.now().Add(idleQueueEvery)
+				}
+
+				readBefore = read
 			}
 		}
 
@@ -213,6 +219,9 @@ func (m *idleMissed) readQueue(ctx context.Context) bool {
 }
 
 func (m *idleMissed) drainQueue(ctx context.Context) error {
+	ctx, cancel := context.WithTimeout(ctx, idleQueueHide)
+	defer cancel()
+
 	others := 0
 
 	// ONE THAT COULD NOT BE RECORDED OR DELETED KEEPS NO OTHER FROM BEING READ: the read goes on, and

@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
+	"net/url"
 	"regexp"
 	"time"
 
@@ -106,7 +107,9 @@ func (c *Client) Receive(ctx context.Context, wait, hide time.Duration) ([]Messa
 	// queue holding nothing.
 	var raw json.RawMessage
 
-	if err := c.call(ctx, "ReceiveMessage", in, &raw, retryReceive); err != nil {
+	// REPEATED ONLY ON A THROTTLE: a receive whose answer was lost, or a 5xx, may have hidden what it
+	// received, and a second's empty answer would then read as a queue holding nothing.
+	if err := c.call(ctx, "ReceiveMessage", in, &raw, awsjson.RetryableRefusal); err != nil {
 		return nil, fmt.Errorf("awssqs: receive messages: %w", err)
 	}
 
@@ -155,25 +158,17 @@ func (c *Client) Delete(ctx context.Context, receipt string) error {
 	return nil
 }
 
-// retryReceive repeats only a receive SQS refused: one whose answer was lost may have hidden what it
-// received, and a second's empty answer would then read as a queue holding nothing.
-func retryReceive(err error) bool {
-	_, refused := awsjson.StatusOf(err)
-
-	return refused && awsjson.Retryable(err)
-}
-
 // codeRe is an error code of SQS's; anything else is not repeated.
 var codeRe = regexp.MustCompile(`^[A-Za-z][A-Za-z0-9.]{0,127}$`)
 
-// call asks SQS for action. A refusal is said by its status and code alone: its message is free
-// text that may quote what was sent, a receipt among it.
+// call asks SQS for action. What went wrong is said in billet's words, with a refusal's status and
+// code: anything else of an answer is free text that may quote what was sent, a receipt among it.
 func (c *Client) call(ctx context.Context, action string, in, out any, again func(error) bool) error {
 	err := c.api.Invoke(ctx, c.endpoint, service, targetPrefix+action, action, in, out, again)
 
 	status, refused := awsjson.StatusOf(err)
 	if !refused {
-		return err
+		return withoutAnswer(err)
 	}
 
 	code, _ := awsjson.CodeOf(err)
@@ -181,5 +176,22 @@ func (c *Client) call(ctx context.Context, action string, in, out any, again fun
 		code = "with no code billet repeats"
 	}
 
-	return fmt.Errorf("SQS refused it: %d %s", status, code)
+	return fmt.Errorf("SQS answered %d %s", status, code)
+}
+
+// withoutAnswer is err with nothing an answer or a header could have written; an error billet
+// composed itself (no credential source) is kept whole.
+func withoutAnswer(err error) error {
+	for _, is := range []error{context.Canceled, context.DeadlineExceeded, awsjson.ErrRedirected,
+		awsjson.ErrUndecodable, awsjson.ErrUnreadAnswer} {
+		if errors.Is(err, is) {
+			return is
+		}
+	}
+
+	if u, ok := errors.AsType[*url.Error](err); ok && u != nil {
+		return errors.New("the request failed before SQS answered")
+	}
+
+	return err
 }

@@ -120,6 +120,10 @@ func (a *Allocator) RecordLateKeepAlives(ctx context.Context, upto time.Time, la
 
 		for _, r := range fired {
 			slot, firedAt := parseStamp(r.Slot), parseStamp(r.CreatedAt)
+			if slot.IsZero() || firedAt.IsZero() {
+				return fmt.Errorf("%w: when a keep-alive slot fired", ErrIdleUnreadable)
+			}
+
 			if firedAt.Sub(slot) < lateAfter {
 				continue
 			}

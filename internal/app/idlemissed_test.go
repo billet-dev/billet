@@ -83,8 +83,13 @@ func newMissedRig(t *testing.T) *missedRig {
 	return r
 }
 
-func (r *missedRig) Receive(context.Context, time.Duration, time.Duration) ([]awssqs.Message, error) {
+func (r *missedRig) Receive(ctx context.Context, _, hide time.Duration) ([]awssqs.Message, error) {
 	r.events = append(r.events, "receive")
+
+	// WITHIN WHAT ITS MESSAGES ARE HIDDEN FOR, past which a read would never end.
+	if by, ok := ctx.Deadline(); !ok || time.Until(by) > hide {
+		return nil, errors.New("a receive is not bounded by what it hides")
+	}
 
 	if r.receiveErr != nil {
 		return nil, r.receiveErr
@@ -273,7 +278,7 @@ func TestOneMessageStopsNoOther(t *testing.T) {
 func TestWhatWasMissedIsLookedForAtEveryStart(t *testing.T) {
 	r := newMissedRig(t)
 	r.lateErr, r.late = errors.New("ledger"), alloc.IdleMissed{Missed: 2, DueAt: r.now.Add(-time.Hour)}
-	r.passes, r.stopping = 14, 1
+	r.passes, r.stopping = 15, 1
 
 	r.m.run(t.Context())
 
@@ -282,7 +287,9 @@ func TestWhatWasMissedIsLookedForAtEveryStart(t *testing.T) {
 		t.Errorf("waited %v", r.waits)
 	}
 
-	want := []string{"late up to 5m0s before by 5m0s", "receive", "queue read true", "late up to 5m0s before by 5m0s"}
+	// READ TWICE AT A START, since a message an earlier process received is hidden from the first.
+	want := []string{"late up to 5m0s before by 5m0s", "receive", "queue read true", "late up to 5m0s before by 5m0s",
+		"served", "receive", "queue read true"}
 	want = append(want, slices.Repeat([]string{"served"}, 11)...)
 	want = append(want, "served", "receive", "queue read true")
 
@@ -301,6 +308,23 @@ func TestWhatWasMissedIsLookedForAtEveryStart(t *testing.T) {
 
 	if want := []string{"receive", "queue read false", "receive", "queue read false"}; !slices.Equal(r.events, want) {
 		t.Errorf("with no keep-alives and a queue that refuses, did %s", strings.Join(r.events, ", "))
+	}
+
+	// AND TWICE AFTER A READ THAT FAILED, which may have hidden what it received.
+	r = newMissedRig(t)
+	r.m.keepAlives, r.receiveErr, r.passes = false, errors.New("AccessDenied"), 5
+	sleep := r.m.sleep
+	r.m.sleep = func(ctx context.Context, d time.Duration) error {
+		r.receiveErr = nil
+
+		return sleep(ctx, d)
+	}
+
+	r.m.run(t.Context())
+
+	if want := []string{"receive", "queue read false", "receive", "queue read true", "receive",
+		"queue read true"}; !slices.Equal(r.events, want) {
+		t.Errorf("after a read that failed, did %s", strings.Join(r.events, ", "))
 	}
 }
 
