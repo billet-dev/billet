@@ -54,7 +54,9 @@
 #   - where VERIFY_RACE is 1, as premerge.sh sets it, those of the root module's tested
 #     packages whose own non-test Go changed, tested again with -race and CGO_ENABLED=1,
 #     which the race detector needs, at CI's -timeout 35m, last of all and under
-#     VERIFY_HEAVY_LOCK where it names one (#2068);
+#     VERIFY_HEAVY_LOCK where it names one (#2068), a package scripts/race-shards.tsv
+#     lists as CI's two shards of it, each with that timeout and the lock to itself,
+#     since it does not fit one (#2493);
 #   - the tree's indexes, scripts' tests that read the whole tree, by name and
 #     uncached, when any Go file changed or any path is gone;
 #   - cmd/billet's two CLI-reference tests, by name, when a Go file that is not a
@@ -141,6 +143,10 @@ elif [ "$#" -gt 0 ]; then
 	cannot_tell "unknown arguments: $* (the one option is --select-for PATH...)"
 fi
 
+# WHERE THIS SCRIPT IS, read before it enters the checkout: race-shards.sh is beside it.
+if ! script_dir=$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd -P); then
+	cannot_tell "could not resolve this script's own directory"
+fi
 if ! root=$(git rev-parse --show-toplevel 2>/dev/null); then
 	cannot_tell "this is not a git checkout"
 fi
@@ -228,6 +234,10 @@ race_pkgs=()
 # fixture, a migration or a query alone changes no code the race detector watches, and
 # internal/state under -race costs 18 minutes (1092 s, measured 2026-12-13).
 race_dirs=()
+# THE PACKAGES RACED AS TWO SHARDS, as CI races them (#2493), read only where any is raced.
+# The reader is this script's own neighbour, and the list the checkout's.
+shard_list=scripts/race-shards.tsv
+shard_dirs=()
 heavy_list=scripts/verify-heavy.tsv
 heavy_dirs=()
 heavy_pkgs=()
@@ -1054,7 +1064,7 @@ fi
 # would be answered from a result cached before it.
 if [ "$indexes_due" -eq 1 ]; then
 	run "the tree's indexes" go test -count=1 \
-		-run '^(TestCIScopeReplayRuleCoversTheReplayClosure|TestEveryFuzzTargetIsSearchedNightly|TestTheRepositorysReadersAreSelected|TestEveryDeclaredReaderExists|TestEveryTestAGateRunsByNameIsDeclared|TestEveryTimingSensitivePackageExists|TestEveryInventoryOfTheTreeIsRunForAnyGoChange)$' ./scripts
+		-run '^(TestCIScopeReplayRuleCoversTheReplayClosure|TestEveryFuzzTargetIsSearchedNightly|TestTheRepositorysReadersAreSelected|TestEveryDeclaredReaderExists|TestEveryTestAGateRunsByNameIsDeclared|TestEveryTimingSensitivePackageExists|TestEveryRaceShardNamesATestOfItsPackage|TestEveryInventoryOfTheTreeIsRunForAnyGoChange)$' ./scripts
 fi
 
 # THE CLI REFERENCE, BY NAME, when a command family or the command line changed and
@@ -1411,14 +1421,48 @@ fi
 # module's packages tested above, timing-sensitive ones included, built with cgo, which
 # the race detector needs and env.sh otherwise turns off (#2025), at CI's -timeout. Under
 # the heavy lock where one is named, which billet-testenv keeps -race to, last of all.
+# race_step WHAT WHICH MARK COMMAND... is one such go test.
+race_step() {
+	local what=$1 which=$2 mark=$3
+	shift 3
+	if [ -n "$heavy_lock" ]; then
+		under_lock "$what" "$which" "$mark" "$@"
+	else
+		run "$what" "$@"
+	fi
+}
 if [ "${#race_pkgs[@]}" -gt 0 ]; then
 	say "the race detector, on the root module's packages whose own non-test Go changed: ${race_pkgs[*]}"
-	race_cmd=(env CGO_ENABLED=1 go test -race -timeout 35m -p 2 "${race_pkgs[@]}")
-	if [ -n "$heavy_lock" ]; then
-		under_lock "go test -race of the changed packages" "${race_pkgs[*]}" race-began "${race_cmd[@]}"
+	race_cmd=(env CGO_ENABLED=1 go test -race -timeout 35m -p 2)
+	if shard_text=$("$script_dir/race-shards.sh" dirs); then
+		while IFS= read -r line; do
+			shard_dirs+=("$line")
+		done <<<"$shard_text"
 	else
-		run "go test -race of the changed packages" "${race_cmd[@]}"
+		say "$shard_list could not be read, so every package is raced whole"
+		fail "$shard_list (unreadable)"
 	fi
+	whole=()
+	sharded=()
+	for pkg in "${race_pkgs[@]}"; do
+		if contains "${pkg#./}" ${shard_dirs[@]+"${shard_dirs[@]}"}; then
+			sharded+=("$pkg")
+		else
+			whole+=("$pkg")
+		fi
+	done
+	if [ "${#whole[@]}" -gt 0 ]; then
+		race_step "go test -race of the changed packages" "${whole[*]}" race-began "${race_cmd[@]}" "${whole[@]}"
+	fi
+	n=0
+	for pkg in ${sharded[@]+"${sharded[@]}"}; do
+		say "$pkg does not fit one race run ($shard_list), so it is raced as two shards"
+		for shard in run skip; do
+			n=$((n + 1))
+			race_step "go test -race of $pkg's $shard shard" "$pkg's $shard shard" "race-began-$n" \
+				"$script_dir/race-shards.sh" run "$shard" "${pkg#./}" "${race_cmd[@]}"
+		done
+	done
 fi
 
 say "not run here, run by CI on every push: the race suite with coverage, golangci-lint and billetlint over the whole tree, the cross builds, PostgreSQL and the rehearsals"

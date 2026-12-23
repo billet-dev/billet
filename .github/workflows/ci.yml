@@ -444,7 +444,8 @@ jobs:
   # own barely shortens the package: alone on billet-testenv's 16 vCPU it took 1,706 s
   # (2026-12-06), seven minutes from the limit. So the package runs twice, once with
   # -run and once with -skip of the same four of its longest serial tests (about
-  # 1,000 s against the rest's 1,050), every test in exactly one shard; the -run shard
+  # 1,000 s against the rest's 1,050), every test in exactly one shard. The four are
+  # scripts/race-shards.tsv's, which the pre-merge gate reads too (#2493); the -run shard
   # fails unless each of the four passed, so a rename never leaves one in neither. The
   # test job leaves the package out (its Test step says how a rename is caught there).
   # Coverage is uploaded from every shard and job, and Codecov merges a commit's uploads.
@@ -457,13 +458,15 @@ jobs:
       fail-fast: false
       matrix:
         select: ["-run", "-skip"]
-    env:
-      REPLAY_SHARD: '^(TestTheSameTraceReplaysToTheSamePlacements|TestAFewThousandJobsReplayInMinutes|TestFairHoldsTheLineWhereFillDoesNot|TestTheAdversarialWorkloadsKeepEveryProof)$'
     # ABOVE go test's -timeout 35m, so a hung test is named by go test's own dump
     # rather than lost to a cancel.
     timeout-minutes: 45
     steps:
       - uses: actions/checkout@v6
+      - name: Read the shard's tests from the one list
+        run: |
+          pattern=$(scripts/race-shards.sh pattern internal/replay)
+          echo "REPLAY_SHARD=$pattern" >> "$GITHUB_ENV"
       - uses: actions/setup-go@v6
         with:
           go-version-file: go.mod

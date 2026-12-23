@@ -1,0 +1,10 @@
+# The packages whose race suite does not fit one go test's -timeout 35m, and the tests that split each in two.
+#
+# Each line is a package's directory relative to the repository's root, a tab and one test's name. The package is raced as two shards, go test's -run and its -skip of one pattern, every name here for that package, so every test runs in exactly one of them. scripts/race-shards.sh is this file's one reader: CI's test-replay job (.github/workflows/ci.yml) asks it for the pattern, and scripts/verify-changed.sh, for the pre-merge gate, runs both shards through it (#2493). In both, each name must have passed in the -run shard, so a test renamed here or there is said rather than run in neither.
+#
+# internal/replay: four of its longest serial tests. Alone on billet-testenv, race and coverage, they took 845 s and the rest 1,097 s (2026-12-22); whole, under the gate, the package passed the 2,100 s limit with no test failed.
+
+internal/replay	TestTheSameTraceReplaysToTheSamePlacements
+internal/replay	TestAFewThousandJobsReplayInMinutes
+internal/replay	TestFairHoldsTheLineWhereFillDoesNot
+internal/replay	TestTheAdversarialWorkloadsKeepEveryProof

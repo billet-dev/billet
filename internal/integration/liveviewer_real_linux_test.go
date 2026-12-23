@@ -597,6 +597,10 @@ func (p *phoneStreams) OpenCDP(ctx context.Context, _ *webauth.Grant, id string)
 	return &edge.CDPStream{Stream: c, Life: p.life, End: func() {}, Abort: func() { _ = c.Close() }}, nil
 }
 
+func (p *phoneStreams) ViewedSessionEnded(context.Context, edge.ViewRef) (bool, error) {
+	return false, nil
+}
+
 func (p *phoneStreams) ResolveView(_ context.Context, id, hash string) (edge.ViewRef, *api.Refusal) {
 	viewID, ok := p.tokens[hash]
 	if id != p.session || !ok {

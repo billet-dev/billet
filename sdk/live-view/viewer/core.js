@@ -549,8 +549,12 @@ export class Arm {
   // tap on a field already focused (an autofocused one, or the field tapped again) brings
   // no report, and is confirmed for that field at once; a tap that moves the focus is
   // still answered within the tap's own time.
-  tap(doc, now, current = "") {
-    this.state = { page: doc.page, doc: doc.doc, at: now, phase: current ? "confirmed" : "waiting", kind: current };
+  // after is the tap's place among the touches ended on this view, which a report's count
+  // reaches once it is newer than the tap (#1347); null for a press of the keyboard button,
+  // which is on no place of the picture and is ended by no report that nothing is focused.
+  tap(doc, now, current = "", after = null) {
+    this.state = { page: doc.page, doc: doc.doc, at: now, phase: current ? "confirmed" : "waiting", kind: current, after,
+      judged: false };
   }
 
   // holds says it is armed for doc.
@@ -559,8 +563,17 @@ export class Arm {
   }
 
   // focus is the page's report of the field it has in focus, by its kind ("" for none),
-  // on doc at now: "show" to mirror it, "end" to end the arm, or "" for nothing.
-  focus(kind, doc, now) {
+  // on doc at now: "show" to mirror it, "end" to end the arm, or "" for nothing. word is
+  // what an engine that counts touches says besides (#1347), null from one before it:
+  // touches, how many had ended and settled when the focus was read; inside, whether the
+  // tap landed on the field or its label; and fills, whether the platform would fill it.
+  // A TAP IS JUDGED BY THE FIRST REPORT NEWER THAN IT, and by none before: where a field was
+  // then may be scrolled away. The field the tap landed on is shown, and any other but one
+  // the platform would fill; nothing focused ends it at once. Once judged, a field of the
+  // same kind stays, wherever it is: it may move, and a code typed one box at a time goes
+  // from field to field; one of another kind the platform would fill ends it, though it
+  // takes the first one's place.
+  focus(kind, doc, now, word = null) {
     const s = this.state;
     if (!s || !this.holds(doc)) {
       return "";
@@ -570,8 +583,15 @@ export class Arm {
       this.state = null;
       return "end";
     }
+    if (word && s.after !== null && word.touches < s.after) {
+      return "";
+    }
     if (kind === "") {
       if (s.phase === "confirmed") {
+        this.state = null;
+        return "end";
+      }
+      if (word && s.after !== null) {
         this.state = null;
         return "end";
       }
@@ -581,6 +601,12 @@ export class Arm {
       this.state = null;
       return "end";
     }
+    const same = s.phase === "confirmed" && kind === s.kind && (s.judged || s.after === null);
+    if (word && word.fills && !same && (s.judged || !word.inside)) {
+      this.state = null;
+      return "end";
+    }
+    s.judged = true;
     s.phase = "confirmed";
     s.kind = kind;
     return "show";
@@ -599,6 +625,27 @@ export class Arm {
   end() {
     this.state = null;
   }
+}
+
+// TAP_SLOP is how far outside a field, in the page's CSS pixels, a tap still lands on it.
+export const TAP_SLOP = 8;
+
+// tapInside says a tap at ({x, y}, in the page's viewport) landed in one of boxes, a focus
+// report's [left, top, width, height] of the field and its labels. No boxes is no field there.
+export function tapInside(at, boxes) {
+  if (!at || !Array.isArray(boxes)) {
+    return false;
+  }
+  return boxes.slice(0, 4).some((b) => Array.isArray(b) && b.length === 4 && b.every(Number.isFinite) &&
+    b[2] > 0 && b[3] > 0 && at.x >= b[0] - TAP_SLOP && at.x <= b[0] + b[2] + TAP_SLOP &&
+    at.y >= b[1] - TAP_SLOP && at.y <= b[1] + b[3] + TAP_SLOP);
+}
+
+// fillsField says the platform would offer to fill a mirrored field of want: a password's, or
+// one whose autocomplete names what it holds.
+export function fillsField(want) {
+  return !!want && (want.type === "password" ||
+    (want.autocomplete || "").split(" ").some((t) => t !== "" && t !== "on" && t !== "off"));
 }
 
 // kindOf is a mirrored field's kind: what the platform would offer to fill in it.
@@ -640,6 +687,14 @@ export class Display {
   connected(now) {
     this.open = true;
     this.restart(now);
+  }
+
+  // starting is a session whose browser does not run yet (#2453): there is no page to show, and
+  // connected starts the wait once it does.
+  starting() {
+    this.open = false;
+    this.since = null;
+    this.graceUntil = null;
   }
 
   // pages is the count of pages a list names, at now: none pauses the wait, and the
@@ -794,7 +849,7 @@ export function endedWords(code, opened) {
     default:
       return opened
         ? { why: "lost", words: "The connection was lost." }
-        : { why: "unavailable", words: "This view could not be opened. Its link may have expired or been used up." };
+        : { why: "unavailable", words: "This view could not be opened. Its link may have expired." };
   }
 }
 
