@@ -1204,7 +1204,11 @@ func TestAnInputViewWhoseWriteFailsSaysTheRelayWasLost(t *testing.T) {
 		t.Fatalf("open: %v", err)
 	}
 
-	vr.engineEnd(t)
+	// ADMITTED BEFORE ITS RELAY IS LOST, so what fails is the viewer's own frame.
+	join := make([]byte, 5)
+	if _, err := io.ReadFull(vr.engineEnd(t), join); err != nil || join[0] != kindJoin {
+		t.Fatalf("the engine was first sent %q (%v)", join, err)
+	}
 
 	vr.views.mu.Lock()
 	vr.views.writeErr = errors.New("the relay was lost")

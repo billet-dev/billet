@@ -106,8 +106,14 @@ func TestAnAdmittedViewTakesTheInput(t *testing.T) {
 				}
 
 				if c.first != nil {
+					began := time.Now()
+
 					if _, err := node.Write(c.first); err != nil {
 						t.Fatal(err)
+					}
+
+					if waited := time.Since(began); waited != 0 {
+						t.Errorf("an admitted view's first frame waited %s to be read", waited)
 					}
 				} else {
 					time.Sleep(c.wait - time.Millisecond)

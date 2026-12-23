@@ -26,7 +26,7 @@ import (
 )
 
 // viewEngine is a session's engine's input port as the test plays it: it sends a viewer
-// one frame as it joins and records every frame a viewer sends it.
+// one frame once the edge says it was admitted (#2500), and records every frame a viewer sends it.
 type viewEngine struct {
 	mu   sync.Mutex
 	got  [][]byte
@@ -54,6 +54,11 @@ func (v *viewEngine) serve(engines *sessionEngines) func(string, int) simulated.
 				v.done++
 				v.mu.Unlock()
 			}()
+
+			join := make([]byte, 5)
+			if _, err := io.ReadFull(c, join); err != nil || !bytes.Equal(join, liveFrame('j', "")) {
+				return
+			}
 
 			if _, err := c.Write(liveFrame('i', `{"held":true}`)); err != nil {
 				return
