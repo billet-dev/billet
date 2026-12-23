@@ -1129,9 +1129,40 @@ test("a tap on the password field raises it, at once when it was already focused
   tap(40, 40);
   report({ ...PASSWORD, touches: 1 });
   assert.equal(view.field.type, "password");
+  const field = view.field;
   tap(40, 40);
-  assert.equal(view.field.type, "password");
+  assert.equal(view.field, field, "the field being typed in is kept");
   assert.equal(view.arm.state.phase, "confirmed");
+});
+
+test("where a field was before the tap raises nothing: a password field no tap has shown waits for the report", () => {
+  const { view, tap, report } = touching();
+  report({ ...PASSWORD, touches: 0 });
+  tap(40, 40);
+  assert.notEqual(view.field.type, "password", "the picture may have scrolled since");
+  report({ ...PASSWORD, boxes: [[20, 500, 100, 20]], touches: 1 });
+  assert.equal(view.field, null);
+});
+
+test("a tap elsewhere, then on the password field before the page answered, never leaves a plain field confirmed", () => {
+  const { view, tap, report } = touching();
+  tap(40, 40);
+  report({ ...PASSWORD, touches: 1 });
+  tap(20, 200);
+  tap(40, 40);
+  assert.notEqual(view.field.type, "password");
+  assert.equal(view.arm.state.phase, "waiting");
+  report({ ...PASSWORD, touches: 3 });
+  assert.equal(view.field.type, "password");
+});
+
+test("the keyboard button makes its field anew for the page's, never one shaped for another", () => {
+  const { view, tap, report } = touching();
+  tap(20, 200);
+  report({ ...PASSWORD, touches: 0 });
+  assert.notEqual(view.field.type, "password");
+  view.focusMirror();
+  assert.equal(view.field.type, "password");
 });
 
 test("a tap on a button puts the keyboard away as soon as the page says nothing is focused", () => {

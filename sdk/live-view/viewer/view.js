@@ -857,17 +857,19 @@ export class LiveView {
     // THE PAGE'S FIELD COUNTS ONLY ON THE DOCUMENT SHOWN: a field another document named
     // (the last one's, or the next one's before its frame) makes a plain field until the
     // document shown names one.
-    // AND ONLY WHERE THE TAP LANDED ON IT, once the engine says where it is (#1347): a tap
-    // elsewhere waits for the report after it, as one on no field does.
+    // AND, ONCE THE ENGINE SAYS WHERE IT IS (#1347), only the field already shown, tapped where
+    // it was last: the picture may have scrolled since. Any other tap waits for the report after
+    // it, as one on no field does.
     this.tapAt = at;
-    const landed = !at || !this.focusWord || tapInside(at, this.focusWord.boxes);
+    const typing = this.field && this.focus && this.field.dataset.kind === kindOf(this.focus);
+    const landed = !at || !this.focusWord || (typing && tapInside(at, this.focusWord.boxes));
     const current = landed && this.focus && sameDoc(this.focusDoc, this.meta) ? this.focus : null;
     this.arm.tap(this.meta, clock(), kindOf(current), at ? this.touches : null);
     const want = current || mirrorFor({ tag: "input", type: "text" });
     // A FIELD SHAPED FOR ONE OF THE PAGE'S FIELDS (the last document's password's) is never
     // focused again for a tap that names none: a plain field is made in its place, in this
     // gesture, and nothing it held goes on.
-    const stale = !current && this.field && this.field.dataset.kind !== kindOf(want);
+    const stale = this.field && this.field.dataset.kind !== kindOf(want);
     const made = !this.field || stale;
     const field = made ? this.makeField(want) : this.field;
     // THE TAP'S OWN FIELD, made for no field the page has named yet. A second tap before

@@ -553,7 +553,8 @@ export class Arm {
   // reaches once it is newer than the tap (#1347); null for a press of the keyboard button,
   // which is on no place of the picture and is ended by no report that nothing is focused.
   tap(doc, now, current = "", after = null) {
-    this.state = { page: doc.page, doc: doc.doc, at: now, phase: current ? "confirmed" : "waiting", kind: current, after };
+    this.state = { page: doc.page, doc: doc.doc, at: now, phase: current ? "confirmed" : "waiting", kind: current, after,
+      judged: false };
   }
 
   // holds says it is armed for doc.
@@ -566,9 +567,11 @@ export class Arm {
   // what an engine that counts touches says besides (#1347), null from one before it:
   // touches, how many had ended and settled when the focus was read; inside, whether the
   // tap landed on the field or its label; and fills, whether the platform would fill it.
-  // A TAP IS MATCHED TO ITS FIELD: one it landed on is shown; any other only once the
-  // report is newer than the tap, and never one the platform would fill; and a newer
-  // report that nothing is focused ends the tap at once.
+  // A TAP IS JUDGED BY THE FIRST REPORT NEWER THAN IT, and by none before: where a field was
+  // then may be scrolled away. The field the tap landed on is shown, and any other but one
+  // the platform would fill; nothing focused ends it at once. Once judged, a field of the
+  // same kind stays, wherever it is: it may move, and a code typed one box at a time goes
+  // from field to field.
   focus(kind, doc, now, word = null) {
     const s = this.state;
     if (!s || !this.holds(doc)) {
@@ -579,12 +582,15 @@ export class Arm {
       this.state = null;
       return "end";
     }
+    if (word && s.after !== null && word.touches < s.after) {
+      return "";
+    }
     if (kind === "") {
       if (s.phase === "confirmed") {
         this.state = null;
         return "end";
       }
-      if (word && s.after !== null && word.touches >= s.after) {
+      if (word && s.after !== null) {
         this.state = null;
         return "end";
       }
@@ -594,15 +600,12 @@ export class Arm {
       this.state = null;
       return "end";
     }
-    if (word && !word.inside && !(s.phase === "confirmed" && kind === s.kind)) {
-      if (s.after !== null && word.touches < s.after) {
-        return "";
-      }
-      if (word.fills) {
-        this.state = null;
-        return "end";
-      }
+    const same = s.phase === "confirmed" && kind === s.kind && (s.judged || s.after === null);
+    if (word && word.fills && !word.inside && !same) {
+      this.state = null;
+      return "end";
     }
+    s.judged = true;
     s.phase = "confirmed";
     s.kind = kind;
     return "show";

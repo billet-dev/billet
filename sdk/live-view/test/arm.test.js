@@ -151,6 +151,18 @@ test("within the tap's time a page cannot move a confirmed tap to a field the pl
   assert.equal(a.focus(password, doc, 300, said(1, false, true)), "end");
 });
 
+test("a field confirmed at once is judged by the first report newer than the tap", () => {
+  const a = new Arm(1000);
+  a.tap(doc, 0, password, 2);
+  assert.equal(a.focus("", doc, 50, said(1, false, false)), "", "a report of nothing from before the tap");
+  assert.equal(a.focus(password, doc, 60, said(1, false, true)), "");
+  assert.equal(a.focus(password, doc, 100, said(2, false, true)), "end", "it had moved from under the tap");
+  a.tap(doc, 0, password, 3);
+  assert.equal(a.focus(password, doc, 100, said(3, true, true)), "show");
+  assert.equal(a.focus(password, doc, 200, said(3, false, true)), "show", "judged, it may move");
+  assert.equal(a.focus("", doc, 300, said(3, false, false)), "end");
+});
+
 test("the keyboard button waits out its time, and raises no field the platform would fill focused after it", () => {
   const a = new Arm(1000);
   a.tap(doc, 0, "", null);

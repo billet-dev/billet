@@ -31,10 +31,7 @@ func TestRealChromeSaysWhatATapFocusedAndWhere(t *testing.T) {
 	}))
 	t.Cleanup(srv.Close)
 
-	phone := compactIdentity()
-	phone.Timezone, phone.Locale, phone.Languages = "UTC", "en-US", []string{"en-US", "en"}
-
-	if _, err := Start(t.Context(), dial(t, addrs["control"]), r.learned(t, phone), nil, 0); err != nil {
+	if _, err := Start(t.Context(), dial(t, addrs["control"]), r.learned(t, compactUTC()), nil, 0); err != nil {
 		t.Fatalf("Start: %v", err)
 	}
 
@@ -75,7 +72,13 @@ func TestRealChromeSaysWhatATapFocusedAndWhere(t *testing.T) {
 
 	time.Sleep(4 * firstPaintMargin)
 
-	meta := <-frames
+	var meta frameMeta
+
+	select {
+	case meta = <-frames:
+	case <-time.After(30 * time.Second):
+		t.Fatal("no picture of the page came")
+	}
 
 	for i, c := range []struct {
 		on, tag, kind string
@@ -88,6 +91,7 @@ func TestRealChromeSaysWhatATapFocusedAndWhere(t *testing.T) {
 		{"button", "input", "password", false},
 		{"inner", "input", "tel", true},
 		{"frame", "input", "text", false},
+		{"inner", "input", "tel", true},
 	} {
 		var at [2]float64
 
@@ -128,6 +132,19 @@ func TestRealChromeSaysWhatATapFocusedAndWhere(t *testing.T) {
 					}
 				}
 
+				// WHERE IT IS, as the page measures it: inside the frame's border and padding.
+				if c.on == "inner" {
+					var want [4]float64
+
+					r.eval(t, session, `(() => { const f = document.getElementById("inner"), a = f.getBoundingClientRect(),
+						b = f.contentDocument.activeElement.getBoundingClientRect();
+						return [a.left + 12 + b.left, a.top + 12 + b.top, b.width, b.height].map(Math.round); })()`, &want)
+
+					if len(boxes) != 1 || boxes[0] != want {
+						t.Errorf("the frame's field is at %v, want %v", boxes, want)
+					}
+				}
+
 				inside := false
 				for _, b := range boxes {
 					inside = inside || at[0] >= b[0] && at[0] <= b[0]+b[2] && at[1] >= b[1] && at[1] <= b[1]+b[3]
@@ -142,6 +159,45 @@ func TestRealChromeSaysWhatATapFocusedAndWhere(t *testing.T) {
 			}
 		}
 	}
+}
+
+// WHAT ITS FRAME DOES NOT SHOW OF A FIELD is no place a tap lands on it (#1347).
+func TestRealChromeCutsAFieldToWhatItsFrameShows(t *testing.T) {
+	r := newRealEngine(t)
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "text/html")
+		writeBody(w, `<!doctype html><body style="margin:0"><iframe id=f style="border:0;width:200px;height:100px"
+srcdoc="<body style='margin:0'><input style='display:block;width:150px;height:40px'><div style='height:900px'>"></iframe>`)
+	}))
+	t.Cleanup(srv.Close)
+
+	addrs := serveReal(t, r)
+	if _, err := Start(t.Context(), dial(t, addrs["control"]), r.learned(t, compactUTC()), nil, 0); err != nil {
+		t.Fatalf("Start: %v", err)
+	}
+
+	session := r.page(t, srv.URL)
+
+	for scroll, want := range map[int]boxList{0: "[[0,0,150,40]]", 30: "[[0,0,150,10]]", 60: ""} {
+		var read string
+
+		r.eval(t, session, fmt.Sprintf(`(() => { const w = document.getElementById("f").contentWindow;
+			w.document.querySelector("input").focus({preventScroll: true}); w.scrollTo(0, %d); return true; })()`, scroll), new(bool))
+		r.eval(t, session, focusExpression, &read)
+
+		if got := parseFocus(read); got.Tag != "input" || got.Boxes != want {
+			t.Errorf("scrolled %d in its frame: %+v, want boxes %q", scroll, got, want)
+		}
+	}
+}
+
+// compactUTC is a phone's identity in a zone every container holds.
+func compactUTC() Identity {
+	phone := compactIdentity()
+	phone.Timezone, phone.Locale, phone.Languages = "UTC", "en-US", []string{"en-US", "en"}
+
+	return phone
 }
 
 // metaOf is a screencast frame's meta.

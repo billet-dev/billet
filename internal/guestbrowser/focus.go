@@ -31,7 +31,7 @@ const liveWorld = "billet-live"
 //
 // WHERE IT IS (#1347) is its rectangle and its first labels', a tap on a label being a tap on its
 // field: in the pixels of the watched page's viewport, as an input's coordinates are, so a frame's
-// place is added to what is inside it.
+// place is added to what is inside it, and cut to what the viewport and its frames show of it.
 //
 // Beside it, whether the document has lost the browser's focus, whether what is focused is a
 // frame, and how many presses the document has seen begin, counted by listeners of the
@@ -48,6 +48,7 @@ const focusExpression = `(() => {
   const presses = { seen: heard.n, last: heard.last, away: !document.hasFocus(), framed: false };
   let el = document.activeElement;
   let left = 0, top = 0;
+  let clip = [0, 0, innerWidth, innerHeight];
   let i = 0;
   for (; i < 8 && el; i++) {
     if (el.shadowRoot && el.shadowRoot.activeElement) { el = el.shadowRoot.activeElement; continue; }
@@ -59,6 +60,9 @@ const focusExpression = `(() => {
         const at = el.getBoundingClientRect(), css = getComputedStyle(el);
         left += at.left + el.clientLeft + (parseFloat(css.paddingLeft) || 0);
         top += at.top + el.clientTop + (parseFloat(css.paddingTop) || 0);
+        const view = doc.defaultView;
+        clip = [Math.max(clip[0], left), Math.max(clip[1], top),
+          Math.min(clip[2], left + view.innerWidth), Math.min(clip[3], top + view.innerHeight)];
         el = doc.activeElement;
         continue;
       }
@@ -69,9 +73,11 @@ const focusExpression = `(() => {
   if (i === 8) presses.framed = true;
   if (!el || !(el.tagName === 'INPUT' || el.tagName === 'TEXTAREA' || el.isContentEditable)) return JSON.stringify(presses);
   const attr = (name, n) => String(el.getAttribute(name) || '').slice(0, n);
-  const boxes = [el, ...Array.from(el.labels || []).slice(0, 3)].map((e) => {
+  const labels = el.labels || [];
+  const boxes = [el, labels[0], labels[1], labels[2]].filter(Boolean).map((e) => {
     const b = e.getBoundingClientRect();
-    return [b.left + left, b.top + top, b.width, b.height].map(Math.round);
+    const x = Math.max(b.left + left, clip[0]), y = Math.max(b.top + top, clip[1]);
+    return [x, y, Math.min(b.right + left, clip[2]) - x, Math.min(b.bottom + top, clip[3]) - y].map(Math.round);
   });
   return JSON.stringify({
     ...presses,

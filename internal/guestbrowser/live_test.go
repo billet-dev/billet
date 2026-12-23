@@ -1676,22 +1676,39 @@ func TestATouchsEndHasTheFocusReadOnceSettled(t *testing.T) {
 	t.Parallel()
 
 	synctest.Test(t, func(t *testing.T) {
-		h := newHub(&fakeCaller{}, quiet())
-		v, _ := h.join(true)
-		h.touched(v)
+		f := &fakeCaller{}
+		f.answer("Page.getFrameTree", func(string) string { return `{"frameTree":{"frame":{"id":"F1"}}}` })
+		f.answer("Page.createIsolatedWorld", func(string) string { return `{"executionContextId":41}` })
+		f.answer("Runtime.evaluate", func(string) string { return `{"result":{"value":"{}"}}` })
 
+		h, _ := startedHub(t, f)
+		h.addPage("S1", "T1", "", "")
+		v, _ := h.join(true)
+
+		// JUST PAST A LOOK, so the next is later than the touch settles.
+		time.Sleep(4*focusEvery + time.Millisecond)
+		synctest.Wait()
+
+		looks := func() int { return len(f.of("Runtime.evaluate")) }
+		before := looks()
+
+		if before == 0 {
+			t.Fatal("the focus was never read")
+		}
+
+		h.touched(v)
 		time.Sleep(touchSettle - time.Millisecond)
 		synctest.Wait()
 
-		if len(h.look) != 0 {
-			t.Error("the focus was asked for before the touch settled")
+		if got := looks(); got != before {
+			t.Errorf("the focus was read %d times before the touch settled", got-before)
 		}
 
 		time.Sleep(time.Millisecond)
 		synctest.Wait()
 
-		if len(h.look) != 1 {
-			t.Error("the focus was not asked for once the touch settled")
+		if got := looks(); got != before+1 {
+			t.Errorf("the focus was read %d times once the touch settled, want 1", got-before)
 		}
 	})
 }
