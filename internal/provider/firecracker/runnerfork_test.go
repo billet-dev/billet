@@ -2358,6 +2358,16 @@ func TestARunnersForkOfAnAliasIsRefusedStaleOnlyWhereItsGenerationMoved(t *testi
 				t.Fatalf("a fork whose golden's pool could not be told = %v, want that error, never released", err)
 			}
 
+			// THE GOLDEN'S OWN DISK IS ASKED ABOUT, in the store its clone is made in, a pinned image's too (#2412).
+			h.disk.mu.Lock()
+			asks := slices.Clone(h.disk.sourceAsked)
+			h.disk.mu.Unlock()
+
+			if reached := tc.resolveErr == nil && name != "moved"; reached && (len(asks) == 0 ||
+				!strings.HasPrefix(asks[0], want.Disk+" in ") || strings.HasSuffix(asks[0], " in ")) {
+				t.Errorf("which pool the golden is of was asked as %q, want of %s, bound", asks, want.Disk)
+			}
+
 			// RESOLVED BOUND TO THE STORE THE FORK'S CLONE IS MADE IN (#2397).
 			h.disk.mu.Lock()
 			resolves := slices.Clone(h.disk.resolveStores)

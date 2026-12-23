@@ -1595,7 +1595,7 @@ func (d *Disk) originFor(ctx context.Context, reg *thinpool.Registry, generation
 // cannot be told, no volume reads is kept and another made in this node's store; one a
 // volume reads stays, and the launch is made in the store (errPoolAbsent), since the
 // registry holds one origin a generation. So is one of another image pool than this node's
-// now (#2412), which is in this store, where Reclaim releases it.
+// now (#2412), which is in this store and is released here.
 func (d *Disk) mapOrigin(ctx context.Context, reg *thinpool.Registry, generation string) (string,
 	*ceph.OriginDevice, error,
 ) {
@@ -1609,7 +1609,12 @@ func (d *Disk) mapOrigin(ctx context.Context, reg *thinpool.Registry, generation
 		return origin, held, nil
 	}
 
+	// READ BY A VOLUME, IT STAYS AS IT IS, which needs nothing more of the store to know.
 	otherPool := errors.Is(mapErr, ceph.ErrOriginSource)
+	if otherPool && readByAVolume(reg, origin) {
+		return "", nil, fmt.Errorf("%w: a volume still reads generation %s's origin: %w", errPoolAbsent, generation,
+			mapErr)
+	}
 
 	records, err := readOriginStores(d.dir)
 	if err != nil {
@@ -1622,11 +1627,6 @@ func (d *Disk) mapOrigin(ctx context.Context, reg *thinpool.Registry, generation
 	}
 
 	if readByAVolume(reg, origin) {
-		if otherPool {
-			return "", nil, fmt.Errorf("%w: a volume still reads generation %s's origin: %w", errPoolAbsent, generation,
-				mapErr)
-		}
-
 		return "", nil, fmt.Errorf("%w: generation %s's origin %s is in %s, not this node's store, and a volume "+
 			"still reads it", errPoolAbsent, generation, origin, displayStore(store))
 	}
@@ -1644,17 +1644,55 @@ func (d *Disk) mapOrigin(ctx context.Context, reg *thinpool.Registry, generation
 		return "", nil, err
 	}
 
-	origin, err = d.makeOrigin(ctx, reg, generation)
+	made, err := d.makeOrigin(ctx, reg, generation)
 	if err != nil {
 		return "", nil, err
 	}
 
-	held, err = d.store.MapOrigin(ctx, generation, origin)
+	held, err = d.store.MapOrigin(ctx, generation, made)
 	if err != nil {
 		return "", nil, err
 	}
 
-	return origin, held, nil
+	if !elsewhere {
+		d.payRelease(ctx, origin, store)
+	}
+
+	return made, held, nil
+}
+
+// payRelease releases origin, owed its release in store (oweOrigin), and drops its record, if this
+// node's store is still that one. One that fails stays owed, which Reclaim asks again. The caller
+// holds the lock.
+func (d *Disk) payRelease(ctx context.Context, origin, store string) {
+	pay := func() error {
+		ctx, err := boundStore(ctx, d.store)
+		if err != nil {
+			return err
+		}
+
+		if now, err := d.store.StoreID(ctx); err != nil || now != store {
+			return errors.Join(fmt.Errorf("thinroot: this node's store is not %s", displayStore(store)), err)
+		}
+
+		if err := d.store.ReleaseOrigin(ctx, origin); err != nil {
+			return err
+		}
+
+		records, err := readOriginStores(d.dir)
+		if err != nil {
+			return err
+		}
+
+		delete(records, origin)
+
+		return writeOriginStores(d.dir, records)
+	}
+
+	if err := pay(); err != nil {
+		d.log.Warn("an origin cloned from another image pool is not released yet; the node's next start asks again",
+			"origin", origin, "error", err)
+	}
 }
 
 // displayStore names a store for a message, or says it could not be told.

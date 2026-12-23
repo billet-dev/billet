@@ -512,7 +512,7 @@ type fakeDisk struct {
 	nameErr   error
 	sourceErr error
 	// otherPool has GoldenSourceHere answer that a golden is of another image pool, poolErr is its
-	// failure, and sourceAsked is each golden it was asked of.
+	// failure, and sourceAsked is each disk it was asked of, with the store bound.
 	otherPool      bool
 	poolErr        error
 	sourceAsked    []string
@@ -819,11 +819,11 @@ func (d *fakeDisk) GoldenSourceLive(context.Context, string) error {
 	return d.sourceErr
 }
 
-func (d *fakeDisk) GoldenSourceHere(_ context.Context, ref string) (bool, error) {
+func (d *fakeDisk) GoldenSourceHere(ctx context.Context, ref string) (bool, error) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
 
-	d.sourceAsked = append(d.sourceAsked, ref)
+	d.sourceAsked = append(d.sourceAsked, ref+" in "+boundStoreOf(ctx))
 
 	return !d.otherPool, d.poolErr
 }

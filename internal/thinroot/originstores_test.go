@@ -2,7 +2,6 @@ package thinroot
 
 import (
 	"errors"
-	"fmt"
 	"os"
 	"path/filepath"
 	"slices"
@@ -166,11 +165,15 @@ func TestALaunchWhoseOriginIsInAnotherStoreMakesAnotherHere(t *testing.T) {
 func TestALaunchWhoseOriginIsAnotherImagePoolsMakesAnother(t *testing.T) {
 	t.Parallel()
 
-	for _, read := range []bool{false, true} {
-		t.Run(fmt.Sprintf("read by a volume %t", read), func(t *testing.T) {
+	// lost is a release whose answer never came: the origin may be gone, and is owed still.
+	for name, tc := range map[string]struct{ read, lost bool }{
+		"read by a volume": {read: true}, "read by none": {}, "its release unanswered": {lost: true},
+	} {
+		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 
 			h := newHarness(t)
+			read := tc.read
 
 			old := testPrefix + "000000000000000000000077"
 			if err := h.registry().RecordOrigin(old, generation); err != nil {
@@ -189,6 +192,13 @@ func TestALaunchWhoseOriginIsAnotherImagePoolsMakesAnother(t *testing.T) {
 
 			h.store.mu.Lock()
 			h.store.otherPool = []string{old}
+			if tc.lost {
+				h.store.releaseErr = errors.New("rbd: (110) Connection timed out")
+			}
+			if read {
+				// NOTHING MORE IS ASKED OF THE STORE to know it stays.
+				h.store.listErr = errors.New("rbd: (110) Connection timed out")
+			}
 			h.store.mu.Unlock()
 
 			if _, err := h.disk.CloneRootRecording(t.Context(), generation, nameB, 0, h.recorder(nameB)); err != nil {
@@ -201,11 +211,16 @@ func TestALaunchWhoseOriginIsAnotherImagePoolsMakesAnother(t *testing.T) {
 					"the store used only while it is read", origins, inStore)
 			}
 
-			// OWED, THEN RELEASED: whatever became of a release's answer, no launch is sent to the old one again.
-			if kept := keptOf(t, h); (len(kept) == 1 && kept[0].Name == old) == read || len(h.store.released) != 0 {
-				t.Fatalf("the launch left %+v owed and released %v; want the old origin owed only once nothing reads it",
-					kept, h.store.released)
+			// WHATEVER BECAME OF THE RELEASE'S ANSWER, no launch is sent to the old one again, and it stays owed.
+			if kept := keptOf(t, h); (len(kept) == 1 && kept[0].Name == old) != tc.lost ||
+				slices.Contains(h.store.released, old) == (read || tc.lost) {
+				t.Fatalf("the launch left %+v owed and released %v; want the old origin released once nothing reads it, "+
+					"and owed while that is unanswered", kept, h.store.released)
 			}
+
+			h.store.mu.Lock()
+			h.store.releaseErr, h.store.listErr = nil, nil
+			h.store.mu.Unlock()
 
 			if _, err := h.disk.Reclaim(t.Context()); err != nil {
 				t.Fatal(err)
