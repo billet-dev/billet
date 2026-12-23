@@ -112,7 +112,25 @@ A keep-alive's session is the control plane's: it is listed with `keep_alive` an
 
 ## A sharp live view on a high-density screen
 
-A live view is a picture of the session's window, at the identity's `scale`: at the default of 1, a 1280x800 window is a picture about 1280 pixels wide, which looks soft on a screen of two pixels a point. **For a session a person will watch, start it with `scale: 1.5`** in its `identity`. The picture is then 1920 pixels wide, which is the most billet sends on a side.
+A live view is a picture of the session's window, at the identity's `scale`: at the default of 1, a 1280x800 window is a picture about 1280 pixels wide, which looks soft on a screen of two pixels a point. **For a session a person will watch, set `scale` to 1.5.** The picture is then 1920 pixels wide, which is the most billet sends on a side. An `identity` is given whole, never `scale` alone; this is the default one at 1.5:
+
+```json
+{
+  "identity": {
+    "locale": "en-US",
+    "languages": ["en-US", "en"],
+    "timezone": "UTC",
+    "screen": {"width": 1920, "height": 1080},
+    "window": {"width": 1280, "height": 800},
+    "scale": 1.5,
+    "device": "desktop",
+    "mode": "headful",
+    "rendering": "software"
+  }
+}
+```
+
+A session in no context takes it as it starts (`POST /api/v1/browser/sessions`). **A context takes it when it is created** (`POST /api/v1/browser/contexts`) and keeps it: its sessions are started without an `identity`, and a context made at 1 stays there.
 
 Measured on 2026-12-23 with a 1280x800 window and 2 processors, which is what a Lambda MicroVM session can burst to ([#2454](https://github.com/billet-dev/billet/issues/2454), which has 4 processors too):
 
@@ -122,11 +140,10 @@ Measured on 2026-12-23 with a 1280x800 window and 2 processors, which is what a 
 | 1.5 | 1920x1070 | 165 kB | 50 ms | 11.3 |
 | 2 | 1920x1070 | 166 kB | 149 ms | 6.7 |
 
-So 1.5 costs pictures: about half as many a second while the whole page moves, as in a fast scroll or a video, and about 25 ms more on a key. These times are the browser's alone, without the network. They were taken in a container: no real MicroVM was measured, and one's processor falls to its baseline once its burst is spent, so expect every scale to be slower there.
+So 1.5 costs pictures: about half as many a second while the whole page moves, as in a fast scroll or a video, and about 25 ms more on a key. These times are the browser's alone, without the network. They were taken in a container: no real MicroVM was measured, whose processor falls to its baseline once its burst is spent.
 
-- **More than 1.5 is worse at this window**: the picture is no larger, and the browser draws more to make it. A smaller window can take a larger scale: the window's longer side times the scale is best kept to 1920.
+- **More than 1.5 is worse at this window**: the picture is no larger, and the browser draws more to make it. For another window, keep the longer side of the page's own area, in CSS pixels, times the scale to about 1920.
 - **Sites see it**, as `devicePixelRatio`.
-- **A context keeps the scale it was first saved with**, so choose it before anyone signs in: a context already saved at 1 stays there.
 
 ## Passkeys in a session
 

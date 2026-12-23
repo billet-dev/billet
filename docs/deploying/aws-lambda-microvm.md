@@ -130,7 +130,7 @@ images:
   accept: [google-chrome]
 ```
 
-To let applications keep their contexts signed in between sessions ([Keeping contexts signed in](../operating/browsers.md#keeping-contexts-signed-in)), add `keep_alive` under this host's `server.browsers` as well. The merge keeps the module's own `contexts`:
+To let applications keep their contexts signed in between sessions ([Keeping contexts signed in](../operating/browsers.md#keeping-contexts-signed-in)), add `keep_alive` under `server.browsers.contexts` as well. The recursive merge keeps the module's `store` beside it:
 
 ```yaml
 server:
