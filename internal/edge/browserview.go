@@ -557,21 +557,17 @@ func (s *Server) view(w http.ResponseWriter, r *http.Request) {
 		if err := st.Opened(bound); err != nil {
 			st.Abort()
 
+			// A SESSION'S END takes its views' tokens with it, which the ledger then answers as ended.
+			ended := errors.Is(err, ErrViewEnded) || !g.Holds()
+			over := errors.Is(err, ErrViewMoved) || ended && s.viewedSessionOver(r.Context(), ref)
+
 			// SAID AS WHAT ENDED IT, so a viewer whose token ended does not connect again.
 			switch {
 			case s.base.Err() != nil:
 				conn.Close(websocket.CloseGoingAway, "the control plane is stopping")
-			// A SESSION SEEN STOPPED FIRST: its end takes its views' tokens with it, which
-			// the ledger then answers as ended.
-			case st.Life.Err() != nil || errors.Is(err, ErrViewMoved):
+			case over || st.Life.Err() != nil:
 				conn.Close(websocket.CloseMoved, "the browser session stopped running")
-			case errors.Is(err, ErrViewEnded) || !g.Holds():
-				if s.viewedSessionOver(r.Context(), ref) {
-					conn.Close(websocket.CloseMoved, "the browser session stopped running")
-
-					break
-				}
-
+			case ended:
 				conn.Close(websocket.CloseAuthorisationEnded, "the live view's token or the key that minted it ended")
 			default:
 				conn.Close(websocket.CloseRelayLost, "the live view's open could not be recorded; connect again")

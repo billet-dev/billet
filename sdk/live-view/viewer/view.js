@@ -75,6 +75,9 @@ const MAX_DIALOG = 64 * 1024;
 // a wall clock stepped back never stretches the moment a tap holds.
 const clock = () => performance.now();
 
+// began is when an event happened, on clock, which a busy page may handle much later.
+const began = (ev) => Math.min(ev.timeStamp, clock());
+
 // How long a view waits for its close after the engine said it ended.
 const ENDED_WAIT = 3000;
 
@@ -509,25 +512,35 @@ export class LiveView {
     this.choiceAt = clock() + CHOICE_WAIT;
     const button = (words, accept, account = null) => {
       const b = document.createElement("button");
-      let began = null;
+      // WHEN A PRESS NOT YET A CLICK BEGAN, a pointer's and a key's apart: neither is the other's.
+      let pointed = null;
+      let keyed = null;
       b.type = "button";
       b.textContent = words;
       if (account !== null) {
-        b.addEventListener("pointerdown", () => {
-          began = clock();
+        b.addEventListener("pointerdown", (ev) => {
+          pointed = began(ev);
         });
         b.addEventListener("mousedown", (ev) => {
-          if ((began ?? clock()) < this.choiceAt) {
+          if ((pointed ?? began(ev)) < this.choiceAt) {
             ev.preventDefault();
           }
         });
         b.addEventListener("keydown", (ev) => {
-          began = ev.repeat ? began : clock();
+          if (!ev.repeat && (ev.key === "Enter" || ev.key === " ")) {
+            keyed = began(ev);
+          }
+        });
+        b.addEventListener("blur", () => {
+          keyed = null;
         });
       }
-      b.addEventListener("click", () => {
-        const from = began ?? clock();
-        began = null;
+      b.addEventListener("click", (ev) => {
+        // A CLICK OF NO POINTER counts 0: a key's, or assistive technology's, which began with it.
+        const from = (ev.detail === 0 ? keyed : pointed) ?? began(ev);
+        if (ev.detail === 0) {
+          keyed = null;
+        }
         if (account !== null && from < this.choiceAt) {
           this.choiceAt = clock() + CHOICE_WAIT;
           return;
@@ -1011,6 +1024,14 @@ export class LiveView {
       new ResizeObserver(() => this.fit()).observe(this.stage);
     } else {
       window.addEventListener("resize", () => this.fit());
+    }
+    // HIDDEN AND SHOWN AGAIN BY ITS EMBEDDER, which the document's own visibility does not say
+    // (measured in Chrome 2026-12-23, for one taken out of the page or moved off it, not for
+    // visibility: hidden, which nothing here tells of): what is asked has been in front of nobody.
+    if (typeof IntersectionObserver === "function") {
+      new IntersectionObserver(() => {
+        this.choiceAt = clock() + CHOICE_WAIT;
+      }).observe(this.stage);
     }
   }
 

@@ -11,6 +11,8 @@ let now = 0;
 let doc;
 let decode;
 let realPerformance;
+// watched is what each view would have told of its being hidden or shown.
+let watched = [];
 let realWebSocket;
 let decodes;
 
@@ -167,6 +169,13 @@ beforeEach(() => {
   doc.createElement = (tag) => new El(tag);
   globalThis.document = doc;
   globalThis.window = { addEventListener() {} };
+  watched = [];
+  globalThis.IntersectionObserver = class {
+    constructor(told) {
+      watched.push(told);
+    }
+    observe() {}
+  };
   realWebSocket = Object.getOwnPropertyDescriptor(globalThis, "WebSocket");
   Object.defineProperty(globalThis, "WebSocket", { value: FakeSocket, configurable: true, writable: true });
   decode = () => Promise.resolve({ width: 10, height: 10, close() {} });
@@ -185,6 +194,7 @@ afterEach(() => {
   Object.defineProperty(globalThis, "performance", realPerformance);
   delete globalThis.document;
   delete globalThis.window;
+  delete globalThis.IntersectionObserver;
   if (realWebSocket) {
     Object.defineProperty(globalThis, "WebSocket", realWebSocket);
   } else {
@@ -1110,6 +1120,9 @@ test("a viewer is told while clicks do not reach the page, and no longer", () =>
   assert.equal(told(), false);
 });
 
+// at is an event as a browser gives it, made now.
+const at = (ev = {}) => ({ timeStamp: performance.now(), detail: 0, ...ev });
+
 test("an account is chosen by the one holding input, and none by a key", () => {
   const { view } = connected();
   const account = (at, name, email, provider, fresh) => ({ at, name, email, provider, new: fresh });
@@ -1122,7 +1135,7 @@ test("an account is chosen by the one holding input, and none by a key", () => {
   view.onMessage(message(KIND.input, { held: false }));
   assert.deepEqual(offered().map((b) => b.disabled), [true, true], "a viewer without input can press an account");
   tick(1000);
-  offered()[1].dispatch("click");
+  offered()[1].dispatch("click", at());
   assert.deepEqual(sent(), [], "a viewer without input chose");
 
   // A KEY MEANT FOR THE PAGE CHOOSES NOBODY'S ACCOUNT: the button it would press is the one that cancels.
@@ -1131,7 +1144,7 @@ test("an account is chosen by the one holding input, and none by a key", () => {
   assert.equal(doc.activeElement, buttons(view)[0]);
   assert.deepEqual(offered().map((b) => b.disabled), [false, false]);
   tick(600);
-  offered()[1].dispatch("click");
+  offered()[1].dispatch("click", at());
   press(view, "Cancel");
   assert.deepEqual(sent(), [
     { kind: KIND.answer, value: { page: "p", id: 9, accept: true, text: "", account: 2 } },
@@ -1159,7 +1172,7 @@ test("a click meant for the page chooses no account that opened under it", () =>
   // EACH CLICK STARTS THE WAIT AGAIN, so someone clicking on and on chooses nothing.
   for (let i = 0; i < 4; i++) {
     tick(300);
-    one.dispatch("click");
+    one.dispatch("click", at());
   }
   assert.deepEqual(sent(), []);
   assert.equal(one.disabled, false);
@@ -1167,10 +1180,10 @@ test("a click meant for the page chooses no account that opened under it", () =>
   // A PRESS BEGUN TOO SOON IS NONE, however late it ends, and gives the account no focus.
   const press = (hold) => {
     let focused = true;
-    one.dispatch("pointerdown");
-    one.dispatch("mousedown", { preventDefault: () => (focused = false) });
+    one.dispatch("pointerdown", at());
+    one.dispatch("mousedown", at({ preventDefault: () => (focused = false) }));
     tick(hold);
-    one.dispatch("click");
+    one.dispatch("click", at({ detail: 1 }));
     return focused;
   };
   tick(400);
@@ -1185,10 +1198,41 @@ test("a click meant for the page chooses no account that opened under it", () =>
   view.onMessage(ask({ page: "p", id: 12, type: "accounts", url: "https://a.example/", message: "", text: "", accounts }));
   let held = view.dialogAccounts.children[0];
   tick(400);
-  held.dispatch("keydown", {});
+  held.dispatch("keydown", at({ key: " " }));
   tick(300);
-  held.dispatch("keydown", { repeat: true });
-  held.dispatch("click");
+  held.dispatch("keydown", at({ key: " ", repeat: true }));
+  held.dispatch("click", at());
+  assert.equal(sent().length, 1);
+
+  // THAT KEY IS OVER: a click of none, as assistive technology makes one, is judged alone.
+  const by = view.dialogAccounts.children[0];
+  tick(600);
+  by.dispatch("click", at());
+  assert.equal(sent().length, 2);
+  FakeSocket.last.sent.pop();
+
+  // NOR DOES ANOTHER KEY MAKE IT A LATER ONE'S.
+  view.onMessage(ask({ page: "p", id: 15, type: "accounts", url: "https://a.example/", message: "", text: "", accounts }));
+  held = view.dialogAccounts.children[0];
+  held.dispatch("keydown", at({ key: " " }));
+  tick(600);
+  held.dispatch("keydown", at({ key: "Shift" }));
+  held.dispatch("click", at());
+  assert.equal(sent().length, 1);
+
+  // A PRESS A BUSY PAGE HANDLED LATE began when it was made.
+  view.onMessage(ask({ page: "p", id: 16, type: "accounts", url: "https://a.example/", message: "", text: "", accounts }));
+  held = view.dialogAccounts.children[0];
+  const early = at({ detail: 1 });
+  tick(600);
+  held.dispatch("pointerdown", early);
+  held.dispatch("click", at({ detail: 1 }));
+  assert.equal(sent().length, 1);
+
+  // HIDDEN BY ITS EMBEDDER AND SHOWN AGAIN, it has been in front of nobody either.
+  tick(5000);
+  watched.at(-1)();
+  held.dispatch("click", at());
   assert.equal(sent().length, 1);
 
   // A LIST THAT CAME WHILE NOBODY LOOKED has been in front of nobody.
@@ -1196,33 +1240,33 @@ test("a click meant for the page chooses no account that opened under it", () =>
   tick(5000);
   doc.dispatch("visibilitychange");
   held = view.dialogAccounts.children[0];
-  held.dispatch("click");
+  held.dispatch("click", at());
   assert.equal(sent().length, 1);
 
   // NOR ONE WHOSE PERSON HAD NO INPUT.
   tick(5000);
   view.onMessage(message(KIND.input, { held: false }));
   view.onMessage(message(KIND.input, { held: true }));
-  held.dispatch("click");
+  held.dispatch("click", at());
   assert.equal(sent().length, 1);
 
   // A KEY PRESSED ON IT AFTER A PRESS NOT TAKEN is one of its own.
   view.onMessage(ask({ page: "p", id: 10, type: "accounts", url: "https://a.example/", message: "", text: "", accounts }));
   const next = view.dialogAccounts.children[0];
-  next.dispatch("pointerdown");
+  next.dispatch("pointerdown", at());
   tick(600);
-  next.dispatch("keydown", {});
-  next.dispatch("click");
+  next.dispatch("keydown", at({ key: " " }));
+  next.dispatch("click", at());
   assert.equal(sent().length, 2);
 
   // A PRESS NOT TAKEN IS OVER: a click of no press, as assistive technology makes one, is judged alone.
   view.onMessage(ask({ page: "p", id: 14, type: "accounts", url: "https://a.example/", message: "", text: "", accounts }));
   const last = view.dialogAccounts.children[0];
-  last.dispatch("pointerdown");
-  last.dispatch("click");
+  last.dispatch("pointerdown", at());
+  last.dispatch("click", at({ detail: 1 }));
   assert.equal(sent().length, 2);
   tick(600);
-  last.dispatch("click");
+  last.dispatch("click", at());
   assert.equal(sent().length, 3);
 
   view.onMessage(ask({ page: "p", id: 11, type: "accounts", url: "https://a.example/", message: "Sign in", text: "", accounts: [] }));
