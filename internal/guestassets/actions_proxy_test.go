@@ -179,10 +179,11 @@ def fake_github():
     return server.getsockname()[1]
 
 proxy.RESULTS_PORT = fake_github()
+# BOUND AND NEVER LISTENED ON, so a dial is refused and no endpoint this test or
+# another opens is given the same port, as one was when it was closed.
 dead = socket.socket()
 dead.bind(("127.0.0.1", 0))
 dead_node = dead.getsockname()[1]
-dead.close()
 client_a, client_b = socket.socketpair()
 worker, outcome = capture(proxy.handle, client_a, "http://x:y@127.0.0.1:%d" % dead_node, ["127.0.0.1"])
 client_b.settimeout(5)
@@ -905,10 +906,10 @@ gate.close()
 # FAIL OPEN. A node that cannot take the tunnel must not fail the build: the same
 # rewritten head goes to the real origin over verified TLS, and its answer -- a
 # signed URL on GitHub's own storage -- reaches the client unchanged.
+# Bound and never listened on, so no endpoint opened below is given its port.
 dead = socket.socket()
 dead.bind(("127.0.0.1", 0))
 dead_port = dead.getsockname()[1]
-dead.close()
 
 record = {}
 proxy.RESULTS_PORT = results_endpoint(record, connect=False)
