@@ -49,6 +49,11 @@ const RequestSetup = "setup"
 // so a guest older than it answers nothing, which its asker reads as could-not-tell.
 const RequestStack = "stack"
 
+// RequestHome is the request for whether the workspace's owner's home answers, and when it last
+// came back from an outage (#1158): answered as guesthome encodes it, the same service's fourth
+// request, so a guest older than it answers nothing, which its asker reads as could-not-tell.
+const RequestHome = "home"
+
 // ExchangeBound is how long one exchange may take on either side: a line each way and two
 // small files read.
 const ExchangeBound = 5 * time.Second
@@ -476,16 +481,27 @@ func AskStack(stream io.Writer) error {
 	return nil
 }
 
+// AskHome writes the home's request to stream (#1158), whose answer the asker reads with
+// guesthome's reader.
+func AskHome(stream io.Writer) error {
+	if _, err := io.WriteString(stream, RequestHome+"\n"); err != nil {
+		return fmt.Errorf("guestagentstate: ask the home: %w", err)
+	}
+
+	return nil
+}
+
 // deadliner is a stream whose reads and writes can be bounded.
 type deadliner interface{ SetDeadline(t time.Time) error }
 
 // Readers is what the service answers each request with: State its agent's state, Setup its
-// setup's record as one encoded line (#1588), and Stack its stack's (#518), nil where the guest
-// answers none.
+// setup's record as one encoded line (#1588), Stack its stack's (#518), and Home its owner's
+// home's (#1158), nil where the guest answers none.
 type Readers struct {
 	State func(context.Context) Answer
 	Setup func(context.Context) []byte
 	Stack func(context.Context) []byte
+	Home  func(context.Context) []byte
 }
 
 // Reply reads one request from stream and answers it with what read says: the service's
@@ -530,6 +546,10 @@ func ReplyWith(ctx context.Context, stream io.ReadWriter, readers Readers) error
 	case string(line) == RequestStack && readers.Stack != nil:
 		if out = readers.Stack(ctx); len(out) == 0 {
 			return errors.New("guestagentstate: the stack's record could not be answered")
+		}
+	case string(line) == RequestHome && readers.Home != nil:
+		if out = readers.Home(ctx); len(out) == 0 {
+			return errors.New("guestagentstate: the home's state could not be answered")
 		}
 	default:
 		return errors.New("guestagentstate: a request that is not one the service answers")

@@ -935,7 +935,7 @@ func TestEveryAnswerFieldIsPlacedForAGrantee(t *testing.T) {
 		"SecretsRefusal": true, "RemovalRefusal": true, "CloneRefusal": true, "Conversation": true,
 		"ConversationResumed": true, "ConversationInHome": true, "HomeUnsettled": true, "HomePersistRefusal": true,
 		"Recovery": true, "SuspendEndHolders": true, "SuspendHolders": true, "SuspendEnded": true, "SuspendRefusal": true,
-		"Shares": true, "StartWaiting": true, "StartWaitingSince": true}
+		"Shares": true, "StartWaiting": true, "StartWaitingSince": true, "HomeStorage": true}
 
 	var full api.WorkspaceResponse
 	v := reflect.ValueOf(&full).Elem()
@@ -1132,5 +1132,38 @@ func TestAGranteesShowCarriesNoStartOutput(t *testing.T) {
 	if code, _, body := getAs(t, a, person(t, ""), wsID(1)); code != http.StatusOK ||
 		!strings.Contains(body, "s3cr3t-sentinel") {
 		t.Errorf("the owner's show: %d %s, want the start's output", code, body)
+	}
+}
+
+// homeCut is a backend whose guest says its owner's home came back from an outage.
+type homeCut struct {
+	*fakeWorkspaces
+	asked *int
+}
+
+func (h homeCut) HomeStorage(context.Context, workspace.Workspace) *api.HomeStorageState {
+	*h.asked++
+
+	return &api.HomeStorageState{Read: apiwire.HomeStorageRead, State: apiwire.HomeStorageReconnected,
+		At: "2026-12-23T15:02:54Z"}
+}
+
+// WHAT A HOME'S STORAGE DID IS ITS OWNER'S TO SEE (#1158), labelled the guest's, and a person the
+// workspace is shared with is shown none of it, its guest never asked for them.
+func TestOnlyItsOwnerIsShownAHomesStorage(t *testing.T) {
+	t.Parallel()
+
+	asked := 0
+	a := workspacesAPI(t, homeCut{sharedBackend(workspace.RoleCollaborator), &asked})
+
+	if code, got, body := getAs(t, a, hubot(t), wsID(1)); code != http.StatusOK || got.HomeStorage != nil ||
+		strings.Contains(body, "home_storage") || asked != 0 {
+		t.Errorf("a collaborator's show: %d %s, its guest asked %d times; want no home storage", code, body, asked)
+	}
+
+	if code, got, body := getAs(t, a, person(t, ""), wsID(1)); code != http.StatusOK || got.HomeStorage == nil ||
+		got.HomeStorage.State != apiwire.HomeStorageReconnected ||
+		got.HomeStorage.ReportedBy != apiwire.AgentReportedByGuest || asked != 1 {
+		t.Errorf("the owner's show: %d %s, want their home's storage, the guest's word", code, body)
 	}
 }

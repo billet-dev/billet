@@ -369,6 +369,9 @@ func (o *WorkspaceOps) get(ctx context.Context, g *webauth.Grant, id string) (Wo
 	// A TASK AN MCP CLIENT ASKED IS ITS OWNER'S TO SEE (#1623), and only theirs: a viewer or a
 	// collaborator is shown nothing of it.
 	if a.Owner() {
+		// THE HOME HOLDS ITS OWNER'S SIGN-IN, and so is what its storage did (#1158).
+		resp.HomeStorage = o.homeStorageOf(ctx, a.Workspace)
+
 		var unread *Refusal
 		if resp.WaitingTask, unread = o.waitingTaskFor(ctx, a.Workspace); unread != nil {
 			return WorkspaceResponse{}, unread
@@ -485,6 +488,33 @@ func (o *WorkspaceOps) stackOf(ctx context.Context, ws workspace.Workspace) *Sta
 	}
 
 	state := reader.StackState(ctx, ws)
+	if state != nil {
+		state.ReportedBy = apiwire.AgentReportedByGuest
+	}
+
+	return state
+}
+
+// HomeStorageState is whether a workspace's owner's home answers, as its guest reports it
+// (#1158).
+type HomeStorageState = apiwire.HomeStorageState
+
+// HomeStorageReader is a backend that reads, for a running workspace, whether its owner's home
+// answers, as its guest reports it (#1158): bounded, and never an error, so a guest that is slow
+// or absent is an unknown read and never keeps the workspace from being shown; nil for one that
+// has no CephFS home. A backend without it says nothing.
+type HomeStorageReader interface {
+	HomeStorage(ctx context.Context, ws workspace.Workspace) *HomeStorageState
+}
+
+// homeStorageOf is ws's owner's home's storage for its show, labelled the guest's.
+func (o *WorkspaceOps) homeStorageOf(ctx context.Context, ws workspace.Workspace) *HomeStorageState {
+	reader, ok := o.ws.(HomeStorageReader)
+	if !ok {
+		return nil
+	}
+
+	state := reader.HomeStorage(ctx, ws)
 	if state != nil {
 		state.ReportedBy = apiwire.AgentReportedByGuest
 	}

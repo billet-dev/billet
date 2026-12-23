@@ -593,8 +593,8 @@ func (o *WorkspaceOps) response(a *Access, shares []workspace.Share) WorkspaceRe
 // and when it was last recovered (#1688), which says why its stack may not be up, and what its
 // guest says became of its application's stack (#518), but never the last lines its start
 // command wrote, which may print what the owner's secrets hold.
-// Not shown: a fork's source, which is another workspace; the conversation and the home,
-// which are the owner's sign-in; who asked a request; what GitHub or the guest refused the
+// Not shown: a fork's source, which is another workspace; the conversation, the home and what
+// its storage did (#1158), which are the owner's sign-in; who asked a request; what GitHub or the guest refused the
 // owner, a clone's refusal among it, which speaks of the owner's repository token; and why
 // the workspace needs recovery, or what its host answered a start it keeps not taking, which can
 // speak of the owner's home or token.

@@ -1,5 +1,6 @@
 // Package kmsg reads the kernel's log, /dev/kmsg, as records: the one reader and the one
-// parser of it, for a fork's barrier in a guest (internal/guestunique), a Lambda
+// parser of it, for a fork's barrier in a guest (internal/guestunique), what a guest's
+// kernel says of its owner's home (internal/guesthome), a Lambda
 // MicroVM's proof of a fork (internal/guestmicrovm) and a node's root pool
 // (internal/thinroot). A leaf: the standard library and x/sys/unix.
 package kmsg

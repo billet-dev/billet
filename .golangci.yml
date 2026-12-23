@@ -1591,6 +1591,19 @@ linters:
             - github.com/billet-dev/billet/internal/durablefile$
             - github.com/billet-dev/billet/internal/regularfile$
 
+        # WHAT A GUEST SAYS OF ITS OWNER'S HOME IS SAID BY THE GUEST AND READ BY THE CONTROL
+        # PLANE (#1158), so it carries nothing of either: the standard library, x/sys/unix for
+        # the guest's clock, and kmsg for its kernel's log.
+        guesthome:
+          list-mode: strict
+          files:
+            - "${config-path}/internal/guesthome/**"
+            - "!$test"
+          allow:
+            - $gostd
+            - golang.org/x/sys/unix$
+            - github.com/billet-dev/billet/internal/kmsg$
+
         # A NEW WORKSPACE'S CLONE IS RUN BY THE GUEST AND ASKED ABOUT BY THE NODE'S PROVIDER
         # (#1150), and its grammar of a ref is held by the plane, the controller and the API
         # too, so it carries nothing of any of them: the standard library, and x/sys/unix for
