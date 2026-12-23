@@ -66,6 +66,10 @@ type Intent struct {
 	// BackupWait no longer than Wait waits for a backup no longer than for anyone.
 	BackupWait time.Duration
 	Waiting    func(holder string)
+	// AcrossFence takes the exclusion although a maintenance fence stands: for the command
+	// that put the fence up, and for one whose ledger open judges it. Every other caller is
+	// refused, since what it changed would be copied half done or undone (#2479).
+	AcrossFence bool
 }
 
 func (i Intent) lockWait() wirecert.LockWait {
@@ -105,7 +109,8 @@ func Under(ctx context.Context, dir string, fn func() error) error {
 	}
 
 	acc, err := Open(ctx, dir,
-		Intent{Create: !retirement.SupportedHere(), Wait: Wait})
+		// The opener fn runs asks the fence itself.
+		Intent{Create: !retirement.SupportedHere(), Wait: Wait, AcrossFence: true})
 	if err != nil {
 		return err
 	}
@@ -117,8 +122,24 @@ func Under(ctx context.Context, dir string, fn func() error) error {
 // lock order: the initialisation lock beside the directory (a fresh host only),
 // the lifecycle lock (a root initialiser only), the global lock (a prepared
 // host), the inner lock. A host whose authority a retirement has closed
-// refuses with retirement.ErrRetiring, which exits retirement.ExitRetiring.
+// refuses with retirement.ErrRetiring, which exits retirement.ExitRetiring. A directory
+// under a maintenance fence refuses with state.ErrMaintenance, unless intent crosses it.
 func Open(ctx context.Context, dir string, intent Intent) (*Access, error) {
+	acc, err := open(ctx, dir, intent)
+	if err != nil || intent.AcrossFence {
+		return acc, err
+	}
+
+	// THE FENCE AFTER THE LOCKS: whoever fences the directory takes these locks once
+	// afterwards, so a command either ended before that or reads the fence here.
+	if err := state.RefuseUnderMaintenance(dir); err != nil {
+		return nil, errors.Join(err, acc.Release())
+	}
+
+	return acc, nil
+}
+
+func open(ctx context.Context, dir string, intent Intent) (*Access, error) {
 	if dir == "" {
 		return nil, errors.New("billet: an identity directory is needed and the configuration names none")
 	}
@@ -480,10 +501,13 @@ func LockUnopenable(err error) bool {
 // directory while it reads, so an installer's publication cannot cross its first
 // identity access; that lock is released with the access.
 //
+// It crosses a maintenance fence, which the server's ledger open judges: an upgrade's
+// probe runs under one.
+//
 // A nil access is the exemption; every method of *Access tolerates it.
 func ServerAccess(ctx context.Context, dir string) (*Access, error) {
 	if os.Geteuid() == 0 || !retirement.SupportedHere() {
-		return Open(ctx, dir, Intent{Create: true, Wait: Wait})
+		return Open(ctx, dir, Intent{Create: true, Wait: Wait, AcrossFence: true})
 	}
 
 	class, err := retirement.Classify(dir)
@@ -492,7 +516,7 @@ func ServerAccess(ctx context.Context, dir string) (*Access, error) {
 	}
 
 	if class.Mode == retirement.ModePrepared {
-		return Open(ctx, dir, Intent{Create: true, Wait: Wait})
+		return Open(ctx, dir, Intent{Create: true, Wait: Wait, AcrossFence: true})
 	}
 
 	acc := &Access{dir: dir}
@@ -516,7 +540,7 @@ func ServerAccess(ctx context.Context, dir string) (*Access, error) {
 		}
 
 		if again.Mode == retirement.ModePrepared {
-			full, err := Open(ctx, dir, Intent{Create: true, Wait: Wait})
+			full, err := Open(ctx, dir, Intent{Create: true, Wait: Wait, AcrossFence: true})
 			if err != nil {
 				return nil, errors.Join(err, acc.Release())
 			}

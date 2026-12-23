@@ -2,6 +2,7 @@ package fleetops
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log/slog"
 
@@ -10,6 +11,7 @@ import (
 
 	"github.com/billet-dev/billet/internal/app"
 	"github.com/billet-dev/billet/internal/config"
+	"github.com/billet-dev/billet/internal/state"
 	"github.com/billet-dev/billet/internal/wireshare"
 )
 
@@ -53,8 +55,13 @@ func publishRotatedAuthority(ctx context.Context, env cli.Env, cfg *config.Confi
 		return
 	}
 
+	when := ""
+	if errors.Is(err, state.ErrMaintenance) {
+		when = ", once the upgrade has finished"
+	}
+
 	fmt.Fprintf(env.Stderr,
 		"\nThis host is done, but publishing to the identity store failed:\n  %v\n\n"+
 			"The other controller cannot see this change until it is published. Fix the\n"+
-			"problem above and run:\n  billet ca sync --push\n", err)
+			"problem above and run%s:\n  billet ca sync --push\n", err, when)
 }

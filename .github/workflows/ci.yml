@@ -1371,8 +1371,10 @@ jobs:
 
       # The transaction's ledger copy and its recovery's, run for real against a process
       # that has the ledger open (#2467), and with a billet too old to have host-ledger.
+      # In policy, which has the room: shape was cancelled at its 45 minutes on a runner
+      # 1.4 times slower than the ones that finish it in 32 (measured 2026-12-23).
       - name: Prove the ledger is copied and replaced only once nothing has it open
-        if: matrix.group == 'shape'
+        if: matrix.group == 'policy'
         run: scripts/gates/scenario.sh ledger-proof
 
       - name: Prove a sealing key no controller holds fails the converge
