@@ -224,6 +224,24 @@ type AuthorityLock struct {
 	// init is the initialisation lock LockAuthority took itself to create a
 	// fresh host's directory, released with the lock.
 	init *retirement.InitHold
+	// created says this take made the lock's file.
+	created bool
+}
+
+// GiveCreated gives the lock's file to an account, through the descriptor that holds it,
+// when this take made it: on a host with no recorded service account a lock root made is
+// otherwise one the control plane cannot open. One already there is never given away, since
+// the directory's owner could have put any file under its name.
+func (l *AuthorityLock) GiveCreated(uid, gid int) error {
+	if !l.created {
+		return nil
+	}
+
+	if err := l.f.Chown(uid, gid); err != nil {
+		return fmt.Errorf("wirecert: give %s to its directory's owner: %w", l.path, err)
+	}
+
+	return nil
 }
 
 // LockAuthority takes the inner lock with the exclusion resolved here: one
@@ -435,13 +453,15 @@ func lockInner(ctx context.Context, stateDir string, ex Exclusion) (*AuthorityLo
 	// the open itself, before any deadline could end the wait. READ-ONLY when
 	// it exists, because flock(2) needs no write access and the service account
 	// has to be able to take a root-created one.
+	created := false
+
 	f, err := openExistingLock(path)
 	if err != nil {
 		if !errors.Is(err, fs.ErrNotExist) {
 			return nil, fmt.Errorf("wirecert: open the authority lock %s: %w%s", path, err, notYetTheAccounts(err))
 		}
 
-		f, err = createInnerLock(path, ex.Account)
+		f, created, err = createInnerLock(path, ex.Account)
 		if err != nil {
 			return nil, err
 		}
@@ -460,7 +480,7 @@ func lockInner(ctx context.Context, stateDir string, ex Exclusion) (*AuthorityLo
 			return nil, errors.Join(fmt.Errorf("wirecert: lock %s: %w", path, err), f.Close())
 		}
 
-		return &AuthorityLock{f: f, path: path}, nil
+		return &AuthorityLock{f: f, path: path, created: created}, nil
 	}
 
 	waitCtx, cancel := context.WithTimeout(ctx, ex.Wait)
@@ -470,35 +490,35 @@ func lockInner(ctx context.Context, stateDir string, ex Exclusion) (*AuthorityLo
 		return nil, errors.Join(fmt.Errorf("wirecert: lock %s: %w", path, err), f.Close())
 	}
 
-	return &AuthorityLock{f: f, path: path}, nil
+	return &AuthorityLock{f: f, path: path, created: created}, nil
 }
 
 // createInnerLock creates the lock file, O_EXCL so two creators share one
 // inode, and gives it to the recorded service account when a privileged caller
 // creates it on a prepared host: a root-owned 0600 lock is one the server
 // cannot open at its next start.
-func createInnerLock(path string, acct *retirement.ServiceAccount) (*os.File, error) {
+func createInnerLock(path string, acct *retirement.ServiceAccount) (*os.File, bool, error) {
 	f, err := os.OpenFile(path, os.O_RDWR|os.O_CREATE|os.O_EXCL|syscall.O_NOFOLLOW|syscall.O_CLOEXEC, 0o600)
 	if err != nil {
 		if errors.Is(err, fs.ErrExist) {
 			f, err = openExistingLock(path)
 			if err != nil {
-				return nil, fmt.Errorf("wirecert: open the authority lock %s: %w%s", path, err, notYetTheAccounts(err))
+				return nil, false, fmt.Errorf("wirecert: open the authority lock %s: %w%s", path, err, notYetTheAccounts(err))
 			}
 
-			return f, nil
+			return f, false, nil
 		}
 
-		return nil, fmt.Errorf("wirecert: create the authority lock %s: %w%s", path, err, notYetTheAccounts(err))
+		return nil, false, fmt.Errorf("wirecert: create the authority lock %s: %w%s", path, err, notYetTheAccounts(err))
 	}
 
 	if acct != nil && os.Geteuid() == 0 {
 		if err := f.Chown(acct.UID, acct.GID); err != nil {
-			return nil, errors.Join(fmt.Errorf("wirecert: give %s to the service account: %w", path, err), f.Close())
+			return nil, false, errors.Join(fmt.Errorf("wirecert: give %s to the service account: %w", path, err), f.Close())
 		}
 	}
 
-	return f, nil
+	return f, true, nil
 }
 
 // openExistingLock opens an existing lock file for flock(2) through the one

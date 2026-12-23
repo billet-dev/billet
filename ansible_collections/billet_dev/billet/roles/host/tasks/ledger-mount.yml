@@ -165,9 +165,12 @@
       it writes. Stop billet-server and wait for it to exit, then re-run.
   when: billet_ledger_current_source.rc != 0
 
+# ITS LOCKS ARE NOT CONTENT: `billet host-ledger` leaves them on a host that never ran a
+# control plane, and they hold nothing a mount could hide.
 - name: List root-disk content under the state directory
   ansible.builtin.find:
     paths: "{{ billet_candidate_server_state_dir }}"
+    excludes: [billet.lock, ca.lock]
     hidden: true
     file_type: any
   register: billet_ledger_rootdisk_content

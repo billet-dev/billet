@@ -252,7 +252,7 @@ func runLocalRecover(ctx context.Context, env cli.Env, o recoverOptions) error {
 		fmt.Fprintln(env.Stdout)
 
 		acc, aerr := hostauthority.Open(ctx, plan.Target.StateDir,
-			hostauthority.Intent{Wait: hostauthority.Wait, LifecycleHeld: true})
+			hostauthority.Intent{Wait: hostauthority.Wait, LifecycleHeld: true, AcrossFence: true})
 		if aerr != nil {
 			return aerr
 		}
