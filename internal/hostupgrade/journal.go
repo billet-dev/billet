@@ -180,6 +180,81 @@ type Journal struct {
 
 	// Failure is why this upgrade stopped, when it did.
 	Failure string `json:"failure,omitempty"`
+
+	// ControlPlane says this host runs one, active or standing by.
+	ControlPlane bool `json:"control_plane,omitempty"`
+
+	// LedgerBytes is how large the ledger was when this upgrade began, its write-ahead
+	// log included, and zero for one that is no file of this host's.
+	LedgerBytes int64 `json:"ledger_bytes,omitempty"`
+
+	// Resumed says a second process carried this upgrade on, so its parts were not all
+	// timed and what they add up to is no account of an upgrade.
+	Resumed bool `json:"resumed,omitempty"`
+
+	// Took is how long each part took, in the order they ended.
+	Took []PartTime `json:"took,omitempty"`
+}
+
+// Part is one timed part of an upgrade: a Step, or one of the three below, which a
+// step's time would hide.
+type Part string
+
+const (
+	// PartDrained is the wait for the node's work, with the control plane serving.
+	PartDrained Part = "drained"
+	// PartReadAhead is reading the ledger into memory, with the control plane serving.
+	PartReadAhead Part = "read_ahead"
+	// PartStarted is what follows the commit: the fence's opening and the services' start.
+	PartStarted Part = "started"
+)
+
+// PartTime is how long one part took.
+type PartTime struct {
+	Part    Part    `json:"part"`
+	Seconds float64 `json:"seconds"`
+}
+
+// took notes how long a part that began at began has taken. The next Write keeps it.
+func (j *Journal) took(part Part, began time.Time) time.Duration {
+	d := time.Since(began)
+	j.Took = append(j.Took, PartTime{Part: part, Seconds: d.Seconds()})
+
+	return d
+}
+
+// StopToStart is how long this upgrade took from asking the host's control plane to
+// stop until its services were proved started, or that it cannot say: only for one that
+// committed, in one run, with every part between timed.
+//
+// NOT QUITE THE DOWNTIME. On systemd it holds the node's start too, which follows the
+// server's, and on macOS a started server may still be checking its ledger.
+func (j *Journal) StopToStart() (time.Duration, bool) {
+	if j.Step != StepCommitted || !j.ControlPlane || j.Resumed {
+		return 0, false
+	}
+
+	timed := map[Part]float64{}
+	for _, t := range j.Took {
+		timed[t.Part] = t.Seconds
+	}
+
+	var down float64
+	for _, part := range stoppedParts {
+		seconds, ok := timed[part]
+		if !ok || seconds < 0 {
+			return 0, false
+		}
+		down += seconds
+	}
+
+	return time.Duration(down * float64(time.Second)), true
+}
+
+// stoppedParts is every part the control plane is stopped for.
+var stoppedParts = []Part{
+	Part(StepStopped), Part(StepImaged), Part(StepFenced), Part(StepSnapshotted),
+	Part(StepInstalled), Part(StepMigrated), Part(StepProbed), PartStarted,
 }
 
 // LedgerExternal marks a journal for a host whose ledger is a database billet

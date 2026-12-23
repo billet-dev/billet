@@ -950,6 +950,13 @@ func actOnResolved(ctx context.Context, env cli.Env, cfg *config.Config, cfgPath
 		PID:            os.Getpid(),
 		Step:           hostupgrade.StepClaimed,
 		StartedAt:      time.Now().UTC().Format(time.RFC3339Nano),
+		ControlPlane:   cfg.Server != nil,
+	}
+
+	// refuseShortOfRoom has just read it, so a failure here is of a file that changed
+	// since, and leaves only the size unsaid.
+	if size, err := sqliteLedgerBytes(cfg); err == nil {
+		journal.LedgerBytes = size
 	}
 
 	// THE JOURNAL IS ON THE DISK BEFORE THE POINTER EXISTS, so no reader can ever
@@ -1043,6 +1050,7 @@ func actOnResolved(ctx context.Context, env cli.Env, cfg *config.Config, cfgPath
 	fmt.Fprintf(env.Stdout, "  candidate %s\n\n", staged)
 	fmt.Fprintf(env.Stdout, "The node stops first. Unless it hands over (node.stop: handoff), its compute drains,\n")
 	fmt.Fprintf(env.Stdout, "and that wait is unbounded: a job may run for days and nothing here ends one.\n\n")
+	sayHowLong(env, tx.dir, journal)
 
 	host, err := newHostFor(env, cfg, cfgPath, staged, journal)
 	if err != nil {
@@ -1154,6 +1162,8 @@ func resumeHostUpgrade(ctx context.Context, env cli.Env, cfg *config.Config, cfg
 	if journal.Step == hostupgrade.StepClaimed {
 		return abandonUnstaged(env, tx.dir, journal)
 	}
+
+	journal.Resumed = true
 
 	fmt.Fprintf(env.Stdout, "Resuming the upgrade %s -> %s, which reached %s.\n",
 		journal.FromVersion, journal.ToVersion, journal.Step)
@@ -1274,6 +1284,13 @@ func finishHostUpgrade(ctx context.Context, env cli.Env, root *os.File, journal 
 
 	if claimErr := releaseClaim(root, journal.Dir); claimErr != nil {
 		return errors.Join(err, claimErr)
+	}
+
+	// AFTER THE CLAIM'S RELEASE, since a reader of this output that has gone ends the
+	// process, and a good host would be left claimed.
+	if took, ok := journal.StopToStart(); ok {
+		fmt.Fprintf(env.Stdout, "\nIt took %s from stopping the control plane to its services being started.\n",
+			took.Round(time.Second))
 	}
 
 	pruneRecoveriesSaying(env, root)
@@ -2155,8 +2172,6 @@ func (h *systemdHost) StopNode(ctx context.Context) error {
 
 // StopServer stops the control plane, after the node's custody has settled.
 func (h *systemdHost) StopServer(ctx context.Context) error {
-	h.readLedgerAhead(ctx)
-
 	return h.stop(ctx, serverUnit)
 }
 
@@ -2309,14 +2324,8 @@ func (h *ledgerHost) ClearFence(_ context.Context, reason string) error {
 	return state.ClearMaintenanceFence(h.cfg.Server.IdentityDir, reason)
 }
 
-// readLedgerAhead reads the ledger into this host's memory while its control plane
-// still serves, so the whole-file reads the stopped steps make are not spent
-// waiting for the disk (#2514).
-//
-// LAST BEFORE THE STOP, after a drain that may have taken hours, or what it read
-// would be gone from memory. It answers nothing, because nothing depends on it:
-// unread, the steps after it take as long as they always did.
-func (h *ledgerHost) readLedgerAhead(ctx context.Context) {
+// ReadLedgerAhead reads the ledger into memory, and says what became of it (#2514).
+func (h *ledgerHost) ReadLedgerAhead(ctx context.Context) {
 	if h.cfg == nil || h.cfg.Server == nil || h.external {
 		return
 	}

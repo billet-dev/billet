@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"time"
 )
 
 // Host is everything this package does to a machine.
@@ -24,6 +25,11 @@ type Host interface {
 	// the work already running for as long as it runs, and no elapsed time here
 	// may end a job.
 	StopNode(ctx context.Context) error
+
+	// ReadLedgerAhead reads the ledger into this host's memory while its control plane
+	// still serves, so what the stopped steps read of it is not waited for on the disk
+	// (#2514). It answers nothing, because nothing depends on it.
+	ReadLedgerAhead(ctx context.Context)
 
 	// StopServer stops the control plane, after custody has settled.
 	StopServer(ctx context.Context) error
@@ -281,6 +287,10 @@ func advance(ctx context.Context, req Request, log *slog.Logger) error {
 		skipped[StepMigrated] = true
 	}
 
+	// stopping is when the control plane's stop was asked for, which its step is timed
+	// from: what comes before it in that step is not downtime.
+	var stopping time.Time
+
 	steps := []struct {
 		step Step
 		do   func(context.Context) error
@@ -296,12 +306,27 @@ func advance(ctx context.Context, req Request, log *slog.Logger) error {
 				return err
 			}
 
+			began := time.Now()
+
 			// THE NODE FIRST, so compute drains while the control plane is still
 			// there to record what happened to it. Stopping the server first would
 			// leave the node holding leases nothing is reading.
 			if err := host.StopNode(ctx); err != nil {
 				return err
 			}
+
+			j.took(PartDrained, began)
+
+			// LAST BEFORE THE STOP, after a drain that may have taken hours, or what it
+			// read would be gone from memory. Not on a resume, which may find the control
+			// plane already stopped: read then, it would only add to the downtime.
+			if !j.Resumed {
+				began = time.Now()
+				host.ReadLedgerAhead(ctx)
+				j.took(PartReadAhead, began)
+			}
+
+			stopping = time.Now()
 
 			if err := host.StopServer(ctx); err != nil {
 				return err
@@ -342,6 +367,8 @@ func advance(ctx context.Context, req Request, log *slog.Logger) error {
 			continue
 		}
 
+		began := time.Now()
+
 		if skipped[s.step] {
 			log.Info("upgrade step has nothing to do on an external ledger", "step", s.step)
 		} else {
@@ -351,6 +378,13 @@ func advance(ctx context.Context, req Request, log *slog.Logger) error {
 				return fmt.Errorf("%s: %w", s.what, err)
 			}
 		}
+
+		if s.step == StepStopped {
+			began = stopping
+		}
+
+		log.Info("upgrade step done", "step", s.step,
+			"took", j.took(Part(s.step), began).Round(time.Millisecond))
 
 		if err := j.Advance(s.step); err != nil {
 			return fmt.Errorf("recording that %s completed: %w", s.what, err)
@@ -368,6 +402,7 @@ func advance(ctx context.Context, req Request, log *slog.Logger) error {
 // rollback, which is precisely what Run's committed branch does.
 func finish(ctx context.Context, req Request, log *slog.Logger) error {
 	j, host := req.Journal, req.Host
+	began := time.Now()
 
 	// THE CANDIDATE IS THE INSTALLED BINARY ON EVERY WAY OUT OF HERE, whether or
 	// not the services come up, so the gateway and then the shaper are moved onto
@@ -411,9 +446,25 @@ func finish(ctx context.Context, req Request, log *slog.Logger) error {
 			"start: %w", err)
 	}
 
+	j.took(PartStarted, began)
+
+	// A TIME THAT COULD NOT BE KEPT IS A LOST NOTE, and the journal on the disk still
+	// says committed.
+	if err := j.Write(); err != nil {
+		log.Warn("this upgrade's times could not be kept, so the next one here cannot say how "+
+			"long it may take; the upgrade itself is committed and unaffected", "error", err)
+	}
+
 	if err := host.ProveStable(ctx); err != nil {
 		return fmt.Errorf("hostupgrade: the upgrade committed but the services did not "+
 			"stay up: %w", err)
+	}
+
+	if took, ok := j.StopToStart(); ok {
+		log.Info("upgraded", "from", j.FromVersion, "to", j.ToVersion,
+			"stop_to_start", took.Round(time.Second))
+
+		return nil
 	}
 
 	log.Info("upgraded", "from", j.FromVersion, "to", j.ToVersion)

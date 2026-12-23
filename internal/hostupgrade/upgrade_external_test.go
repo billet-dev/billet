@@ -35,7 +35,7 @@ func TestAnExternalLedgerUpgradeSkipsExactlyTheLedgerSteps(t *testing.T) {
 
 	want := []string{
 		"preserve",
-		"stop-node",
+		"stop-node", "read-ledger-ahead",
 		"stop-server",
 		"hide-binary",
 		"prepare-images",
