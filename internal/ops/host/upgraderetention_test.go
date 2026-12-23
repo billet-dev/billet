@@ -185,6 +185,22 @@ func (committedHost) ProveStable(context.Context) error                     { re
 func (committedHost) RestartUplink(context.Context) error                   { return nil }
 func (committedHost) RestartGateway(context.Context) error                  { return nil }
 
+// claimWatch is what an operator reads, and whether the claim stood when the time was said.
+type claimWatch struct {
+	bytes.Buffer
+
+	claimed bool
+}
+
+func (w *claimWatch) Write(p []byte) (int, error) {
+	if bytes.Contains(p, []byte("It took")) {
+		_, err := os.Lstat(activePath())
+		w.claimed = w.claimed || !errors.Is(err, os.ErrNotExist)
+	}
+
+	return w.Buffer.Write(p)
+}
+
 func TestAFinishedUpgradeRemovesOlderRecoveries(t *testing.T) {
 	root := useRecoveryRoot(t)
 	base := time.Date(2026, 10, 1, 0, 0, 0, 0, time.UTC)
@@ -193,7 +209,8 @@ func TestAFinishedUpgradeRemovesOlderRecoveries(t *testing.T) {
 		stageRecovery(t, name, hostupgrade.StepCommitted, base.Add(time.Duration(i)*time.Hour))
 	}
 
-	current := stageRecovery(t, "upgrade-14", hostupgrade.StepCommitted, base.Add(10*time.Hour))
+	timedRecovery(t, "upgrade-14", base.Add(10*time.Hour), 0, func(j *hostupgrade.Journal) { j.Took[5].Seconds = 579 })
+	current := filepath.Join(upgradeRoot, "upgrade-14")
 
 	if err := os.Symlink(current, filepath.Join(upgradeRoot, activePointer)); err != nil {
 		t.Fatalf("publish the claim: %v", err)
@@ -204,7 +221,7 @@ func TestAFinishedUpgradeRemovesOlderRecoveries(t *testing.T) {
 		t.Fatalf("read the journal: %v", err)
 	}
 
-	var out bytes.Buffer
+	var out claimWatch
 
 	env := cli.Env{Stdout: &out, Stderr: &out, Getenv: func(string) string { return "" }}
 
@@ -214,6 +231,13 @@ func TestAFinishedUpgradeRemovesOlderRecoveries(t *testing.T) {
 
 	if got, want := entriesOf(t, upgradeRoot), []string{"upgrade-12", "upgrade-13", "upgrade-14"}; !slices.Equal(got, want) {
 		t.Fatalf("the root holds %v, want %v", got, want)
+	}
+
+	if !strings.Contains(out.String(), "It took 9m39s from stopping the control plane") {
+		t.Errorf("the time it took was not said:\n%s", out.String())
+	}
+	if out.claimed {
+		t.Error("the time was said before the claim was released, so a reader that has gone would keep the host claimed")
 	}
 
 	if !strings.Contains(out.String(), "Removed 2 older recovery directories") {

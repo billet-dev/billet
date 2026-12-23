@@ -164,6 +164,7 @@ func cmdStatus(ctx context.Context, env cli.Env, args []string) error {
 	printReportedInventory(ctx, env, a)
 	printWorkspaces(ctx, env, a)
 	printBrowsers(ctx, env, a, cfg)
+	printIdleMissed(ctx, env, a, cfg)
 	printOwnAddresses(ctx, env, a, cfg)
 	printWorkspaceStorage(ctx, env, a, cfg)
 	printLostRoots(ctx, env, a)

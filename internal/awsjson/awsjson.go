@@ -202,6 +202,8 @@ type Client struct {
 
 	http   *http.Client
 	region string
+	// contentType is the protocol's version this service speaks, ContentType when empty.
+	contentType string
 	// creds is two pointers deep: fmt's refusal of a verb that does not fit prints the
 	// value it refused, following one pointer to a struct and never a second, so a
 	// client reached through an unexported field under %t once printed its source's
@@ -262,6 +264,10 @@ func (c *Client) HTTPClient() *http.Client { return c.http }
 // SetHTTPClient replaces the transport. A caller that supplies one owns its
 // timeout and its redirect policy.
 func (c *Client) SetHTTPClient(h *http.Client) { c.http = h }
+
+// SetContentType makes this client speak another version of the JSON protocol than ContentType's
+// 1.1, for a service that speaks only that (SQS's 1.0).
+func (c *Client) SetContentType(t string) { c.contentType = t }
 
 // Region is the signing region this client was built for.
 func (c *Client) Region() string { return c.region }
@@ -379,7 +385,12 @@ func (c *Client) attempt(
 		return nil, fmt.Errorf("%s: build request: %w", c.name, err)
 	}
 
-	req.Header.Set("Content-Type", ContentType)
+	contentType := c.contentType
+	if contentType == "" {
+		contentType = ContentType
+	}
+
+	req.Header.Set("Content-Type", contentType)
 	req.Header.Set("X-Amz-Target", target)
 	// SET EXPLICITLY BECAUSE IT IS SIGNED. NewRequestWithContext derives it from a
 	// bytes.Reader already, and stating it here keeps the signed value and the sent

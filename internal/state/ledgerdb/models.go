@@ -418,6 +418,15 @@ type HomeRemovalEvent struct {
 	Detail    string
 }
 
+type IdleMissed struct {
+	Kind      string
+	Ref       string
+	Missed    int64
+	DueAt     string
+	ErrorCode string
+	FoundAt   string
+}
+
 type IssuedCert struct {
 	Serial   string
 	Node     string
