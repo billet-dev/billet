@@ -1,6 +1,7 @@
 package browserctl
 
 import (
+	"database/sql"
 	"errors"
 	"fmt"
 	"slices"
@@ -622,16 +623,25 @@ func crowd(t *testing.T, n int) (*contextHarness, []string) {
 	// AN HOUR BEFORE THE SHARED SLOTS, which fall within ten minutes of 18:00.
 	h.advance(5 * time.Hour)
 
+	var ids []string
+
+	h.app, ids = h.keptContexts(t, "crowd", n)
+
+	return h, ids
+}
+
+// keptContexts is an application with n contexts, each READY and kept alive every 6 hours.
+func (h *contextHarness) keptContexts(t *testing.T, name string, n int) (alloc.Application, []string) {
+	t.Helper()
+
 	quotas := application.Quotas{Contexts: 100, ConcurrentSessions: 100, SessionsPerMinute: 100}
 
-	app, err := h.a.CreateApplication(t.Context(), alloc.NewApplication{Name: "crowd",
+	app, err := h.a.CreateApplication(t.Context(), alloc.NewApplication{Name: name,
 		Owner:  alloc.ApplicationOwner{ID: 4242, Login: "acme", Type: "Organization"},
 		Quotas: quotas, Ceilings: quotas, By: "operator ops"})
 	if err != nil {
 		t.Fatalf("CreateApplication: %v", err)
 	}
-
-	h.app = app
 
 	var ids []string
 
@@ -663,7 +673,7 @@ func crowd(t *testing.T, n int) (*contextHarness, []string) {
 		ids = append(ids, made.ID)
 	}
 
-	return h, ids
+	return app, ids
 }
 
 // MORE CONTEXTS DUE ON ONE WAKE THAN THE HOST HAS ROOM FOR RUN IN TURN: every one runs once, none is
@@ -726,7 +736,7 @@ func TestContextsSharingAWakeRunInTurn(t *testing.T) {
 		}
 
 		// WHAT KEEPS THE HOST UP: an open session, or a slot due too soon to stop for.
-		if f.OpenSessions == 0 && f.NextKeepAlive.Sub(h.clock()) >= idlestop.StartupLead+idlestop.MinWakeLead {
+		if f.OpenSessions == 0 && (f.NextKeepAlive.IsZero() || f.NextKeepAlive.Sub(h.clock()) >= idlestop.StartupLead+idlestop.MinWakeLead) {
 			t.Fatalf("%s in, %d contexts have not run and nothing keeps the host up; the next slot is %s", h.clock().Sub(began),
 				left, f.NextKeepAlive)
 		}
@@ -756,7 +766,12 @@ func TestContextsSharingAWakeRunInTurn(t *testing.T) {
 			t.Errorf("context %s ran %+v, want its shared slot run by a session", id, run)
 		}
 
-		if want := browser.SignInSignedIn; id != failing && run.Answer != want {
+		want := browser.SignInSignedIn
+		if id == failing {
+			want = browser.SignInUnknown
+		}
+
+		if run.Answer != want {
 			t.Errorf("context %s answered %q, want %q", id, run.Answer, want)
 		}
 
@@ -815,5 +830,46 @@ func TestASlotWaitsItsTurnForAnHourAtMost(t *testing.T) {
 
 	if c.waitsItsTurn(old, browser.RunNoCapacity, fmt.Errorf("%w: %w", ErrNoGolden, alloc.ErrNoCapacity)) {
 		t.Error("a slot with no golden to run waits its turn")
+	}
+}
+
+// ONE APPLICATION'S CONTEXTS WAITING FOR ITS QUOTA HOLD UP NO OTHER'S, however many of them are more
+// overdue: with room on the host, the other's runs in the first pass.
+func TestAnApplicationAtItsQuotaHoldsUpNoOther(t *testing.T) {
+	t.Parallel()
+
+	h, _ := crowd(t, keepAlivesAPass+4)
+	other, ids := h.keptContexts(t, "other", 1)
+
+	one := 1
+	if _, err := h.a.SetApplicationQuotas(t.Context(), h.app.ID, alloc.QuotaChange{ConcurrentSessions: &one},
+		h.app.Quotas, "operator ops"); err != nil {
+		t.Fatalf("SetApplicationQuotas: %v", err)
+	}
+
+	h.advance(time.Hour + 10*time.Minute)
+
+	// THE OTHER'S IS THE LEAST OVERDUE of them all.
+	if err := h.db.Tx(t.Context(), func(tx *sql.Tx) error {
+		_, err := tx.ExecContext(t.Context(), `UPDATE browser_keepalive_schedules SET next_at = (SELECT MAX(next_at)
+			FROM browser_keepalive_schedules) WHERE context_id = $1`, ids[0])
+		if err == nil {
+			_, err = tx.ExecContext(t.Context(), `UPDATE browser_keepalive_schedules SET next_at = (SELECT MIN(next_at)
+				FROM browser_keepalive_schedules) WHERE context_id <> $1`, ids[0])
+		}
+
+		return err
+	}); err != nil {
+		t.Fatalf("order the slots: %v", err)
+	}
+
+	h.pass(t)
+
+	if _, run, err := h.c.KeepAliveOf(t.Context(), other.ID, ids[0]); err != nil || run == nil || run.SessionID == "" {
+		t.Errorf("the other application's context ran %+v, %v; want its session in the first pass", run, err)
+	}
+
+	if f, err := h.a.IdleLedger(t.Context()); err != nil || f.OpenSessions != 2 {
+		t.Errorf("%d sessions are open, %v; want one of each application", f.OpenSessions, err)
 	}
 }

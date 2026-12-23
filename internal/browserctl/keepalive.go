@@ -134,8 +134,14 @@ func jitter(window time.Duration) time.Duration {
 	return rand.N(window) //nolint:gosec // a slot's spread, never a secret
 }
 
-// keepAlivesAPass bounds the slots one pass fires.
-const keepAlivesAPass = 16
+// keepAlivesAPass bounds the slots one pass fires. sharedSlotsAPass is its bound where contexts
+// share a wake: a slot waiting its turn stays at the head of the due ones, so a pass has to reach
+// past every such slot, or one application at its quota holds up another's contexts. Only a
+// deployment of one host whose ledger is a file of its own shares them.
+const (
+	keepAlivesAPass  = 16
+	sharedSlotsAPass = 512
+)
 
 // turnWait is how long a slot due on a shared wake waits in its place for room or a quota, before
 // it is skipped and tried again after its back-off as any crowded slot is.
@@ -161,7 +167,7 @@ func (c *Controller) waitsItsTurn(k browser.KeepAlive, reason browser.RunReason,
 	return c.now().Before(since.Add(turnWait))
 }
 
-// fireKeepAlives fires the keep-alives that are due, at most keepAlivesAPass a pass, and
+// fireKeepAlives fires the keep-alives that are due, at most a pass's bound of them, and
 // answers what it could not read or record; a slot left due is asked again next pass.
 func (c *Controller) fireKeepAlives(ctx context.Context) error {
 	set, ok := c.keepAliveSettings()
@@ -169,7 +175,12 @@ func (c *Controller) fireKeepAlives(ctx context.Context) error {
 		return nil
 	}
 
-	due, err := c.alloc.DueKeepAlives(ctx, c.now(), keepAlivesAPass)
+	limit := keepAlivesAPass
+	if c.shareSlots > 0 {
+		limit = sharedSlotsAPass
+	}
+
+	due, err := c.alloc.DueKeepAlives(ctx, c.now(), limit)
 	if err != nil {
 		return err
 	}
