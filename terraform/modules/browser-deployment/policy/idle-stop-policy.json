@@ -1,0 +1,54 @@
+{
+  "Version": "2012-10-17",
+  "Statement": [
+    {
+      "Sid": "BilletIdleStopHost",
+      "Effect": "Allow",
+      "Action": [
+        "ec2:StopInstances"
+      ],
+      "Resource": [
+        "arn:aws:ec2:us-west-2:000000000000:instance/TFHOST"
+      ]
+    },
+    {
+      "Sid": "BilletIdleStopWake",
+      "Effect": "Allow",
+      "Action": [
+        "scheduler:CreateSchedule",
+        "scheduler:UpdateSchedule",
+        "scheduler:GetSchedule",
+        "scheduler:DeleteSchedule"
+      ],
+      "Resource": [
+        "arn:aws:scheduler:us-west-2:000000000000:schedule/TFWAKEGROUP/TFWAKEPREFIX-*"
+      ]
+    },
+    {
+      "Sid": "BilletIdleStopPassWakeRole",
+      "Effect": "Allow",
+      "Action": [
+        "iam:PassRole"
+      ],
+      "Resource": [
+        "arn:aws:iam::000000000000:role/TFWAKEROLE"
+      ],
+      "Condition": {
+        "StringEquals": {
+          "iam:PassedToService": "scheduler.amazonaws.com"
+        }
+      }
+    },
+    {
+      "Sid": "BilletIdleStopFailedWakes",
+      "Effect": "Allow",
+      "Action": [
+        "sqs:ReceiveMessage",
+        "sqs:DeleteMessage"
+      ],
+      "Resource": [
+        "arn:aws:sqs:us-west-2:000000000000:TFWAKEQUEUE"
+      ]
+    }
+  ]
+}
