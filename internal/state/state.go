@@ -563,7 +563,7 @@ func openDir(
 
 		scanBound := db.backend.integrityScanBound()
 		scanCtx, cancelScan := context.WithTimeout(ctx, scanBound)
-		err := db.backend.integrityCheck(scanCtx, db.w)
+		err := db.backend.integrityCheck(scanCtx, db.w, false)
 		// NAMED ONLY WHEN IT WAS THE SCAN'S OWN BOUND that ended it, not the
 		// caller's deadline or cancellation.
 		if errors.Is(err, context.DeadlineExceeded) && ctx.Err() == nil {
@@ -1306,7 +1306,8 @@ func certificateRejected(err error) bool {
 // command put a growing scan in front of `leases release --force`, which is the
 // command an operator runs when capacity is already missing.
 func (db *DB) IntegrityCheck(ctx context.Context) error {
-	return db.backend.integrityCheck(ctx, db.w)
+	// A HANDLE WITHOUT THE LOCK IS BESIDE THE CONTROL PLANE THAT HOLDS IT.
+	return db.backend.integrityCheck(ctx, db.w, db.unlocked)
 }
 
 // Close closes both pools, then releases the controller claim and the process

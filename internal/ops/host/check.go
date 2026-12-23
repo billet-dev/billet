@@ -468,7 +468,14 @@ func runCheck(ctx context.Context, env cli.Env, opts checkOptions) (checkReport,
 			return report, err
 		}
 
-		db, err := open(ctx, cfg)
+		var db *state.DB
+
+		err = whileSlow(env.Stderr, "check: opening the ledger", func() error {
+			var err error
+			db, err = open(ctx, cfg)
+
+			return err
+		})
 		if rerr := acc.Release(); rerr != nil {
 			err = errors.Join(err, rerr)
 		}
@@ -489,7 +496,10 @@ func runCheck(ctx context.Context, env cli.Env, opts checkOptions) (checkReport,
 		// scanning again there would read the unbounded ledger twice inside the
 		// upgrade's stopped-service window for the same verdict.
 		if !opts.maintenanceProbe {
-			if err := db.IntegrityCheck(ctx); err != nil {
+			err := whileSlow(env.Stderr, "check: reading the whole ledger to verify its integrity", func() error {
+				return db.IntegrityCheck(ctx)
+			})
+			if err != nil {
 				return report, fmt.Errorf("server state: %w", err)
 			}
 		}

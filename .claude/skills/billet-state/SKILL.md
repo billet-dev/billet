@@ -29,6 +29,7 @@ Each invariant below is one line here and stated in full, with the incident or m
 - **Only `ledgertest`'s template build may stretch an open's startup budget (`WithStartupBudget`).**
 - **A test that needs a ledger behind the binary seeds one with `ledgertest.DirOneBehind`, never an empty directory (#1130).**
 - **The integrity scan has its own bound, which grows with the ledger (#1553), the startup budget pauses for it, and systemd is asked for the time a cold one takes.**
+- **A ledger is read into memory in order before a scan or a stopped ledger's copy walks it, through its own connection, and the read decides nothing (#2514).**
 - **Unreachability is a property of the ERROR, never of the step that produced it, and its rule is MEASURED.**
 - **`OpenPostgresCompletion` writes one row and is not a control plane.**
 

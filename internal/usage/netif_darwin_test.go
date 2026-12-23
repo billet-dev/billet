@@ -11,46 +11,32 @@ import (
 	"golang.org/x/sys/unix"
 )
 
-// ifInfo2 is one RTM_IFINFO2 message for the interface with index, with the
-// given counters.
-func ifInfo2(index uint16, ibytes, obytes, ipackets, opackets uint64) []byte {
-	h := unix.IfMsghdr2{Msglen: unix.SizeofIfMsghdr2, Type: unix.RTM_IFINFO2, Index: index}
-	h.Data.Ibytes, h.Data.Obytes, h.Data.Ipackets, h.Data.Opackets = ibytes, obytes, ipackets, opackets
+// ifmibdata is the kernel's answer for one interface, with the given counters.
+func ifmibdata(name string, ibytes, obytes, ipackets, opackets uint64) []byte {
+	d := unix.IfData64{Ibytes: ibytes, Obytes: obytes, Ipackets: ipackets, Opackets: opackets}
+	size := int(unsafe.Sizeof(d))
+	raw := make([]byte, ifmibCounters+size)
+	copy(raw, name)
+	copy(raw[ifmibCounters:], unsafe.Slice((*byte)(unsafe.Pointer(&d)), size))
 
-	return append([]byte(nil), unsafe.Slice((*byte)(unsafe.Pointer(&h)), unix.SizeofIfMsghdr2)...)
+	return raw
 }
 
-// AN INTERFACE'S COUNTERS ARE READ FROM ITS OWN MESSAGE, past messages of
-// another type and other interfaces, at whatever offset it starts; a list that
-// does not parse refuses rather than answering nothing.
-func TestAnInterfacesCountersAreReadFromItsOwnMessage(t *testing.T) {
+// A COUNTER PAST 2^32 IS READ WHOLE, and only from an answer for the interface asked.
+func TestAnInterfacesCountersAreReadWhole(t *testing.T) {
 	t.Parallel()
 
-	// An address message of 12 bytes first, so the one sought starts at an
-	// offset no 64-bit counter is aligned to.
-	other := []byte{12, 0, 5, unix.RTM_NEWMADDR2, 0, 0, 0, 0, 0, 0, 0, 0}
-	rib := append(append(append(other, ifInfo2(3, 1, 2, 3, 4)...), ifInfo2(25, 125115, 20964202, 1644,
-		13931)...), ifInfo2(27, 9, 9, 9, 9)...)
+	raw := ifmibdata("vmenet0", 1_986_476_340, 5_008_578_642, 1644, 13931)
 
-	v, found, err := countersIn(rib, 25)
-	if err != nil || !found || v != [4]int64{125115, 20964202, 1644, 13931} {
-		t.Errorf("read %v (found %v, %v), want vmenet0's 125115 in, 20964202 out, 1644 and 13931 packets",
-			v, found, err)
+	v, err := countersOf(raw, "vmenet0")
+	if err != nil || v != [4]int64{1_986_476_340, 5_008_578_642, 1644, 13931} {
+		t.Errorf("read %v (%v)", v, err)
 	}
-	if _, found, err := countersIn(rib, 99); err != nil || found {
-		t.Errorf("an interface the list does not hold answered found %v, %v", found, err)
+	if v, err := countersOf(raw, "vmenet1"); err == nil || !strings.Contains(err.Error(), `"vmenet0", not vmenet1`) {
+		t.Errorf("another interface's counters were read: %v (%v)", v, err)
 	}
-	// WITH THE INTERFACE SOUGHT IN THE LIST, so nothing is answered from a list
-	// whose rest does not parse.
-	for name, bad := range map[string][]byte{
-		"a stray tail":               append(append([]byte(nil), rib...), 1, 2),
-		"a length past the list":     append(append([]byte(nil), rib...), 200, 0, 5, unix.RTM_IFINFO2),
-		"a short interface after it": append(append([]byte(nil), rib...), 8, 0, 5, unix.RTM_IFINFO2, 0, 0, 0, 0),
-		"the interface listed twice": append(append([]byte(nil), rib...), ifInfo2(25, 1, 1, 1, 1)...),
-	} {
-		if v, found, err := countersIn(bad, 25); err == nil || found {
-			t.Errorf("%s was read as a list: %v (found %v)", name, v, found)
-		}
+	if v, err := countersOf(raw[:len(raw)-1], "vmenet0"); err == nil || !strings.Contains(err.Error(), "shorter than") {
+		t.Errorf("a short answer was read: %v (%v)", v, err)
 	}
 }
 
@@ -91,7 +77,25 @@ func TestTheKernelsInterfaceCountersMove(t *testing.T) {
 			t.Errorf("lo0's %s moved %d, want at least %d", what, got, want)
 		}
 	}
-	if _, err := interfaceCounters("vmenet9999"); err == nil {
-		t.Error("an interface that does not exist was read")
+	// EXACT, NOT THE ROUNDED COUNT macOS gives a program that is not Apple's elsewhere:
+	// one byte at a time, so twenty readings in a row are of whole KiB only if it rounds.
+	var exact [2]bool
+	for range 20 {
+		if _, err := conn.WriteToUDP([]byte("x"), self); err != nil {
+			t.Fatalf("send: %v", err)
+		}
+		v, err := interfaceCounters("lo0")
+		if err != nil {
+			t.Fatalf("read lo0: %v", err)
+		}
+		for i := range exact {
+			exact[i] = exact[i] || v[i]%1024 != 0
+		}
+	}
+	if exact != [2]bool{true, true} {
+		t.Errorf("lo0's bytes in and out were ever not a multiple of 1024: %v, so the kernel rounds them", exact)
+	}
+	if _, err := interfaceCounters("vmenet9999"); err == nil || !strings.Contains(err.Error(), "find interface vmenet9999") {
+		t.Errorf("an interface that does not exist answered %v", err)
 	}
 }

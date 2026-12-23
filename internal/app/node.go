@@ -26,6 +26,7 @@ import (
 	"github.com/billet-dev/billet/internal/config"
 	"github.com/billet-dev/billet/internal/containerimage"
 	"github.com/billet-dev/billet/internal/durablefile"
+	"github.com/billet-dev/billet/internal/hostmem"
 	"github.com/billet-dev/billet/internal/hosttype"
 	"github.com/billet-dev/billet/internal/hostupgrade"
 	"github.com/billet-dev/billet/internal/jailuid"
@@ -582,7 +583,7 @@ func (n *Node) Run(ctx context.Context, host NodeHost) error {
 	if err := host.Ready(); err != nil {
 		return fmt.Errorf("node readiness: %w", err)
 	}
-	if err := checkNodeMemoryGuard(cfg, hostMeminfoPath, psi.MemoryPath); err != nil {
+	if err := checkNodeMemoryGuard(cfg, hostmem.MeminfoPath, psi.MemoryPath); err != nil {
 		return err
 	}
 
@@ -608,7 +609,7 @@ func (n *Node) Run(ctx context.Context, host NodeHost) error {
 		// rules hold.
 		ReadGuestDisks: nodeGuestDisksReader(cfg),
 		ReadMemory: func() (nodeapi.MemoryReportRequest, bool) {
-			return nodeMemoryReading(runner, hostMeminfoPath, psi.MemoryPath, memorySampleBound)
+			return nodeMemoryReading(runner, hostmem.MeminfoPath, psi.MemoryPath, memorySampleBound)
 		},
 		MemoryEvery: alloc.MemoryReportEvery,
 		// WHAT CLAIMS ITS HOST'S UPGRADE ROOT (#1256), so a rollout sees a claim a
