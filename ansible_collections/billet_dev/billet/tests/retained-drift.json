@@ -3204,7 +3204,7 @@
       ]
     },
     "tasks/ceph-identity.yml / Install the billet Ceph keyring": {
-      "task": "{\"ansible.builtin.copy\":{\"content\":\"{{ billet_ceph_identity.stdout | trim }}\\n\",\"dest\":\"{{ billet_ceph_keyring_path }}\",\"group\":\"root\",\"mode\":\"0600\",\"owner\":\"root\"},\"become\":true,\"name\":\"Install the billet Ceph keyring\",\"no_log\":true}",
+      "task": "{\"ansible.builtin.copy\":{\"content\":\"{{ billet_ceph_identity.stdout | trim }}\\n\",\"dest\":\"{{ billet_ceph_keyring_path }}\",\"follow\":true,\"group\":\"root\",\"mode\":\"0600\",\"owner\":\"root\"},\"become\":true,\"name\":\"Install the billet Ceph keyring\",\"no_log\":true}",
       "contexts": [
         "[{\"branch\":\"block\",\"file\":\"tasks/main.yml\",\"task\":{\"name\":\"Converge the ordinary host only after retirement admits it\",\"when\":\"not billet_retirement_bypass | bool\"}},{\"file\":\"tasks/main.yml\",\"task\":{\"ansible.builtin.import_tasks\":\"ceph.yml\",\"name\":\"Configure Ceph\",\"when\":\"billet_ceph_enabled\"}},{\"file\":\"tasks/ceph.yml\",\"task\":{\"ansible.builtin.import_tasks\":\"ceph-identity.yml\",\"name\":\"Give the node its scoped Ceph identity\",\"when\":\"not ansible_check_mode\"}}]"
       ],

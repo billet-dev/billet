@@ -25,24 +25,30 @@
 - name: Require the scoped billet Ceph identity's keyring
   ansible.builtin.assert:
     that:
-      - billet_ceph_identity.rc == 0
+      - billet_ceph_identity.rc | default(-1) == 0
       - >-
         billet_ceph_identity.stdout | default('', true) is match(
         '\[client\.' ~ (billet_ceph_user | regex_escape) ~ '\]\s+key = [A-Za-z0-9+/]+=*(\s|$)')
     fail_msg: >-
-      ceph auth get-or-create client.{{ billet_ceph_user }} answered {{ billet_ceph_identity.rc }}:
-      {{ billet_ceph_identity.stderr | default('', true) or 'no keyring of its own with a key in it' }}.
+      ceph auth get-or-create client.{{ billet_ceph_user }} answered {{ billet_ceph_identity.rc | default('nothing') }}:
+      {{ billet_ceph_identity.stderr | default('', true)
+      or ('no keyring of its own with a key in it' if billet_ceph_identity.rc | default(-1) == 0
+      else billet_ceph_identity.msg | default('no reason', true)) }}.
       {{ billet_ceph_keyring_path }} was not touched.
       {% if 'does not match' in (billet_ceph_identity.stderr | default('', true)) %}An identity of that name with other
-      caps is not changed: give it caps for exactly the pools {{ billet_ceph_image_pool }} and
-      {{ billet_ceph_cache_pool }} with ceph auth caps, whose output is its key and belongs in /dev/null, or name
-      another in billet_ceph_user.{% endif %}
+      caps is not changed: name another in billet_ceph_user, or give it exactly these, all of them at once since the
+      command replaces what it has: ceph auth caps client.{{ billet_ceph_user }} mon 'profile rbd'
+      osd 'profile rbd pool={{ billet_ceph_image_pool }}, profile rbd pool={{ billet_ceph_cache_pool }}' > /dev/null
+      (its output is the identity's keyring, key included).{% endif %}
 
-# copy writes beside the keyring and renames over it, and leaves an unchanged one alone.
+# copy writes beside the keyring and renames over it, and leaves an unchanged one alone. It
+# follows a link to the file the link names: over the link itself it removes the name first and
+# leaves an empty file there until the rename.
 - name: Install the billet Ceph keyring
   ansible.builtin.copy:
     content: "{{ billet_ceph_identity.stdout | trim }}\n"
     dest: "{{ billet_ceph_keyring_path }}"
+    follow: true
     owner: root
     group: root
     mode: "0600"

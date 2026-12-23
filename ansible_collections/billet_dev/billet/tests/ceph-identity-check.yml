@@ -11,8 +11,8 @@
   vars:
     billet_gate_key: AQDfirstfirstfirstfirstfirstfirstfirst==
     billet_gate_next: AQDsecondsecondsecondsecondsecondsecon==
-    billet_gate_keyring: "[client.billet]\n\tkey = {{ billet_gate_key }}\n"
-    billet_gate_renewed: "[client.billet]\n\tkey = {{ billet_gate_next }}\n"
+    billet_gate_keyring: "[client.billet-scenario]\n\tkey = {{ billet_gate_key }}\n"
+    billet_gate_renewed: "[client.billet-scenario]\n\tkey = {{ billet_gate_next }}\n"
 
   tasks:
     - name: Make the tree the cases run in
@@ -30,7 +30,8 @@
             content: |
               #!/bin/sh
               dir=$(dirname "$0")
-              printf '%s\n' "$*" >> "$dir/argv"
+              [ "$1" = who ] && { echo the fake; exit 0; }
+              printf '%s\n' "$@" >> "$dir/argv"
               out=/dev/stdout
               while [ "$#" -gt 0 ]; do
                 [ "$1" = -o ] && { out=$2; : > "$out"; }
@@ -41,6 +42,17 @@
               if [ "$rc" = 0 ] || [ "$out" = /dev/stdout ]; then cat "$dir/out" > "$out"; fi
               exit "$rc"
 
+        # A TREE THE FAKE CANNOT RUN FROM (noexec) would leave the cases to the host's own ceph.
+        - name: Prove the fake client is the one the cases run
+          ansible.builtin.command:
+            argv: [ceph, who]
+          environment:
+            PATH: "{{ billet_gate_tree.path }}:/usr/sbin:/usr/bin:/sbin:/bin"
+          register: billet_gate_who
+          changed_when: false
+          failed_when: billet_gate_who.rc != 0 or billet_gate_who.stdout != 'the fake'
+          become: true
+
         # IN ORDER, each over the keyring the one before left.
         - name: Run one case
           ansible.builtin.include_tasks: ceph-identity-case.yml
@@ -49,17 +61,21 @@
             - {name: a second converge, out: "{{ billet_gate_keyring }}", kept: true, holds: "{{ billet_gate_keyring }}"}
             - name: an identity with other caps
               out: ""
-              err: "Error EINVAL: key for client.billet exists but cap osd does not match"
+              err: "Error EINVAL: key for client.billet-scenario exists but cap osd does not match"
               rc: 22
               fails: true
               says: "does not match. "
+              advises: "ceph auth caps client.billet-scenario mon 'profile rbd' osd 'profile rbd pool=images, profile rbd pool=cache' > /dev/null"
               kept: true
               holds: "{{ billet_gate_keyring }}"
             - {name: a keyring from a client that failed, out: "{{ billet_gate_renewed }}", rc: 1, fails: true, says: answered 1, kept: true, holds: "{{ billet_gate_keyring }}"}
             - {name: an empty answer, out: "", fails: true, says: no keyring, kept: true, holds: "{{ billet_gate_keyring }}"}
-            - {name: an identity with no key, out: "[client.billet]\n\tkey = \n", fails: true, says: no keyring, kept: true, holds: "{{ billet_gate_keyring }}"}
+            - {name: an identity with no key, out: "[client.billet-scenario]\n\tkey = \n", fails: true, says: no keyring, kept: true, holds: "{{ billet_gate_keyring }}"}
             - {name: another identity's keyring, out: "[client.admin]\n\tkey = {{ billet_gate_next }}\n", fails: true, says: no keyring, kept: true, holds: "{{ billet_gate_keyring }}"}
+            - {name: a client that fails and says nothing, out: "", rc: 1, fails: true, says: non-zero return code, kept: true, holds: "{{ billet_gate_keyring }}"}
             - {name: a changed key, out: "{{ billet_gate_renewed }}", kept: false, holds: "{{ billet_gate_renewed }}"}
+            - {name: an unchanged key behind a link, link: true, out: "{{ billet_gate_renewed }}", kept: true, holds: "{{ billet_gate_renewed }}"}
+            - {name: a changed key behind a link, link: true, out: "{{ billet_gate_keyring }}", kept: false, holds: "{{ billet_gate_keyring }}"}
           loop_control:
             loop_var: billet_case
             label: "{{ billet_case.name }}"
@@ -73,6 +89,7 @@
           ansible.builtin.assert:
             that:
               - billet_gate_import['ansible.builtin.import_tasks'] == 'ceph-identity.yml'
+              - billet_gate_import.when == 'not ansible_check_mode'
               - billet_gate_names.index(billet_gate_import.name) < billet_gate_names.index(billet_gate_proof)
               - billet_gate_ceph | rejectattr('name', 'equalto', billet_gate_proof) | list | string is not search('billet_ceph_keyring_path')
             fail_msg: "ceph.yml's tasks are {{ billet_gate_names }}"

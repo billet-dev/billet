@@ -5,6 +5,14 @@
   ansible.builtin.set_fact:
     billet_gate_failed_task: ""
     billet_gate_failed_msg: ""
+    billet_gate_file: "{{ billet_gate_tree.path }}/{{ 'linked' if billet_case.link | default(false) else 'keyring' }}"
+
+- name: Put the keyring behind a link for {{ billet_case.name }}
+  ansible.builtin.command:
+    argv: [sh, -ec, '[ -L "$1/keyring" ] || { mv "$1/keyring" "$1/linked"; ln -s linked "$1/keyring"; }', sh, "{{ billet_gate_tree.path }}"]
+  changed_when: true
+  when: billet_case.link | default(false)
+  become: true
 
 - name: Plant the client's answer for {{ billet_case.name }}
   ansible.builtin.copy:
@@ -21,13 +29,13 @@
 
 - name: Read the keyring in place before {{ billet_case.name }}
   ansible.builtin.stat:
-    path: "{{ billet_gate_tree.path }}/keyring"
+    path: "{{ billet_gate_file }}"
   register: billet_gate_before
   become: true
 
 - name: Read what the keyring in place holds before {{ billet_case.name }}
   ansible.builtin.slurp:
-    src: "{{ billet_gate_tree.path }}/keyring"
+    src: "{{ billet_gate_file }}"
   register: billet_gate_held
   when: billet_gate_before.stat.exists
   become: true
@@ -36,7 +44,7 @@
 # contents as they were, and a write in place changes them.
 - name: Keep a second name for the keyring in place before {{ billet_case.name }}
   ansible.builtin.file:
-    src: "{{ billet_gate_tree.path }}/keyring"
+    src: "{{ billet_gate_file }}"
     path: "{{ billet_gate_tree.path }}/opened"
     state: hard
     force: true
@@ -52,7 +60,7 @@
         name: billet_dev.billet.host
         tasks_from: ceph-identity
       vars:
-        billet_ceph_user: billet
+        billet_ceph_user: billet-scenario
         billet_ceph_image_pool: images
         billet_ceph_cache_pool: cache
         billet_ceph_keyring_path: "{{ billet_gate_tree.path }}/keyring"
@@ -64,13 +72,19 @@
 
 - name: Read the keyring after {{ billet_case.name }}
   ansible.builtin.stat:
-    path: "{{ billet_gate_tree.path }}/keyring"
+    path: "{{ billet_gate_file }}"
   register: billet_gate_after
+  become: true
+
+- name: Read the name the role was given after {{ billet_case.name }}
+  ansible.builtin.stat:
+    path: "{{ billet_gate_tree.path }}/keyring"
+  register: billet_gate_name
   become: true
 
 - name: Read what the keyring holds after {{ billet_case.name }}
   ansible.builtin.slurp:
-    src: "{{ billet_gate_tree.path }}/keyring"
+    src: "{{ billet_gate_file }}"
   register: billet_gate_holds
   become: true
 
@@ -93,6 +107,8 @@
         billet_gate_failed_task ==
         ("Require the scoped billet Ceph identity's keyring" if billet_case.fails | default(false) else '')
       - billet_case.says | default('') in billet_gate_failed_msg
+      - billet_case.advises | default('') in billet_gate_failed_msg
+      - billet_gate_name.stat.islnk == (billet_case.link | default(false))
       - billet_gate_key not in billet_gate_failed_msg
       - billet_gate_next not in billet_gate_failed_msg
       - billet_gate_holds.content | b64decode == billet_case.holds
@@ -104,8 +120,9 @@
         and billet_gate_after.stat.mtime == billet_gate_before.stat.mtime) == billet_case.kept
       - not billet_gate_before.stat.exists or billet_gate_opened.content == billet_gate_held.content
       - >-
-        (billet_gate_argv.content | b64decode | trim) ==
-        'auth get-or-create client.billet mon profile rbd osd profile rbd pool=images, profile rbd pool=cache'
+        (billet_gate_argv.content | b64decode | trim).split('\n') ==
+        ['auth', 'get-or-create', 'client.billet-scenario', 'mon', 'profile rbd', 'osd',
+        'profile rbd pool=images, profile rbd pool=cache']
     fail_msg: >-
       {{ billet_case.name }}: failed at {{ billet_gate_failed_task }}: {{ billet_gate_failed_msg }}; the keyring is
       {{ billet_gate_after.stat.mode }} and {{ billet_gate_after.stat.size }} bytes, inode {{ billet_gate_after.stat.inode }}
