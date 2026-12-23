@@ -168,7 +168,7 @@ func TestRealChromeCutsAFieldToWhatItsFrameShows(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("Content-Type", "text/html")
 		writeBody(w, `<!doctype html><body style="margin:0"><iframe id=f style="border:0;width:200px;height:100px"
-srcdoc="<body style='margin:0'><input style='display:block;width:150px;height:40px'><div style='height:900px'>"></iframe>`)
+srcdoc="<body style='margin:0'><input style='display:block;box-sizing:border-box;width:150px;height:40px'><div style='height:900px'>"></iframe>`)
 	}))
 	t.Cleanup(srv.Close)
 
