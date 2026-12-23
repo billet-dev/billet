@@ -1,0 +1,96 @@
+---
+# Runs the host role's keyring tasks (tasks_from: ceph-identity, #2455) against a fake ceph
+# that empties the file it is given with -o before it answers, as the real one does: an
+# unchanged keyring is left alone, a refused or keyless answer leaves the one in place and
+# ends the converge without quoting a key, and a changed key replaces the file whole.
+- name: The host role never writes the node's live Ceph keyring in place
+  hosts: localhost
+  gather_facts: false
+  connection: local
+
+  vars:
+    billet_gate_key: AQDfirstfirstfirstfirstfirstfirstfirst==
+    billet_gate_next: AQDsecondsecondsecondsecondsecondsecon==
+    billet_gate_keyring: "[client.billet]\n\tkey = {{ billet_gate_key }}\n"
+    billet_gate_renewed: "[client.billet]\n\tkey = {{ billet_gate_next }}\n"
+
+  tasks:
+    - name: Make the tree the cases run in
+      ansible.builtin.tempfile:
+        state: directory
+        suffix: -ceph-identity
+      register: billet_gate_tree
+
+    - name: Run the cases and remove the tree
+      block:
+        - name: Write the fake client
+          ansible.builtin.copy:
+            dest: "{{ billet_gate_tree.path }}/ceph"
+            mode: "0755"
+            content: |
+              #!/bin/sh
+              dir=$(dirname "$0")
+              printf '%s\n' "$*" >> "$dir/argv"
+              out=/dev/stdout
+              while [ "$#" -gt 0 ]; do
+                [ "$1" = -o ] && { out=$2; : > "$out"; }
+                shift
+              done
+              cat "$dir/err" >&2
+              rc=$(cat "$dir/rc")
+              if [ "$rc" = 0 ] || [ "$out" = /dev/stdout ]; then cat "$dir/out" > "$out"; fi
+              exit "$rc"
+
+        # IN ORDER, each over the keyring the one before left.
+        - name: Run one case
+          ansible.builtin.include_tasks: ceph-identity-case.yml
+          loop:
+            - {name: a first converge, out: "{{ billet_gate_keyring }}", kept: false, holds: "{{ billet_gate_keyring }}"}
+            - {name: a second converge, out: "{{ billet_gate_keyring }}", kept: true, holds: "{{ billet_gate_keyring }}"}
+            - name: an identity with other caps
+              out: ""
+              err: "Error EINVAL: key for client.billet exists but cap osd does not match"
+              rc: 22
+              fails: true
+              says: "does not match. "
+              kept: true
+              holds: "{{ billet_gate_keyring }}"
+            - {name: a keyring from a client that failed, out: "{{ billet_gate_renewed }}", rc: 1, fails: true, says: answered 1, kept: true, holds: "{{ billet_gate_keyring }}"}
+            - {name: an empty answer, out: "", fails: true, says: no keyring, kept: true, holds: "{{ billet_gate_keyring }}"}
+            - {name: an identity with no key, out: "[client.billet]\n\tkey = \n", fails: true, says: no keyring, kept: true, holds: "{{ billet_gate_keyring }}"}
+            - {name: another identity's keyring, out: "[client.admin]\n\tkey = {{ billet_gate_next }}\n", fails: true, says: no keyring, kept: true, holds: "{{ billet_gate_keyring }}"}
+            - {name: a changed key, out: "{{ billet_gate_renewed }}", kept: false, holds: "{{ billet_gate_renewed }}"}
+          loop_control:
+            loop_var: billet_case
+            label: "{{ billet_case.name }}"
+
+        - name: Read the role's tasks
+          ansible.builtin.set_fact:
+            billet_gate_ceph: "{{ lookup('ansible.builtin.file', playbook_dir ~ '/../roles/host/tasks/ceph.yml') | from_yaml }}"
+            billet_gate_identity: "{{ lookup('ansible.builtin.file', playbook_dir ~ '/../roles/host/tasks/ceph-identity.yml') | from_yaml }}"
+
+        - name: ceph.yml gives the identity before it proves it, and names the keyring nowhere else
+          ansible.builtin.assert:
+            that:
+              - billet_gate_import['ansible.builtin.import_tasks'] == 'ceph-identity.yml'
+              - billet_gate_names.index(billet_gate_import.name) < billet_gate_names.index(billet_gate_proof)
+              - billet_gate_ceph | rejectattr('name', 'equalto', billet_gate_proof) | list | string is not search('billet_ceph_keyring_path')
+            fail_msg: "ceph.yml's tasks are {{ billet_gate_names }}"
+          vars:
+            billet_gate_proof: Verify the scoped Ceph identity can read both pools
+            billet_gate_names: "{{ billet_gate_ceph | map(attribute='name') | list }}"
+            billet_gate_import: "{{ billet_gate_ceph | selectattr('name', 'equalto', 'Give the node its scoped Ceph identity') | first }}"
+
+        - name: The two tasks that handle the key log nothing
+          ansible.builtin.assert:
+            that:
+              - billet_gate_identity | length == 3
+              - "'ansible.builtin.assert' in billet_gate_identity[1]"
+              - billet_gate_identity | selectattr('no_log', 'defined') | selectattr('no_log') | map(attribute='name') | list == [billet_gate_identity[0].name, billet_gate_identity[2].name]
+
+      always:
+        - name: Remove the tree
+          ansible.builtin.file:
+            path: "{{ billet_gate_tree.path }}"
+            state: absent
+          become: true

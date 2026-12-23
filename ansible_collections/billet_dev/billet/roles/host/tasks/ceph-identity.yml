@@ -1,0 +1,50 @@
+---
+# THE KEYRING IS READ BY A RUNNING NODE, on every rbd it runs, so it is only ever replaced
+# whole and never written in place (#2455). `ceph auth get-or-create -o <keyring>` empties
+# the file it is given before it asks the cluster: for about 50 ms of every converge, in
+# which rbd answers "couldn't connect to the cluster", and for good when the call is refused
+# (measured 2026-12-23, 19.2.3 and 20.2.0). Without -o the same bytes are its output, which
+# carries the key and so is never logged; stderr, which carries none, is what a failure says.
+- name: Create the scoped billet Ceph identity, or find it with exactly its caps
+  ansible.builtin.command:
+    argv:
+      - ceph
+      - auth
+      - get-or-create
+      - "client.{{ billet_ceph_user }}"
+      - mon
+      - profile rbd
+      - osd
+      - "profile rbd pool={{ billet_ceph_image_pool }}, profile rbd pool={{ billet_ceph_cache_pool }}"
+  register: billet_ceph_identity
+  changed_when: false
+  failed_when: false
+  no_log: true
+  become: true
+
+- name: Require the scoped billet Ceph identity's keyring
+  ansible.builtin.assert:
+    that:
+      - billet_ceph_identity.rc == 0
+      - >-
+        billet_ceph_identity.stdout | default('', true) is match(
+        '\[client\.' ~ (billet_ceph_user | regex_escape) ~ '\]\s+key = [A-Za-z0-9+/]+=*(\s|$)')
+    fail_msg: >-
+      ceph auth get-or-create client.{{ billet_ceph_user }} answered {{ billet_ceph_identity.rc }}:
+      {{ billet_ceph_identity.stderr | default('', true) or 'no keyring of its own with a key in it' }}.
+      {{ billet_ceph_keyring_path }} was not touched.
+      {% if 'does not match' in (billet_ceph_identity.stderr | default('', true)) %}An identity of that name with other
+      caps is not changed: give it caps for exactly the pools {{ billet_ceph_image_pool }} and
+      {{ billet_ceph_cache_pool }} with ceph auth caps, whose output is its key and belongs in /dev/null, or name
+      another in billet_ceph_user.{% endif %}
+
+# copy writes beside the keyring and renames over it, and leaves an unchanged one alone.
+- name: Install the billet Ceph keyring
+  ansible.builtin.copy:
+    content: "{{ billet_ceph_identity.stdout | trim }}\n"
+    dest: "{{ billet_ceph_keyring_path }}"
+    owner: root
+    group: root
+    mode: "0600"
+  no_log: true
+  become: true

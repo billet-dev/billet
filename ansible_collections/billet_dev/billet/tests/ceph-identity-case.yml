@@ -1,0 +1,112 @@
+---
+# One case of ceph-identity-check.yml: plant what the fake ceph answers, keep a second name for
+# the keyring in place, run the tasks, and hold the file, that second name and the message.
+- name: Forget what earlier cases decided, for {{ billet_case.name }}
+  ansible.builtin.set_fact:
+    billet_gate_failed_task: ""
+    billet_gate_failed_msg: ""
+
+- name: Plant the client's answer for {{ billet_case.name }}
+  ansible.builtin.copy:
+    dest: "{{ billet_gate_tree.path }}/{{ item.file }}"
+    content: "{{ item.value }}"
+    mode: "0644"
+  loop:
+    - {file: out, value: "{{ billet_case.out }}"}
+    - {file: err, value: "{{ billet_case.err | default('') }}"}
+    - {file: rc, value: "{{ billet_case.rc | default(0) }}"}
+    - {file: argv, value: ""}
+  loop_control:
+    label: "{{ item.file }}"
+
+- name: Read the keyring in place before {{ billet_case.name }}
+  ansible.builtin.stat:
+    path: "{{ billet_gate_tree.path }}/keyring"
+  register: billet_gate_before
+  become: true
+
+- name: Read what the keyring in place holds before {{ billet_case.name }}
+  ansible.builtin.slurp:
+    src: "{{ billet_gate_tree.path }}/keyring"
+  register: billet_gate_held
+  when: billet_gate_before.stat.exists
+  become: true
+
+# A HARD LINK IS WHAT A COMMAND THAT ALREADY OPENED THE FILE READS: a rename leaves its
+# contents as they were, and a write in place changes them.
+- name: Keep a second name for the keyring in place before {{ billet_case.name }}
+  ansible.builtin.file:
+    src: "{{ billet_gate_tree.path }}/keyring"
+    path: "{{ billet_gate_tree.path }}/opened"
+    state: hard
+    force: true
+  when: billet_gate_before.stat.exists
+  become: true
+
+- name: Run the tasks for {{ billet_case.name }}
+  environment:
+    PATH: "{{ billet_gate_tree.path }}:/usr/sbin:/usr/bin:/sbin:/bin"
+  block:
+    - name: Converge the identity for {{ billet_case.name }}
+      ansible.builtin.include_role:
+        name: billet_dev.billet.host
+        tasks_from: ceph-identity
+      vars:
+        billet_ceph_user: billet
+        billet_ceph_image_pool: images
+        billet_ceph_cache_pool: cache
+        billet_ceph_keyring_path: "{{ billet_gate_tree.path }}/keyring"
+  rescue:
+    - name: Record how {{ billet_case.name }} failed
+      ansible.builtin.set_fact:
+        billet_gate_failed_task: "{{ ansible_failed_task.name }}"
+        billet_gate_failed_msg: "{{ ansible_failed_result.msg | default('') }}"
+
+- name: Read the keyring after {{ billet_case.name }}
+  ansible.builtin.stat:
+    path: "{{ billet_gate_tree.path }}/keyring"
+  register: billet_gate_after
+  become: true
+
+- name: Read what the keyring holds after {{ billet_case.name }}
+  ansible.builtin.slurp:
+    src: "{{ billet_gate_tree.path }}/keyring"
+  register: billet_gate_holds
+  become: true
+
+- name: Read what a command that had opened the keyring reads after {{ billet_case.name }}
+  ansible.builtin.slurp:
+    src: "{{ billet_gate_tree.path }}/opened"
+  register: billet_gate_opened
+  when: billet_gate_before.stat.exists
+  become: true
+
+- name: Read what the client was asked for {{ billet_case.name }}
+  ansible.builtin.slurp:
+    src: "{{ billet_gate_tree.path }}/argv"
+  register: billet_gate_argv
+
+- name: Hold {{ billet_case.name }} to its outcome
+  ansible.builtin.assert:
+    that:
+      - >-
+        billet_gate_failed_task ==
+        ("Require the scoped billet Ceph identity's keyring" if billet_case.fails | default(false) else '')
+      - billet_case.says | default('') in billet_gate_failed_msg
+      - billet_gate_key not in billet_gate_failed_msg
+      - billet_gate_next not in billet_gate_failed_msg
+      - billet_gate_holds.content | b64decode == billet_case.holds
+      - billet_gate_after.stat.mode == '0600'
+      - billet_gate_after.stat.uid == 0
+      - billet_gate_after.stat.gid == 0
+      - >-
+        (billet_gate_before.stat.exists and billet_gate_after.stat.inode == billet_gate_before.stat.inode
+        and billet_gate_after.stat.mtime == billet_gate_before.stat.mtime) == billet_case.kept
+      - not billet_gate_before.stat.exists or billet_gate_opened.content == billet_gate_held.content
+      - >-
+        (billet_gate_argv.content | b64decode | trim) ==
+        'auth get-or-create client.billet mon profile rbd osd profile rbd pool=images, profile rbd pool=cache'
+    fail_msg: >-
+      {{ billet_case.name }}: failed at {{ billet_gate_failed_task }}: {{ billet_gate_failed_msg }}; the keyring is
+      {{ billet_gate_after.stat.mode }} and {{ billet_gate_after.stat.size }} bytes, inode {{ billet_gate_after.stat.inode }}
+      after {{ billet_gate_before.stat.inode | default('none') }}; the client was asked {{ billet_gate_argv.content | b64decode }}
