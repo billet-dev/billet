@@ -12,6 +12,7 @@
 
 import {
   Arm,
+  fillsField,
   CLICK_SLOP,
   COMMIT_WAIT,
   Clicks,
@@ -38,6 +39,7 @@ import {
   keyPress,
   kindOf,
   mirrorFor,
+  tapInside,
   modifiers,
   pinchZoom,
   pointerFrame,
@@ -136,6 +138,11 @@ export class LiveView {
     // under it is a field shown, so a page that focuses a password field cannot raise a
     // field the platform fills by itself.
     this.arm = new Arm(FOCUS_WAIT);
+    // THE TOUCHES ENDED ON THIS VIEW, as the engine counts them, where the last tap landed (null
+    // for the keyboard button), and what the last focus report said of both (#1347).
+    this.touches = 0;
+    this.tapAt = null;
+    this.focusWord = null;
     this.focusTimer = 0;
     this.drawing = false;
     this.pending = null;
@@ -220,7 +227,9 @@ export class LiveView {
   send(frame) {
     if (frame && this.ws && this.ws.readyState === WebSocket.OPEN && this.held && !this.over) {
       this.ws.send(frame);
+      return true;
     }
+    return false;
   }
 
   sendAll(frames) {
@@ -566,10 +575,14 @@ export class LiveView {
     // none, and its report is bound to the document shown when it came, so it never
     // counts for a later one.
     this.focusDoc = named || (this.focus && this.meta ? { page: this.meta.page, doc: this.meta.doc } : null);
+    // AN ENGINE THAT COUNTS NO TOUCHES says neither where the field is nor when it was read.
+    this.focusWord = v && Number.isSafeInteger(v.touches) && v.touches >= 0
+      ? { touches: v.touches, boxes: v.boxes, fills: fillsField(this.focus) } : null;
     if (!this.held) {
       return;
     }
-    switch (this.arm.focus(kindOf(this.focus), this.focusDoc || this.meta, clock())) {
+    const word = this.focusWord && { ...this.focusWord, inside: tapInside(this.tapAt, this.focusWord.boxes) };
+    switch (this.arm.focus(kindOf(this.focus), this.focusDoc || this.meta, clock(), word)) {
       case "show":
         clearTimeout(this.focusTimer);
         this.showMirror(this.focus);
@@ -835,16 +848,21 @@ export class LiveView {
   // focusMirror is called in a person's gesture: the keyboard comes up now, for the
   // document shown, and goes again once the tap's wait passes with no field reported
   // (a tap on something that is not a field brings no report), or the page reports one
-  // taken away after the tap was confirmed.
-  focusMirror() {
+  // taken away after the tap was confirmed. at is where on the page the tap landed, and null
+  // for the keyboard button.
+  focusMirror(at = null) {
     if (!this.held || !this.meta || this.dialog) {
       return;
     }
     // THE PAGE'S FIELD COUNTS ONLY ON THE DOCUMENT SHOWN: a field another document named
     // (the last one's, or the next one's before its frame) makes a plain field until the
     // document shown names one.
-    const current = this.focus && sameDoc(this.focusDoc, this.meta) ? this.focus : null;
-    this.arm.tap(this.meta, clock(), kindOf(current));
+    // AND ONLY WHERE THE TAP LANDED ON IT, once the engine says where it is (#1347): a tap
+    // elsewhere waits for the report after it, as one on no field does.
+    this.tapAt = at;
+    const landed = !at || !this.focusWord || tapInside(at, this.focusWord.boxes);
+    const current = landed && this.focus && sameDoc(this.focusDoc, this.meta) ? this.focus : null;
+    this.arm.tap(this.meta, clock(), kindOf(current), at ? this.touches : null);
     const want = current || mirrorFor({ tag: "input", type: "text" });
     // A FIELD SHAPED FOR ONE OF THE PAGE'S FIELDS (the last document's password's) is never
     // focused again for a tap that names none: a plain field is made in its place, in this
@@ -1076,7 +1094,7 @@ export class LiveView {
       }
       if (type === "start") {
         this.remoteTouch = { at: clock(), x: touches[0].clientX, y: touches[0].clientY,
-          target: { page: this.meta.page, doc: this.meta.doc }, moved: false };
+          target: { page: this.meta.page, doc: this.meta.doc }, moved: false, on: { x: points[0].x, y: points[0].y } };
       }
       if (this.remoteTouch) {
         this.send(touchFrame(this.remoteTouch.target, type, points));
@@ -1090,11 +1108,13 @@ export class LiveView {
       // A CONTACT LIFTED OFF THE PICTURE is cancelled on the page, never ended where it last
       // was, and raises nothing.
       const off = type === "end" && (!t || !seen(t) || !toPage(this.meta, rect, t.clientX, t.clientY));
-      this.send(touchFrame(tap.target, off ? "cancel" : type, []));
+      if (this.send(touchFrame(tap.target, off ? "cancel" : type, [])) && type === "end" && !off) {
+        this.touches++;
+      }
       // A TAP IS A PERSON'S GESTURE: the keyboard comes up in it, or never.
       if (type === "end" && t && !off && !tap.moved && sameDoc(tap.target, this.meta) && clock() - tap.at < 600 &&
           Math.hypot(t.clientX - tap.x, t.clientY - tap.y) < 12) {
-        this.focusMirror();
+        this.focusMirror(tap.on);
       }
     }
   }

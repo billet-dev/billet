@@ -188,6 +188,10 @@ type viewer struct {
 	ctrl       chan []byte
 	done       chan struct{}
 	once       sync.Once
+	// touches is how many of its touches' ends the engine is done with, the last at touchedAt, and
+	// settled how many of them had settled when the focus was last read (#1347). Under the hub's lock.
+	touches, settled uint64
+	touchedAt        time.Time
 }
 
 func newViewer(input bool) *viewer {
@@ -231,6 +235,8 @@ type hub struct {
 	cdp  cdpCaller
 	log  *slog.Logger
 	kick chan struct{}
+	// look asks for the focus to be read now.
+	look chan struct{}
 
 	// input is a lock of one slot, a channel so that a wait on it is one a test's bubble
 	// can see.
@@ -280,7 +286,7 @@ type hub struct {
 
 func newHub(cdp cdpCaller, log *slog.Logger) *hub {
 	return &hub{cdp: cdp, log: log, early: map[string]*liveDialog{}, signIns: map[string]*signIns{},
-		kick: make(chan struct{}, 1), input: make(chan struct{}, 1), viewers: map[*viewer]struct{}{}}
+		kick: make(chan struct{}, 1), look: make(chan struct{}, 1), input: make(chan struct{}, 1), viewers: map[*viewer]struct{}{}}
 }
 
 func (h *hub) lockInput()   { h.input <- struct{}{} }
@@ -350,8 +356,33 @@ func (h *hub) forgetDocumentLocked() {
 		}
 	}
 
-	h.focus, h.presses = Focus{}, presses{}
+	h.focus, h.presses = Focus{Touches: h.settledLocked()}, presses{}
 	h.tellFocusLocked()
+}
+
+// settledLocked is how many of the input holder's touches had settled when the focus was last read.
+func (h *hub) settledLocked() uint64 {
+	if h.holder == nil {
+		return 0
+	}
+
+	return h.holder.settled
+}
+
+// touched counts one of v's touches as ended, whether or not it reached the page, and has the focus
+// read once what it focused has settled (#1347).
+func (h *hub) touched(v *viewer) {
+	h.mu.Lock()
+	v.touches++
+	v.touchedAt = time.Now()
+	h.mu.Unlock()
+
+	time.AfterFunc(touchSettle, func() {
+		select {
+		case h.look <- struct{}{}:
+		default:
+		}
+	})
 }
 
 // run keeps the one screencast on the page being watched while anyone watches, and
@@ -458,6 +489,8 @@ func (h *hub) watchFocus(ctx context.Context) {
 		case <-ctx.Done():
 			return
 		case <-look.C:
+			h.pollFocus(ctx)
+		case <-h.look:
 			h.pollFocus(ctx)
 		}
 	}
@@ -865,6 +898,19 @@ func (h *hub) pollFocus(ctx context.Context) {
 	}
 
 	asked := time.Now()
+
+	// THE TOUCHES SETTLED BEFORE IT WAS ASKED: one that ends while the page is read is the next
+	// reading's.
+	h.mu.Lock()
+	holder, settled := h.holder, uint64(0)
+	if holder != nil {
+		settled = holder.settled
+		if asked.Sub(holder.touchedAt) >= touchSettle {
+			settled = holder.touches
+		}
+	}
+	h.mu.Unlock()
+
 	err := callResult(ctx, h.cdp, session, "Runtime.evaluate",
 		map[string]any{"expression": focusExpression, "contextId": world, "returnByValue": true}, &answer)
 
@@ -893,6 +939,12 @@ func (h *hub) pollFocus(ctx context.Context) {
 		f.Page, f.Doc = page.target, page.doc
 	}
 
+	// A HOLDER REPLACED WHILE IT WAS READ leaves the next one's own count.
+	if holder != nil && holder == h.holder {
+		holder.settled = settled
+	}
+
+	f.Touches = h.settledLocked()
 	f.Unheard = h.presses.look(world, answer.Result.Value, asked, time.Now())
 
 	if f != h.focus {
@@ -953,6 +1005,7 @@ func (h *hub) join(input bool) (*viewer, byte) {
 		}
 
 		h.holder = v
+		h.focus.Touches = 0
 	}
 
 	v.sendCtrl(frameBytes(kindInput, mustJSON(map[string]bool{"held": input})))
@@ -1040,6 +1093,11 @@ func (h *hub) choose(v *viewer, target string) {
 // input and that document is the one being watched. The input lock is held throughout,
 // so no change of holder can come between the check and the event.
 func (h *hub) dispatch(ctx context.Context, v *viewer, ev inputTarget, method string, params any) {
+	// COUNTED HOWEVER IT GOES, as its viewer counts each it sends: one dropped is over too.
+	if p, ok := params.(map[string]any); ok && p["type"] == "touchEnd" {
+		defer h.touched(v)
+	}
+
 	h.lockInput()
 	defer h.unlockInput()
 

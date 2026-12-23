@@ -549,8 +549,11 @@ export class Arm {
   // tap on a field already focused (an autofocused one, or the field tapped again) brings
   // no report, and is confirmed for that field at once; a tap that moves the focus is
   // still answered within the tap's own time.
-  tap(doc, now, current = "") {
-    this.state = { page: doc.page, doc: doc.doc, at: now, phase: current ? "confirmed" : "waiting", kind: current };
+  // after is the tap's place among the touches ended on this view, which a report's count
+  // reaches once it is newer than the tap (#1347); null for a press of the keyboard button,
+  // which is on no place of the picture and is ended by no report that nothing is focused.
+  tap(doc, now, current = "", after = null) {
+    this.state = { page: doc.page, doc: doc.doc, at: now, phase: current ? "confirmed" : "waiting", kind: current, after };
   }
 
   // holds says it is armed for doc.
@@ -559,8 +562,14 @@ export class Arm {
   }
 
   // focus is the page's report of the field it has in focus, by its kind ("" for none),
-  // on doc at now: "show" to mirror it, "end" to end the arm, or "" for nothing.
-  focus(kind, doc, now) {
+  // on doc at now: "show" to mirror it, "end" to end the arm, or "" for nothing. word is
+  // what an engine that counts touches says besides (#1347), null from one before it:
+  // touches, how many had ended and settled when the focus was read; inside, whether the
+  // tap landed on the field or its label; and fills, whether the platform would fill it.
+  // A TAP IS MATCHED TO ITS FIELD: one it landed on is shown; any other only once the
+  // report is newer than the tap, and never one the platform would fill; and a newer
+  // report that nothing is focused ends the tap at once.
+  focus(kind, doc, now, word = null) {
     const s = this.state;
     if (!s || !this.holds(doc)) {
       return "";
@@ -575,11 +584,24 @@ export class Arm {
         this.state = null;
         return "end";
       }
+      if (word && s.after !== null && word.touches >= s.after) {
+        this.state = null;
+        return "end";
+      }
       return "";
     }
     if (s.phase === "confirmed" && kind !== s.kind && now - s.at >= this.wait) {
       this.state = null;
       return "end";
+    }
+    if (word && !word.inside && !(s.phase === "confirmed" && kind === s.kind)) {
+      if (s.after !== null && word.touches < s.after) {
+        return "";
+      }
+      if (word.fills) {
+        this.state = null;
+        return "end";
+      }
     }
     s.phase = "confirmed";
     s.kind = kind;
@@ -599,6 +621,27 @@ export class Arm {
   end() {
     this.state = null;
   }
+}
+
+// TAP_SLOP is how far outside a field, in the page's CSS pixels, a tap still lands on it.
+export const TAP_SLOP = 8;
+
+// tapInside says a tap at ({x, y}, in the page's viewport) landed in one of boxes, a focus
+// report's [left, top, width, height] of the field and its labels. No boxes is no field there.
+export function tapInside(at, boxes) {
+  if (!at || !Array.isArray(boxes)) {
+    return false;
+  }
+  return boxes.slice(0, 4).some((b) => Array.isArray(b) && b.length === 4 && b.every(Number.isFinite) &&
+    b[2] > 0 && b[3] > 0 && at.x >= b[0] - TAP_SLOP && at.x <= b[0] + b[2] + TAP_SLOP &&
+    at.y >= b[1] - TAP_SLOP && at.y <= b[1] + b[3] + TAP_SLOP);
+}
+
+// fillsField says the platform would offer to fill a mirrored field of want: a password's, or
+// one whose autocomplete names what it holds.
+export function fillsField(want) {
+  return !!want && (want.type === "password" ||
+    (want.autocomplete || "").split(" ").some((t) => t !== "" && t !== "on" && t !== "off"));
 }
 
 // kindOf is a mirrored field's kind: what the platform would offer to fill in it.

@@ -29,6 +29,10 @@ const liveWorld = "billet-live"
 // most; a frame of another origin is a document the engine's world cannot read, and is
 // nothing editable focused as far as a viewer is told.
 //
+// WHERE IT IS (#1347) is its rectangle and its first labels', a tap on a label being a tap on its
+// field: in the pixels of the watched page's viewport, as an input's coordinates are, so a frame's
+// place is added to what is inside it.
+//
 // Beside it, whether the document has lost the browser's focus, whether what is focused is a
 // frame, and how many presses the document has seen begin, counted by listeners of the
 // engine's own world (#2452). They are added again at every look, which adds none twice, since
@@ -43,6 +47,7 @@ const focusExpression = `(() => {
   }
   const presses = { seen: heard.n, last: heard.last, away: !document.hasFocus(), framed: false };
   let el = document.activeElement;
+  let left = 0, top = 0;
   let i = 0;
   for (; i < 8 && el; i++) {
     if (el.shadowRoot && el.shadowRoot.activeElement) { el = el.shadowRoot.activeElement; continue; }
@@ -50,7 +55,13 @@ const focusExpression = `(() => {
       presses.framed = true;
       let doc = null;
       try { doc = el.contentDocument; } catch (e) { doc = null; }
-      if (doc && doc.activeElement) { el = doc.activeElement; continue; }
+      if (doc && doc.activeElement) {
+        const at = el.getBoundingClientRect(), css = getComputedStyle(el);
+        left += at.left + el.clientLeft + (parseFloat(css.paddingLeft) || 0);
+        top += at.top + el.clientTop + (parseFloat(css.paddingTop) || 0);
+        el = doc.activeElement;
+        continue;
+      }
     }
     break;
   }
@@ -58,12 +69,17 @@ const focusExpression = `(() => {
   if (i === 8) presses.framed = true;
   if (!el || !(el.tagName === 'INPUT' || el.tagName === 'TEXTAREA' || el.isContentEditable)) return JSON.stringify(presses);
   const attr = (name, n) => String(el.getAttribute(name) || '').slice(0, n);
+  const boxes = [el, ...Array.from(el.labels || []).slice(0, 3)].map((e) => {
+    const b = e.getBoundingClientRect();
+    return [b.left + left, b.top + top, b.width, b.height].map(Math.round);
+  });
   return JSON.stringify({
     ...presses,
     tag: el.tagName === 'INPUT' || el.tagName === 'TEXTAREA' ? el.tagName.toLowerCase() : 'contenteditable',
     type: el.tagName === 'INPUT' ? (attr('type', 32) || 'text') : '',
     inputmode: attr('inputmode', 32),
     autocomplete: attr('autocomplete', 512),
+    boxes,
   });
 })()`
 
@@ -80,9 +96,64 @@ type Focus struct {
 	Autocomplete string `json:"autocomplete"`
 	Page         string `json:"page,omitempty"`
 	Doc          uint64 `json:"doc,omitempty"`
+	// Boxes is where the field and its labels are, and Touches how many of the input holder's touches
+	// had ended, and what they focused settled, before this was read (#1347): with them a viewer
+	// matches its person's tap to the field it landed on. Touches is always there, so its absence
+	// is an engine before it.
+	Boxes   boxList `json:"boxes,omitempty"`
+	Touches uint64  `json:"touches"`
 	// Unheard says presses sent to the watched page do not reach it (#2452).
 	Unheard bool `json:"unheard,omitempty"`
 }
+
+// maxBoxes is a field's own rectangle and three labels'.
+const maxBoxes = 4
+
+// boxList is a field's rectangles as the JSON a viewer is told, [[left, top, width, height], ...],
+// or empty for none: a string, so a Focus compares.
+type boxList string
+
+// MarshalJSON writes the rectangles as they are held.
+func (b boxList) MarshalJSON() ([]byte, error) {
+	if b == "" {
+		return []byte("[]"), nil
+	}
+
+	return []byte(b), nil
+}
+
+// UnmarshalJSON holds what the page's rectangles read as to at most maxBoxes of four whole numbers
+// within the coordinate bound, none empty. Anything else is no rectangle, never a reading refused.
+func (b *boxList) UnmarshalJSON(data []byte) error {
+	*b = ""
+
+	var read [][]float64
+	if json.Unmarshal(data, &read) != nil {
+		return nil
+	}
+
+	var kept [][4]int
+
+	for _, r := range read[:min(len(read), maxBoxes)] {
+		if len(r) != 4 || slices.ContainsFunc(r, func(x float64) bool { return !finite(x) }) || r[2] <= 0 || r[3] <= 0 {
+			continue
+		}
+
+		kept = append(kept, [4]int{int(r[0]), int(r[1]), int(r[2]), int(r[3])})
+	}
+
+	if len(kept) > 0 {
+		*b = boxList(mustJSON(kept))
+	}
+
+	return nil
+}
+
+// touchSettle is how long after a touch's end was answered what it focused is taken as settled.
+// Measured on Chrome 158, 2026-12-23: a field, its label and a button whose click focuses a field at
+// once had the focus by the answer, each of 15 times; one focused on the click's next animation frame
+// had it within 18 ms after.
+const touchSettle = 150 * time.Millisecond
 
 // unheardAfter is how long a press may go unseen by its page before it counts as lost.
 const unheardAfter = time.Second
@@ -189,10 +260,11 @@ func parseFocus(payload string) Focus {
 	}
 
 	var raw struct {
-		Tag          string `json:"tag"`
-		Type         string `json:"type"`
-		InputMode    string `json:"inputmode"`
-		Autocomplete string `json:"autocomplete"`
+		Tag          string  `json:"tag"`
+		Type         string  `json:"type"`
+		InputMode    string  `json:"inputmode"`
+		Autocomplete string  `json:"autocomplete"`
+		Boxes        boxList `json:"boxes"`
 	}
 
 	if json.Unmarshal([]byte(payload), &raw) != nil {
@@ -204,7 +276,7 @@ func parseFocus(payload string) Focus {
 		return Focus{}
 	}
 
-	f := Focus{Tag: tag}
+	f := Focus{Tag: tag, Boxes: raw.Boxes}
 
 	if tag == "input" {
 		f.Type = held(strings.ToLower(strings.TrimSpace(raw.Type)), inputTypes)

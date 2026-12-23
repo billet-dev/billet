@@ -1571,3 +1571,127 @@ func TestAFrameNothingStampedIsNeverShown(t *testing.T) {
 		}
 	})
 }
+
+// A FOCUS REPORT COUNTS THE HOLDER'S TOUCHES THAT HAD SETTLED WHEN IT WAS READ (#1347), told though
+// the field did not change: not one still settling, nor one that ended while the page was read, and
+// none of the last holder's.
+func TestAFocusReportCountsTheHoldersSettledTouches(t *testing.T) {
+	t.Parallel()
+
+	synctest.Test(t, func(t *testing.T) {
+		f := &fakeCaller{}
+
+		var during func()
+
+		f.answer("Page.getFrameTree", func(string) string { return `{"frameTree":{"frame":{"id":"F1"}}}` })
+		f.answer("Page.createIsolatedWorld", func(string) string { return `{"executionContextId":41}` })
+		f.answer("Runtime.evaluate", func(string) string {
+			if during != nil {
+				during()
+			}
+
+			return string(mustMarshal(t, map[string]any{"result": map[string]any{
+				"value": `{"tag":"input","type":"text","boxes":[[1,2,3,4]]}`}}))
+		})
+
+		h := newHub(f, quiet())
+		h.addPage("S1", "T1", "", "")
+		h.mu.Lock()
+		h.castLocked("S1")
+		h.mu.Unlock()
+
+		told := func(v *viewer) (Focus, bool) {
+			t.Helper()
+
+			got, ok := drain(v).last(kindFocus)
+			if !ok {
+				return Focus{}, false
+			}
+
+			var focus Focus
+			if err := json.Unmarshal(got, &focus); err != nil {
+				t.Fatal(err)
+			}
+
+			return focus, true
+		}
+
+		// A TOUCH THAT REACHES NO PAGE is counted, as its viewer counted it.
+		touch := func(v *viewer) {
+			h.dispatch(t.Context(), v, inputTarget{"gone", 9}, "Input.dispatchTouchEvent", map[string]any{"type": "touchEnd"})
+		}
+
+		v, _ := h.join(true)
+		h.pollFocus(t.Context())
+
+		if got, ok := told(v); !ok || got.Touches != 0 || got.Boxes != "[[1,2,3,4]]" {
+			t.Fatalf("before any touch: told %v %+v", ok, got)
+		}
+
+		touch(v)
+		h.pollFocus(t.Context())
+
+		if got, ok := told(v); ok {
+			t.Errorf("a touch still settling was told: %+v", got)
+		}
+
+		time.Sleep(touchSettle)
+
+		during = func() { touch(v) }
+		h.pollFocus(t.Context())
+
+		during = nil
+
+		if got, ok := told(v); !ok || got.Touches != 1 {
+			t.Errorf("a settled touch, and one ended during the read: told %v %+v, want 1", ok, got)
+		}
+
+		time.Sleep(touchSettle)
+		h.pollFocus(t.Context())
+
+		if got, ok := told(v); !ok || got.Touches != 2 {
+			t.Errorf("both settled: told %v %+v, want 2", ok, got)
+		}
+
+		next, _ := h.join(true)
+
+		if got, ok := told(next); !ok || got.Touches != 0 || got.Tag != "input" {
+			t.Errorf("the next holder joined to %v %+v, want the field and none of the last one's touches", ok, got)
+		}
+
+		// THE FIELD GONE, so there is something to tell.
+		f.answer("Runtime.evaluate", func(string) string { return `{"result":{"value":"{}"}}` })
+		h.pollFocus(t.Context())
+
+		if got, ok := told(next); !ok || got.Touches != 0 {
+			t.Errorf("the next holder was told %v %+v, want none of the last one's touches", ok, got)
+		}
+
+		synctest.Wait()
+	})
+}
+
+// A TOUCH'S END HAS THE FOCUS READ AS SOON AS IT SETTLES, not at the next look.
+func TestATouchsEndHasTheFocusReadOnceSettled(t *testing.T) {
+	t.Parallel()
+
+	synctest.Test(t, func(t *testing.T) {
+		h := newHub(&fakeCaller{}, quiet())
+		v, _ := h.join(true)
+		h.touched(v)
+
+		time.Sleep(touchSettle - time.Millisecond)
+		synctest.Wait()
+
+		if len(h.look) != 0 {
+			t.Error("the focus was asked for before the touch settled")
+		}
+
+		time.Sleep(time.Millisecond)
+		synctest.Wait()
+
+		if len(h.look) != 1 {
+			t.Error("the focus was not asked for once the touch settled")
+		}
+	})
+}

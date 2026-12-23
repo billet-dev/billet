@@ -1092,3 +1092,62 @@ test("a viewer is told while clicks do not reach the page, and no longer", () =>
   FakeSocket.last.close();
   assert.equal(told(), false);
 });
+
+// A FINGER'S TAP THROUGH THE VIEW (#1347): it is counted as it is sent, and matched to the field.
+function touching() {
+  const { view } = connected();
+  view.onMessage(message(KIND.input, { held: true }));
+  view.meta = { ...META, width: 400, height: 800 };
+  const rect = { left: 0, top: 0, right: 400, bottom: 800, width: 400, height: 800 };
+  view.canvas.getBoundingClientRect = () => rect;
+  view.stage.getBoundingClientRect = () => rect;
+  const tap = (x, y) => {
+    const t = { clientX: x, clientY: y, identifier: 1 };
+    view.onTouch({ preventDefault() {}, touches: [t], changedTouches: [t] }, "start");
+    view.onTouch({ preventDefault() {}, touches: [], changedTouches: [t] }, "end");
+  };
+  const report = (v) => view.onFocus(v.tag ? { ...v, page: META.page, doc: META.doc } : v);
+  return { view, tap, report };
+}
+
+const PASSWORD = { tag: "input", type: "password", autocomplete: "current-password", boxes: [[20, 30, 100, 20]] };
+
+test("a tap away from a password field the page already had focused does not raise it", () => {
+  const { view, tap, report } = touching();
+  report({ ...PASSWORD, touches: 0 });
+  tap(20, 200);
+  assert.equal(view.touches, 1);
+  assert.notEqual(view.field.type, "password", "a plain field until the page answers the tap");
+  report({ ...PASSWORD, touches: 0 });
+  assert.notEqual(view.field.type, "password", "a report from before the tap changes nothing");
+  report({ ...PASSWORD, touches: 1 });
+  assert.equal(view.field, null, "and the tap is over");
+});
+
+test("a tap on the password field raises it, at once when it was already focused", () => {
+  const { view, tap, report } = touching();
+  tap(40, 40);
+  report({ ...PASSWORD, touches: 1 });
+  assert.equal(view.field.type, "password");
+  tap(40, 40);
+  assert.equal(view.field.type, "password");
+  assert.equal(view.arm.state.phase, "confirmed");
+});
+
+test("a tap on a button puts the keyboard away as soon as the page says nothing is focused", () => {
+  const { view, tap, report } = touching();
+  tap(20, 200);
+  assert.ok(view.field);
+  report({ tag: "", touches: 1 });
+  assert.equal(view.field, null);
+});
+
+test("an engine that counts no touches keeps what it had", () => {
+  const { view, tap, report } = touching();
+  const { boxes, ...old } = PASSWORD;
+  tap(20, 200);
+  report({ tag: "" });
+  assert.ok(view.field, "a report of nothing cannot be told from one before the tap");
+  report(old);
+  assert.equal(view.field.type, "password");
+});
