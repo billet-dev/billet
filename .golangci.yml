@@ -1232,7 +1232,6 @@ linters:
           allow:
             - $gostd
             - github.com/elastic/go-perf$
-            - golang.org/x/net/route$
             - golang.org/x/sys/unix$
             - github.com/ti-mo/conntrack$
             - github.com/ti-mo/netfilter$

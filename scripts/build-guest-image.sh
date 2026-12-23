@@ -2957,6 +2957,18 @@ if [ "$workload_read" -eq 0 ] && [ "$workload" = workspace ]; then
 		fi
 	fi
 	# BILLET_GUEST_WORKSPACE_AGENT_STATE_START_END
+	# BILLET_GUEST_WORKSPACE_HOME_FLUSH_START_BEGIN
+	# THE HOME'S FLUSHER (#1158), whatever became of the agent's records: a home it finds none
+	# of, or of another kind, it leaves alone. One that does not start leaves the home to the
+	# kernel's own write-back, which is said and stops nothing.
+	if [ -x "${GUEST_BILLET:-/usr/libexec/billet/billet}" ]; then
+		if systemctl start --no-block billet-guest-home-flush.service 2>/dev/null; then
+			log "started the home's flusher"
+		else
+			log "the home's flusher did not start, so a cut from its storage may lose the last 30 seconds of writes"
+		fi
+	fi
+	# BILLET_GUEST_WORKSPACE_HOME_FLUSH_START_END
 	start_agent
 	exit 0
 fi
@@ -4240,6 +4252,22 @@ StartLimitIntervalSec=0
 [Service]
 Type=exec
 ExecStart=/usr/libexec/billet/billet guest agent supervise
+Restart=always
+RestartSec=1
+StandardOutput=journal
+StandardError=journal
+UNIT
+	# THE OWNER'S HOME'S FLUSHER (#1158): a client cut off from its cluster loses what it had not
+	# written back, so a CephFS home is flushed every few seconds, in a process of its own.
+	# Started by a workspace's agent alone, so enabled nowhere.
+	install -m 0644 /dev/stdin "$rootfs/etc/systemd/system/billet-guest-home-flush.service" <<'UNIT'
+[Unit]
+Description=billet: write this workspace's home back to its storage every few seconds
+StartLimitIntervalSec=0
+
+[Service]
+Type=exec
+ExecStart=/usr/libexec/billet/billet guest home flush
 Restart=always
 RestartSec=1
 StandardOutput=journal
