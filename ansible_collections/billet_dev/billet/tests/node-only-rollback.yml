@@ -36,7 +36,7 @@
           last: Prove the durable ledger snapshot is valid before replacing current state
         - file: restore-tasks.yml
           first: Find current ledger entries before restoring a completed snapshot
-          last: Restore the previous control-plane ledger
+          last: Restore the rest of the previous control plane's directory
       loop_control:
         label: "{{ item.file }}"
 

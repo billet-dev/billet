@@ -19,7 +19,10 @@ import (
 // control plane holds this directory before it publishes anything into it, and
 // it must prove that before deciding whether the directory may be written at
 // all.
-type DirectoryLock struct{ inner *dirLock }
+type DirectoryLock struct {
+	inner *dirLock
+	dir   string
+}
 
 // LockStateDir takes the same lock a control plane holds, or reports who has it.
 //
@@ -34,7 +37,7 @@ func LockStateDir(stateDir string) (*DirectoryLock, error) {
 		return nil, err
 	}
 
-	return &DirectoryLock{inner: inner}, nil
+	return &DirectoryLock{inner: inner, dir: stateDir}, nil
 }
 
 // Release drops the lock.

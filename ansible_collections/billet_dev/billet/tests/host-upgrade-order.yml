@@ -415,11 +415,18 @@
           - billet_top_level_names.index('Refuse service link states rollback cannot reproduce exactly') < billet_top_level_names.index('Prove every configured guest image is compatible with the candidate binary')
           - "'transient' not in (billet_service_link_guard['ansible.builtin.assert'].that | join(' '))"
           - billet_upgrade_names.index('Pull, boot-verify, and promote every compatible guest needed') < billet_upgrade_names.index('Gracefully stop the billet server after compute has drained')
-          - billet_upgrade_names.index('Gracefully stop the billet server after compute has drained') < billet_upgrade_names.index('Hide the old executable before establishing the maintenance fence')
-          - billet_upgrade_names.index('Hide the old executable before establishing the maintenance fence') < billet_upgrade_names.index('Fence the ledger against operator commands during migration and rollback')
+          - billet_upgrade_names.index('Gracefully stop the billet server after compute has drained') < billet_upgrade_names.index('Fence the ledger against operator commands during migration and rollback')
           - billet_upgrade_names.index('Fence the ledger against operator commands during migration and rollback') < billet_upgrade_names.index('Durably fence every ledger mount before exposing the candidate')
-          - billet_upgrade_names.index('Durably fence every ledger mount before exposing the candidate') < billet_upgrade_names.index('Wait for operator commands started before the fence to finish')
-          - billet_upgrade_names.index('Wait for operator commands started before the fence to finish') < billet_upgrade_names.index('Preserve the stopped control-plane ledger')
+          - billet_upgrade_names.index('Durably fence every ledger mount before exposing the candidate') < billet_upgrade_names.index('Copy the stopped ledger once no process has it open')
+          - billet_upgrade_names.index('Copy the stopped ledger once no process has it open') < billet_upgrade_names.index("Wait for billet's processes where no billet here can prove the ledger closed")
+          - billet_upgrade_names.index("Wait for billet's processes where no billet here can prove the ledger closed") < billet_upgrade_names.index('Hide the old executable once the ledger is proved closed')
+          - billet_upgrade_names.index('Hide the old executable once the ledger is proved closed') < billet_upgrade_names.index("Wait for billet's other commands before copying the rest of the directory")
+          - billet_upgrade_names.index("Wait for billet's other commands before copying the rest of the directory") < billet_upgrade_names.index("Preserve the rest of the stopped control plane's directory")
+          - billet_upgrade_names.index("Preserve the rest of the stopped control plane's directory") < billet_upgrade_names.index('Preserve the stopped control-plane ledger')
+          # THE COURTESY ASK COMES BEFORE THE CLAIM AND THE BLOCK, so its refusal leaves the
+          # host as it was; what it asks and what the snapshot does are ledger-proof's.
+          - billet_top_level_names.index('Refuse an upgrade while a process has the ledger open') < billet_top_level_names.index('Refuse a transaction outside the exclusion')
+          - billet_top_level_names.index('Refuse a transaction outside the exclusion') < billet_top_level_names.index('Upgrade billet as one recoverable host transaction')
           - billet_upgrade_names.index('Preserve the stopped control-plane ledger') < billet_upgrade_names.index('Durably flush the stopped ledger snapshot before marking it complete')
           - billet_upgrade_names.index('Durably flush the stopped ledger snapshot before marking it complete') < billet_upgrade_names.index('Commit the durable ledger snapshot before exposing the candidate')
           - billet_upgrade_names.index('Commit the durable ledger snapshot before exposing the candidate') < billet_upgrade_names.index('Durably publish ledger snapshot completion before exposing the candidate')
@@ -526,10 +533,10 @@
               | selectattr('name', 'equalto', "Shape this host's share of the uplink") | first).block
              | selectattr('name', 'equalto', 'Run the uplink shaper') | first }}
         billet_uplink_enabled: "{{ billet_host_finalization_tasks | selectattr('name', 'equalto', 'Ask whether the uplink shaper is enabled here') | first }}"
-        billet_uplink_read_upgrade: >-
-          {{ billet_upgrade_task.block | selectattr('name', 'equalto', "Read the uplink shaper's main process before waiting for billet processes") | first }}
-        billet_uplink_read_recovery: >-
-          {{ billet_host_recovery_tasks | selectattr('name', 'equalto', "Read the uplink shaper's main process before waiting for billet processes") | first }}
+        billet_uplink_wait_tasks: "{{ lookup('ansible.builtin.file', playbook_dir + '/../roles/host/tasks/ledger-processes.yml') | from_yaml }}"
+        billet_uplink_read: "{{ billet_uplink_wait_tasks | selectattr('name', 'equalto', \"Read the uplink shaper's main process before waiting for billet processes\") | first }}"
+        billet_uplink_wait_names: >-
+          {{ billet_uplink_wait_tasks | map('to_json') | select('search', 'uplink') | map('from_json') | map(attribute='name') | list }}
         # EVERY TASK THAT NAMES THE SHAPER, a pid kept in a variable included, and what can
         # reach it without naming it: a unit pattern, or a kill by name.
         billet_uplink_names: >-
@@ -549,32 +556,22 @@
         billet_uplink_after_unit: !unsafe "{{ 'restarted' if billet_uplink_install.changed else 'started' }}"
       ansible.builtin.assert:
         that:
-          - >-
-            billet_uplink_names == ["Read the uplink shaper's main process before waiting for billet processes",
-            'Wait for operator commands started before the fence to finish',
-            "Read the uplink shaper's main process before waiting for billet processes",
-            'Wait for every billet process started before executable removal to finish']
+          - billet_uplink_names == []
+          - billet_uplink_wait_names == ["Read the uplink shaper's main process before waiting for billet processes", 'Wait for every other billet process to finish', 'Refuse to go on while another billet process runs']
           - >-
             billet_uplink_finalize_names == ['Ask whether the uplink shaper is enabled here',
             'Wait for the uplink shaper to become the installed billet', 'Start the uplink shaper again after the transaction',
             'Say the uplink shaper did not start again after the transaction']
           - not billet_uplink_included
-          - billet_uplink_read_upgrade['ansible.builtin.command'].argv == billet_uplink_pid_argv
-          - billet_uplink_read_upgrade.register == 'billet_uplink_pid_before_ledger_backup'
-          - billet_uplink_read_upgrade.failed_when is false
-          - billet_uplink_read_recovery['ansible.builtin.command'].argv == billet_uplink_pid_argv
-          - billet_uplink_read_recovery.register == 'billet_uplink_pid_before_recovery'
-          - billet_uplink_read_recovery.failed_when is false
+          - billet_uplink_read['ansible.builtin.command'].argv == billet_uplink_pid_argv
+          - billet_uplink_read.register == 'billet_uplink_pid_before_ledger'
+          - billet_uplink_read.failed_when is false
           - billet_uplink_enabled['ansible.builtin.command'].argv == ['systemctl', 'is-enabled', '--quiet', 'billet-uplink.service']
           - billet_uplink_enabled.register == 'billet_uplink_enabled_after_upgrade'
           - billet_uplink_enabled.failed_when is false
           - billet_uplink_moved.when == 'billet_uplink_enabled_after_upgrade.rc == 0'
           - billet_uplink_restart.when == 'billet_uplink_enabled_after_upgrade.rc == 0'
           - billet_uplink_restart['ansible.builtin.systemd_service'].name == 'billet-uplink.service'
-          - billet_upgrade_names.index('Hide the old executable before establishing the maintenance fence') < billet_upgrade_names.index("Read the uplink shaper's main process before waiting for billet processes")
-          - billet_upgrade_names.index("Read the uplink shaper's main process before waiting for billet processes") < billet_upgrade_names.index('Wait for operator commands started before the fence to finish')
-          - billet_recovery_names.index('Hide the installed executable while recovery owns the ledger') < billet_recovery_names.index("Read the uplink shaper's main process before waiting for billet processes")
-          - billet_recovery_names.index("Read the uplink shaper's main process before waiting for billet processes") < billet_recovery_names.index('Wait for every billet process started before executable removal to finish')
           - billet_finalization_names.index('Prove committed services are stably active') < billet_finalization_names.index('Wait for the uplink shaper to become the installed billet')
           - billet_finalization_names.index('Wait for the uplink shaper to become the installed billet') < billet_finalization_names.index('Start the uplink shaper again after the transaction')
           - billet_uplink_moved.failed_when is false
@@ -598,9 +595,11 @@
         that:
           - billet_recovery_names.index('Stop compute before recovering the authoritative ledger') < billet_recovery_names.index('Hide the installed executable while recovery owns the ledger')
           - billet_recovery_names.index('Stop the control plane before recovering its authoritative ledger') < billet_recovery_names.index('Hide the installed executable while recovery owns the ledger')
-          - billet_recovery_names.index('Hide the installed executable while recovery owns the ledger') < billet_recovery_names.index('Wait for every billet process started before executable removal to finish')
-          - billet_recovery_names.index('Wait for every billet process started before executable removal to finish') < billet_recovery_names.index('Refuse recovery without conclusive process and cgroup evidence')
-          - billet_recovery_names.index('Refuse recovery without conclusive process and cgroup evidence') < billet_recovery_names.index('Remove current ledger entries before restoring a completed snapshot')
+          - billet_recovery_names.index('Fence the ledger throughout recovery') < billet_recovery_names.index('Refuse recovery without conclusive process and cgroup evidence')
+          - billet_recovery_names.index('Refuse recovery without conclusive process and cgroup evidence') < billet_recovery_names.index('Put the previous ledger back, or stop with the host as it is')
+          - billet_recovery_names.index('Put the previous ledger back, or stop with the host as it is') < billet_recovery_names.index('Hide the installed executable while recovery owns the ledger')
+          - billet_recovery_names.index('Hide the installed executable while recovery owns the ledger') < billet_recovery_names.index("Wait for billet's other commands before replacing the rest of the directory")
+          - billet_recovery_names.index("Wait for billet's other commands before replacing the rest of the directory") < billet_recovery_names.index('Remove current ledger entries before restoring a completed snapshot')
           # The snapshot copy must be unfenced BEFORE the previous binary
           # validates it: a fenced copy would need a fence bypass, and the
           # previous binary's vintage — and therefore its bypass semantics —
@@ -610,7 +609,7 @@
           # leaves an executable on disk, never a host with none.
           - billet_recovery_names.index('Prove the durable ledger snapshot is valid before replacing current state') < billet_recovery_names.index('Hide the installed executable while recovery owns the ledger')
           - billet_recovery_names.index('Prove the durable ledger snapshot is valid before replacing current state') < billet_recovery_names.index('Remove current ledger entries before restoring a completed snapshot')
-          - billet_recovery_names.index('Restore the previous control-plane ledger') < billet_recovery_names.index('Durably flush every restored host filesystem before rollback commit')
+          - billet_recovery_names.index("Restore the rest of the previous control plane's directory") < billet_recovery_names.index('Durably flush every restored host filesystem before rollback commit')
           - billet_recovery_names.index('Restore configuration and units that existed before the upgrade') < billet_recovery_names.index('Durably flush every restored host filesystem before rollback commit')
           - billet_recovery_names.index('Disable candidate services before restoring previous units') < billet_recovery_names.index('Restore configuration and units that existed before the upgrade')
           - billet_recovery_names.index('Remove candidate persistent and runtime enablement links') < billet_recovery_names.index('Restore configuration and units that existed before the upgrade')

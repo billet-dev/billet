@@ -237,3 +237,4 @@ ecc89980d248 #2359: the same rule, rewritten where it said the role's transactio
 1909083895a9 The image names a mirror list, one mirror asked first, since #2423; the restated bullet keeps the retry and timeout values.
 8120556c6023 The mirror list's nine-minute hang was apt's delay before a retry (#2423, measured 2026-12-22); the sentence now says so.
 8bdb9cd21c6b The image no longer names two URIs on one line (#2423); the bullet says why, and the next one what hung the mirror list.
+03a0d99c2abc The role copies the ledger once no process has it open, and only then removes the executable (#2467); the restated sentence gives the new order.

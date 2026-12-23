@@ -138,6 +138,9 @@ func commands(lc *cli.Lifecycle) []cli.Command {
 			Run: host.Rollout},
 		{Name: "host-upgrade", Summary: "replace billet on THIS machine transactionally, with rollback",
 			Run: host.Upgrade},
+		{Name: "host-ledger", Summary: "copy or put back a stopped control plane's SQLite ledger, once nothing " +
+			"has it open; what the host role's upgrade runs",
+			Run: host.Ledger},
 		{Name: "converge-guard", Summary: "hold the upgrade root's one claim for a converge, so no transaction " +
 			"moves this host under it",
 			Run: host.ConvergeGuard},
