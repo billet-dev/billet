@@ -147,6 +147,12 @@ func TestAStartsRefusalIsTheAPIsWord(t *testing.T) {
 		t.Errorf("a start one golden of which is stale beside no room = %v, want no room", err)
 	}
 
+	// NO GOLDEN IS NOT NO ROOM: an operator's to mend, never a wait.
+	if err := startRefusal(browserctl.ErrNoGolden); !errors.Is(err, api.ErrNoBrowserGolden) ||
+		errors.Is(err, api.ErrNoBrowserRoom) {
+		t.Errorf("a start with no golden = %v, want ErrNoBrowserGolden", err)
+	}
+
 	// A HOST THAT WILL ENFORCE IT IS STARTING (#2279): its own wait, never the not offered a retry
 	// would not change, nor the generic no room it wraps; across goldens as for one.
 	starting := fmt.Errorf("%w: %w", alloc.ErrNoCapacity, alloc.ErrBrowserHostStarting)

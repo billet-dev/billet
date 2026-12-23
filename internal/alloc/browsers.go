@@ -143,7 +143,7 @@ func (a *Allocator) createSessionTx(ctx context.Context, tx *sql.Tx, req Browser
 				return err
 			}
 
-			if !enforced.yes {
+			if !enforced.perhaps() {
 				return enforced.refusal()
 			}
 		}
@@ -320,6 +320,30 @@ func (a *Allocator) createSessionTx(ctx context.Context, tx *sql.Tx, req Browser
 		}) {
 			return fmt.Errorf("%w (%w) for a browser session of golden %s: %s", ErrNoCapacity, ErrGoldenStale,
 				golden.ID, staleGoldenWords(golden))
+		}
+
+		if !ok && hosts != nil && !enforcing && !starting {
+			// OR ONE THAT RUNS THEM AND TAKES NONE NOW (#2256), held to what the placement would hold it
+			// to and its return cannot change; its fingerprint is asked when it is back, where it will be.
+			starting, err = a.enforcingHostAwayTx(ctx, tx, func(n ledgerdb.ListBrowserHostsNotPlaceableRow) bool {
+				kind := config.ProviderKind(n.Provider)
+				if kind != golden.Provider || n.GoldenStore != golden.StoreID || (!golden.Shared && !present[n.Name]) ||
+					int(n.WireVersion) < minWire || !strict.admits(n.Name) || !a.allowsGuestOS(n.Name, config.GuestLinux) ||
+					(!golden.PinnedImage() && n.WireVersion < GoldenFingerprintWireVersion) {
+					return false
+				}
+
+				if !fitsBackendLife(kind, req) {
+					tooLong = true
+
+					return false
+				}
+
+				return true
+			})
+			if err != nil {
+				return err
+			}
 		}
 
 		if !ok && tooLong {
