@@ -212,10 +212,17 @@ func pullImage(ctx context.Context, env cli.Env, args []string, end context.Canc
 	// command with no --kernel-dir, so the packaged upgrade path reached it.
 	//
 	// nodeKernelDir is the one answer for the whole process, and it says so.
-	launchDir := nodeKernelDir(cfg)
+	//
+	// CLEANED, since a launch joins a kernel's name onto it, and a join resolves ".." by name.
+	launchDir := filepath.Clean(nodeKernelDir(cfg))
 
 	if *kernelDir == "" {
 		*kernelDir = launchDir
+	}
+
+	if *kernelDir != strings.TrimSpace(*kernelDir) {
+		return fmt.Errorf("billet images pull: --kernel-dir %q has leading or trailing whitespace, and the "+
+			"guest that completes an image would look for its kernel without it", *kernelDir)
 	}
 
 	if *kernelDir, err = filepath.Abs(*kernelDir); err != nil {
@@ -229,6 +236,12 @@ func pullImage(ctx context.Context, env cli.Env, args []string, end context.Canc
 		return fmt.Errorf("billet images pull: --verify boots the image as this node would, with its kernel "+
 			"from %s (node.firecracker.kernel_dir), and --kernel-dir puts it in %s; leave out one of the two",
 			launchDir, *kernelDir)
+	}
+
+	// THE NODE'S OWN NAME FOR ITS OWN DIRECTORY from here, so a link given for it and moved during the pull
+	// does not send the kernel where the node does not look.
+	if !elsewhere {
+		*kernelDir = launchDir
 	}
 
 	image := rest
@@ -514,7 +527,8 @@ func pullImage(ctx context.Context, env cli.Env, args []string, end context.Canc
 				kernelFileName(manifest), manifest.GuestContract, cfg.Node.Name, time.Now())
 		}
 
-		installed, err := completeImage(ctx, env, launchingFrom(cfg, *kernelDir), image, raw, *kernelDir, plan, *completionWait,
+		installed, err := completeImage(ctx, env, launchingFrom(cfg, *kernelDir), image, raw, *kernelDir, elsewhere, plan,
+			*completionWait,
 			asPublished)
 		if errors.Is(err, errCompletionLeftRunning) || errors.Is(err, errCompletionLeftAttached) {
 			keepStaging = true
@@ -644,10 +658,10 @@ func pullImage(ctx context.Context, env cli.Env, args []string, end context.Canc
 	return nil
 }
 
-// sameDirectory says whether a and b, both absolute, are one directory, a link to it included. One that is not
+// sameDirectory says whether a and b, both absolute and clean, are one directory, a link to it included. One that is not
 // there yet is judged by its name.
 func sameDirectory(a, b string) bool {
-	if filepath.Clean(a) == filepath.Clean(b) {
+	if a == b {
 		return true
 	}
 

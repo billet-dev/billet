@@ -1334,8 +1334,9 @@ func TestAPullWithItsKernelElsewhereIsNotVerified(t *testing.T) {
 			fixture := newPullFixture(t)
 			usePullSeams(t, fixture.publisher, durablefile.Installer{}, currentRunner)
 
+			own := filepath.Join(t.TempDir(), "own")
+
 			if tc.linked {
-				own := filepath.Join(t.TempDir(), "own")
 				if err := os.MkdirAll(fixture.kernelDir, 0o755); err != nil {
 					t.Fatal(err)
 				}
@@ -1356,7 +1357,7 @@ func TestAPullWithItsKernelElsewhereIsNotVerified(t *testing.T) {
 			}
 
 			args := []string{"--config", fixture.cfgPath, "--from", fixture.from, "--staging-dir", fixture.staging,
-				"--kernel-dir", fixture.kernelDir, "--skip-signature-verification"}
+				"--kernel-dir", fixture.kernelDir, "--skip-signature-verification", "--keep-staging"}
 			if tc.verify {
 				args = append(args, "--verify")
 			}
@@ -1384,6 +1385,24 @@ func TestAPullWithItsKernelElsewhereIsNotVerified(t *testing.T) {
 			if got := strings.Contains(out.String(), "until that kernel is there too"); got != tc.said {
 				t.Errorf("it said the node cannot start it: %t, want %t; it said:\n%s", got, tc.said, out.String())
 			}
+
+			// BY THE NODE'S OWN NAME FOR IT, so a link moved during the pull moves nothing.
+			if tc.linked && !strings.Contains(out.String(), own+string(filepath.Separator)) {
+				t.Errorf("the kernel was not kept under the node's own name %s; it said:\n%s", own, out.String())
+			}
 		})
+	}
+}
+
+// A KERNEL DIRECTORY THE COMPLETION'S LAUNCH WOULD READ AS ANOTHER is refused before anything is staged: the launch
+// trims the name, and the kernel would be installed under it as written.
+func TestAPullRefusesAKernelDirectoryWithSpaceAroundIt(t *testing.T) {
+	fixture := newPullFixture(t)
+	usePullSeams(t, fixture.publisher, durablefile.Installer{}, currentRunner)
+	fixture.kernelDir += " "
+
+	if err := fixture.pull(t); err == nil || !strings.Contains(err.Error(), "leading or trailing whitespace") ||
+		fixture.publisher.calls() != 0 {
+		t.Fatalf("answered %v after %d imports, want the name refused", err, fixture.publisher.calls())
 	}
 }

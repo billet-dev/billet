@@ -547,7 +547,7 @@ func newCompletionPull(t *testing.T, accept string, report string, store *fakeCo
 		t.Fatal(err)
 	}
 	body := strings.Replace(string(cfg), "  firecracker:\n",
-		"  lock_dir: "+t.TempDir()+"\n  firecracker:\n", 1) + "images:\n  accept: [" + accept + "]\n"
+		"  lock_dir: "+t.TempDir()+"\n  firecracker:\n    kernel_dir: "+fixture.kernelDir+"\n", 1) + "images:\n  accept: [" + accept + "]\n"
 	if err := os.WriteFile(fixture.cfgPath, []byte(body), 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -663,12 +663,6 @@ func TestAPullCompletesAnImageBeforeImportingIt(t *testing.T) {
 
 	if err := run.pull(t); err != nil {
 		t.Fatalf("images pull: %v", err)
-	}
-
-	// WITH THE KERNEL THIS PULL INSTALLED, though the node launches from another directory (#2476).
-	if run.providerKernels != run.fixture.kernelDir {
-		t.Errorf("the completion launches with kernels from %q, want the pull's own %q", run.providerKernels,
-			run.fixture.kernelDir)
 	}
 
 	if len(run.backend.launched) != 1 {
@@ -1447,5 +1441,31 @@ func TestACompletionOnAVerifiedGenerationIsBoundAtEveryStep(t *testing.T) {
 
 	if want := []string{"destroy" + at, "launch" + at, "destroy" + at}; !slices.Equal(run.backend.bound, want) {
 		t.Errorf("the completion asked its provider %v, want %v", run.backend.bound, want)
+	}
+}
+
+// A PULL WHOSE KERNEL GOES ELSEWHERE THAN THE NODE LAUNCHES FROM (#2476) completes with a kernel it installed there: its
+// microVM launches from that directory, and a verified generation that records no kernel, which would boot with the
+// node's configured one, is passed over for the image as published.
+func TestAPullWithItsKernelElsewhereCompletesWithIt(t *testing.T) {
+	store := &fakeCompletionStore{verified: ceph.Generation{Name: "g20260901000000"}, found: true}
+	run := newCompletionPull(t, "google-chrome", completionReportFor("installed=google-chrome 155.0.8059.84"), store)
+	run.fixture.kernelDir = filepath.Join(t.TempDir(), "elsewhere")
+
+	if err := run.pull(t); err != nil {
+		t.Fatalf("images pull: %v", err)
+	}
+
+	if run.providerKernels != run.fixture.kernelDir {
+		t.Errorf("the completion launches with kernels from %q, want the pull's own %q", run.providerKernels,
+			run.fixture.kernelDir)
+	}
+
+	if len(run.backend.launched) != 1 || !run.backend.launched[0].CompletionRoot {
+		t.Fatalf("launched %+v, want one microVM on the image as published", run.backend.launched)
+	}
+
+	if !regularFileExists(filepath.Join(run.fixture.kernelDir, kernelFileName(run.fixture.manifest))) {
+		t.Error("the kernel it launched with is not where it launched from")
 	}
 }
