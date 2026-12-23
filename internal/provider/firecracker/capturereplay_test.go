@@ -536,7 +536,8 @@ func TestAReplayThatCannotSayWhatItPublishedSaysSo(t *testing.T) {
 	h.disk.componentsErr = errors.New("ceph: rbd timed out")
 	h.disk.mu.Unlock()
 
-	// ONLY A RECORD FROM BEFORE IT KEPT WHAT ITS CAPTURE READ asks the store (#2412).
+	// ONLY A RECORD FROM BEFORE IT KEPT WHAT ITS CAPTURE READ asks the store (#2412), and one whose capture read that
+	// its generation records none is not one of those.
 	if again, err := h.p.Capture(ctx, theInstance, "gold-1", theScope); err != nil || !sameEvidence(first, again) {
 		t.Errorf("a replay of a record holding its components answered %+v, %v; want %+v", again, err, first)
 	}
@@ -546,6 +547,16 @@ func TestAReplayThatCannotSayWhatItPublishedSaysSo(t *testing.T) {
 	res, err := resourcesOf(j)
 	if err != nil {
 		t.Fatal(err)
+	}
+
+	res.Capture.Components, res.Capture.ComponentsRead = nil, true
+
+	if err := h.p.writeResources(j, res); err != nil {
+		t.Fatal(err)
+	}
+
+	if again, err := h.p.Capture(ctx, theInstance, "gold-1", theScope); err != nil || again.Components != nil {
+		t.Errorf("a replay of a record of a generation that records none answered %+v, %v; want none", again, err)
 	}
 
 	res.Capture.Components, res.Capture.ComponentsRead = nil, false

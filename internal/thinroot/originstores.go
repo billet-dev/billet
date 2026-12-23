@@ -229,16 +229,29 @@ func (d *Disk) makeOrigin(ctx context.Context, reg *thinpool.Registry, generatio
 func (d *Disk) keepOrigin(reg *thinpool.Registry, records map[string]OriginRecord, origin, store,
 	generation string,
 ) error {
-	records[origin] = OriginRecord{Name: origin, Generation: generation, Store: store}
-
-	// KEPT BEFORE IT IS FORGOTTEN, so no crash leaves it named by nothing.
-	if err := writeOriginStores(d.dir, records); err != nil {
+	if err := d.oweOrigin(reg, records, origin, store, generation); err != nil {
 		return err
 	}
 
 	d.log.Warn("kept an origin made in another store, or one that cannot be told, rather than release it here; a "+
 		"node configured with that store releases it, or `billet node thin-pool forget-origin` forgets it",
 		"origin", origin, "store", store, "generation", generation)
+
+	return nil
+}
+
+// oweOrigin moves origin out of the registry, unreleased, its record saying the store it is in:
+// owed a release, which Reclaim makes once that is this node's. The caller holds the lock and
+// has found no volume reads it.
+func (d *Disk) oweOrigin(reg *thinpool.Registry, records map[string]OriginRecord, origin, store,
+	generation string,
+) error {
+	records[origin] = OriginRecord{Name: origin, Generation: generation, Store: store}
+
+	// OWED BEFORE IT IS FORGOTTEN, so no crash leaves it named by nothing.
+	if err := writeOriginStores(d.dir, records); err != nil {
+		return err
+	}
 
 	return reg.ForgetOrigin(origin)
 }

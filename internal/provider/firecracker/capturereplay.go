@@ -23,7 +23,8 @@ import (
 //
 // SYNCED AGAIN, since the lost answer may have been the one saying the publication was not
 // yet durable: a sync that fails answers the evidence with errPublishedNotDurable, as a first
-// capture does. WHAT ITS GENERATION CARRIES IS READ AGAIN (#1230), and a read that fails
+// capture does. WHAT ITS GENERATION CARRIES IS WHAT THE CAPTURE READ, from the jail's record
+// (#2412); a record from before billet kept it has it read again (#1230), and a read that fails
 // fails the replay, asked again, rather than answer a golden recorded as carrying nothing.
 // THE REVISION IS THE ONE ITS GUEST SAID before it was paused, from the jail's record, since
 // a paused guest can be asked nothing.

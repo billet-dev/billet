@@ -1595,7 +1595,7 @@ func (d *Disk) originFor(ctx context.Context, reg *thinpool.Registry, generation
 // cannot be told, no volume reads is kept and another made in this node's store; one a
 // volume reads stays, and the launch is made in the store (errPoolAbsent), since the
 // registry holds one origin a generation. So is one of another image pool than this node's
-// now (#2412), which is in this store and is released there instead.
+// now (#2412), which is in this store, where Reclaim releases it.
 func (d *Disk) mapOrigin(ctx context.Context, reg *thinpool.Registry, generation string) (string,
 	*ceph.OriginDevice, error,
 ) {
@@ -1609,9 +1609,7 @@ func (d *Disk) mapOrigin(ctx context.Context, reg *thinpool.Registry, generation
 		return origin, held, nil
 	}
 
-	if errors.Is(mapErr, ceph.ErrOriginSource) {
-		return d.replaceOrigin(ctx, reg, generation, origin, mapErr)
-	}
+	otherPool := errors.Is(mapErr, ceph.ErrOriginSource)
 
 	records, err := readOriginStores(d.dir)
 	if err != nil {
@@ -1619,17 +1617,30 @@ func (d *Disk) mapOrigin(ctx context.Context, reg *thinpool.Registry, generation
 	}
 
 	elsewhere, store, err := d.originElsewhere(ctx, reg, records, origin)
-	if err != nil || !elsewhere {
+	if err != nil || !elsewhere && !otherPool {
 		return "", nil, errors.Join(mapErr, err)
 	}
 
 	if readByAVolume(reg, origin) {
+		if otherPool {
+			return "", nil, fmt.Errorf("%w: a volume still reads generation %s's origin: %w", errPoolAbsent, generation,
+				mapErr)
+		}
+
 		return "", nil, fmt.Errorf("%w: generation %s's origin %s is in %s, not this node's store, and a volume "+
 			"still reads it", errPoolAbsent, generation, origin, displayStore(store))
 	}
 
+	// OWED ITS RELEASE BEFORE ANYTHING IS ASKED OF IT, so one whose release loses its answer is never still what
+	// the registry names for the generation.
 	generationOfOrigin, _ := generationOf(reg, origin)
-	if err := d.keepOrigin(reg, records, origin, store, generationOfOrigin); err != nil {
+	if elsewhere {
+		err = d.keepOrigin(reg, records, origin, store, generationOfOrigin)
+	} else {
+		err = d.oweOrigin(reg, records, origin, store, generationOfOrigin)
+	}
+
+	if err != nil {
 		return "", nil, err
 	}
 
@@ -1644,33 +1655,6 @@ func (d *Disk) mapOrigin(ctx context.Context, reg *thinpool.Registry, generation
 	}
 
 	return origin, held, nil
-}
-
-// replaceOrigin maps a new origin of generation in place of origin, another image pool's (cause),
-// which is released once nothing reads it.
-func (d *Disk) replaceOrigin(ctx context.Context, reg *thinpool.Registry, generation, origin string,
-	cause error,
-) (string, *ceph.OriginDevice, error) {
-	if readByAVolume(reg, origin) {
-		return "", nil, fmt.Errorf("%w: a volume still reads generation %s's origin: %w", errPoolAbsent, generation,
-			cause)
-	}
-
-	if err := d.releaseIfUnread(ctx, reg, origin); err != nil {
-		return "", nil, errors.Join(cause, err)
-	}
-
-	made, err := d.makeOrigin(ctx, reg, generation)
-	if err != nil {
-		return "", nil, err
-	}
-
-	held, err := d.store.MapOrigin(ctx, generation, made)
-	if err != nil {
-		return "", nil, err
-	}
-
-	return made, held, nil
 }
 
 // displayStore names a store for a message, or says it could not be told.

@@ -248,8 +248,12 @@ func (f *originFake) run(ctx context.Context, _ string, args []string) ([]byte, 
 			return nil, errors.New("rbd: error opening image: (2) No such file or directory")
 		}
 
-		return json.Marshal(map[string]any{"id": image.id, "size": f.size,
-			"parent": map[string]string{"pool": image.parent.Pool, "image": image.parent.Image}})
+		info := map[string]any{"id": image.id, "size": f.size}
+		if image.parent.Pool != "" {
+			info["parent"] = map[string]string{"pool": image.parent.Pool, "image": image.parent.Image}
+		}
+
+		return json.Marshal(info)
 
 	case strings.HasPrefix(verb, "image-meta get "):
 		if f.duringMeta != nil {

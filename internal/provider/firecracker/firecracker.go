@@ -1157,6 +1157,20 @@ func (p *Provider) start(
 			}
 		}
 
+		// AND OF THAT NAME IN THIS NODE'S IMAGE POOL, not in one it was configured with before (#2412).
+		if forked {
+			here, err := goldens.GoldenSourceHere(ctx, golden.Disk)
+			if err != nil {
+				return nil, fmt.Errorf("firecracker: could not tell which image pool %s's golden %s was built from: %w",
+					spec.Name, snapshot, err)
+			}
+
+			if !here {
+				return nil, fmt.Errorf("firecracker: %w: %s's golden %s was built from %s in another image pool than "+
+					"this node's", provider.ErrGoldenStale, spec.Name, snapshot, bounded(golden.Image))
+			}
+		}
+
 		spec.Image = golden.Image
 	} else if resume != nil {
 		// A SUSPENSION'S OWN DISK AND KERNEL, AS ITS RECORD SAYS, proved before it was claimed.

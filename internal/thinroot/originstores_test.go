@@ -196,14 +196,24 @@ func TestALaunchWhoseOriginIsAnotherImagePoolsMakesAnother(t *testing.T) {
 			}
 
 			origins, inStore := h.registry().Origins(), h.store.recorded[nameB] != ""
-			if len(origins) != 1 || (origins[0].Name == old) != read || inStore != read ||
-				slices.Contains(h.store.released, old) == read {
-				t.Fatalf("the registry records %+v, the launch was made in the store %t, and %v were released; want "+
-					"the old origin kept and the store used only while it is read", origins, inStore, h.store.released)
+			if len(origins) != 1 || (origins[0].Name == old) != read || inStore != read {
+				t.Fatalf("the registry records %+v, and the launch was made in the store %t; want the old origin kept and "+
+					"the store used only while it is read", origins, inStore)
 			}
 
-			if len(keptOf(t, h)) != 0 {
-				t.Errorf("an origin of this store is kept for another: %+v", keptOf(t, h))
+			// OWED, THEN RELEASED: whatever became of a release's answer, no launch is sent to the old one again.
+			if kept := keptOf(t, h); (len(kept) == 1 && kept[0].Name == old) == read || len(h.store.released) != 0 {
+				t.Fatalf("the launch left %+v owed and released %v; want the old origin owed only once nothing reads it",
+					kept, h.store.released)
+			}
+
+			if _, err := h.disk.Reclaim(t.Context()); err != nil {
+				t.Fatal(err)
+			}
+
+			if len(keptOf(t, h)) != 0 || slices.Contains(h.store.released, old) == read {
+				t.Errorf("a reclaim left %+v owed and released %v; want the old origin released only once nothing reads it",
+					keptOf(t, h), h.store.released)
 			}
 		})
 	}

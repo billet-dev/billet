@@ -751,6 +751,23 @@ func TestACloneOfAnotherImagePoolIsNotPublished(t *testing.T) {
 	if callIndex(f, "rename") >= 0 {
 		t.Errorf("PublishRoot renamed another pool's clone: %v", f.calls)
 	}
+
+	// AND A GOLDEN PUBLISHED BEFORE THE POOL WAS CHANGED IS NOT OF THIS ONE, which a runner's fork is told.
+	const disk = testGolden + "@" + testCaptureGeneration
+
+	if here, err := c.GoldenSourceHere(t.Context(), disk); err != nil || here {
+		t.Errorf("GoldenSourceHere of another pool's golden = %t, %v; want no", here, err)
+	}
+
+	if here, err := cloneClient(t, f).GoldenSourceHere(t.Context(), disk); err != nil || !here {
+		t.Errorf("GoldenSourceHere of its own pool's golden = %t, %v; want yes", here, err)
+	}
+
+	f.orphan = true
+
+	if here, err := c.GoldenSourceHere(t.Context(), disk); err == nil || here {
+		t.Errorf("GoldenSourceHere of a disk that names no parent = %t, %v; want could not tell", here, err)
+	}
 }
 
 // A CLONE WHOSE GENERATION A REAP REMOVED IS NEVER PUBLISHED AS A GOLDEN: its kernel

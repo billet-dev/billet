@@ -1661,6 +1661,29 @@ func (c *Client) GoldenSourceLive(ctx context.Context, name string) error {
 	return c.sourceGenerationLive(ctx, c.cfg.CachePool+"/"+name)
 }
 
+// GoldenSourceHere answers whether the golden's system disk ref (golden@generation) was cloned from
+// this store's image pool, by Ceph's own record of its parent, which outlives a changed
+// node.ceph.image_pool (#2412). One that names no parent is could-not-tell.
+func (c *Client) GoldenSourceHere(ctx context.Context, ref string) (bool, error) {
+	if _, _, err := splitGolden(ref); err != nil {
+		return false, err
+	}
+
+	spec := c.cfg.CachePool + "/" + ref
+
+	out, err := c.rbdCmd(ctx, true, "info", spec)
+	if err != nil {
+		return false, fmt.Errorf("ceph: read what %s was cloned from: %w", spec, err)
+	}
+
+	var info originInfo
+	if err := json.Unmarshal(out, &info); err != nil || info.Parent.Pool == "" {
+		return false, fmt.Errorf("ceph: %s did not name the pool %s was cloned from", c.bin, spec)
+	}
+
+	return info.Parent.Pool == c.cfg.ImagePool, nil
+}
+
 // sourceGenerationLive answers nil only when clone's parent generation is still one
 // of its image's live snapshots: a reap removes it with `snap rm`, after which it
 // lives on only in the snapshot trash for clones already made, with its kernel
