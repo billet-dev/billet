@@ -1098,6 +1098,7 @@ inventory() {
 if [ "$indexes_due" -eq 1 ]; then
 	inventory internal/app -run '^(TestNoPostgresOpenOutsideTheAssemblyEscapesTheBudget|TestOnlyTheEvictionPassSweepsTheKernelMappings|TestATargetsCredentialIsChosenInOnePlace)$' ./internal/app
 	inventory internal/fakeactions -run '^(TestNothingOutsideATestImportsThisPackage)$' ./internal/fakeactions
+	inventory internal/hostauthority -run '^(TestOnlyTheListedCommandsCrossAFence)$' ./internal/hostauthority
 	inventory internal/integration -run '^(TestAnApplicationOwnersIDIsReadWithItsType)$' ./internal/integration
 	inventory internal/ops/host -run '^(TestNoRunningNodeReadsTheBackupBlock)$' ./internal/ops/host
 	inventory internal/provider/simulated -run '^(TestNothingOutsideATestImportsThisPackage)$' ./internal/provider/simulated

@@ -54,6 +54,7 @@ app/src/api/	internal/edge
 app/src/ui/terminal.web.tsx	internal/edge
 app/src/workspaces/sharenotice.json	internal/workspace
 billet.example.yaml	internal/config
+cmd/	internal/hostauthority
 deploy/	internal/ops/host
 deploy/billet.yaml	internal/config
 deploy/billet.yaml	internal/initconfig
