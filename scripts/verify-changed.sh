@@ -1064,7 +1064,7 @@ fi
 # would be answered from a result cached before it.
 if [ "$indexes_due" -eq 1 ]; then
 	run "the tree's indexes" go test -count=1 \
-		-run '^(TestCIScopeReplayRuleCoversTheReplayClosure|TestEveryFuzzTargetIsSearchedNightly|TestTheRepositorysReadersAreSelected|TestEveryDeclaredReaderExists|TestEveryTestAGateRunsByNameIsDeclared|TestEveryTimingSensitivePackageExists|TestEveryInventoryOfTheTreeIsRunForAnyGoChange)$' ./scripts
+		-run '^(TestCIScopeReplayRuleCoversTheReplayClosure|TestEveryFuzzTargetIsSearchedNightly|TestTheRepositorysReadersAreSelected|TestEveryDeclaredReaderExists|TestEveryTestAGateRunsByNameIsDeclared|TestEveryTimingSensitivePackageExists|TestEveryRaceShardNamesATestOfItsPackage|TestEveryInventoryOfTheTreeIsRunForAnyGoChange)$' ./scripts
 fi
 
 # THE CLI REFERENCE, BY NAME, when a command family or the command line changed and

@@ -34,15 +34,14 @@ entries() {
 names() {
 	local all found
 	all=$(entries) || die "$list could not be read"
-	found=$(awk -F '\t' -v dir="$1" '$1 == dir { print $2 }' <<<"$all")
+	found=$(awk -F '\t' -v dir="$1" '$1 == dir { print $2 }' <<<"$all") || die "$list could not be read"
 	[ -n "$found" ] || die "$list names no test of $1"
 	printf '%s\n' "$found"
 }
 
-pattern() {
-	local found
-	found=$(names "$1") || exit 1
-	printf '^(%s)$\n' "${found//$'\n'/|}"
+# pattern_of NAMES prints the pattern that matches those tests and no other.
+pattern_of() {
+	printf '^(%s)$\n' "${1//$'\n'/|}"
 }
 
 case "${1-}" in
@@ -53,19 +52,20 @@ dirs)
 	;;
 pattern)
 	[ $# -eq 2 ] || die "pattern takes a package's directory"
-	pattern "$2"
+	expected=$(names "$2") || exit 1
+	pattern_of "$expected"
 	;;
 run)
 	[ $# -ge 4 ] || die "run takes run or skip, a package's directory and a go test command"
 	shard=$2 dir=$3
 	shift 3
-	selection=$(pattern "$dir") || exit 1
+	expected=$(names "$dir") || exit 1
+	selection=$(pattern_of "$expected")
 	case "$shard" in
 	skip) exec "$@" -skip "$selection" "./$dir" ;;
 	run) ;;
 	*) die "a shard is run or skip: $shard" ;;
 	esac
-	expected=$(names "$dir") || exit 1
 	log=$(mktemp "${TMPDIR:-/tmp}/race-shards.XXXXXX")
 	trap 'rm -f "$log"' EXIT
 	# pipefail makes go test's failure this pipeline's, and set -e this script's.

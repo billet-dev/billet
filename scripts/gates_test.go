@@ -356,7 +356,8 @@ func TestTheLocalRaceSuiteRunsCIsFlags(t *testing.T) {
 			} `yaml:"strategy"`
 			Env   map[string]string `yaml:"env"`
 			Steps []struct {
-				Run string `yaml:"run"`
+				Run string            `yaml:"run"`
+				Env map[string]string `yaml:"env"`
 			} `yaml:"steps"`
 		} `yaml:"jobs"`
 	}
@@ -468,16 +469,29 @@ func TestTheLocalRaceSuiteRunsCIsFlags(t *testing.T) {
 		t.Errorf("test-replay runs %v, not its shard's selection", replay)
 	}
 
-	// THE PATTERN IS THE ONE LIST'S (#2493), which the pre-merge gate splits by too, and
-	// no other of the job's own.
-	var replayRun string
-	for _, step := range workflow.Jobs["test-replay"].Steps {
-		replayRun += step.Run + "\n"
+	// THE PATTERN IS THE ONE LIST'S (#2493), which the pre-merge gate splits by too, read
+	// before the test that takes it and set nowhere else in the job.
+	read, raced := -1, -1
+
+	for i, step := range workflow.Jobs["test-replay"].Steps {
+		if strings.Contains(step.Run, "pattern=$(scripts/race-shards.sh pattern internal/replay)\n"+
+			`echo "REPLAY_SHARD=$pattern" >> "$GITHUB_ENV"`) {
+			read = i
+		} else if strings.Contains(step.Run, "REPLAY_SHARD=") {
+			t.Errorf("a step of test-replay sets a REPLAY_SHARD of its own:\n%s", step.Run)
+		}
+
+		if strings.Contains(step.Run, "go test -race ") {
+			raced = i
+		}
+
+		if own, ok := step.Env["REPLAY_SHARD"]; ok {
+			t.Errorf("a step of test-replay has a REPLAY_SHARD of its own: %s", own)
+		}
 	}
 
-	if !strings.Contains(replayRun, "pattern=$(scripts/race-shards.sh pattern internal/replay)\n"+
-		`echo "REPLAY_SHARD=$pattern" >> "$GITHUB_ENV"`) || strings.Count(replayRun, "REPLAY_SHARD=") != 1 {
-		t.Errorf("test-replay does not take REPLAY_SHARD from scripts/race-shards.sh alone:\n%s", replayRun)
+	if read < 0 || read >= raced {
+		t.Errorf("test-replay reads its pattern from scripts/race-shards.sh in step %d and races in step %d", read, raced)
 	}
 
 	if own, ok := workflow.Jobs["test-replay"].Env["REPLAY_SHARD"]; ok {
