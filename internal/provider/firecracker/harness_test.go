@@ -509,8 +509,13 @@ type fakeDisk struct {
 	publishErr   error
 	// nameErr is what GoldenNameFree answers, sourceErr GoldenSourceLive, and
 	// publishRefErr an error PublishRoot answers beside the generation it published.
-	nameErr        error
-	sourceErr      error
+	nameErr   error
+	sourceErr error
+	// otherPool has GoldenSourceHere answer that a golden is of another image pool, poolErr is its
+	// failure, and sourceAsked is each disk it was asked of, with the store bound.
+	otherPool      bool
+	poolErr        error
+	sourceAsked    []string
 	publishRefErr  error
 	withdrawErr    error
 	cloneGoldenErr error
@@ -812,6 +817,15 @@ func (d *fakeDisk) GoldenSourceLive(context.Context, string) error {
 	defer d.mu.Unlock()
 
 	return d.sourceErr
+}
+
+func (d *fakeDisk) GoldenSourceHere(ctx context.Context, ref string) (bool, error) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+
+	d.sourceAsked = append(d.sourceAsked, ref+" in "+boundStoreOf(ctx))
+
+	return !d.otherPool, d.poolErr
 }
 
 func (d *fakeDisk) GenerationComponents(ctx context.Context, ref string) ([]string, bool, error) {

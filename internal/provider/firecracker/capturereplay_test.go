@@ -108,6 +108,11 @@ func TestACaptureAskedAgainAfterItPublishedAnswersWhatItPublished(t *testing.T) 
 	// A DEVICE THAT READS ANOTHER SIZE NOW, as one reused since would.
 	h.p.deviceBytes = func(string) (int64, error) { return 2 * diskBytes, nil }
 
+	// AND A GENERATION OF THE NAME THAT CARRIES OTHER THINGS NOW, as another image pool's would (#2412).
+	h.disk.mu.Lock()
+	h.disk.components = []string{"another"}
+	h.disk.mu.Unlock()
+
 	again, err := h.p.Capture(ctx, theInstance, "gold-1", theScope)
 	if err != nil {
 		t.Fatalf("Capture asked again after it published: %v", err)
@@ -531,6 +536,35 @@ func TestAReplayThatCannotSayWhatItPublishedSaysSo(t *testing.T) {
 	h.disk.componentsErr = errors.New("ceph: rbd timed out")
 	h.disk.mu.Unlock()
 
+	// ONLY A RECORD FROM BEFORE IT KEPT WHAT ITS CAPTURE READ asks the store (#2412), and one whose capture read that
+	// its generation records none is not one of those.
+	if again, err := h.p.Capture(ctx, theInstance, "gold-1", theScope); err != nil || !sameEvidence(first, again) {
+		t.Errorf("a replay of a record holding its components answered %+v, %v; want %+v", again, err, first)
+	}
+
+	j := h.p.jailFor(theInstance)
+
+	res, err := resourcesOf(j)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	res.Capture.Components, res.Capture.ComponentsRead = nil, true
+
+	if err := h.p.writeResources(j, res); err != nil {
+		t.Fatal(err)
+	}
+
+	if again, err := h.p.Capture(ctx, theInstance, "gold-1", theScope); err != nil || again.Components != nil {
+		t.Errorf("a replay of a record of a generation that records none answered %+v, %v; want none", again, err)
+	}
+
+	res.Capture.Components, res.Capture.ComponentsRead = nil, false
+
+	if err := h.p.writeResources(j, res); err != nil {
+		t.Fatal(err)
+	}
+
 	if again, err := h.p.Capture(ctx, theInstance, "gold-1", theScope); err == nil ||
 		!strings.Contains(err.Error(), "read what its generation carries") || again != (provider.SnapshotEvidence{}) {
 		t.Errorf("a replay whose components could not be read answered %+v, %v; want no evidence", again, err)
@@ -634,6 +668,8 @@ func TestALegacyCaptureAskedAgainReadsItsComponentsBound(t *testing.T) {
 	}
 
 	res.RootStore = ""
+	res.Capture.Components, res.Capture.ComponentsRead = nil, false
+
 	if err := h.p.writeResources(j, res); err != nil {
 		t.Fatal(err)
 	}

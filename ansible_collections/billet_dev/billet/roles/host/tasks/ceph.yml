@@ -277,29 +277,10 @@
   changed_when: false
   become: true
 
-- name: Create the scoped billet Ceph identity
-  ansible.builtin.command:
-    argv:
-      - ceph
-      - auth
-      - get-or-create
-      - "client.{{ billet_ceph_user }}"
-      - mon
-      - profile rbd
-      - osd
-      - "profile rbd pool={{ billet_ceph_image_pool }}, profile rbd pool={{ billet_ceph_cache_pool }}"
-      - -o
-      - "{{ billet_ceph_keyring_path }}"
-  changed_when: false
-  become: true
-
-- name: Protect the billet Ceph keyring
-  ansible.builtin.file:
-    path: "{{ billet_ceph_keyring_path }}"
-    owner: root
-    group: root
-    mode: "0600"
-  become: true
+# Its commands are skipped in a dry run, which leaves nothing to install.
+- name: Give the node its scoped Ceph identity
+  ansible.builtin.import_tasks: ceph-identity.yml
+  when: not ansible_check_mode
 
 - name: Verify the scoped Ceph identity can read both pools
   ansible.builtin.command:

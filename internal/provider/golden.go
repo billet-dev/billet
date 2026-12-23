@@ -217,8 +217,9 @@ var (
 	// new lease. Asking again changes nothing.
 	ErrGoldenRetired = errors.New("the golden's name was retired by a reclaim")
 	// ErrGoldenStale is a runner's golden (#939) of an alias image (`<name>@verified`) built from
-	// a generation other than the one the alias resolves to on this host now, so a cold launch
-	// of the same tier would boot another guest than its fork. Refused before anything is made;
+	// a generation other than the one the alias resolves to on this host now, or of any image built
+	// from another image pool than this host's (#2412), so a cold launch of the same tier would boot
+	// another guest than its fork. Refused before anything is made;
 	// building the tier's golden again changes it.
 	ErrGoldenStale = errors.New("the golden was built from a generation its image no longer resolves to here")
 
