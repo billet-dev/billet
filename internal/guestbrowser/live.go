@@ -1367,18 +1367,16 @@ func admitted(conn net.Conn) net.Conn {
 		return nil
 	}
 
-	held := n == 1 && first[0] == kindHold
-	if held {
-		if _, err := io.ReadFull(conn, make([]byte, 4)); err != nil {
-			return nil
-		}
-	}
-
 	if err := conn.SetReadDeadline(time.Time{}); err != nil {
 		return nil
 	}
 
-	if held {
+	// THE WAIT FOR THE EDGE'S WORD HAS NO BOUND HERE, the rest of kindHold's own frame included.
+	if n == 1 && first[0] == kindHold {
+		if _, err := io.ReadFull(conn, make([]byte, 4)); err != nil {
+			return nil
+		}
+
 		if _, err := io.ReadFull(conn, first); err != nil {
 			return nil
 		}

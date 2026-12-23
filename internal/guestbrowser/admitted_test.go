@@ -95,12 +95,17 @@ func TestAnAdmittedViewTakesTheInput(t *testing.T) {
 	t.Parallel()
 
 	for name, c := range map[string]struct {
-		// first is what the connection's other end sends, and wait how long it says nothing instead.
+		// early is what the connection's other end sends long before first, which it sends as it is
+		// admitted, and wait how long it says nothing instead.
+		early  []byte
 		first  []byte
 		wait   time.Duration
 		chosen string
 	}{
-		"the edge's word":            {first: slices.Concat(frameBytes(kindHold, nil), frameBytes(kindJoin, nil))},
+		"the edge's word":             {first: slices.Concat(frameBytes(kindHold, nil), frameBytes(kindJoin, nil))},
+		"the edge's word, long after": {early: frameBytes(kindHold, nil), first: frameBytes(kindJoin, nil)},
+		"a word cut in two": {early: frameBytes(kindHold, nil)[:3],
+			first: slices.Concat(frameBytes(kindHold, nil)[3:], frameBytes(kindJoin, nil))},
 		"an older edge's viewer":     {first: frameBytes(kindSelect, []byte(`{"id":"T2"}`)), chosen: "T2"},
 		"an older edge, saying none": {wait: admitWait},
 	} {
@@ -138,6 +143,18 @@ func TestAnAdmittedViewTakesTheInput(t *testing.T) {
 					defer h.mu.Unlock()
 
 					return h.holder != nil && h.holder != holder, h.selected
+				}
+
+				if c.early != nil {
+					if _, err := node.Write(c.early); err != nil {
+						t.Fatal(err)
+					}
+
+					time.Sleep(10 * admitWait)
+
+					if took, _ := look(); took {
+						t.Error("a view told to wait took the input before it was admitted")
+					}
 				}
 
 				if c.first != nil {
