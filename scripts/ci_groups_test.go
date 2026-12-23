@@ -12,7 +12,7 @@ import (
 )
 
 var (
-	groupTimeRow = regexp.MustCompile(`(?m)^    #   ([a-z-]+) +([0-9]+)$`)
+	groupTimeRow = regexp.MustCompile(`(?m)^ {4}# {3}([a-z-]+) +(\d+)$`)
 	groupNamed   = regexp.MustCompile(`matrix\.group == '([^']*)'`)
 	groupList    = regexp.MustCompile(`contains\(fromJSON\('(\[[^']*\])'\), matrix\.group\)`)
 )
