@@ -402,6 +402,7 @@ func advance(ctx context.Context, req Request, log *slog.Logger) error {
 // rollback, which is precisely what Run's committed branch does.
 func finish(ctx context.Context, req Request, log *slog.Logger) error {
 	j, host := req.Journal, req.Host
+	began := time.Now()
 
 	// THE CANDIDATE IS THE INSTALLED BINARY ON EVERY WAY OUT OF HERE, whether or
 	// not the services come up, so the gateway and then the shaper are moved onto
@@ -440,8 +441,6 @@ func finish(ctx context.Context, req Request, log *slog.Logger) error {
 		}
 	}
 
-	began := time.Now()
-
 	if err := host.StartServices(ctx); err != nil {
 		return fmt.Errorf("hostupgrade: the upgrade committed but the services did not "+
 			"start: %w", err)
@@ -461,9 +460,9 @@ func finish(ctx context.Context, req Request, log *slog.Logger) error {
 			"stay up: %w", err)
 	}
 
-	if down, ok := j.ControlPlaneDown(); ok {
+	if took, ok := j.StopToStart(); ok {
 		log.Info("upgraded", "from", j.FromVersion, "to", j.ToVersion,
-			"control_plane_down", down.Round(time.Second))
+			"stop_to_start", took.Round(time.Second))
 
 		return nil
 	}

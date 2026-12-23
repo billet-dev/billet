@@ -1,6 +1,10 @@
 package hostupgrade
 
 import (
+	"context"
+	"errors"
+	"os"
+	"path/filepath"
 	"slices"
 	"testing"
 	"testing/synctest"
@@ -14,7 +18,7 @@ var takes = map[string]time.Duration{
 	"stop-server": time.Second, "hide-binary": 2 * time.Second, "prepare-images": 4 * time.Second,
 	"fence": 8 * time.Second, "snapshot": 16 * time.Second, "install-candidate": 32 * time.Second,
 	"migrate": 64 * time.Second, "probe": 128 * time.Second, "start-services": 256 * time.Second,
-	"prove-stable": 1000 * time.Hour,
+	"record-installed": 512 * time.Second, "clear-fence": 1024 * time.Second, "prove-stable": 1000 * time.Hour,
 }
 
 func TestAnUpgradeKeepsHowLongTheControlPlaneWasDown(t *testing.T) {
@@ -25,9 +29,9 @@ func TestAnUpgradeKeepsHowLongTheControlPlaneWasDown(t *testing.T) {
 		want   time.Duration
 		known  bool
 	}{
-		"a controller": {change: func(*Journal) {}, want: 511 * time.Second, known: true},
+		"a controller": {change: func(*Journal) {}, want: 2047 * time.Second, known: true},
 		"an external ledger": {change: func(j *Journal) { j.Ledger = LedgerExternal },
-			want: (511 - 8 - 16 - 64) * time.Second, known: true},
+			want: (2047 - 8 - 16 - 64 - 1024) * time.Second, known: true},
 		"a host with no control plane": {change: func(j *Journal) { j.ControlPlane = false }},
 		"one carried on by a resume":   {change: func(j *Journal) { j.Resumed = true }},
 	} {
@@ -48,8 +52,15 @@ func TestAnUpgradeKeepsHowLongTheControlPlaneWasDown(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
-				if got, known := kept.ControlPlaneDown(); got != tc.want || known != tc.known {
-					t.Errorf("down for %s, known %v; want %s, %v (%v)", got, known, tc.want, tc.known, kept.Took)
+				if got, known := kept.StopToStart(); got != tc.want || known != tc.known {
+					t.Errorf("took %s, known %v; want %s, %v (%v)", got, known, tc.want, tc.known, kept.Took)
+				}
+
+				// EVERY PART BY NAME, the two before the stop among them, as a later release reads them.
+				if want := []PartTime{{"drained", 360000}, {"read_ahead", 36000}, {"stopped", 3}, {"imaged", 4},
+					{"fenced", 8}, {"snapshotted", 16}, {"installed", 32}, {"migrated", 64}, {"probed", 128},
+					{"started", 1792}}; name == "a controller" && !slices.Equal(kept.Took, want) {
+					t.Errorf("kept %v, want %v", kept.Took, want)
 				}
 			})
 		})
@@ -70,9 +81,9 @@ func TestAnUpgradeThatDidNotFinishKnowsNoDowntime(t *testing.T) {
 		"still probing":   {Step: StepProbed, ControlPlane: true, Took: whole},
 		"never started":   {Step: StepCommitted, ControlPlane: true, Took: whole[:len(whole)-1]},
 		"a clock moved":   {Step: StepCommitted, ControlPlane: true, Took: append(slices.Clone(whole), PartTime{PartStarted, -1})},
-		"an older billet": {Step: StepCommitted},
+		"an older billet": {Step: StepCommitted, ControlPlane: true},
 	} {
-		if down, known := j.ControlPlaneDown(); known {
+		if down, known := j.StopToStart(); known {
 			t.Errorf("%s: said %s", name, down)
 		}
 	}
@@ -91,5 +102,36 @@ func TestAResumedUpgradeDoesNotReadAhead(t *testing.T) {
 	}
 	if slices.Contains(h.did, "read-ledger-ahead") || !slices.Contains(h.did, "stop-server") {
 		t.Errorf("a resumed upgrade did %v", h.did)
+	}
+}
+
+// fullDisk is a host whose disk fills as its services start, after the commit.
+type fullDisk struct {
+	*fakeHost
+
+	dir string
+}
+
+func (h fullDisk) StartServices(ctx context.Context) error {
+	return errors.Join(h.fakeHost.StartServices(ctx), os.Mkdir(filepath.Join(h.dir, JournalName+".new"), 0o700))
+}
+
+// A TIME THAT CANNOT BE KEPT CHANGES NOTHING about an upgrade that committed.
+func TestAnUpgradeWhoseTimesCannotBeKeptIsStillCommitted(t *testing.T) {
+	t.Parallel()
+
+	j := newJournal(t)
+	h := &fakeHost{}
+
+	if err := Run(t.Context(), Request{Journal: j, Host: fullDisk{h, j.Dir}, Log: quiet()}); err != nil {
+		t.Fatalf("a committed upgrade failed over its times: %v", err)
+	}
+	if !slices.Contains(h.did, "prove-stable") {
+		t.Errorf("the services were not proved stable: %v", h.did)
+	}
+
+	kept, err := ReadJournal(j.Dir)
+	if err != nil || kept.Step != StepCommitted {
+		t.Errorf("the journal holds %+v (%v), want it committed", kept, err)
 	}
 }

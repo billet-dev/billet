@@ -42,7 +42,7 @@ var recoveryTempName = regexp.MustCompile(`^upgrade-\d+$`)
 // their journals' own last update, and the journal is the last thing a removal
 // unlinks, so a removal cut short is judged again and finished by the next pass.
 func pruneRecoveries(root *os.File) ([]string, error) {
-	found, err := decidedRecoveries(root)
+	found, _, err := decidedRecoveries(root)
 	if err != nil {
 		return nil, err
 	}
@@ -305,19 +305,23 @@ type decidedRecovery struct {
 }
 
 // decidedRecoveries is every recovery directory under root whose own journal records
-// a decision, the newest first, but the one the claim names.
-func decidedRecoveries(root *os.File) ([]decidedRecovery, error) {
+// a decision, the newest first, but the one the claim names; and how many it could not
+// judge, whose journals are there and could not be read.
+func decidedRecoveries(root *os.File) ([]decidedRecovery, int, error) {
 	active, claimed, err := claimedDir(root)
 	if err != nil {
-		return nil, err
+		return nil, 0, err
 	}
 
 	entries, err := listDir(root)
 	if err != nil {
-		return nil, err
+		return nil, 0, err
 	}
 
-	var found []decidedRecovery
+	var (
+		found  []decidedRecovery
+		unread int
+	)
 
 	for _, e := range entries {
 		if !recoveryTempName.MatchString(e.Name()) {
@@ -330,6 +334,10 @@ func decidedRecoveries(root *os.File) ([]decidedRecovery, error) {
 			j, err := readJournalUnder(root, filepath.Join(upgradeRoot, e.Name()))
 			journal = j
 
+			if err != nil && !errors.Is(err, hostupgrade.ErrNoJournal) && !errors.Is(err, errRoleJournal) {
+				unread++
+			}
+
 			return err == nil && j.Step.Decided()
 		})
 		if !ok || (claimed && os.SameFile(active, judged)) {
@@ -338,6 +346,8 @@ func decidedRecoveries(root *os.File) ([]decidedRecovery, error) {
 
 		at, err := time.Parse(time.RFC3339Nano, journal.UpdatedAt)
 		if err != nil {
+			unread++
+
 			continue
 		}
 
@@ -346,5 +356,5 @@ func decidedRecoveries(root *os.File) ([]decidedRecovery, error) {
 
 	sort.Slice(found, func(i, j int) bool { return found[i].at.After(found[j].at) })
 
-	return found, nil
+	return found, unread, nil
 }

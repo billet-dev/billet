@@ -9,25 +9,26 @@ import (
 	"github.com/billet-dev/billet/internal/hostupgrade"
 )
 
-// sayHowLongDown says, before anything stops, how large the ledger is and how long the
-// last upgrade here kept the control plane down, or that it is not known (#2514). The
+// sayHowLong says, before anything stops, what this host's control plane stops for, and
+// how long the last upgrade here took over it, or that it is not known (#2514). The
 // caller holds the transaction lock, and root is the descriptor that lock validated.
 //
 // THE LAST ONE'S OWN TIME, NEVER AN ESTIMATE: what an upgrade takes depends on the
 // host's disk and memory as much as on the ledger. It decides nothing.
-func sayHowLongDown(env cli.Env, root *os.File, journal *hostupgrade.Journal) {
+func sayHowLong(env cli.Env, root *os.File, journal *hostupgrade.Journal) {
 	if !journal.ControlPlane {
 		return
 	}
 
+	ledger := ""
 	if journal.LedgerBytes > 0 {
-		fmt.Fprintf(env.Stdout, "The control plane is down while its %s ledger is checked, copied and migrated.\n",
-			mib(journal.LedgerBytes))
-	} else {
-		fmt.Fprintf(env.Stdout, "The control plane is down while the new release is installed and proved.\n")
+		ledger = "its " + mib(journal.LedgerBytes) + " ledger is checked, copied and migrated, and "
 	}
 
-	found, err := decidedRecoveries(root)
+	fmt.Fprintf(env.Stdout, "This host's control plane then stops while %sthe new release is installed and proved.\n",
+		ledger)
+
+	found, unread, err := decidedRecoveries(root)
 	if err != nil {
 		fmt.Fprintf(env.Stdout, "How long that takes is not known: the earlier upgrades here could not be read: %v\n\n",
 			err)
@@ -35,8 +36,12 @@ func sayHowLongDown(env cli.Env, root *os.File, journal *hostupgrade.Journal) {
 		return
 	}
 
+	if unread > 0 {
+		fmt.Fprintf(env.Stdout, "%d earlier upgrade(s) here could not be read and are left out of what follows.\n", unread)
+	}
+
 	for _, last := range found {
-		down, ok := last.journal.ControlPlaneDown()
+		took, ok := last.journal.StopToStart()
 		if !ok {
 			continue
 		}
@@ -46,9 +51,9 @@ func sayHowLongDown(env cli.Env, root *os.File, journal *hostupgrade.Journal) {
 			with = ", with a ledger of " + mib(last.journal.LedgerBytes)
 		}
 
-		fmt.Fprintf(env.Stdout, "The last timed upgrade here, %s -> %s on %s, kept it down for %s%s.\n\n",
-			last.journal.FromVersion, last.journal.ToVersion, last.at.UTC().Format(time.DateOnly),
-			down.Round(time.Second), with)
+		fmt.Fprintf(env.Stdout, "The last timed upgrade here, %s -> %s on %s, took %s from that stop to its services "+
+			"being started%s.\n\n", last.journal.FromVersion, last.journal.ToVersion,
+			last.at.UTC().Format(time.DateOnly), took.Round(time.Second), with)
 
 		return
 	}

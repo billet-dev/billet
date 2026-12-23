@@ -1050,7 +1050,7 @@ func actOnResolved(ctx context.Context, env cli.Env, cfg *config.Config, cfgPath
 	fmt.Fprintf(env.Stdout, "  candidate %s\n\n", staged)
 	fmt.Fprintf(env.Stdout, "The node stops first. Unless it hands over (node.stop: handoff), its compute drains,\n")
 	fmt.Fprintf(env.Stdout, "and that wait is unbounded: a job may run for days and nothing here ends one.\n\n")
-	sayHowLongDown(env, tx.dir, journal)
+	sayHowLong(env, tx.dir, journal)
 
 	host, err := newHostFor(env, cfg, cfgPath, staged, journal)
 	if err != nil {
@@ -1282,12 +1282,15 @@ func finishHostUpgrade(ctx context.Context, env cli.Env, root *os.File, journal 
 		return err
 	}
 
-	if down, ok := journal.ControlPlaneDown(); ok {
-		fmt.Fprintf(env.Stdout, "\nThe control plane was down for %s.\n", down.Round(time.Second))
-	}
-
 	if claimErr := releaseClaim(root, journal.Dir); claimErr != nil {
 		return errors.Join(err, claimErr)
+	}
+
+	// AFTER THE CLAIM'S RELEASE, since a reader of this output that has gone ends the
+	// process, and a good host would be left claimed.
+	if took, ok := journal.StopToStart(); ok {
+		fmt.Fprintf(env.Stdout, "\nIt took %s from stopping the control plane to its services being started.\n",
+			took.Round(time.Second))
 	}
 
 	pruneRecoveriesSaying(env, root)

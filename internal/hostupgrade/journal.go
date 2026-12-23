@@ -181,7 +181,7 @@ type Journal struct {
 	// Failure is why this upgrade stopped, when it did.
 	Failure string `json:"failure,omitempty"`
 
-	// ControlPlane says this host runs one, so stopping its services stops scheduling.
+	// ControlPlane says this host runs one, active or standing by.
 	ControlPlane bool `json:"control_plane,omitempty"`
 
 	// LedgerBytes is how large the ledger file was when this upgrade began, zero for a
@@ -205,7 +205,7 @@ const (
 	PartDrained Part = "drained"
 	// PartReadAhead is reading the ledger into memory, with the control plane serving.
 	PartReadAhead Part = "read_ahead"
-	// PartStarted is bringing the services back, which follows the commit.
+	// PartStarted is what follows the commit: the fence's opening and the services' start.
 	PartStarted Part = "started"
 )
 
@@ -223,10 +223,13 @@ func (j *Journal) took(part Part, began time.Time) time.Duration {
 	return d
 }
 
-// ControlPlaneDown is how long this upgrade kept the host's control plane stopped, or
-// that it cannot say: only for one that committed, in one run, with every part from
-// the stop to the start timed.
-func (j *Journal) ControlPlaneDown() (time.Duration, bool) {
+// StopToStart is how long this upgrade took from asking the host's control plane to
+// stop until its services were proved started, or that it cannot say: only for one that
+// committed, in one run, with every part between timed.
+//
+// NOT QUITE THE DOWNTIME. On systemd it holds the node's start too, which follows the
+// server's, and on macOS a started server may still be checking its ledger.
+func (j *Journal) StopToStart() (time.Duration, bool) {
 	if j.Step != StepCommitted || !j.ControlPlane || j.Resumed {
 		return 0, false
 	}

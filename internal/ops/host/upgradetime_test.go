@@ -8,6 +8,7 @@ import (
 	"go/parser"
 	"go/token"
 	"go/types"
+	"net/http"
 	"os"
 	"path/filepath"
 	"slices"
@@ -16,7 +17,9 @@ import (
 	"time"
 
 	"github.com/billet-dev/billet/internal/cli"
+	"github.com/billet-dev/billet/internal/config"
 	"github.com/billet-dev/billet/internal/hostupgrade"
+	"github.com/billet-dev/billet/internal/state/ledgertest"
 )
 
 // timedRecovery stages a decided upgrade whose control plane was down for seconds.
@@ -33,7 +36,6 @@ func timedRecovery(t *testing.T, name string, at time.Time, seconds float64, cha
 	j.Took = append(j.Took, hostupgrade.PartTime{Part: hostupgrade.PartStarted, Seconds: seconds},
 		hostupgrade.PartTime{Part: hostupgrade.PartDrained, Seconds: 9000})
 	change(&j)
-
 	body, err := json.Marshal(j)
 	if err != nil {
 		t.Fatal(err)
@@ -59,7 +61,7 @@ func TestAnUpgradeSaysHowLongTheLastOneTook(t *testing.T) {
 			timedRecovery(t, "upgrade-2", day.AddDate(0, 0, 1), 579, same)
 			timedRecovery(t, "upgrade-3", day.AddDate(0, 0, 2), 7, func(j *hostupgrade.Journal) { j.Resumed = true })
 		}, want: []string{"1105 MiB ledger",
-			"v0.1.0 -> upgrade-2 on 2026-12-21, kept it down for 9m39s, with a ledger of 700 MiB."}},
+			"v0.1.0 -> upgrade-2 on 2026-12-21, took 9m39s from that stop to its services being started, with a ledger of 700 MiB."}},
 		"none here": {journal: now, stage: func(*testing.T) {},
 			want: []string{"1105 MiB ledger", "not known: no earlier upgrade kept here recorded it"}},
 		"one from before this was kept": {journal: now, stage: func(t *testing.T) {
@@ -67,15 +69,20 @@ func TestAnUpgradeSaysHowLongTheLastOneTook(t *testing.T) {
 		}, want: []string{"not known: no earlier upgrade kept here recorded it"}},
 		"a PostgreSQL ledger": {journal: hostupgrade.Journal{ControlPlane: true}, stage: func(t *testing.T) {
 			timedRecovery(t, "upgrade-1", day, 60, func(j *hostupgrade.Journal) { j.LedgerBytes = 0 })
-		}, want: []string{"kept it down for 1m0s.\n"}, not: []string{"MiB"}},
-		"a node alone": {stage: func(t *testing.T) { timedRecovery(t, "upgrade-1", day, 60, same) }, not: []string{"down"}},
+		}, want: []string{"took 1m0s from that stop to its services being started.\n", "control plane then stops while the new release"},
+			not: []string{"MiB", "could not be read"}},
+		"one that cannot be read": {journal: now, stage: func(t *testing.T) {
+			timedRecovery(t, "upgrade-1", day, 60, same)
+			timedRecovery(t, "upgrade-2", day.AddDate(0, 0, 1), 60, func(j *hostupgrade.Journal) { j.Step = "later" })
+		}, want: []string{"1 earlier upgrade(s) here could not be read", "took 1m0s"}},
+		"a node alone": {stage: func(t *testing.T) { timedRecovery(t, "upgrade-1", day, 60, same) }, not: []string{"control plane", "took"}},
 	} {
 		t.Run(name, func(t *testing.T) {
 			root := useRecoveryRoot(t)
 			tc.stage(t)
 
 			var out bytes.Buffer
-			sayHowLongDown(cli.Env{Stdout: &out}, root, &tc.journal)
+			sayHowLong(cli.Env{Stdout: &out}, root, &tc.journal)
 
 			for _, want := range tc.want {
 				if !strings.Contains(out.String(), want) {
@@ -99,7 +106,7 @@ func TestAnUpgradeSaysTheEarlierOnesCouldNotBeRead(t *testing.T) {
 	}
 
 	var out bytes.Buffer
-	sayHowLongDown(cli.Env{Stdout: &out}, root, &hostupgrade.Journal{ControlPlane: true})
+	sayHowLong(cli.Env{Stdout: &out}, root, &hostupgrade.Journal{ControlPlane: true})
 
 	if !strings.Contains(out.String(), "the earlier upgrades here could not be read") {
 		t.Errorf("said %q", out.String())
@@ -118,7 +125,7 @@ func TestTheUpgradesTimesAreWiredWhereTheyMatter(t *testing.T) {
 	// In each function that runs the transaction, what must be a statement of its own before it does.
 	before := map[string]string{
 		"resumeHostUpgrade": "journal.Resumed = true",
-		"":                  "sayHowLongDown(env, tx.dir, journal)",
+		"":                  "sayHowLong(env, tx.dir, journal)",
 	}
 	ran := 0
 
@@ -159,5 +166,78 @@ func TestTheUpgradesTimesAreWiredWhereTheyMatter(t *testing.T) {
 
 	if ran != 2 {
 		t.Errorf("%d functions run the transaction, want the fresh one and the resume", ran)
+	}
+}
+
+// WHAT A REAL UPGRADE WRITES of its host, read while its archive is asked for.
+func TestAnUpgradesJournalSaysWhatItsHostRuns(t *testing.T) {
+	dir := t.TempDir()
+	ledgertest.Seed(t, dir)
+	controller := &config.Config{Server: &config.ServerConfig{IdentityDir: dir}}
+
+	size, err := sqliteLedgerBytes(controller)
+	if err != nil || size == 0 {
+		t.Fatalf("the ledger's size read %d, %v", size, err)
+	}
+
+	for name, tc := range map[string]struct {
+		cfg    *config.Config
+		plane  bool
+		ledger int64
+	}{
+		"a controller": {cfg: controller, plane: true, ledger: size},
+		"a node alone": {cfg: &config.Config{}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			withUpgradeRoot(t)
+
+			prev := runningRelease
+			runningRelease = func() string { return "v0.16.0" }
+			t.Cleanup(func() { runningRelease = prev })
+
+			client, manifest := publishedArchive(t)
+			served := client.HTTP.Transport
+
+			var wrote *hostupgrade.Journal
+			client.HTTP.Transport = roundTrip(func(req *http.Request) (*http.Response, error) {
+				claimed, err := os.Readlink(activePath())
+				if err != nil {
+					return nil, err
+				}
+				if wrote, err = hostupgrade.ReadJournal(claimed); err != nil {
+					return nil, err
+				}
+
+				return served.RoundTrip(req)
+			})
+
+			// NOBODY LISTENS for the acceptance, so nothing is stopped.
+			ack := newUpgradeAck(filepath.Join(t.TempDir(), "nobody-listens"))
+			if err := actOnResolved(t.Context(), processEnv(), tc.cfg, "", hostUpgradeTarget{generation: 10},
+				ack, client, manifest, strings.Repeat("b", 64), heldTxLock(t)); !errors.Is(err, errAcceptanceLost) {
+				t.Fatalf("answered %v, want errAcceptanceLost", err)
+			}
+
+			if wrote == nil || wrote.ControlPlane != tc.plane || wrote.LedgerBytes != tc.ledger {
+				t.Errorf("wrote %+v, want a control plane %v and a ledger of %d", wrote, tc.plane, tc.ledger)
+			}
+		})
+	}
+}
+
+// THE CONTROL PLANE'S OWN UNIT IS WHAT StopServer STOPS, once.
+func TestTheSystemdHostStopsItsServer(t *testing.T) {
+	t.Parallel()
+
+	h := newStopProofHost(t, cleanAfter)
+	h.host.cfg = &config.Config{Server: &config.ServerConfig{IdentityDir: t.TempDir()}}
+	var said bytes.Buffer
+	h.host.env.Stdout = &said
+
+	if err := h.host.StopServer(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if got := h.verbs(t); got != "stop" || !strings.Contains(said.String(), "stopped "+serverUnit) {
+		t.Errorf("systemctl was asked %q, and it said %q; want one stop of %s", got, said.String(), serverUnit)
 	}
 }
