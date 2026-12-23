@@ -190,8 +190,6 @@ func (h *hub) takeSignIns(ctx context.Context, s *signIns) error {
 	s.joined = append(s.joined, at.SessionID)
 	h.mu.Unlock()
 
-	// DOCUMENTS ALONE: every request taken is paused until it is let go on, and a page's others are
-	// many.
 	// NEVER ON A PAGE ATTACHED ANEW meanwhile, whose own are joined for it.
 	owned := func() bool {
 		h.mu.Lock()
@@ -200,6 +198,8 @@ func (h *hub) takeSignIns(ctx context.Context, s *signIns) error {
 		return h.signIns[s.target] == s
 	}
 
+	// DOCUMENTS ALONE: every request taken is paused until it is let go on, and a page's others are
+	// many.
 	err := h.cdp.CallIf(ctx, owned, at.SessionID, "Fetch.enable", map[string]any{"handleAuthRequests": true,
 		"patterns": []any{map[string]any{"urlPattern": "*", "resourceType": "Document"}}}, nil)
 
@@ -222,12 +222,7 @@ func (h *hub) takeSignIns(ctx context.Context, s *signIns) error {
 	})
 	h.mu.Unlock()
 
-	next := ""
-	if took {
-		next = at.SessionID
-	}
-
-	h.leaveSignIns(ctx, s.page, next, leave)
+	h.leaveSignIns(ctx, s.page, leave)
 
 	// A PAGE ATTACHED ANEW OR GONE is nothing of this one's failing.
 	if errors.Is(err, errCDPNotSent) {
@@ -239,13 +234,12 @@ func (h *hub) takeSignIns(ctx context.Context, s *signIns) error {
 
 // leaveSignIns detaches sessions, the engine's own on the page whose session is page, each with its
 // own bound whatever is left of ctx's, and again if it was not written.
-// next, unless it is empty, is the session that takes the page's sign-ins in their place.
-func (h *hub) leaveSignIns(ctx context.Context, page, next string, sessions []string) {
+func (h *hub) leaveSignIns(ctx context.Context, page string, sessions []string) {
 	for _, o := range sessions {
 		turn := false
 
-		// ASKED AGAIN AS IT IS WRITTEN: a sign-in begun while it waited keeps its session, and so does the
-		// end of the one that was to take its place.
+		// ASKED AGAIN AS IT IS WRITTEN: a sign-in begun while it waited keeps its session, and THE LAST
+		// that takes a page's sign-ins is never left, the one to take its place having gone.
 		still := func() bool {
 			h.mu.Lock()
 			defer h.mu.Unlock()
@@ -254,12 +248,19 @@ func (h *hub) leaveSignIns(ctx context.Context, page, next string, sessions []st
 
 			s := h.signInsOfLocked(o)
 
-			return s == nil || s.page != page || !s.holds(o) && (next == "" || slices.Contains(s.taking, next))
+			if s == nil || s.page != page {
+				return true
+			}
+
+			another := func(p string) bool { return p != o }
+
+			return !s.holds(o) && (!slices.Contains(s.taking, o) || slices.ContainsFunc(s.taking, another))
 		}
 
 		var err error
 
 		for range signInTries {
+			turn = false
 			lctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), castCallBound)
 			err = h.cdp.CallIf(lctx, still, "", "Target.detachFromTarget", map[string]any{"sessionId": o}, nil)
 

@@ -357,7 +357,10 @@ func TestRealChromesHTTPSignInsAreAnsweredThroughTheLiveView(t *testing.T) {
 					}
 
 					if try == 3 {
-						t.Fatal("a page whose sign-ins are taken is never kept for going back")
+						var why string
+
+						r.eval(t, session, "JSON.stringify(performance.getEntriesByType('navigation')[0].notRestoredReasons)", &why)
+						t.Fatalf("a page whose sign-ins are taken is never kept for going back: %s", why)
 					}
 				}
 			})

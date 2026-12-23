@@ -52,7 +52,7 @@ func (h *hub) kept() *credential {
 // joinSignIns is what the engine does of a page attached.
 func (h *hub) joinSignIns(ctx context.Context, page, target string) error {
 	s, old, left := h.ownSignIns(page, target)
-	h.leaveSignIns(ctx, old, "", left)
+	h.leaveSignIns(ctx, old, left)
 
 	return h.takeSignIns(ctx, s)
 }
@@ -928,6 +928,29 @@ func TestASessionIsNotLeftForOneThatWent(t *testing.T) {
 	})
 }
 
+// THE LAST THAT TAKES A PAGE'S SIGN-INS IS NOT LEFT, whichever it is; one that takes none is.
+func TestTheLastSessionTakingSignInsIsNotLeft(t *testing.T) {
+	t.Parallel()
+
+	synctest.Test(t, func(t *testing.T) {
+		h, f, _ := signInHub(t)
+		h.leaveSignIns(t.Context(), "S1", []string{"J1"})
+
+		if len(f.of("Target.detachFromTarget")) != 0 {
+			t.Error("the one session that takes a page's sign-ins was left")
+		}
+
+		h.mu.Lock()
+		h.signIns["T1"].joined = append(h.signIns["T1"].joined, "J9")
+		h.mu.Unlock()
+		h.leaveSignIns(t.Context(), "S1", []string{"J9"})
+
+		if got := f.sentTo("Target.detachFromTarget"); !slices.Equal(got, []string{"J9"}) {
+			t.Errorf("%v left, want the one that takes nothing", got)
+		}
+	})
+}
+
 // A PAGE ATTACHED ANEW AS IT WAS JOINED has nothing taken on the session joined for the one before.
 func TestASessionOfAPageReplacedTakesNothing(t *testing.T) {
 	t.Parallel()
@@ -984,18 +1007,29 @@ func TestASessionIsLeftThoughItsDetachWaited(t *testing.T) {
 		f.mu.Lock()
 		f.unwritten = map[string]int{"Target.detachFromTarget": 1}
 		f.mu.Unlock()
-		h.leaveSignIns(t.Context(), "S1", "", h.signInsGone("S1"))
+		h.leaveSignIns(t.Context(), "S1", h.signInsGone("S1"))
 
 		if len(f.of("Target.detachFromTarget")) != 1 {
 			t.Error("a session was not left")
 		}
 
+		// A WRITE THAT FAILED WHOLE is tried again.
+		f.mu.Lock()
+		f.fail = map[string]error{"Target.detachFromTarget": errCDPClosed}
+		f.mu.Unlock()
+
+		h.leaveSignIns(t.Context(), "S1", []string{"J1"})
+
+		if got := len(f.of("Target.detachFromTarget")); got != 1+signInTries {
+			t.Errorf("a detach that failed to be written was sent %d times", got-1)
+		}
+
 		// WRITTEN, ITS REPLY LATE, it is not told again.
 		f.failing(map[string]error{"Target.detachFromTarget": context.DeadlineExceeded})
-		h.leaveSignIns(t.Context(), "S1", "", []string{"J1"})
+		h.leaveSignIns(t.Context(), "S1", []string{"J1"})
 
-		if got := len(f.of("Target.detachFromTarget")); got != 2 {
-			t.Errorf("a detach whose reply was late was written %d times", got-1)
+		if got := len(f.of("Target.detachFromTarget")); got != 2+signInTries {
+			t.Errorf("a detach whose reply was late was written %d times", got-1-signInTries)
 		}
 	})
 }
@@ -1065,4 +1099,47 @@ func TestAReloadIsWrittenOnceAndItsAnswerTimed(t *testing.T) {
 			t.Error("what was typed was given past its time")
 		}
 	})
+}
+
+// turnsCaller answers each command with the next of outcomes, asked for its turn or not.
+type turnsCaller struct {
+	outcomes []func(still func() bool) error
+}
+
+func (c *turnsCaller) Call(ctx context.Context, session, method string, params, result any) error {
+	return c.CallIf(ctx, func() bool { return true }, session, method, params, result)
+}
+
+func (c *turnsCaller) CallIf(_ context.Context, still func() bool, _, _ string, _, _ any) error {
+	next := c.outcomes[0]
+	c.outcomes = c.outcomes[1:]
+
+	return next(still)
+}
+
+// EACH TRY HAS ITS OWN TURN: a write that failed whole, and then a turn that never came, leave the
+// command still to be written, a session's leaving and a sign-in's answer alike.
+func TestEachTryHasItsOwnTurn(t *testing.T) {
+	t.Parallel()
+
+	for name, send := range map[string]func(*hub){
+		"left": func(h *hub) { h.leaveSignIns(t.Context(), "S1", []string{"J1"}) },
+		"answered": func(h *hub) {
+			if err := h.deliver(t.Context(), signInCall{session: "J1", method: "Fetch.continueWithAuth"}); err != nil {
+				t.Error(err)
+			}
+		},
+	} {
+		c := &turnsCaller{outcomes: []func(func() bool) error{
+			func(still func() bool) error { still(); return errCDPClosed },
+			func(func() bool) error { return context.DeadlineExceeded },
+			func(still func() bool) error { still(); return nil },
+		}}
+
+		send(newHub(c, quiet()))
+
+		if len(c.outcomes) != 0 {
+			t.Errorf("%s: %d tries were never made", name, len(c.outcomes))
+		}
+	}
 }

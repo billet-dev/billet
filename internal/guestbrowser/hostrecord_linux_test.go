@@ -254,11 +254,8 @@ func TestTheEngineHearsASignInSessionGo(t *testing.T) {
 		t.Fatal("a page whose sign-ins are taken is to be joined again")
 	}
 
-	ctx, cancel := context.WithCancel(t.Context())
-	defer cancel()
-
-	go NewEngine(Config{}).events(ctx, b)
-
+	// AS IT IS READ, with no events loop running at all.
+	b.watchCommits(t.Context())
 	f.write(t, `{"method":"Target.detachedFromTarget","params":{"sessionId":"J1","targetId":"T1"}}`)
 
 	for deadline := time.Now().Add(10 * time.Second); len(b.hub.signInPages(false)) == 0; time.Sleep(5 * time.Millisecond) {
