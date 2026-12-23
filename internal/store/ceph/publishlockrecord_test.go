@@ -20,7 +20,7 @@ type recorded struct {
 
 func (r *recorded) recorder() PublishLockRecorder {
 	return PublishLockRecorder{
-		Record: func(cookie string) error {
+		Record: func(cookie, _ string) error {
 			if r.before != nil {
 				r.before()
 			}
@@ -188,7 +188,7 @@ func TestADeadPublishersLockIsRemovedByItsCookieAlone(t *testing.T) {
 	f := &importFake{lockHeld: dead}
 	c := importClient(t, f)
 
-	removed, err := c.RemoveDeadPublishLock(t.Context(), dead, nil)
+	removed, err := c.RemoveDeadPublishLock(t.Context(), dead, "", nil)
 	if err != nil || !removed {
 		t.Fatalf("RemoveDeadPublishLock = %v, %v; want the dead publisher's lock removed", removed, err)
 	}
@@ -209,7 +209,7 @@ func TestADeadPublishersLockIsRemovedByItsCookieAlone(t *testing.T) {
 	}
 	c = importClient(t, live)
 
-	if removed, err := c.RemoveDeadPublishLock(t.Context(), dead, []string{"ubuntu-2404-x64"}); err != nil || removed {
+	if removed, err := c.RemoveDeadPublishLock(t.Context(), dead, "", []string{"ubuntu-2404-x64"}); err != nil || removed {
 		t.Errorf("RemoveDeadPublishLock of a lock held under another cookie = %v, %v; want nothing removed",
 			removed, err)
 	}
@@ -222,7 +222,7 @@ func TestADeadPublishersLockIsRemovedByItsCookieAlone(t *testing.T) {
 	script := &importFake{lockHeld: "billet-build-deadhost-9"}
 	c = importClient(t, script)
 
-	if _, err := c.RemoveDeadPublishLock(t.Context(), "billet-build-deadhost-9", nil); err == nil {
+	if _, err := c.RemoveDeadPublishLock(t.Context(), "billet-build-deadhost-9", "", nil); err == nil {
 		t.Error("a cookie that is no publisher's was taken for one")
 	}
 
@@ -248,7 +248,7 @@ func TestADeadPublishersHeadIsUnmappedBeforeItsLockIsRemoved(t *testing.T) {
 	f := &importFake{lockHeld: dead, deviceList: mapped}
 	c := importClient(t, f)
 
-	if removed, err := c.RemoveDeadPublishLock(t.Context(), dead, []string{"ubuntu-2404-x64"}); err != nil || !removed {
+	if removed, err := c.RemoveDeadPublishLock(t.Context(), dead, "", []string{"ubuntu-2404-x64"}); err != nil || !removed {
 		t.Fatalf("RemoveDeadPublishLock = %v, %v; want its head unmapped and its lock removed", removed, err)
 	}
 
@@ -275,7 +275,7 @@ func TestADeadPublishersHeadIsUnmappedBeforeItsLockIsRemoved(t *testing.T) {
 	stuck := &importFake{lockHeld: dead, deviceList: mapped, unmapErr: errors.New("rbd: unmap failed: (5) Input/output error")}
 	c = importClient(t, stuck)
 
-	if removed, err := c.RemoveDeadPublishLock(t.Context(), dead, []string{"ubuntu-2404-x64"}); err == nil || removed {
+	if removed, err := c.RemoveDeadPublishLock(t.Context(), dead, "", []string{"ubuntu-2404-x64"}); err == nil || removed {
 		t.Fatalf("RemoveDeadPublishLock over a head that would not unmap = %v, %v; want the lock kept", removed, err)
 	}
 

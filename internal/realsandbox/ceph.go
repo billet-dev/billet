@@ -35,6 +35,11 @@ var (
 		Conf: "BILLET_CEPH_CONF", User: "BILLET_CEPH_USER", Keyring: "BILLET_CEPH_KEYRING",
 		ImagePool: "BILLET_CEPH_IMAGE_POOL", CachePool: "BILLET_CEPH_CACHE_POOL",
 	}
+	// OtherStoreCeph is a second cluster, for the store's tests of a host two clusters' images are mapped on (#2394).
+	OtherStoreCeph = CephVars{
+		Conf: "BILLET_CEPH_OTHER_CONF", User: "BILLET_CEPH_OTHER_USER", Keyring: "BILLET_CEPH_OTHER_KEYRING",
+		ImagePool: "BILLET_CEPH_OTHER_IMAGE_POOL", CachePool: "BILLET_CEPH_OTHER_CACHE_POOL",
+	}
 	CompactionCeph = CephVars{Conf: "BILLET_CEPH_CONF", CachePool: "BILLET_CEPH_TEST_POOL"}
 	// HomesCeph is the CephFS homes tests' cluster, reached as their provisioning identity.
 	HomesCeph = CephVars{Conf: "BILLET_TEST_CEPHFS_CONF", User: "BILLET_TEST_CEPHFS_USER",

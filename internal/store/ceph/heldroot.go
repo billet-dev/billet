@@ -44,7 +44,7 @@ func (c *Client) heldRootDevice(ctx context.Context, name string, rdev uint64) (
 		return "", err
 	}
 
-	if err := c.rowsDeclared(rows); err != nil {
+	if err := c.rowsDeclared(ctx, rows); err != nil {
 		return "", err
 	}
 
@@ -87,6 +87,18 @@ func (c *Client) DiscardRootHeld(ctx context.Context, name string, rdev uint64) 
 	device, err := c.heldRootDevice(ctx, name, rdev)
 	if err != nil {
 		return err
+	}
+
+	// BY THE KERNEL'S OWN TABLE TOO, which refuses what it cannot read where rbd's listing leaves it out: a
+	// second mapping of the name, another cluster's among them, is one the force could land on (#2394).
+	heads, err := c.clusterMappings(ctx, name)
+	if err != nil {
+		return err
+	}
+
+	if len(heads) != 1 || "/dev/rbd"+heads[0].id != device {
+		return fmt.Errorf("ceph: the kernel maps %s %d time(s), not once as %s, so none is unmapped forced", name,
+			len(heads), device)
 	}
 
 	// NOT KILLED BY ITS CALLER'S CANCELLATION, as unmapDevice's is not: a signal partway

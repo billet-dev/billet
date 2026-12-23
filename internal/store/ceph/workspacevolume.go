@@ -2,6 +2,7 @@ package ceph
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -285,7 +286,7 @@ func (c *Client) mappingsOfThisImage(ctx context.Context, handle, name string) (
 		return nil, err
 	}
 
-	mapped, err := c.kernelMappings(name)
+	mapped, err := c.clusterMappings(ctx, name)
 	if err != nil {
 		return nil, err
 	}
@@ -295,8 +296,27 @@ func (c *Client) mappingsOfThisImage(ctx context.Context, handle, name string) (
 			return nil, fmt.Errorf("ceph: rbd device %s is mapped from an image named %s whose id is %s, and %s is "+
 				"now %s, so it is not this volume's mapping", m.id, handle, bounded(m.imageID), handle, info.ID)
 		}
+	}
 
-		if err := c.mappingDeclared(m.id); err != nil {
+	return mapped, nil
+}
+
+// clusterMappings is kernelMappings, refused unless every mapping is of the cluster ctx's
+// operation is in: what an unmap by name may be asked from, since with another cluster's
+// image of the name mapped too, which one rbd lets go of cannot be told (#2394).
+func (c *Client) clusterMappings(ctx context.Context, name string) ([]kernelMapping, error) {
+	return c.clusterMapped(ctx, c.cfg.CachePool, name, "-")
+}
+
+// clusterMapped is clusterMappings of pool's image name at snap, "-" for its head.
+func (c *Client) clusterMapped(ctx context.Context, pool, name, snap string) ([]kernelMapping, error) {
+	mapped, err := c.kernelMapped(pool, name, snap)
+	if err != nil {
+		return nil, err
+	}
+
+	for _, m := range mapped {
+		if err := c.mappingDeclared(ctx, m.id); err != nil {
 			return nil, err
 		}
 	}
@@ -304,15 +324,19 @@ func (c *Client) mappingsOfThisImage(ctx context.Context, handle, name string) (
 	return mapped, nil
 }
 
-// kernelMappings reads this host's kernel mappings of name's head in the cache pool's
+// kernelMappings is kernelMapped of the head of the cache pool's image name.
+func (c *Client) kernelMappings(name string) ([]kernelMapping, error) {
+	return c.kernelMapped(c.cfg.CachePool, name, "-")
+}
+
+// kernelMapped reads this host's kernel mappings of name at snap ("-" for its head) in pool's
 // default namespace from the kernel's own table, /sys/bus/rbd/devices.
 //
 // THE KERNEL'S TABLE, NOT `rbd device list`, which skips a device whose attributes it
 // could not read and still succeeds (MappedDevice). A device whose attributes this
-// cannot read is could-not-tell, and one that went while it was read is gone: an
-// attribute answering ENOENT or ENODEV (which kernfs answers for a node it is
-// removing), with the device's own directory then gone.
-func (c *Client) kernelMappings(name string) ([]kernelMapping, error) {
+// cannot read is could-not-tell, unless one it could says it is another image's, and one
+// that went while it was read is gone (deviceGone).
+func (c *Client) kernelMapped(pool, name, snap string) ([]kernelMapping, error) {
 	root := c.sysfs
 	if root == "" {
 		root = "/sys"
@@ -336,32 +360,44 @@ func (c *Client) kernelMappings(name string) ([]kernelMapping, error) {
 
 	var found []kernelMapping
 
-	for _, e := range entries {
-		device := filepath.Join(dir, e.Name())
+	want := map[string]string{"pool": pool, "pool_ns": "", "name": name, "current_snap": snap}
 
+	for _, e := range entries {
 		attrs := map[string]string{}
-		gone := false
+		other := false
+
+		var unread error
 
 		for _, attr := range []string{"pool", "pool_ns", "name", "current_snap", "client_id", "image_id"} {
-			raw, err := read(filepath.Join(device, attr))
-			if errors.Is(err, os.ErrNotExist) || errors.Is(err, syscall.ENODEV) {
-				if _, statErr := os.Stat(device); errors.Is(statErr, os.ErrNotExist) {
-					gone = true
+			raw, err := read(filepath.Join(dir, e.Name(), attr))
+			if deviceGone(dir, e.Name(), err) {
+				other = true
 
-					break
-				}
+				break
 			}
 
+			// WHAT ELSE IT SAYS CAN STILL TELL IT ANOTHER'S.
 			if err != nil {
-				return nil, fmt.Errorf("ceph: read the kernel's record of rbd device %s: %w", bounded(e.Name()), err)
+				unread = cmp.Or(unread, err)
+
+				continue
 			}
 
 			attrs[attr] = string(bytes.TrimSuffix(raw, []byte("\n")))
+
+			if is, names := want[attr]; names && attrs[attr] != is {
+				other = true
+
+				break
+			}
 		}
 
-		if gone || attrs["pool"] != c.cfg.CachePool || attrs["pool_ns"] != "" || attrs["name"] != name ||
-			attrs["current_snap"] != "-" {
+		if other {
 			continue
+		}
+
+		if unread != nil {
+			return nil, fmt.Errorf("ceph: read the kernel's record of rbd device %s: %w", bounded(e.Name()), unread)
 		}
 
 		client, err := strconv.ParseInt(strings.TrimPrefix(attrs["client_id"], "client"), 10, 64)
@@ -375,10 +411,36 @@ func (c *Client) kernelMappings(name string) ([]kernelMapping, error) {
 	return found, nil
 }
 
+// deviceGone says err, an attribute of rbd device id under devices left unread, is of a device the
+// kernel let go of meanwhile: ENOENT, or the ENODEV kernfs answers for a node it is removing, with the
+// device's own directory then gone.
+//
+// GONE ONLY FROM A TABLE THAT IS THERE: with none to read, nothing says what became of the device.
+func deviceGone(devices, id string, err error) bool {
+	if !errors.Is(err, os.ErrNotExist) && !errors.Is(err, syscall.ENODEV) {
+		return false
+	}
+
+	if _, err := os.Stat(devices); err != nil {
+		return false
+	}
+
+	_, err = os.Stat(filepath.Join(devices, id))
+
+	return errors.Is(err, os.ErrNotExist)
+}
+
 // UnmapWorkspaceVolume lets go of every mapping of deployment's workspace volume on
 // this host, never forced, keeping the volume, and answers nil only once the kernel's
 // own table proves none is left. A volume another deployment labelled is not touched.
 func (c *Client) UnmapWorkspaceVolume(ctx context.Context, name, deployment string) error {
+	// ONE CLUSTER FOR EVERY STEP (#2369): whose the volume is and which mappings are its own are answered by
+	// the cluster it began on (#2394).
+	ctx, pinErr := c.pinOperation(ctx)
+	if pinErr != nil {
+		return pinErr
+	}
+
 	if err := checkWorkspaceCall(name, deployment); err != nil {
 		return err
 	}
@@ -394,7 +456,7 @@ func (c *Client) UnmapWorkspaceVolume(ctx context.Context, name, deployment stri
 
 	switch {
 	case errors.Is(err, ErrNoSuchGolden):
-		mapped, err = c.kernelMappings(name)
+		mapped, err = c.clusterMappings(ctx, name)
 	case err != nil:
 		return err
 	case owner != "" && owner != deployment:
@@ -604,7 +666,7 @@ func (c *Client) releaseTrashedWorkspace(ctx context.Context, name, imageID stri
 	}
 	defer unlock()
 
-	if mapped, err = c.kernelMappings(name); err != nil {
+	if mapped, err = c.clusterMappings(ctx, name); err != nil {
 		return err
 	}
 

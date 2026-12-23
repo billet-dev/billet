@@ -61,6 +61,14 @@ func newMapRig(t *testing.T, table string, inSession func(string) bool, readErr 
 		mappers: map[string]string{}, noMapper: map[string]bool{}, metaErr: map[string]error{}}
 	opts := []Option{WithBinary("/usr/bin/rbd"), WithCephBinary("/usr/bin/ceph"), WithMapOwner(rigOwner),
 		withRunner(func(ctx context.Context, _ string, args []string) ([]byte, error) {
+			// WHAT IT ASKS THE CLUSTER IS ASKED OF THE ONE ITS PASS IS PINNED TO (#2394); the kernel's table is no
+			// cluster's.
+			if len(args) > 1 && args[0] == "-m" {
+				args = args[2:]
+			} else if !slices.Contains(args, "device") {
+				return nil, fmt.Errorf("asked of whichever cluster the configuration names: %v", args)
+			}
+
 			joined := strings.Join(args, " ")
 
 			rig.mu.Lock()

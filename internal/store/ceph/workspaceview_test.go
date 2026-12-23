@@ -209,7 +209,7 @@ func (f *viewFake) run(_ context.Context, _ string, args []string) ([]byte, erro
 
 		for attr, value := range map[string]string{
 			"pool": "billet-cache", "pool_ns": "", "name": name, "current_snap": "-",
-			"client_id": fmt.Sprintf("client%d", testKernelClient), "image_id": img.id,
+			"client_id": fmt.Sprintf("client%d", testKernelClient), "image_id": img.id, "cluster_fsid": fakeMonMapFSID,
 		} {
 			if err := os.WriteFile(filepath.Join(dir, attr), []byte(value+"\n"), 0o644); err != nil {
 				f.t.Errorf("record the mapping %s's %s: %v", id, attr, err)
