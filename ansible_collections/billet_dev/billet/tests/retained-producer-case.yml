@@ -119,7 +119,6 @@
          {'kind': 'delete', 'path': '/etc/systemd/network/80-removed0.netdev'},
          {'kind': 'delete', 'path': '/etc/systemd/network/81-removed0.network'},
          {'kind': 'write', 'path': billet_ceph_keyring_path},
-         {'kind': 'metadata', 'path': billet_ceph_keyring_path},
          {'kind': 'write', 'path': '/etc/modules-load.d/billet-rbd.conf'}] }}
 
 - name: Require the whole operation inventory and preserve verified bindings

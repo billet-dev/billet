@@ -58,5 +58,6 @@ docker run --rm --platform "linux/${package_arch}" \
     --volume /etc/ssl/certs/ca-certificates.crt:/usr/local/share/billet-host-ca.crt:ro \
     ${mirrors_volume} \
     --volume "$(pwd)/scripts/apt-mirrors.sh:/usr/local/lib/billet-apt-mirrors.sh:ro" \
+    --volume "$(pwd)/scripts/apt-fetch.sh:/usr/local/lib/billet-apt-fetch.sh:ro" \
     --volume "$(pwd)/scripts/restore-rehearsal.sh:/tmp/restore-rehearsal.sh:ro" \
     ubuntu:24.04 sh /tmp/restore-rehearsal.sh

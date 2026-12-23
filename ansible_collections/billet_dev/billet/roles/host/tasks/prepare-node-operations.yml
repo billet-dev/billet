@@ -98,7 +98,6 @@
     billet_retirement_planned_filesystem: >-
       {{ billet_retirement_planned_filesystem + [
          {'kind': 'write', 'path': billet_ceph_keyring_path},
-         {'kind': 'metadata', 'path': billet_ceph_keyring_path},
          {'kind': 'write', 'path': '/etc/modules-load.d/billet-rbd.conf'}] }}
 
 # THE LVM FILTER'S FILE (#922), written whether billet's block goes in or comes
