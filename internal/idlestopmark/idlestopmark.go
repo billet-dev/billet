@@ -126,11 +126,11 @@ func (m Mark) check() error {
 }
 
 // isTime reports whether s is a time AS billet SPELLS IT, never a form the parser also takes and billet
-// never writes.
+// never writes, nor the zero time, which any other is later than.
 func isTime(s string) bool {
 	t, err := time.Parse(time.RFC3339Nano, s)
 
-	return err == nil && t.UTC().Format(time.RFC3339Nano) == s
+	return err == nil && !t.IsZero() && t.UTC().Format(time.RFC3339Nano) == s
 }
 
 // OnFilesystemOf answers nil only where dir is on root's filesystem: the record is kept on the host's

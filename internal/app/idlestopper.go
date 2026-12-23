@@ -339,17 +339,17 @@ func (s *idleStopper) settle(ctx context.Context) (bool, bool) {
 	}
 
 	switch {
+	case landing:
+		// WHATEVER ITS PHASE, ON THIS BOOT OR AFTER A BOOT: a record short of its ask may be a recovered
+		// ledger's, archived before it or before a later stop, and a reboot of the guest's own proves
+		// nothing of a stop EC2 was asked for, which may land yet. So it lands as an asked one does, its
+		// cordon and its host record held (which keep a converge out, #2329) until the stop has had the
+		// time to.
+		return false, true
 	case st.Phase == alloc.IdleStopCordoned:
 		// THE STOP NEVER WROTE ITS WAKE, so never asked EC2, on this boot or another: a controller
 		// ended mid-way, or the host booted again before the stop went further.
 		s.undo(ctx, st, true, "an idle stop ended before it asked EC2 to stop its host")
-	case landing:
-		// ASKED, OR MAYBE ASKED, BY A CONTROLLER SINCE RESTARTED, ON THIS BOOT OR AFTER A BOOT: a
-		// record with its wake written may be a recovered ledger's, archived before its ask, and a
-		// reboot of the guest's own proves nothing of a stop EC2 was asked for, which may land yet.
-		// So it lands as an asked one does, its cordon and its host record held (which keep a
-		// converge out, #2329) until the stop has had the time to.
-		return false, true
 	default:
 		// ITS TIME TO LAND IS PAST AND THIS HOST RUNS: its cordon is lifted, whatever boot this is, which
 		// only names what happened. Its wake is kept, which starts a running host to no effect, since a
@@ -450,11 +450,16 @@ func (s *idleStopper) stop(ctx context.Context, v idlestop.Verdict) bool {
 
 	// AND WHEN EC2 LAST STARTED THE HOST, so the start its wake makes is told from this one. Unread, the
 	// stop goes on, and the next start waits out its landing.
-	if _, started, err := s.instanceStarted(ctx); err == nil {
-		mark = mark.WithStart(started)
-	} else {
+	switch on, started, err := s.instanceStarted(ctx); {
+	case err != nil:
 		s.log.Warn("when EC2 last started this host could not be read; the host's next start holds this stop for "+
 			"the time it may take to land", "error", err)
+	case on != instance:
+		// ANOTHER INSTANCE'S START, paired with this one, could pass for an earlier start of its own.
+		s.log.Warn("EC2 named another instance when asked when this host was started; the host's next start holds " +
+			"this stop for the time it may take to land")
+	default:
+		mark = mark.WithStart(started)
 	}
 
 	if err := s.marks.Write(mark); err != nil {

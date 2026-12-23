@@ -1834,26 +1834,31 @@ func TestAStartAfterTheStopSettlesItAtOnce(t *testing.T) {
 func TestARebuiltRecordHoldsItsStop(t *testing.T) {
 	t.Parallel()
 
-	r := newStopRig(t)
-	r.boot = "boot-2"
-	r.s.started = r.now
-	r.record = &alloc.IdleStop{
-		Phase: alloc.IdleStopStopAsked, Node: "host", CordonedAt: "cordon", Schedule: "dev-wake-1",
-		WakeAt: r.now.Add(time.Hour), Instance: "i-0123456789abcdef0", BootID: "boot-1",
-		BeganAt: r.now.Add(-time.Hour).Format(time.RFC3339Nano),
-	}
-	r.idle.l.Cordons = []alloc.IdleCordon{{Node: "host", CordonedAt: "cordon", Actor: alloc.IdleStopActor}}
-	r.s.instanceStarted = func(context.Context) (string, time.Time, error) {
-		return "i-0123456789abcdef0", r.now, nil
-	}
+	for _, phase := range []string{alloc.IdleStopCordoned, alloc.IdleStopWakeWritten, alloc.IdleStopStopAsked} {
+		r := newStopRig(t)
+		r.boot = "boot-2"
+		r.s.started = r.now
+		r.record = &alloc.IdleStop{
+			Phase: phase, Node: "host", CordonedAt: "cordon", Schedule: "dev-wake-1",
+			WakeAt: r.now.Add(time.Hour), Instance: "i-0123456789abcdef0", BootID: "boot-1",
+			BeganAt: r.now.Add(-time.Hour).Format(time.RFC3339Nano),
+		}
+		r.idle.l.Cordons = []alloc.IdleCordon{{Node: "host", CordonedAt: "cordon", Actor: alloc.IdleStopActor}}
+		r.s.instanceStarted = func(context.Context) (string, time.Time, error) {
+			return "i-0123456789abcdef0", r.now, nil
+		}
 
-	for range 3 {
-		r.s.once(t.Context())
-	}
+		wake := r.s.wakeOf(*r.record)
+		r.schedule = &wake
 
-	if !r.marked || r.mark.EC2StartedAt != "" || len(r.idle.l.Cordons) != 1 {
-		t.Errorf("the record %+v (there %t) and cordons %v; want a record naming no start and the cordon held",
-			r.mark, r.marked, r.idle.l.Cordons)
+		for pass := range 3 {
+			r.s.once(t.Context())
+
+			if !r.marked || r.mark.EC2StartedAt != "" || len(r.idle.l.Cordons) != 1 || r.schedule == nil {
+				t.Errorf("%s, pass %d: the record %+v (there %t), cordons %v and wake %v; want a record naming no "+
+					"start, the cordon held and the wake kept", phase, pass, r.mark, r.marked, r.idle.l.Cordons, r.schedule)
+			}
+		}
 	}
 }
 
@@ -1864,19 +1869,21 @@ func TestAStopRecordsWhenItsHostWasStarted(t *testing.T) {
 	started := idleNow.Add(-24 * time.Hour)
 
 	for name, c := range map[string]struct {
+		on   string
 		err  error
 		want string
 	}{
-		"read":   {nil, started.UTC().Format(time.RFC3339Nano)},
-		"unread": {errors.New("no metadata service"), ""},
+		"read":             {"i-0123456789abcdef0", nil, started.UTC().Format(time.RFC3339Nano)},
+		"unread":           {"i-0123456789abcdef0", errors.New("no metadata service"), ""},
+		"another instance": {"i-0fedcba9876543210", nil, ""},
 	} {
 		r := newStopRig(t)
 		r.s.instanceStarted = func(context.Context) (string, time.Time, error) {
-			return "i-0123456789abcdef0", started, c.err
+			return c.on, started, c.err
 		}
 		r.s.once(t.Context())
 
-		if !r.marked || r.mark.EC2StartedAt != c.want || !strings.Contains(r.said(), "stop") {
+		if !r.marked || r.mark.EC2StartedAt != c.want || r.stoppedAt.IsZero() {
 			t.Errorf("%s: the stop did %q and left the record %+v; want it to name %q", name, r.said(), r.mark, c.want)
 		}
 	}

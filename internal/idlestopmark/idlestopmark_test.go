@@ -388,7 +388,7 @@ func TestARecordNamesWhenItsHostWasStarted(t *testing.T) {
 		}
 	}
 
-	for _, value := range []string{`""`, `"soon"`, `"2026-12-23T22:53:11.0Z"`, `1`, `null`,
+	for _, value := range []string{`""`, `"soon"`, `"0001-01-01T00:00:00Z"`, `"2026-12-23T22:53:11.0Z"`, `1`, `null`,
 		`"2026-12-23T22:53:11Z","ec2_started_at":"2026-12-23T22:53:11Z"`} {
 		body := wholeRecord[:len(wholeRecord)-1] + `,"ec2_started_at":` + value + `}`
 		if m, err := decode([]byte(body)); err == nil {
