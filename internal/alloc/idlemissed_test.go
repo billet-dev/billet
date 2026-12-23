@@ -323,7 +323,7 @@ func setFiredAt(t *testing.T, f keepAliveFixture, contextID, at string) {
 	t.Helper()
 
 	if err := f.a.db.Tx(t.Context(), func(tx *sql.Tx) error {
-		_, err := tx.ExecContext(t.Context(), `UPDATE browser_keepalive_runs SET created_at = ? WHERE context_id = ?`,
+		_, err := tx.ExecContext(t.Context(), `UPDATE browser_keepalive_runs SET created_at = $1 WHERE context_id = $2`,
 			at, contextID)
 
 		return err
@@ -338,7 +338,7 @@ func pauseKeepAlive(t *testing.T, f keepAliveFixture, contextID string) {
 
 	if err := f.a.db.Tx(t.Context(), func(tx *sql.Tx) error {
 		_, err := tx.ExecContext(t.Context(), `UPDATE browser_keepalive_schedules SET paused_reason = 'not_offered'
-			WHERE context_id = ?`, contextID)
+			WHERE context_id = $1`, contextID)
 
 		return err
 	}); err != nil {
