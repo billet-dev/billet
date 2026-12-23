@@ -285,7 +285,7 @@ func (c *Client) mappingsOfThisImage(ctx context.Context, handle, name string) (
 		return nil, err
 	}
 
-	mapped, err := c.kernelMappings(name)
+	mapped, err := c.clusterMappings(ctx, name)
 	if err != nil {
 		return nil, err
 	}
@@ -295,7 +295,21 @@ func (c *Client) mappingsOfThisImage(ctx context.Context, handle, name string) (
 			return nil, fmt.Errorf("ceph: rbd device %s is mapped from an image named %s whose id is %s, and %s is "+
 				"now %s, so it is not this volume's mapping", m.id, handle, bounded(m.imageID), handle, info.ID)
 		}
+	}
 
+	return mapped, nil
+}
+
+// clusterMappings is kernelMappings, refused unless every mapping is of the cluster ctx's
+// operation is in: what an unmap by name may be asked from, since with another cluster's
+// image of the name mapped too, which one rbd lets go of cannot be told (#2394).
+func (c *Client) clusterMappings(ctx context.Context, name string) ([]kernelMapping, error) {
+	mapped, err := c.kernelMappings(name)
+	if err != nil {
+		return nil, err
+	}
+
+	for _, m := range mapped {
 		if err := c.mappingDeclared(ctx, m.id); err != nil {
 			return nil, err
 		}
@@ -304,7 +318,12 @@ func (c *Client) mappingsOfThisImage(ctx context.Context, handle, name string) (
 	return mapped, nil
 }
 
-// kernelMappings reads this host's kernel mappings of name's head in the cache pool's
+// kernelMappings is kernelHeads of the cache pool's image name.
+func (c *Client) kernelMappings(name string) ([]kernelMapping, error) {
+	return c.kernelHeads(c.cfg.CachePool, name)
+}
+
+// kernelHeads reads this host's kernel mappings of name's head in pool's
 // default namespace from the kernel's own table, /sys/bus/rbd/devices.
 //
 // THE KERNEL'S TABLE, NOT `rbd device list`, which skips a device whose attributes it
@@ -312,7 +331,7 @@ func (c *Client) mappingsOfThisImage(ctx context.Context, handle, name string) (
 // cannot read is could-not-tell, and one that went while it was read is gone: an
 // attribute answering ENOENT or ENODEV (which kernfs answers for a node it is
 // removing), with the device's own directory then gone.
-func (c *Client) kernelMappings(name string) ([]kernelMapping, error) {
+func (c *Client) kernelHeads(pool, name string) ([]kernelMapping, error) {
 	root := c.sysfs
 	if root == "" {
 		root = "/sys"
@@ -359,7 +378,7 @@ func (c *Client) kernelMappings(name string) ([]kernelMapping, error) {
 			attrs[attr] = string(bytes.TrimSuffix(raw, []byte("\n")))
 		}
 
-		if gone || attrs["pool"] != c.cfg.CachePool || attrs["pool_ns"] != "" || attrs["name"] != name ||
+		if gone || attrs["pool"] != pool || attrs["pool_ns"] != "" || attrs["name"] != name ||
 			attrs["current_snap"] != "-" {
 			continue
 		}
@@ -379,6 +398,13 @@ func (c *Client) kernelMappings(name string) ([]kernelMapping, error) {
 // this host, never forced, keeping the volume, and answers nil only once the kernel's
 // own table proves none is left. A volume another deployment labelled is not touched.
 func (c *Client) UnmapWorkspaceVolume(ctx context.Context, name, deployment string) error {
+	// ONE CLUSTER FOR EVERY STEP (#2369): whose the volume is and which mappings are its own are answered by
+	// the cluster it began on (#2394).
+	ctx, pinErr := c.pinOperation(ctx)
+	if pinErr != nil {
+		return pinErr
+	}
+
 	if err := checkWorkspaceCall(name, deployment); err != nil {
 		return err
 	}
@@ -394,17 +420,7 @@ func (c *Client) UnmapWorkspaceVolume(ctx context.Context, name, deployment stri
 
 	switch {
 	case errors.Is(err, ErrNoSuchGolden):
-		if mapped, err = c.kernelMappings(name); err != nil {
-			return err
-		}
-
-		// BY NAME, so with another cluster's image of that name mapped too, which one rbd lets go of
-		// cannot be told, and none is (#2394).
-		for _, m := range mapped {
-			if err := c.mappingDeclared(ctx, m.id); err != nil {
-				return err
-			}
-		}
+		mapped, err = c.clusterMappings(ctx, name)
 	case err != nil:
 		return err
 	case owner != "" && owner != deployment:
@@ -614,7 +630,7 @@ func (c *Client) releaseTrashedWorkspace(ctx context.Context, name, imageID stri
 	}
 	defer unlock()
 
-	if mapped, err = c.kernelMappings(name); err != nil {
+	if mapped, err = c.clusterMappings(ctx, name); err != nil {
 		return err
 	}
 

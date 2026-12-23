@@ -4,8 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"os"
-	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -39,14 +37,17 @@ func TestAHeldRootIsUnmappedForcedOnlyOnceProvedItsOwn(t *testing.T) {
 		name, mapped string
 		rdev         uint64
 		want         string
+		// unlisted is a second mapping the kernel holds and rbd's listing leaves out.
+		unlisted bool
 	}{
-		{"its one mapping", `[` + head + `]`, rdev, ""},
-		{"another device number", `[` + head + `]`, rdev + 1, "not the"},
-		{"no mapping", `[]`, rdev, "mapped 0 time(s)"},
-		{"two mappings", `[` + head + `,` + strings.Replace(head, "rbd7", "rbd8", 1) + `]`, rdev, "mapped 2 time(s)"},
+		{"its one mapping", `[` + head + `]`, rdev, "", false},
+		{"another device number", `[` + head + `]`, rdev + 1, "not the", false},
+		{"no mapping", `[]`, rdev, "mapped 0 time(s)", false},
+		{"two mappings", `[` + head + `,` + strings.Replace(head, "rbd7", "rbd8", 1) + `]`, rdev, "mapped 2 time(s)", false},
 		{"a snapshot's mapping", `[` + strings.Replace(head, `"snap":"-"`, `"snap":"g1"`, 1) + `]`, rdev,
-			"not once by its head"},
-		{"a row that says not whose", `[` + head + `,{"device":"/dev/rbd9"}]`, rdev, "without its pool and image"},
+			"not once by its head", false},
+		{"a row that says not whose", `[` + head + `,{"device":"/dev/rbd9"}]`, rdev, "without its pool and image", false},
+		{"a mapping rbd does not list", `[` + head + `]`, rdev, "maps billet-abc 2 time(s)", true},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			standInDeviceNumbers(t)
@@ -54,7 +55,13 @@ func TestAHeldRootIsUnmappedForcedOnlyOnceProvedItsOwn(t *testing.T) {
 			f := newCloneFake()
 			f.mapped = c.mapped
 
-			client, err := New(valid(), WithBinary("/usr/bin/rbd"), WithCephBinary("/usr/bin/ceph"), withRunner(f.run))
+			kernel := map[string]string{"7": fakeMonMapFSID}
+			if c.unlisted {
+				kernel["8"] = fakeMonMapFSID
+			}
+
+			client, err := New(valid(), WithBinary("/usr/bin/rbd"), WithCephBinary("/usr/bin/ceph"), withRunner(f.run),
+				hostMapping(t, kernel))
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -81,6 +88,10 @@ func TestAHeldRootIsUnmappedForcedOnlyOnceProvedItsOwn(t *testing.T) {
 				}
 
 				return
+			}
+
+			if c.unlisted {
+				proveErr = discardErr
 			}
 
 			if proveErr == nil || !strings.Contains(proveErr.Error(), c.want) || discardErr == nil {
@@ -111,16 +122,7 @@ func TestAHeldRootOfAnotherClusterIsNeverForced(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			standInDeviceNumbers(t)
 
-			sysfs := t.TempDir()
-
-			dir := filepath.Join(sysfs, "bus", "rbd", "devices", "7")
-			if err := os.MkdirAll(dir, 0o700); err != nil {
-				t.Fatal(err)
-			}
-
-			if err := os.WriteFile(filepath.Join(dir, "cluster_fsid"), []byte(tc.mappedFrom+"\n"), 0o600); err != nil {
-				t.Fatal(err)
-			}
+			sysfs := hostTable(t, "billet-cache", "billet-abc", map[string]string{"7": tc.mappedFrom})
 
 			f := newCloneFake()
 			f.mapped = `[{"id":"7","pool":"billet-cache","name":"billet-abc","snap":"-","device":"/dev/rbd7"}]`

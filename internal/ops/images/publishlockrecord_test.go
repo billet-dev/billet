@@ -159,7 +159,7 @@ func TestAProcessRecordsEachPublishLockBesideItsOwnLock(t *testing.T) {
 		t.Fatalf("wrote: %v", err)
 	}
 
-	first, second := filepath.Join(dir, "pull-123.1.record"), filepath.Join(dir, "pull-123.2.record")
+	first, second := filepath.Join(dir, "pull-123.1.record-v2"), filepath.Join(dir, "pull-123.2.record-v2")
 
 	if rec, err := readPublishLockRecord(second); err != nil || rec.Cookie != liveCookie ||
 		!slices.Equal(rec.Wrote, []string{"ubuntu-2404-x64"}) {
@@ -451,6 +451,11 @@ func TestAPublishLocksRecordIsKeptByAnotherStore(t *testing.T) {
 
 	store := &removerOf{err: ceph.ErrStoreElsewhere}
 	sweepDeadPublishLocks(t.Context(), processEnv(), dir, store)
+
+	// NOT WHERE AN OLDER BILLET SWEEPS, which would forget it on any store's word.
+	if old, err := filepath.Glob(filepath.Join(dir, "pull-*.record")); err != nil || len(old) != 0 {
+		t.Errorf("an older billet's sweep finds %v (%v)", old, err)
+	}
 
 	if !slices.Equal(store.stores, []string{"ceph:a/billet-images"}) {
 		t.Fatalf("asked with the stores %v, want the one recorded", store.stores)

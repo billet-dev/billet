@@ -413,7 +413,7 @@ func (c *Client) ReleaseForkView(ctx context.Context, clone, deployment, imageID
 			return goneErr
 		}
 
-		mapped, err = c.kernelMappings(clone)
+		mapped, err = c.clusterMappings(ctx, clone)
 		if err != nil {
 			return err
 		}

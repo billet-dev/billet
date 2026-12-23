@@ -31,8 +31,12 @@ import (
 // heads and removes the publish lock by that cookie, and only if the cluster still holds it
 // under it.
 const (
-	publishLockRecordDir    = "publish-locks"
-	publishLockRecordSuffix = ".record"
+	publishLockRecordDir = "publish-locks"
+	// publishLockRecordSuffix ends a record that names its lock's store, and legacyRecordSuffix one of a
+	// billet that wrote none, whose sweep takes every record of that name and would forget one of another
+	// store's (#2394).
+	publishLockRecordSuffix = ".record-v2"
+	legacyRecordSuffix      = ".record"
 
 	// publishLockSweepLock is held for the whole of a sweep, so no other sweep frees a dead
 	// cookie's lock between this one reading it held and its own unmap and removal. A publisher
@@ -276,9 +280,15 @@ func sweepDeadPublishLocks(ctx context.Context, env cli.Env, dir string, store p
 		return
 	}
 
-	records, err := filepath.Glob(filepath.Join(dir, pullDirPattern+publishLockRecordSuffix))
-	if err != nil {
-		return
+	var records []string
+
+	for _, suffix := range []string{publishLockRecordSuffix, legacyRecordSuffix} {
+		found, err := filepath.Glob(filepath.Join(dir, pullDirPattern+suffix))
+		if err != nil {
+			return
+		}
+
+		records = append(records, found...)
 	}
 
 	for _, record := range records {

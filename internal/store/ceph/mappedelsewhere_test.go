@@ -1,6 +1,7 @@
 package ceph
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"os"
@@ -19,25 +20,38 @@ const otherCluster = "11111111-1111-4111-8111-111111111111"
 func hostMapping(t *testing.T, from map[string]string) Option {
 	t.Helper()
 
+	return withSysfs(hostTable(t, "billet-cache", "billet-abc", from))
+}
+
+// hostTable is a kernel table under the directory it answers, each device a mapping of pool/name's head.
+func hostTable(t *testing.T, pool, name string, from map[string]string) string {
+	t.Helper()
+
 	sysfs := t.TempDir()
 
 	for id, fsid := range from {
-		dir := filepath.Join(sysfs, "bus", "rbd", "devices", id)
+		dir := deviceDir(sysfs, id)
 		if err := os.MkdirAll(dir, 0o755); err != nil {
 			t.Fatal(err)
 		}
 
-		if fsid == "" {
-			continue
+		attrs := map[string]string{"pool": pool, "pool_ns": "", "name": name, "current_snap": "-",
+			"client_id": "client42", "image_id": "d1d1"}
+		if fsid != "" {
+			attrs["cluster_fsid"] = fsid
 		}
 
-		if err := os.WriteFile(filepath.Join(dir, "cluster_fsid"), []byte(fsid+"\n"), 0o600); err != nil {
-			t.Fatal(err)
+		for attr, value := range attrs {
+			if err := os.WriteFile(filepath.Join(dir, attr), []byte(value+"\n"), 0o600); err != nil {
+				t.Fatal(err)
+			}
 		}
 	}
 
-	return withSysfs(sysfs)
+	return sysfs
 }
+
+func deviceDir(sysfs, id string) string { return filepath.Join(sysfs, "bus", "rbd", "devices", id) }
 
 // unmapsOf is what calls asked the kernel to unmap.
 func unmapsOf(calls [][]string) []string {
@@ -109,20 +123,35 @@ func TestADeadPublishersHeadOfAnotherClusterIsLeftMapped(t *testing.T) {
 
 	for name, tc := range map[string]struct {
 		from    map[string]string
+		listed  string
 		unmaps  []string
 		removed bool
 	}{
-		"another cluster's":     {map[string]string{"3": otherCluster, "4": fakeMonMapFSID}, []string{"/dev/rbd4"}, true},
-		"one that cannot say":   {map[string]string{"3": "", "4": fakeMonMapFSID}, nil, false},
-		"another cluster's all": {map[string]string{"3": otherCluster, "4": otherCluster}, nil, true},
+		"another cluster's": {from: map[string]string{"3": otherCluster, "4": fakeMonMapFSID}, unmaps: []string{"/dev/rbd4"},
+			removed: true},
+		"one that cannot say":    {from: map[string]string{"3": "", "4": fakeMonMapFSID}},
+		"one that says nonsense": {from: map[string]string{"3": "no-fsid", "4": fakeMonMapFSID}},
+		"another cluster's all":  {from: map[string]string{"3": otherCluster, "4": otherCluster}, removed: true},
+		"one rbd does not list":  {from: map[string]string{"3": fakeMonMapFSID}, listed: "[]"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 
-			f := &importFake{lockHeld: dead, deviceList: listed}
+			f := &importFake{lockHeld: dead, deviceList: tc.listed}
+			if f.deviceList == "" {
+				f.deviceList = listed
+			}
 
-			c, err := New(valid(), WithBinary("/usr/bin/rbd"), WithCephBinary("/usr/bin/ceph"), withRunner(f.run),
-				hostMapping(t, tc.from))
+			sysfs := hostTable(t, "billet-images", "ubuntu-2404-x64", tc.from)
+
+			c, err := New(valid(), WithBinary("/usr/bin/rbd"), WithCephBinary("/usr/bin/ceph"), withSysfs(sysfs),
+				withRunner(func(ctx context.Context, bin string, args []string) ([]byte, error) {
+					if slices.Contains(args, "unmap") {
+						_ = os.RemoveAll(deviceDir(sysfs, strings.TrimPrefix(args[len(args)-1], "/dev/rbd")))
+					}
+
+					return f.run(ctx, bin, args)
+				}))
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -188,13 +217,17 @@ func TestTheSweepLeavesAnotherClustersMappings(t *testing.T) {
 		theirs = volumeNamed(9*time.Hour, "b2")
 		both   = volumeNamed(9*time.Hour, "c3")
 		untold = volumeNamed(9*time.Hour, "d4")
+		mixed  = volumeNamed(9*time.Hour, "e5")
+		gone   = volumeNamed(9*time.Hour, "f6")
 	)
 
 	c, rig := newMapRig(t, table(row("1", "billet-cache", ours, "-"), row("2", "billet-cache", theirs, "-"),
-		row("3", "billet-cache", both, "-"), row("4", "billet-cache", both, "-"), row("5", "billet-cache", untold, "-")),
+		row("3", "billet-cache", both, "-"), row("4", "billet-cache", both, "-"), row("5", "billet-cache", untold, "-"),
+		row("6", "billet-cache", mixed, "-"), row("7", "billet-cache", mixed, "-"), row("8", "billet-cache", gone, "-"),
+		row("9", "billet-cache", gone, "-")),
 		naming(), nil, false)
 	hostMapping(t, map[string]string{"1": fakeMonMapFSID, "2": otherCluster, "3": fakeMonMapFSID, "4": otherCluster,
-		"5": ""})(c)
+		"5": "", "6": fakeMonMapFSID, "7": "", "8": fakeMonMapFSID})(c)
 
 	var (
 		report MappingReport
@@ -207,8 +240,9 @@ func TestTheSweepLeavesAnotherClustersMappings(t *testing.T) {
 		rig.nextPass()
 	}
 
-	if len(rig.unmaps) != 1 || !strings.HasSuffix(rig.unmaps[0], " billet-cache/"+ours) {
-		t.Errorf("unmapped %v, want %s alone", rig.unmaps, ours)
+	if len(rig.unmaps) != 2 || !strings.HasSuffix(rig.unmaps[0], " billet-cache/"+ours) ||
+		!strings.HasSuffix(rig.unmaps[1], " billet-cache/"+gone) {
+		t.Errorf("unmapped %v, want %s, and %s, whose other mapping went, alone", rig.unmaps, ours, gone)
 	}
 
 	if err == nil || !strings.Contains(err.Error(), "from another cluster too") ||
@@ -218,7 +252,8 @@ func TestTheSweepLeavesAnotherClustersMappings(t *testing.T) {
 
 	states := statesOf(report)
 	for id, want := range map[string]MappingState{"1 " + ours: MappingUnmapped, "2 " + theirs: MappingOther,
-		"3 " + both: MappingUnknown, "4 " + both: MappingOther, "5 " + untold: MappingUnknown} {
+		"3 " + both: MappingUnknown, "4 " + both: MappingOther, "5 " + untold: MappingUnknown,
+		"6 " + mixed: MappingUnknown, "7 " + mixed: MappingUnknown, "8 " + gone: MappingUnmapped} {
 		device, name, _ := strings.Cut(id, " ")
 		if got := states[fmt.Sprintf("/dev/rbd%s billet-cache//%s@-", device, name)]; got != want {
 			t.Errorf("rbd%s is %q, want %q", device, got, want)
@@ -248,5 +283,57 @@ func TestAGenerationMapOfAnotherClusterIsLeftMapped(t *testing.T) {
 
 	if got := unmapsOf(f.calls); !slices.Equal(got, []string{"/dev/rbd2"}) {
 		t.Errorf("unmapped %v, want this cluster's alone", got)
+	}
+}
+
+// EVERY UNMAP BY NAME REFUSES A NAME ANOTHER CLUSTER'S IMAGE IS MAPPED UNDER TOO (#2394), the same image id among them,
+// which two clusters can give: a workspace's volume, a trashed one's and a fork's view that is gone from the pool.
+func TestAnUnmapByNameRefusesANameAnotherClusterMaps(t *testing.T) {
+	t.Parallel()
+
+	for name, tc := range map[string]struct {
+		image string
+		unmap func(ctx context.Context, c *Client) error
+	}{
+		"a workspace's volume": {testWorkspaceVolume, func(ctx context.Context, c *Client) error {
+			return c.UnmapWorkspaceVolume(ctx, testWorkspaceVolume, "deploy-a")
+		}},
+		"a trashed workspace's": {testWorkspaceVolume, func(ctx context.Context, c *Client) error {
+			ctx, err := c.pinOperation(ctx)
+			if err != nil {
+				return err
+			}
+
+			return c.releaseTrashedWorkspace(ctx, testWorkspaceVolume, "d1d1")
+		}},
+		"a fork's view": {testForkView, func(ctx context.Context, c *Client) error {
+			return c.ReleaseForkView(ctx, testForkView, "deploy-a", "d1d1", testWorkspaceVolume, testView)
+		}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			c, err := New(valid(), WithBinary("/usr/bin/rbd"), WithCephBinary("/usr/bin/ceph"),
+				WithWorkspaceVolumeLock(func(context.Context, string) (func(), error) { return func() {}, nil }),
+				withSysfs(hostTable(t, "billet-cache", tc.image, map[string]string{"3": otherCluster})),
+				withRunner(func(_ context.Context, _ string, args []string) ([]byte, error) {
+					if slices.Contains(args, "unmap") {
+						t.Errorf("another cluster's mapping was let go of: %v", args)
+					}
+
+					if slices.Contains(args, "ls") {
+						return []byte("[]"), nil
+					}
+
+					return nil, errors.New("exit status 2: rbd: error opening image: (2) No such file or directory")
+				}))
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			if err := tc.unmap(t.Context(), c); err == nil || !strings.Contains(err.Error(), otherCluster) {
+				t.Errorf("answered %v, want it refused naming the other cluster", err)
+			}
+		})
 	}
 }

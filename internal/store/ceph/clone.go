@@ -677,11 +677,14 @@ func (c *Client) mappedFrom(id string) (string, error) {
 		read = os.ReadFile
 	}
 
-	device := filepath.Join(cmp.Or(c.sysfs, "/sys"), "bus", "rbd", "devices", id)
+	devices := filepath.Join(cmp.Or(c.sysfs, "/sys"), "bus", "rbd", "devices")
+	device := filepath.Join(devices, id)
 
 	raw, err := read(filepath.Join(device, "cluster_fsid"))
 	if errors.Is(err, os.ErrNotExist) || errors.Is(err, syscall.ENODEV) {
-		if _, statErr := os.Stat(device); errors.Is(statErr, os.ErrNotExist) {
+		// GONE ONLY FROM A TABLE THAT IS THERE: with none to read, nothing says which cluster a listed device is of.
+		_, tableErr := os.Stat(devices)
+		if _, statErr := os.Stat(device); tableErr == nil && errors.Is(statErr, os.ErrNotExist) {
 			return "", fmt.Errorf("%w: %s: %w", errMappingGone, id, err)
 		}
 	}
@@ -690,7 +693,13 @@ func (c *Client) mappedFrom(id string) (string, error) {
 		return "", fmt.Errorf("ceph: read which cluster rbd device %s is mapped from: %w", id, err)
 	}
 
-	return strings.TrimSpace(string(raw)), nil
+	fsid := strings.TrimSpace(string(raw))
+	if !isFSID(fsid) {
+		return "", fmt.Errorf("ceph: the kernel says rbd device %s is mapped from %q, which is no cluster's fsid", id,
+			bounded(fsid))
+	}
+
+	return fsid, nil
 }
 
 // ofThisCluster is rows without the mappings of another cluster than the one ctx's operation is in, and without those

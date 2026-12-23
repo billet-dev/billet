@@ -157,6 +157,26 @@ func (c *Client) unmapDeadHeads(ctx context.Context, wrote []string) error {
 		}
 	}
 
+	// PROVED BY THE KERNEL'S OWN TABLE, since rbd's listing leaves out a device it could not read.
+	for _, image := range wrote {
+		heads, err := c.kernelHeads(c.cfg.ImagePool, image)
+		if err != nil {
+			return fmt.Errorf("ceph: could not tell whether a dead publisher's head is still mapped: %w", err)
+		}
+
+		for _, h := range heads {
+			left, err := c.ofThisCluster(ctx, []mappedDevice{{ID: h.id}})
+			if err != nil {
+				return fmt.Errorf("ceph: could not tell whether a dead publisher's head is still mapped: %w", err)
+			}
+
+			if len(left) > 0 {
+				return fmt.Errorf("ceph: a dead publisher's head %s is still mapped at /dev/rbd%s, so its writes may "+
+					"still land; its lock is kept", image, h.id)
+			}
+		}
+	}
+
 	return nil
 }
 

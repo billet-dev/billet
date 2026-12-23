@@ -81,8 +81,8 @@ type KernelMapping struct {
 	// Err is why the sweep could not release it, for MappingHeld and
 	// MappingUnknown.
 	Err error
-	// elsewhere is one mapped from another cluster than the store's.
-	elsewhere bool
+	// notOurs is one mapped from another cluster than the store's, or from one that could not be told.
+	notOurs bool
 }
 
 // MappingReport is every mapping of an image in billet's pools on this host, in
@@ -164,13 +164,21 @@ func (c *Client) KernelMappings(ctx context.Context, inSession func(name string)
 		// ONE OF ANOTHER CLUSTER'S IS NOT THIS STORE'S TO JUDGE (#2394), and one whose cluster cannot be told
 		// is not unaccounted for.
 		if m.State == MappingUnaccounted {
-			ours, err := c.ofThisCluster(ctx, []mappedDevice{*d})
+			want := c.clusterOf(ctx)
+			fsid := want
+
+			var err error
+			if want != "" {
+				fsid, err = c.mappedFrom(d.ID)
+			}
 
 			switch {
+			case errors.Is(err, errMappingGone):
+				continue
 			case err != nil:
-				m.State, m.Err = MappingUnknown, err
-			case len(ours) == 0:
-				m.State, m.elsewhere = MappingOther, true
+				m.State, m.Err, m.notOurs = MappingUnknown, err, true
+			case fsid != want:
+				m.State, m.notOurs = MappingOther, true
 			}
 		}
 
@@ -283,13 +291,17 @@ func (c *Client) SweepKernelMappings(ctx context.Context) (MappingReport, error)
 
 	var failures []error
 
-	// AN IMAGE'S NAME MAPPED FROM TWO CLUSTERS is not unmapped by it: which one rbd lets go of cannot be told.
-	elsewhere := map[string]bool{}
+	// AN IMAGE'S NAME MAPPED FROM TWO CLUSTERS, or from one that could not be told, is not unmapped by it: which
+	// mapping rbd lets go of cannot be told.
+	notOurs := map[string]bool{}
 
 	for i := range report.Mappings {
-		if m := &report.Mappings[i]; m.elsewhere {
-			elsewhere[m.Pool+"/"+m.Name] = true
-		} else if m.State == MappingUnknown {
+		m := &report.Mappings[i]
+		if m.notOurs {
+			notOurs[m.Pool+"/"+m.Name] = true
+		}
+
+		if m.State == MappingUnknown {
 			failures = append(failures, m.Err)
 		}
 	}
@@ -302,9 +314,9 @@ func (c *Client) SweepKernelMappings(ctx context.Context) (MappingReport, error)
 
 		spec := m.Pool + "/" + m.Name
 
-		if elsewhere[spec] {
-			m.State, m.Err = MappingUnknown, fmt.Errorf("ceph: %s is mapped here from another cluster too, so an "+
-				"unmap by its name could let go of that one, and none is made", spec)
+		if notOurs[spec] {
+			m.State, m.Err = MappingUnknown, fmt.Errorf("ceph: %s is mapped here from another cluster too, or from one that "+
+				"cannot be told, so an unmap by its name could let go of that one, and none is made", spec)
 			failures = append(failures, m.Err)
 
 			continue
