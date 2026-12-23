@@ -211,6 +211,12 @@ func TestALaunchWhoseOriginIsAnotherImagePoolsMakesAnother(t *testing.T) {
 					"the store used only while it is read", origins, inStore)
 			}
 
+			// THE NEW ONE'S RECORD OUTLIVES THE OLD ONE'S, which is dropped from the records as they are by then.
+			records, err := readOriginStores(h.disk.dir)
+			if err != nil || !read && records[origins[0].Name].Store == "" {
+				t.Fatalf("the origins' stores are recorded as %+v (%v), want the new one's among them", records, err)
+			}
+
 			// WHATEVER BECAME OF THE RELEASE'S ANSWER, no launch is sent to the old one again, and it stays owed.
 			if kept := keptOf(t, h); (len(kept) == 1 && kept[0].Name == old) != tc.lost ||
 				slices.Contains(h.store.released, old) == (read || tc.lost) {
