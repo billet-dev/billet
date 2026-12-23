@@ -39,8 +39,9 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import waker  # noqa: E402
 
 HOST = "i-0123456789abcdef0"
-TOKEN = "a-waker-token-of-forty-characters-or-more"
-OTHER = "another-waker-token-of-forty-characters.."
+# The shape `billet init waker-token` writes: 43 characters of base64url.
+TOKEN = "q8Zr1n0wP2vXk9fJt3LmYb7cHs5dGa4eUi6oTzRx-QE"
+OTHER = "Lw3_Vb8sNc1kQy6tHj0pRf5gZx2mDa9uEo7iKqTnBvA"
 ARN = "arn:aws:sts::123456789012:assumed-role/ci/session"
 
 
@@ -73,9 +74,11 @@ class WakerTest(unittest.TestCase):
         env = {waker.INSTANCE_ENV: HOST, waker.TOKENS_ENV: tokens, waker.EDGE_ENV: edge}
         out = io.StringIO()
         with mock.patch.dict(os.environ, env), contextlib.redirect_stdout(out):
-            answer = waker.handler(event, None)
-        self.logged = [json.loads(line) for line in out.getvalue().splitlines()]
-        self.output = out.getvalue()
+            try:
+                answer = waker.handler(event, None)
+            finally:
+                self.output = out.getvalue()
+                self.logged = [json.loads(line) for line in self.output.splitlines()]
         return answer["statusCode"], json.loads(answer["body"]), answer["headers"]
 
     def test_a_stopped_host_is_started_and_the_call_says_so(self):
@@ -134,13 +137,19 @@ class WakerTest(unittest.TestCase):
             "a state not known": (_described("sleeping"), None, RuntimeError),
             "another host described": (_described("running", instance="i-other"), None, RuntimeError),
             "no host described": ([{"Reservations": []}], None, RuntimeError),
+            "a start that names nothing": (_described("stopped"), None, RuntimeError),
+            "another started": (_described("stopped"), None, RuntimeError),
         }
         for name, (described, refused, want) in cases.items():
             with self.subTest(name):
+                started = [{"InstanceId": "i-other", "PreviousState": {"Name": "stopped"}}] if "another started" == name else []
                 _ec2.describe_instances.side_effect = described
                 _ec2.start_instances.side_effect = refused
+                _ec2.start_instances.return_value = {"StartingInstances": started}
                 with self.assertRaises(want):
                     self.call(_event())
+                # WHO CALLED IS KEPT, and that whether it started the host is not known.
+                self.assertEqual(self.logged, [{"event": "wake", "caller": ARN, "state": "error", "started_host": None}])
 
     def test_only_a_post_wakes(self):
         for method in ("GET", "HEAD", "OPTIONS", None):
@@ -161,11 +170,13 @@ class WakerTest(unittest.TestCase):
 
     def test_an_unknown_caller_reaches_nothing(self):
         cases = {
-            "another token": (_event(token="x" * 40), _digest(TOKEN)),
+            "another token": (_event(token="x" * 43), _digest(TOKEN)),
             "no token": (_event(arn=None), _digest(TOKEN)),
             # A principal is no credential where the URL asks for a token.
             "a principal where a token is asked": (_event(), _digest(TOKEN)),
-            "a token too short to be one": (_event(token="short"), _digest("short")),
+            "a word somebody chose": (_event(token="correct-horse-battery-staple"), _digest("correct-horse-battery-staple")),
+            "a token and more": (_event(token=TOKEN + "A"), _digest(TOKEN + "A")),
+            "a token in another alphabet": (_event(token="+" * 43), _digest("+" * 43)),
             "no principal under AWS_IAM": (_event(token=TOKEN, arn=None), ""),
         }
         for name, (event, tokens) in cases.items():

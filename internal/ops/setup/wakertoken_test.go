@@ -4,6 +4,8 @@ import (
 	"bytes"
 	"crypto/sha256"
 	"encoding/hex"
+	"errors"
+	"io"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -68,5 +70,23 @@ func TestAWakerTokenIsWrittenAndNeverPrinted(t *testing.T) {
 	if err := Init(t.Context(), cli.Env{Stdout: &out, Stderr: &out}, []string{"waker-token"}); err == nil ||
 		!strings.Contains(err.Error(), "--out") {
 		t.Errorf("without --out it answered %v", err)
+	}
+}
+
+type noOutput struct{}
+
+func (noOutput) Write([]byte) (int, error) { return 0, errors.New("no reader") }
+
+// A DIGEST NOBODY WAS GIVEN IS AN ERROR that says where the token is, never a success.
+func TestAWakerTokenWhoseHashCouldNotBePrintedIsAnError(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "token")
+
+	err := Init(t.Context(), cli.Env{Stdout: noOutput{}, Stderr: io.Discard}, []string{"waker-token", "--out", path})
+	if err == nil || !strings.Contains(err.Error(), path) {
+		t.Fatalf("Init = %v, want an error naming %s", err, path)
+	}
+
+	if body, readErr := os.ReadFile(path); readErr != nil || strings.Contains(err.Error(), string(body)) {
+		t.Errorf("the token was lost or printed: %v", readErr)
 	}
 }

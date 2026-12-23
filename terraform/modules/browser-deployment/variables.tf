@@ -354,8 +354,12 @@ variable "scale_to_zero_after" {
   default     = "15m"
 
   validation {
-    condition     = can(regex("^([1-9][0-9]*h)?([1-9][0-9]*m)?$", var.scale_to_zero_after)) && var.scale_to_zero_after != ""
-    error_message = "scale_to_zero_after is a duration in hours and minutes, such as 15m or 1h30m; billet refuses one under 5m or over 24h."
+    # billet.yaml's own bounds, asked here so that no apply makes a deployment whose billet refuses to start.
+    condition = can(regex("^([1-9][0-9]*h)?([1-9][0-9]*m)?$", var.scale_to_zero_after)) && try(
+      tonumber(try(regex("^([0-9]+)h", var.scale_to_zero_after)[0], "0")) * 60 + tonumber(try(regex("([0-9]+)m$", var.scale_to_zero_after)[0], "0")) >= 5 &&
+      tonumber(try(regex("^([0-9]+)h", var.scale_to_zero_after)[0], "0")) * 60 + tonumber(try(regex("([0-9]+)m$", var.scale_to_zero_after)[0], "0")) <= 1440,
+    false)
+    error_message = "scale_to_zero_after is a duration in hours and minutes from 5m to 24h, such as 15m or 1h30m."
   }
 }
 

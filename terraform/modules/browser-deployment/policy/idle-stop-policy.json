@@ -16,12 +16,11 @@
       "Effect": "Allow",
       "Action": [
         "scheduler:CreateSchedule",
-        "scheduler:UpdateSchedule",
         "scheduler:GetSchedule",
         "scheduler:DeleteSchedule"
       ],
       "Resource": [
-        "arn:aws:scheduler:us-west-2:000000000000:schedule/TFWAKEGROUP/TFWAKEPREFIX-*"
+        "arn:aws:scheduler:us-west-2:000000000000:schedule/TFWAKEGROUP/TFWAKEPREFIX-????????????????????"
       ]
     },
     {

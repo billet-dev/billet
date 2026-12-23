@@ -109,16 +109,25 @@ The `browser_gateway` role converges the instance (`playbooks/browser_gateway.ym
 
 ## Scale to zero, for development only
 
-`scale_to_zero = true` stops the host when the deployment is idle and starts it again when it is needed (#2256). It is for a development deployment and nothing else: a session asked of a stopped host waits for it to boot, about 38 seconds to its browser (measured on 2026-12-19), and a stopped host answers nothing at all, its edge included. It is off by default, and refused with `gateway_instance` and with `ledger`.
+`scale_to_zero = true` stops the host when the deployment is idle and starts it again when it is needed (#2256). It is for a development deployment and nothing else: a session asked of a stopped host waits for it to boot, 27 to 38 seconds to its browser (ten starts, measured on 2026-12-17), and a stopped host answers nothing at all, its edge included. It is off by default, and refused with `gateway_instance` and with `ledger`.
 
-**What stops it.** billet itself, once nothing has happened for `scale_to_zero_after` (15 minutes) and nothing is due soon; it backs its ledger up first, writes a schedule that starts the host again, and then stops its own instance. The host's role may stop that one instance and start none.
+**What stops it.** billet itself, once nothing has happened for `scale_to_zero_after` (15 minutes) and nothing is due soon; it writes a schedule that starts the host again, backs the deployment up off the host, checks the schedule is still there, and only then stops its own instance; whatever of that fails, the host stays up. The host's role may stop that one instance and start none.
 
 **What starts it.** Two things, each allowed to start that one instance and to stop none:
 
 - The schedule, five minutes before the next due work (a keep-alive, a webhook's retry or an alert), or after a day at the latest. A wake that kept failing lands in a queue billet reads when its host is next up, and says.
-- The waker, a Lambda function a client calls before it connects. `POST` to `waker_url` answers `200` with `{"state": "running"}` once EC2 says the host is running, or `202` with `starting` or `stopping` and a `Retry-After`; with `edge_url` set, the answer names the edge too. Running is EC2's word: the edge may refuse connections for some seconds more while the host boots.
+- The waker, a Lambda function a client calls before it connects. `POST` to `waker_url` answers `200` with `{"state": "running"}` once EC2 says the host is running, or `202` with `starting` or `stopping` and a `Retry-After`; with `edge_url` set, the answer names the edge too. Running is EC2's word, not a promise the edge answers: the host may still be booting, or billet may be about to stop it. So a client that cannot connect to the edge calls the waker again, after a `200` too, every few seconds and for a bounded time. Any other answer, a `502` among them, is a failure to try again later.
 
-**Who may call the waker.** By default a caller AWS has authenticated (`AWS_IAM`), whose own policy allows `lambda:InvokeFunctionUrl` and `lambda:InvokeFunction` on `waker_function_arn`. For a client with no AWS credentials, use a waker token. A waker token can only start the host; an application's key is never one.
+**Who may call the waker.** By default a caller AWS has authenticated (`AWS_IAM`), whose own policy allows both actions below on `waker_function_arn`. Keep both conditions: a caller who may also invoke the function directly writes its own event, and could name anyone in the log.
+
+```json
+[
+  {"Effect": "Allow", "Action": "lambda:InvokeFunctionUrl", "Resource": "<waker_function_arn>", "Condition": {"StringEquals": {"lambda:FunctionUrlAuthType": "AWS_IAM"}}},
+  {"Effect": "Allow", "Action": "lambda:InvokeFunction", "Resource": "<waker_function_arn>", "Condition": {"Bool": {"lambda:InvokedViaFunctionUrl": "true"}}}
+]
+```
+
+For a client with no AWS credentials, use a waker token. A waker token can only start the host; an application's key is never one.
 
 1. `billet init waker-token --out waker-token` makes a token of 256 random bits in a file only you can read, and prints its SHA-256. The token itself is printed nowhere.
 2. Put the file's contents in your application's secret store, by the store's own way of taking a file, and delete the file. The application sends it as `Authorization: Bearer <token>`.
@@ -126,9 +135,17 @@ The `browser_gateway` role converges the instance (`playbooks/browser_gateway.ym
 
 To replace a token without an outage, make a second one, add its hash beside the first and apply, move the application to the new token, then remove the first hash and apply again. The function compares every hash in constant time.
 
-**What is logged.** Each call is one line in `waker_log_group`, kept 90 days: the caller's IAM ARN, or `token` and the first eight characters of its hash, never the token; the state it was answered; and whether it started the host. A leaked token can keep the host awake and nothing more, and that shows there.
+**What is logged.** Each `POST` is one line in `waker_log_group`, kept 90 days: the caller's IAM ARN, or `token` and the first eight characters of its hash, never the token; the state it was answered; and whether it started the host, null where a failure left that unknown. A leaked token can keep the host awake and nothing more, and that shows there.
 
 **Converging it.** A stopped host answers no converge: wake it first. While a converge holds the host, billet does not stop it.
+
+**Turning it off, or destroying it.** The apply that sets `scale_to_zero = false` removes what wakes the host, so it is run with the host up and held up:
+
+1. Wake the host, then `billet drain --node <node_name>` on it, which billet never stops a host under. If the host stops all the same, its stop had already begun: wake it and look again.
+2. Apply with `scale_to_zero = false`. From here the host cannot stop itself, since billet stops no host whose wake it could not write.
+3. Converge the host, which takes `idle_stop` out of its `billet.yaml`, then `billet resume --node <node_name>`.
+
+A host left stopped by another order has only its operator to start it (`aws ec2 start-instances`). A destroy needs none of this: it removes the host stopped or running.
 
 **What it costs while stopped.** The host's disks and its Elastic IP, and the keys and stored objects as ever; nothing for the instance.
 

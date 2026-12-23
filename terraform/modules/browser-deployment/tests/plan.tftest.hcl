@@ -1600,7 +1600,7 @@ run "scale_to_zero_stops_one_host_and_wakes_it" {
   assert {
     condition = { for s in jsondecode(aws_iam_role_policy.host_idle_stop[0].policy).Statement : s.Sid => s.Resource } == {
       BilletIdleStopHost         = ["arn:aws:ec2:eu-west-1:123456789012:instance/i-0host"]
-      BilletIdleStopWake         = ["arn:aws:scheduler:eu-west-1:123456789012:schedule/browsers-test-wake/browsers-test-*"]
+      BilletIdleStopWake         = ["arn:aws:scheduler:eu-west-1:123456789012:schedule/browsers-test-wake/browsers-test-????????????????????"]
       BilletIdleStopPassWakeRole = ["arn:aws:iam::123456789012:role/browsers-test-wake"]
       BilletIdleStopFailedWakes  = ["arn:aws:sqs:eu-west-1:123456789012:browsers-test-wake-failed"]
     }
@@ -1647,8 +1647,10 @@ run "scale_to_zero_stops_one_host_and_wakes_it" {
   }
 
   assert {
-    condition     = aws_lambda_function_url.waker[0].authorization_type == "NONE"
-    error_message = "a waker with tokens is not reachable by a client with no AWS credentials"
+    condition = (aws_lambda_function_url.waker[0].authorization_type == "NONE"
+      && aws_lambda_permission.waker_public_url[0].action == "lambda:InvokeFunctionUrl" && aws_lambda_permission.waker_public_url[0].principal == "*" && aws_lambda_permission.waker_public_url[0].function_url_auth_type == "NONE"
+    && aws_lambda_permission.waker_public_invoke[0].action == "lambda:InvokeFunction" && aws_lambda_permission.waker_public_invoke[0].principal == "*" && aws_lambda_permission.waker_public_invoke[0].invoked_via_function_url == true)
+    error_message = "a waker with tokens is not reachable, through its URL alone, by a client with no AWS credentials"
   }
 
   assert {
@@ -1663,6 +1665,11 @@ run "scale_to_zero_stops_one_host_and_wakes_it" {
     }
     error_message = "the host is not configured to stop when idle and be woken by this module's schedules"
   }
+
+  assert {
+    condition     = yamldecode(output.billet_config).server.idle_stop == output.converge_inventory.billet_config.server.idle_stop
+    error_message = "billet_config does not say what the converge's inventory says of the idle stop"
+  }
 }
 
 # WITHOUT A TOKEN THE URL IS NEVER PUBLIC.
@@ -1676,6 +1683,11 @@ run "a_waker_with_no_token_takes_iam_callers_alone" {
   assert {
     condition     = aws_lambda_function_url.waker[0].authorization_type == "AWS_IAM" && !contains(keys(aws_lambda_function.waker[0].environment[0].variables), "BILLET_WAKER_TOKEN_SHA256S")
     error_message = "a waker given no token is open to anyone"
+  }
+
+  assert {
+    condition     = length(aws_lambda_permission.waker_public_url) == 0 && length(aws_lambda_permission.waker_public_invoke) == 0
+    error_message = "a waker given no token grants everyone its invocation"
   }
 }
 
@@ -1723,4 +1735,79 @@ run "at_most_two_waker_tokens" {
   }
 
   expect_failures = [var.waker_token_sha256s]
+}
+
+run "no_idle_window_under_five_minutes" {
+  command = plan
+
+  variables {
+    scale_to_zero       = true
+    scale_to_zero_after = "4m"
+  }
+
+  expect_failures = [var.scale_to_zero_after]
+}
+
+run "no_idle_window_over_a_day" {
+  command = plan
+
+  variables {
+    scale_to_zero       = true
+    scale_to_zero_after = "24h1m"
+  }
+
+  expect_failures = [var.scale_to_zero_after]
+}
+
+run "no_idle_window_of_a_day_and_an_hour" {
+  command = plan
+
+  variables {
+    scale_to_zero       = true
+    scale_to_zero_after = "25h"
+  }
+
+  expect_failures = [var.scale_to_zero_after]
+}
+
+run "an_idle_window_of_five_minutes" {
+  command = plan
+
+  variables {
+    scale_to_zero       = true
+    scale_to_zero_after = "5m"
+  }
+
+  assert {
+    condition     = output.converge_inventory.billet_config.server.idle_stop.after == "5m"
+    error_message = "the idle window asked for does not reach billet.yaml"
+  }
+}
+
+run "an_idle_window_of_a_day" {
+  command = plan
+
+  variables {
+    scale_to_zero       = true
+    scale_to_zero_after = "24h"
+  }
+
+  assert {
+    condition     = output.converge_inventory.billet_config.server.idle_stop.after == "24h"
+    error_message = "the idle window asked for does not reach billet.yaml"
+  }
+}
+
+run "an_idle_window_of_hours_and_minutes" {
+  command = plan
+
+  variables {
+    scale_to_zero       = true
+    scale_to_zero_after = "1h30m"
+  }
+
+  assert {
+    condition     = output.converge_inventory.billet_config.server.idle_stop.after == "1h30m"
+    error_message = "the idle window asked for does not reach billet.yaml"
+  }
 }

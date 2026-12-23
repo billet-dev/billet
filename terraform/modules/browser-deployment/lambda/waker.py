@@ -3,19 +3,23 @@
 One route, a POST to the function's URL. It reads the host's state from EC2 and answers at once,
 never waiting for the host:
 
-  200 {"state": "running"}    connect to the edge: a refusal there means it is booting
+  200 {"state": "running"}    connect to the edge
   202 {"state": "starting"}   the host was stopped and was asked to start, or is starting already
   202 {"state": "stopping"}   EC2 refuses a start until the stop has ended (measured 2026-12-19)
 
 with the edge's address beside the state where the module was given one. A 202 carries Retry-After.
 
+RUNNING IS EC2'S WORD, NEVER A PROMISE THE EDGE ANSWERS: the host may be booting, or billet may be about
+to stop it. A client whose connection to the edge fails asks here again, after a 200 too.
+
 WHO MAY CALL is decided before EC2 is asked anything. Under AWS_IAM, Lambda has already refused
 everyone else and names the caller; with a waker token, the token's SHA-256 is one this function was
 given. NEVER AN APPLICATION'S KEY: those are the stopped host's ledger's to judge.
 
-EVERY CALL IS ONE LINE IN THE LOG: who called (the IAM principal, or the first eight characters of the
+EVERY POST IS ONE LINE IN THE LOG: who called (the IAM principal, or the first eight characters of the
 token's SHA-256, never the token), what state it was answered, and whether it started the host, so a
-leaked token keeping a development host awake shows.
+leaked token keeping a development host awake shows. A call that ended in an error is logged too, its
+state "error" and whether it started the host null: a start whose answer was lost may have been taken.
 
 WHAT IT CANNOT TELL IT RAISES: a state read that failed, or a start refused for any reason but the two
 below, is an error on the function's own metric and a 502 to the caller, never an answer that reads
@@ -39,7 +43,9 @@ TOKENS_ENV = "BILLET_WAKER_TOKEN_SHA256S"
 RETRY_SECONDS = 2
 CAPACITY_RETRY_SECONDS = 30
 
-_BEARER = re.compile(r"\ABearer ([\x21-\x7e]{32,512})\Z", re.IGNORECASE)
+# THE ONE SHAPE `billet init waker-token` MAKES, 32 random bytes in unpadded base64url, so the hash of a
+# word somebody chose is never a token.
+_BEARER = re.compile(r"\ABearer ([A-Za-z0-9_-]{43})\Z", re.IGNORECASE)
 
 _ec2 = boto3.client("ec2")
 
@@ -55,7 +61,11 @@ def handler(event, _context):
         _log("unrecognized", None, False)
         return _answer(401, {"error": "unauthenticated"}, {"WWW-Authenticate": "Bearer"})
 
-    state, started = _wake(os.environ[INSTANCE_ENV])
+    try:
+        state, started = _wake(os.environ[INSTANCE_ENV])
+    except Exception:
+        _log(caller, "error", None)
+        raise
     _log(caller, state, started)
 
     if state == "gone":
@@ -109,7 +119,9 @@ def _wake(instance_id):
             return "no_capacity", False
         raise
 
-    changes = answer.get("StartingInstances") or [{}]
+    changes = [c for c in answer.get("StartingInstances", []) if c.get("InstanceId") == instance_id]
+    if len(changes) != 1:
+        raise RuntimeError("EC2 did not say it started the host")
     # ANOTHER CALL'S START, or the scheduled wake's, answers this one too: it started nothing.
     return "starting", (changes[0].get("PreviousState") or {}).get("Name") == "stopped"
 

@@ -1,6 +1,6 @@
 # SCALE TO ZERO (#2256): a deployment whose host stops when idle, the schedule that wakes it for its due
 # work, and the function that wakes it for a client. For a development deployment alone: a session asked
-# of a stopped host waits for it to boot, about 38 s to its CDP (measured 2026-12-19).
+# of a stopped host waits for it to boot, 27 to 38 s to its CDP (measured 2026-12-17).
 
 locals {
   scale_to_zero = var.scale_to_zero ? 1 : 0
@@ -216,11 +216,34 @@ resource "aws_lambda_function" "waker" {
 }
 
 # WITH A TOKEN THE URL IS PUBLIC and the function refuses whoever holds none; without one AWS_IAM is
-# Lambda's to hold. For a public URL the provider adds the two permissions AWS asks of it (its
-# function_url resource, read 2026-12-23).
+# Lambda's to hold.
 resource "aws_lambda_function_url" "waker" {
   count = local.scale_to_zero
 
   function_name      = aws_lambda_function.waker[0].function_name
   authorization_type = length(var.waker_token_sha256s) > 0 ? "NONE" : "AWS_IAM"
+}
+
+# THE TWO GRANTS A PUBLIC URL NEEDS, written out: the provider adds its own only when it makes a URL
+# public at its creation (v6.75.0, read 2026-12-23), so a first token given to a waker already applied
+# for AWS_IAM would leave every caller answered 403.
+resource "aws_lambda_permission" "waker_public_url" {
+  count = var.scale_to_zero && length(var.waker_token_sha256s) > 0 ? 1 : 0
+
+  statement_id           = "BilletWakerUrl"
+  action                 = "lambda:InvokeFunctionUrl"
+  function_name          = aws_lambda_function.waker[0].function_name
+  principal              = "*"
+  function_url_auth_type = "NONE"
+}
+
+# THROUGH THE URL ALONE, never the function invoked beside it.
+resource "aws_lambda_permission" "waker_public_invoke" {
+  count = var.scale_to_zero && length(var.waker_token_sha256s) > 0 ? 1 : 0
+
+  statement_id             = "BilletWakerInvoke"
+  action                   = "lambda:InvokeFunction"
+  function_name            = aws_lambda_function.waker[0].function_name
+  principal                = "*"
+  invoked_via_function_url = true
 }

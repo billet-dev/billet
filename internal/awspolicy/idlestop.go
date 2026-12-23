@@ -4,10 +4,12 @@ import (
 	"errors"
 	"fmt"
 	"regexp"
+	"strings"
 
 	"github.com/billet-dev/billet/internal/awsinstance"
 	"github.com/billet-dev/billet/internal/awsscheduler"
 	"github.com/billet-dev/billet/internal/awssqs"
+	"github.com/billet-dev/billet/internal/config"
 )
 
 // IdleStop describes what a browser deployment's control plane stops its own host with and is woken
@@ -60,11 +62,12 @@ func idleStopStatements(partition, suffix, region string, s IdleStop) ([]Stateme
 		},
 		{
 			Sid: "BilletIdleStopWake", Effect: "Allow",
-			Action: awsscheduler.IAMActions(),
-			// THE HYPHEN ENDS THE PREFIX, as it does in every name an idle stop writes, so a deployment
-			// whose prefix begins with this one's is not reached.
-			Resource: []string{fmt.Sprintf("arn:%s:scheduler:%s:%s:schedule/%s/%s-*", partition, region, s.Account,
-				s.Group, s.Prefix)},
+			// WHAT THE STOPPER CALLS: it writes each wake once, under a name of its own, and changes none.
+			Action: []string{awsscheduler.ActionCreate, awsscheduler.ActionGet, awsscheduler.ActionDelete},
+			// ONE '?' FOR EACH DIGIT of the stop's time that ends every name it writes, so in a shared group
+			// a deployment "dev" reaches none of "dev-2"'s.
+			Resource: []string{fmt.Sprintf("arn:%s:scheduler:%s:%s:schedule/%s/%s-%s", partition, region, s.Account,
+				s.Group, s.Prefix, strings.Repeat("?", config.IdleWakeSuffixLen-1))},
 		},
 		{
 			Sid: "BilletIdleStopPassWakeRole", Effect: "Allow",

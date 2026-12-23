@@ -8,9 +8,11 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
-	"os"
+	"io"
+	"path/filepath"
 
 	"github.com/billet-dev/billet/internal/cli"
+	"github.com/billet-dev/billet/internal/durablefile"
 )
 
 // wakerTokenBytes is how much randomness a waker token holds. The waker is given its plain SHA-256,
@@ -39,19 +41,26 @@ func cmdInitWakerToken(_ context.Context, env cli.Env, args []string) error {
 
 	token := base64.RawURLEncoding.EncodeToString(raw)
 
-	// O_EXCL, so a token already in use is never written over.
-	f, err := os.OpenFile(*out, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
-	if err != nil {
-		return fmt.Errorf("make the waker token's file: %w", err)
+	dir, name := filepath.Split(*out)
+	if name == "" {
+		return fmt.Errorf("--out %q names a directory, not a file", *out)
 	}
 
-	_, err = f.WriteString(token)
-	if err = errors.Join(err, f.Sync(), f.Close()); err != nil {
-		return errors.Join(fmt.Errorf("write the waker token: %w", err), os.Remove(*out))
+	// NEVER OVER A FILE THAT EXISTS, which may be a token in use, and whole or not at all.
+	if _, err := (durablefile.Installer{}).InstallNew(filepath.Clean(dir), name, 0o600, func(w io.Writer) error {
+		_, err := io.WriteString(w, token)
+
+		return err
+	}); err != nil {
+		return fmt.Errorf("write the waker token: %w", err)
 	}
 
 	digest := sha256.Sum256([]byte(token))
-	fmt.Fprintln(env.Stdout, hex.EncodeToString(digest[:]))
+	if _, err := fmt.Fprintln(env.Stdout, hex.EncodeToString(digest[:])); err != nil {
+		return fmt.Errorf("the waker token is in %s, but its SHA-256 could not be printed (hash the file's own bytes for "+
+			"it, or remove the file and run this again): %w", *out, err)
+	}
+
 	fmt.Fprintf(env.Stderr, "wrote the token to %s, readable by you alone; the line above is its SHA-256, for the "+
 		"browser-deployment module's waker_token_sha256s. Put the file's contents in your application's secret store "+
 		"and delete the file.\n", *out)
