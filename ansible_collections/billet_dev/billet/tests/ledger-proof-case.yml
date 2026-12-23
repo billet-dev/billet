@@ -281,6 +281,9 @@
                 that:
                   - "'BILLET IS STOPPED ON THIS HOST' in billet_proof_said"
                   - billet_proof_named in billet_proof_said
+                  - >-
+                    ('let the billet command that is changing the directory finish' in billet_proof_said)
+                    == (billet_proof_case.holds | default('ledger') == 'authority')
                   - "'is safe in ' ~ billet_proof_dir ~ '/recovery/server' in billet_proof_said"
                   - "'then converge this host again' in billet_proof_said"
                   - billet_proof_after.results[0].stat.checksum == billet_proof_before.results[0].stat.checksum

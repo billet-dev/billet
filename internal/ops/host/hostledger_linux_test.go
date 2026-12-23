@@ -12,6 +12,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -19,9 +20,9 @@ import (
 
 	"github.com/billet-dev/billet/internal/cli"
 	"github.com/billet-dev/billet/internal/hostauthority"
+	"github.com/billet-dev/billet/internal/retirement"
 	"github.com/billet-dev/billet/internal/state"
 	"github.com/billet-dev/billet/internal/state/ledgertest"
-	"github.com/billet-dev/billet/internal/wirecert"
 )
 
 func hostLedger(t *testing.T, args ...string) (string, error) {
@@ -309,7 +310,7 @@ func TestALedgersCopyIsItsOwners(t *testing.T) {
 	}
 
 	uid, gid := ownerOf(t, state.LedgerPath(dir))
-	want := []chownCall{{path: wirecert.AuthorityLockPath(dir), uid: uid, gid: gid}, {path: copied, uid: uid, gid: gid}}
+	want := []chownCall{{path: copied, uid: uid, gid: gid}}
 	if !slices.Equal(*calls, want) {
 		t.Errorf("the snapshot gave away %+v, want %+v", *calls, want)
 	}
@@ -698,8 +699,10 @@ func TestALedgersHolderIsNamedWithoutItsArguments(t *testing.T) {
 }
 
 // A COMMAND CHANGING THE DIRECTORY HAS ENDED BEFORE IT IS COPIED OR PUT BACK (#2479),
-// though it opens no ledger, and where there is no ledger at all.
+// though it opens no ledger, and where there is no ledger at all. The first ask, made
+// while billet serves, waits for it too.
 func TestADirectoryACommandIsChangingIsNeitherCopiedNorReplaced(t *testing.T) {
+	useRetirementRoot(t)
 	seeing(t)
 
 	for name, ledger := range map[string]bool{"a ledger": true, "no ledger": false} {
@@ -710,6 +713,7 @@ func TestADirectoryACommandIsChangingIsNeitherCopiedNorReplaced(t *testing.T) {
 			}
 
 			copied := filepath.Join(t.TempDir(), "billet.db")
+			holders := []string{"holders", "--state-dir", dir}
 			snapshot := []string{"snapshot", "--state-dir", dir, "--to", copied}
 			restore := []string{"restore", "--state-dir", dir, "--no-ledger"}
 
@@ -726,8 +730,15 @@ func TestADirectoryACommandIsChangingIsNeitherCopiedNorReplaced(t *testing.T) {
 				t.Fatal(err)
 			}
 
-			for _, args := range [][]string{snapshot, restore} {
-				if out, err := hostLedger(t, append(args, "--wait", "50ms")...); err == nil ||
+			// THE LEDGER'S LOCK IS HELD AS WELL, so a command that took it first would say so.
+			plane, err := state.LockStateDir(dir)
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			for _, args := range [][]string{holders, snapshot, restore} {
+				out, err := hostLedger(t, append(args, "--wait", "50ms")...)
+				if !errors.Is(err, context.DeadlineExceeded) || errors.Is(err, state.ErrLocked) ||
 					!strings.Contains(err.Error(), "a command may still be changing "+dir) {
 					t.Errorf("%s beside a change: %q, %v", args[0], out, err)
 				}
@@ -739,22 +750,84 @@ func TestADirectoryACommandIsChangingIsNeitherCopiedNorReplaced(t *testing.T) {
 				t.Errorf("the refused restore left the ledger as %v", err)
 			}
 
-			released := make(chan error, 1)
-
-			time.AfterFunc(200*time.Millisecond, func() { released <- change.Release() })
-
-			out, err := hostLedger(t, append(snapshot, "--wait", "1m")...)
-			if err != nil {
-				t.Errorf("a snapshot whose change ended: %v", err)
-			}
-
-			if want := map[bool]string{true: "copied the ledger", false: "no ledger"}[ledger]; !strings.Contains(out, want) {
-				t.Errorf("the snapshot said %q, want %q", out, want)
-			}
-
-			if err := <-released; err != nil {
+			if err := errors.Join(plane.Release(), change.Release()); err != nil {
 				t.Fatal(err)
 			}
+
+			for _, args := range [][]string{holders, snapshot, restore} {
+				change, err := hostauthority.Open(t.Context(), dir, hostauthority.Intent{AcrossFence: true})
+				if err != nil {
+					t.Fatal(err)
+				}
+
+				// RELEASED ONLY ONCE THE COMMAND WAITS on its context, which it does for the lock.
+				ctx := waitedOn{Context: t.Context(), once: &sync.Once{}, waiting: make(chan struct{})}
+				answered := make(chan error, 1)
+
+				go func() {
+					answered <- Ledger(ctx, cli.Env{Stdout: io.Discard, Stderr: io.Discard}, append(args, "--wait", "1m"))
+				}()
+
+				select {
+				case <-ctx.waiting:
+				case err := <-answered:
+					t.Fatalf("%s answered beside a change: %v", args[0], err)
+				}
+
+				if err := change.Release(); err != nil {
+					t.Fatal(err)
+				}
+
+				if err := <-answered; err != nil {
+					t.Errorf("%s once the change ended: %v", args[0], err)
+				}
+			}
 		})
+	}
+}
+
+// waitedOn is a context that says when somebody first waits on it.
+type waitedOn struct {
+	context.Context
+	once    *sync.Once
+	waiting chan struct{}
+}
+
+func (w waitedOn) Done() <-chan struct{} {
+	w.once.Do(func() { close(w.waiting) })
+
+	return w.Context.Done()
+}
+
+// ONLY A HELD LOCK IS A COMMAND TO WAIT FOR: a host whose authority record is damaged is
+// said to be that, since nothing there will finish.
+func TestADamagedAuthorityIsNotACommandToWaitFor(t *testing.T) {
+	useRetirementRoot(t)
+	seeing(t)
+
+	dir := ledgertest.Dir(t)
+	fence(t, dir)
+
+	// A global lock beside no service-account record.
+	if err := os.WriteFile(retirement.GlobalLockPath(), nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	_, err := hostLedger(t, "restore", "--state-dir", dir, "--no-ledger", "--wait", "1ms")
+
+	var damaged retirement.DamagedError
+	if !errors.As(err, &damaged) || strings.Contains(err.Error(), "may still be changing") {
+		t.Errorf("a damaged authority is refused as %v", err)
+	}
+}
+
+// A HOST GAINING ITS CONTROL PLANE HAS NO DIRECTORY YET, and nothing to copy.
+func TestAnAbsentDirectoryHasNoLedger(t *testing.T) {
+	useRetirementRoot(t)
+
+	out, err := hostLedger(t, "snapshot", "--state-dir", filepath.Join(t.TempDir(), "none"),
+		"--to", filepath.Join(t.TempDir(), "billet.db"), "--wait", "1ms")
+	if err != nil || !strings.Contains(out, "no ledger") {
+		t.Errorf("an absent directory: %q, %v", out, err)
 	}
 }

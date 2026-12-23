@@ -12,8 +12,8 @@ import (
 
 	"github.com/billet-dev/billet/internal/cli"
 	"github.com/billet-dev/billet/internal/hostauthority"
+	"github.com/billet-dev/billet/internal/retirement"
 	"github.com/billet-dev/billet/internal/state"
-	"github.com/billet-dev/billet/internal/wirecert"
 )
 
 // `billet host-ledger` is how the host role's upgrade copies a stopped control plane's
@@ -69,6 +69,17 @@ func cmdLedgerHolders(ctx context.Context, env cli.Env, args []string) error {
 		return err
 	}
 
+	// WHILE BILLET STILL SERVES, so a backup under way, or a change to the directory, is
+	// waited for before the caller stops anything.
+	acc, err := holdIdentity(ctx, env, *dir, *wait)
+	if err == nil {
+		err = releaseIdentity(env, acc, nil)
+	}
+
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
+
 	if err := awaitNoHolders(ctx, state.LedgerPath(*dir), *except, *wait); err != nil {
 		return fmt.Errorf("the ledger is not free: %w", err)
 	}
@@ -96,7 +107,7 @@ func cmdLedgerSnapshot(ctx context.Context, env cli.Env, args []string) (err err
 
 	// A DIRECTORY WITH NO LEDGER IS STILL COPIED BY THE CALLER, a PostgreSQL deployment's
 	// among them, so its other writers are waited for before that is answered too.
-	acc, err := quietIdentity(ctx, *dir, *wait)
+	acc, err := quietIdentity(ctx, env, *dir, *wait)
 	if errors.Is(err, os.ErrNotExist) {
 		fmt.Fprintln(env.Stdout, "no ledger")
 
@@ -107,7 +118,7 @@ func cmdLedgerSnapshot(ctx context.Context, env cli.Env, args []string) (err err
 		return fmt.Errorf("the ledger was not copied: %w", err)
 	}
 
-	defer func() { err = errors.Join(err, acc.Release()) }()
+	defer func() { err = releaseIdentity(env, acc, err) }()
 
 	owner, err := os.Lstat(ledger)
 	if errors.Is(err, os.ErrNotExist) {
@@ -168,12 +179,12 @@ func cmdLedgerRestore(ctx context.Context, env cli.Env, args []string) (err erro
 		}
 	}
 
-	acc, err := quietIdentity(ctx, *dir, *wait)
+	acc, err := quietIdentity(ctx, env, *dir, *wait)
 	if err != nil {
 		return fmt.Errorf("the ledger was not replaced: %w", err)
 	}
 
-	defer func() { err = errors.Join(err, acc.Release()) }()
+	defer func() { err = releaseIdentity(env, acc, err) }()
 
 	lock, err := quietLedger(ctx, *dir, *wait)
 	if err != nil {
@@ -254,35 +265,69 @@ func publishLedger(dir, from string, log bool, owner os.FileInfo) error {
 
 // quietIdentity is the identity directory's exclusion, taken under a maintenance fence.
 //
-// HELD ONCE, IT PROVES THE DIRECTORY QUIET FOR AS LONG AS THE FENCE STANDS (#2479): every
+// HELD ONCE, IT PROVES THE DIRECTORY QUIET FOR AS LONG AS THE FENCE STANDS (#2479): a
 // command that changes the directory holds the same locks and reads the fence under them,
 // so one begun before has ended and one begun after refuses. An absent directory is
 // os.ErrNotExist.
-func quietIdentity(ctx context.Context, dir string, wait time.Duration) (*hostauthority.Access, error) {
+func quietIdentity(ctx context.Context, env cli.Env, dir string, wait time.Duration) (*hostauthority.Access, error) {
+	acc, err := holdIdentity(ctx, env, dir, wait)
+	if err != nil {
+		return nil, err
+	}
+
+	if err := requireFence(dir); err != nil {
+		return nil, errors.Join(err, acc.Release())
+	}
+
+	return acc, nil
+}
+
+// holdIdentity takes the exclusion, waiting out a running backup (#1776), and says a
+// command may still be changing the directory only where one held a lock to the end.
+func holdIdentity(ctx context.Context, env cli.Env, dir string, wait time.Duration) (*hostauthority.Access, error) {
 	owner, err := identityOwner(dir)
 	if err != nil {
 		return nil, fmt.Errorf("inspect %s: %w", dir, err)
 	}
 
-	authority := wirecert.AuthorityLockPath(dir)
-	_, lockErr := os.Lstat(authority)
-
-	acc, err := hostauthority.Open(ctx, dir, hostauthority.Intent{Wait: wait, AcrossFence: true})
-	if err != nil {
+	acc, err := hostauthority.Open(ctx, dir, hostauthority.Intent{
+		// Never no wait at all, which answers a held lock with no error of its own.
+		Wait:        max(wait, time.Millisecond),
+		BackupWait:  retirement.BackupWait,
+		Waiting:     waitingOnBackup(env, "billet host-ledger", retirement.BackupWait),
+		AcrossFence: true,
+	})
+	if errors.Is(err, context.DeadlineExceeded) {
 		return nil, fmt.Errorf("a command may still be changing %s: %w", dir, err)
 	}
 
-	// A LOCK THIS MADE IS THE DIRECTORY'S ACCOUNT'S: on a host with no recorded service
-	// account nothing else gives it away, and the control plane could not take root's.
-	if errors.Is(lockErr, os.ErrNotExist) && geteuid() == 0 {
-		err = giveCopy(authority, owner)
+	if err != nil {
+		return nil, fmt.Errorf("take the locks of %s: %w", dir, err)
 	}
 
-	if err := errors.Join(err, requireFence(dir)); err != nil {
-		return nil, errors.Join(err, acc.Release())
+	if st, ok := owner.Sys().(*syscall.Stat_t); ok && geteuid() == 0 {
+		if err := acc.Lock().GiveCreated(int(st.Uid), int(st.Gid)); err != nil {
+			return nil, errors.Join(err, acc.Release())
+		}
 	}
 
 	return acc, nil
+}
+
+// releaseIdentity drops the exclusion. WHAT WAS DONE STANDS, so its failure after a success
+// is said and is not the command's: a caller told that a ledger already put back was not
+// would leave billet stopped over it.
+func releaseIdentity(env cli.Env, acc *hostauthority.Access, err error) error {
+	rerr := acc.Release()
+	if err != nil {
+		return errors.Join(err, rerr)
+	}
+
+	if rerr != nil {
+		fmt.Fprintf(env.Stderr, "warn     could not release the authority exclusion cleanly: %v\n", rerr)
+	}
+
+	return nil
 }
 
 func requireFence(dir string) error {
@@ -295,7 +340,8 @@ func requireFence(dir string) error {
 }
 
 // quietLedger is the ledger's directory locked and nobody left with the ledger open, or
-// neither. One wait bounds both, since a command that is finishing may hold either.
+// neither. One wait bounds both, since a command that is finishing may hold either. Its
+// caller holds quietIdentity, whose fence keeps a command from opening the ledger after.
 func quietLedger(ctx context.Context, dir string, wait time.Duration) (*state.DirectoryLock, error) {
 	deadline := time.Now().Add(wait)
 
@@ -327,12 +373,6 @@ func quietLedger(ctx context.Context, dir string, wait time.Duration) (*state.Di
 		if st, ok := owner.Sys().(*syscall.Stat_t); ok {
 			err = lock.Chown(int(st.Uid), int(st.Gid))
 		}
-	}
-
-	// THE FENCE BEFORE THE SCAN: a scan with no fence up says nothing of a command that
-	// opens the ledger a moment later.
-	if err == nil {
-		err = requireFence(dir)
 	}
 
 	if err == nil {

@@ -1087,6 +1087,14 @@ func TestAnAuthorityIsNotChangedUnderAnUpgrade(t *testing.T) {
 
 	for name, run := range map[string]func() error{
 		"rotate": func() error { return cmdCARotate(t.Context(), env, []string{"--config", cfg}) },
+		"sync": func() error {
+			release, err := AuthorityLockAccess(t.Context(), dir)
+			if err == nil {
+				err = release()
+			}
+
+			return err
+		},
 		"retire": func() error { return cmdCARetire(t.Context(), env, []string{"--config", cfg, "--force"}) },
 	} {
 		if err := run(); !errors.Is(err, state.ErrMaintenance) {

@@ -109,7 +109,7 @@ func Under(ctx context.Context, dir string, fn func() error) error {
 	}
 
 	acc, err := Open(ctx, dir,
-		// The opener fn runs asks the fence itself, and a quiescent probe's may cross it.
+		// The opener fn runs asks the fence itself.
 		Intent{Create: !retirement.SupportedHere(), Wait: Wait, AcrossFence: true})
 	if err != nil {
 		return err

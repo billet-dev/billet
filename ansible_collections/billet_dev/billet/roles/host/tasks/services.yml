@@ -219,7 +219,7 @@
     fail_msg: >-
       The upgrade did not start, and billet was not stopped:
       {{ billet_ledger_holders_before_upgrade.stderr | default('') | trim | regex_replace('^billet: ', '') }}.
-      End that process, or let it finish, and converge again.
+      End that process, or let the command finish, and converge again.
   when:
     - billet_binary_upgrade | default(false)
     - not ansible_check_mode
