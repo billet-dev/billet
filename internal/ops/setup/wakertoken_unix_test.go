@@ -78,6 +78,28 @@ func TestAWakerTokenIsWhereItsPathLeads(t *testing.T) {
 		t.Errorf("the path given does not lead to the token: %v", err)
 	}
 
+	// A PATH ITS CALLER COULD NOT OPEN is refused before a token is made: "..", past a directory that
+	// cannot be searched, or is not there.
+	locked := filepath.Join(root, "locked")
+	if err := os.Mkdir(locked, 0o000); err != nil {
+		t.Fatal(err)
+	}
+
+	for _, through := range []string{"locked", "missing"} {
+		if through == "locked" && os.Geteuid() == 0 {
+			continue
+		}
+
+		if err := Init(t.Context(), cli.Env{Stdout: &bytes.Buffer{}, Stderr: &bytes.Buffer{}},
+			[]string{"waker-token", "--out", root + "/" + through + "/../lost"}); err == nil {
+			t.Errorf("a token was written through %s/..", through)
+		}
+
+		if _, err := os.Stat(filepath.Join(root, "lost")); !errors.Is(err, os.ErrNotExist) {
+			t.Errorf("a token was left where %s/.. leads: %v", through, err)
+		}
+	}
+
 	t.Chdir(root)
 
 	if err := Init(t.Context(), cli.Env{Stdout: &bytes.Buffer{}, Stderr: &bytes.Buffer{}},

@@ -197,8 +197,7 @@ resource "aws_lambda_function" "waker" {
   handler          = "waker.handler"
   filename         = data.archive_file.waker[0].output_path
   source_code_hash = data.archive_file.waker[0].output_base64sha256
-  # LONGER THAN ITS THREE CALLS TO EC2 CAN TAKE (waker.py bounds each to 8 s), so a call EC2 never answered
-  # is still logged.
+  # LONGER THAN waker.py GIVES ITSELF (WAKE_SECONDS), so a call EC2 never answered is still logged.
   timeout = 30
   tags    = local.tags
 

@@ -127,7 +127,7 @@ The `browser_gateway` role converges the instance (`playbooks/browser_gateway.ym
 ]
 ```
 
-While the waker takes a token, both are also granted to everyone, through the URL alone. If you later take its tokens away, AWS keeps a leftover grant of the second action, so the first alone is then enough to call it; a caller without the first is still refused.
+While the waker takes a token, both are also granted to everyone, through the URL alone. If you later take the tokens away from a waker whose first apply had one, the second grant stays behind, so a caller with the first action alone may then call it; a caller without the first is always refused. Give an IAM caller both.
 
 For a client with no AWS credentials, use a waker token. A waker token can only start the host; an application's key is never one.
 

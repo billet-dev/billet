@@ -26,11 +26,13 @@ below, is an error on the function's own metric and a 502 to the caller, never a
 as a state.
 """
 
+import contextlib
 import hashlib
 import hmac
 import json
 import os
 import re
+import signal
 
 import boto3
 from botocore.config import Config
@@ -46,10 +48,13 @@ CAPACITY_RETRY_SECONDS = 30
 
 # THE ONE SHAPE `billet init waker-token` MAKES, 32 random bytes in unpadded base64url, so the hash of a
 # word somebody chose is never a token: the last character carries four bits, so it is one of sixteen.
-_BEARER = re.compile(r"\A[Bb]earer ([A-Za-z0-9_-]{42}[AEIMQUYcgkosw048])\Z")
+_BEARER = re.compile(r"\A(?ai:Bearer) ([A-Za-z0-9_-]{42}[AEIMQUYcgkosw048])\Z")
 
-# EACH CALL IS BOUNDED AND SENT ONCE. Three of them end inside the function's own timeout, so what became of
-# a call is always logged; and a start sent again would be told the host was already starting, by itself.
+# EVERYTHING ASKED OF EC2 ENDS BY THIS, by the clock, inside the function's own timeout (waker.tf): an
+# invocation Lambda kills logs nothing, and it may have started the host.
+WAKE_SECONDS = 25
+
+# EACH CALL IS SENT ONCE: a start sent again would be told the host was already starting, by itself.
 _ec2 = boto3.client("ec2", config=Config(connect_timeout=2, read_timeout=6, retries={"total_max_attempts": 1}))
 
 
@@ -65,7 +70,8 @@ def handler(event, _context):
         return _answer(401, {"error": "unauthenticated"}, {"WWW-Authenticate": "Bearer"})
 
     try:
-        state, started = _wake(os.environ[INSTANCE_ENV])
+        with _within(WAKE_SECONDS):
+            state, started = _wake(os.environ[INSTANCE_ENV])
     except Exception:
         _log(caller, "error", None)
         raise
@@ -82,6 +88,22 @@ def handler(event, _context):
     if state == "running":
         return _answer(200, body)
     return _answer(202, body, {"Retry-After": str(RETRY_SECONDS)})
+
+
+@contextlib.contextmanager
+def _within(seconds):
+    """Raise TimeoutError in what it wraps once the seconds have passed, whatever that waits on."""
+
+    def expired(_signal, _frame):
+        raise TimeoutError("EC2 did not answer in time")
+
+    before = signal.signal(signal.SIGALRM, expired)
+    signal.setitimer(signal.ITIMER_REAL, seconds)
+    try:
+        yield
+    finally:
+        signal.setitimer(signal.ITIMER_REAL, 0)
+        signal.signal(signal.SIGALRM, before)
 
 
 def _caller(event, context):
@@ -126,10 +148,11 @@ def _wake(instance_id):
     if len(changes) != 1:
         raise RuntimeError("EC2 did not say it started the host")
     before, now = ((changes[0].get(k) or {}).get("Name") for k in ("PreviousState", "CurrentState"))
-    if not before or now not in ("pending", "running"):
+    # THE STATES A START IS ACCEPTED FROM, and the two it leaves: any other says nothing of who started it.
+    if before not in ("stopped", "pending", "running") or now not in ("pending", "running"):
         raise RuntimeError("EC2 did not say what state the start left the host in")
     # ANOTHER CALL'S START, or the scheduled wake's, answers this one too: it started nothing.
-    return "starting", before == "stopped"
+    return ("running" if now == "running" else "starting"), before == "stopped"
 
 
 def _state(instance_id):

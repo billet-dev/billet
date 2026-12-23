@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"os"
 	"path/filepath"
 
 	"github.com/billet-dev/billet/internal/cli"
@@ -51,7 +52,11 @@ func cmdInitWakerToken(_ context.Context, env cli.Env, args []string) error {
 	}
 
 	// RESOLVED AS THE KERNEL WOULD, never cleaned: "link/.." is the link's target's parent, and the operator
-	// opens the path they gave.
+	// opens the path they gave, which the kernel is asked for first.
+	if _, err := os.Stat(dir); err != nil {
+		return fmt.Errorf("open the directory of --out: %w", err)
+	}
+
 	dir, err := filepath.EvalSymlinks(dir)
 	if err != nil {
 		return fmt.Errorf("find the directory of --out: %w", err)

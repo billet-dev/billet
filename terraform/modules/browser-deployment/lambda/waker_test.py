@@ -12,6 +12,7 @@ import json
 import os
 import re
 import sys
+import time
 import types
 import unittest
 from unittest import mock
@@ -59,8 +60,8 @@ def _described(*names, instance=HOST):
     return [{"Reservations": [{"Instances": [{"InstanceId": instance, "State": {"Name": n}}]}]} for n in names]
 
 
-def _started(previous="stopped"):
-    return {"StartingInstances": [{"InstanceId": HOST, "PreviousState": {"Name": previous}, "CurrentState": {"Name": "pending"}}]}
+def _started(previous="stopped", current="pending"):
+    return {"StartingInstances": [{"InstanceId": HOST, "PreviousState": {"Name": previous}, "CurrentState": {"Name": current}}]}
 
 
 def _event(method="POST", token=None, arn=ARN):
@@ -100,6 +101,12 @@ class WakerTest(unittest.TestCase):
         _ec2.describe_instances.side_effect = _described("stopped")
         _ec2.start_instances.return_value = _started("pending")
         self.assertEqual(self.call(_event())[0], 202)
+        self.assertFalse(self.logged[0]["started_host"])
+
+    def test_a_host_found_running_by_its_start_is_said_running(self):
+        _ec2.describe_instances.side_effect = _described("stopped")
+        _ec2.start_instances.return_value = _started("running", "running")
+        self.assertEqual(self.call(_event())[:2], (200, {"state": "running"}))
         self.assertFalse(self.logged[0]["started_host"])
 
     def test_every_other_state_is_answered_and_starts_nothing(self):
@@ -148,12 +155,14 @@ class WakerTest(unittest.TestCase):
             "a start with no states": (_described("stopped"), None, RuntimeError),
             "a start with no state before": (_described("stopped"), None, RuntimeError),
             "a start that left it stopped": (_described("stopped"), None, RuntimeError),
+            "a start from a state not known": (_described("stopped"), None, RuntimeError),
         }
         for name, (described, refused, want) in cases.items():
             with self.subTest(name):
                 started = {
                     "another started": [{**_started()["StartingInstances"][0], "InstanceId": "i-other"}],
                     "a start with no states": [{"InstanceId": HOST}],
+                    "a start from a state not known": _started("sleeping")["StartingInstances"],
                     "a start with no state before": [{"InstanceId": HOST, "CurrentState": {"Name": "pending"}}],
                     "a start that left it stopped": [{**_started()["StartingInstances"][0], "CurrentState": {"Name": "stopped"}}],
                 }.get(name, [])
@@ -165,12 +174,19 @@ class WakerTest(unittest.TestCase):
                 # WHO CALLED IS KEPT, and that whether it started the host is not known.
                 self.assertEqual(self.logged, [{"event": "wake", "caller": ARN, "state": "error", "started_host": None}])
 
-    def test_three_calls_end_inside_the_functions_timeout_and_none_is_sent_twice(self):
+    def test_a_start_never_answered_is_logged_as_not_known(self):
+        _ec2.describe_instances.side_effect = _described("stopped")
+        _ec2.start_instances.side_effect = lambda **_: time.sleep(10)
+        with mock.patch.object(waker, "WAKE_SECONDS", 0.05), self.assertRaises(TimeoutError):
+            self.call(_event())
+        self.assertEqual(self.logged, [{"event": "wake", "caller": ARN, "state": "error", "started_host": None}])
+
+    def test_it_ends_inside_the_functions_timeout_and_sends_no_call_twice(self):
         (config,) = _clients
         self.assertEqual(config["retries"], {"total_max_attempts": 1})
         with open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "waker.tf")) as f:
             timeout = int(re.search(r"^  timeout\s*= (\d+)$", f.read(), re.M).group(1))
-        self.assertLess(3 * (config["connect_timeout"] + config["read_timeout"]), timeout)
+        self.assertLessEqual(waker.WAKE_SECONDS + 5, timeout)
 
     def test_only_a_post_wakes(self):
         for method in ("GET", "HEAD", "OPTIONS", None):
@@ -188,6 +204,14 @@ class WakerTest(unittest.TestCase):
                 self.assertEqual(status, 200)
                 self.assertEqual(self.logged[0]["caller"], f"token {_digest(token)[:8]}")
                 self.assertNotIn(token, self.output)
+
+    def test_the_schemes_case_is_the_clients(self):
+        for scheme in ("bearer", "BEARER", "bEaReR"):
+            with self.subTest(scheme):
+                _ec2.describe_instances.side_effect = _described("running")
+                event = _event(arn=None)
+                event["headers"]["authorization"] = f"{scheme} {TOKEN}"
+                self.assertEqual(self.call(event, tokens=_digest(TOKEN))[0], 200)
 
     def test_an_unknown_caller_reaches_nothing(self):
         cases = {

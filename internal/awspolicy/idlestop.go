@@ -28,7 +28,7 @@ type IdleStop struct {
 }
 
 var (
-	accountID        = regexp.MustCompile(`^[0-9]{12}$`)
+	accountID        = regexp.MustCompile(`^\d{12}$`)
 	scheduleNamePart = regexp.MustCompile(`^[0-9a-zA-Z_.-]+$`)
 )
 
