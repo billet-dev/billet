@@ -311,7 +311,7 @@ func (s *idleStopper) settle(ctx context.Context) (bool, bool) {
 		// the ledger says and whichever stop it names: a ledger recovered from before a later stop
 		// records an earlier one, on the same boot as often as not, since one that never asked EC2
 		// left the host running, and the record may be the only word of a stop EC2 was asked for that
-		// may land yet. UNLESS EC2 STARTED THIS INSTANCE SINCE, which it does only once a stop has
+		// may land yet. UNLESS EC2 STARTED THIS HOST SINCE, which it does only once a stop has
 		// landed: a host its wake started takes work at once, not three minutes on.
 		if !s.startedSince(ctx, st, mark) {
 			return false, true
@@ -446,7 +446,18 @@ func (s *idleStopper) stop(ctx context.Context, v idlestop.Verdict) bool {
 	// THE HOST'S RECORD BEFORE THE LEDGER'S (#2329): the converge guard publishes its claim and then
 	// reads this record, and the stop writes it and then reads the claim its node reports, so a
 	// converge and a stop are ordered by one of them seeing the other. No record, no stop.
-	if err := s.marks.Write(idlestopmark.New(boot, instance, since)); err != nil {
+	mark := idlestopmark.New(boot, instance, since)
+
+	// AND WHEN EC2 LAST STARTED THE HOST, so the start its wake makes is told from this one. Unread, the
+	// stop goes on, and the next start waits out its landing.
+	if _, started, err := s.instanceStarted(ctx); err == nil {
+		mark = mark.WithStart(started)
+	} else {
+		s.log.Warn("when EC2 last started this host could not be read; the host's next start holds this stop for "+
+			"the time it may take to land", "error", err)
+	}
+
+	if err := s.marks.Write(mark); err != nil {
 		s.log.Warn("the idle stop could not write the host's record of it; the host stays up", "error", err)
 
 		return true
@@ -899,23 +910,11 @@ func (s *idleStopper) flushOwed() bool {
 	return true
 }
 
-// startedSince reports whether EC2 started this instance after both the ledger's stop and the host's record
-// of one began, which proves neither can land yet: EC2 starts only an instance that has stopped. Both
-// must name this instance and an earlier boot, so a clock that was wrong when they were written is not
-// enough. Anything unread is no proof.
+// startedSince reports whether EC2 started this host again after the record mark of the ledger's own stop
+// st was written, which proves that stop landed. A boot's change alone does not, since a guest may reboot
+// itself with a stop still to land, and anything unread is no proof.
 func (s *idleStopper) startedSince(ctx context.Context, st alloc.IdleStop, mark idlestopmark.Mark) bool {
-	boot, err := s.bootID()
-	if err != nil || boot == st.BootID || boot == mark.BootID {
-		return false
-	}
-
-	ledgers, err := time.Parse(time.RFC3339Nano, st.BeganAt)
-	if err != nil {
-		return false
-	}
-
-	hosts, err := time.Parse(time.RFC3339Nano, mark.BeganAt)
-	if err != nil {
+	if mark.EC2StartedAt == "" || !mark.Names(st.BootID, st.Instance) {
 		return false
 	}
 
@@ -927,7 +926,7 @@ func (s *idleStopper) startedSince(ctx context.Context, st alloc.IdleStop, mark 
 		return false
 	}
 
-	return instance == st.Instance && instance == mark.Instance && started.After(ledgers) && started.After(hosts)
+	return mark.StartedSince(instance, started)
 }
 
 // beganAt is when the ledger says st began, or else now: the time a rebuilt record names.
