@@ -160,6 +160,13 @@ func (d *OriginDevice) Close() error {
 // in the kernel's table and sysfs (measured, Ceph 20.2.0 and kernel 7.0,
 // 2026-11-30). A mapping this call made is undone if the proof fails.
 func (c *Client) MapOrigin(ctx context.Context, generation, name string) (*OriginDevice, error) {
+	// ONE CLUSTER FOR EVERY STEP (#2369), the undoing of a map among them: whose a mapping of the name is
+	// is told by the cluster it began on (#2394).
+	ctx, pinErr := c.pinOperation(ctx)
+	if pinErr != nil {
+		return nil, pinErr
+	}
+
 	if !snapshotSpec.MatchString(generation) {
 		return nil, fmt.Errorf("ceph: %s is not a generation, written image@snapshot", bounded(generation))
 	}
