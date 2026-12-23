@@ -477,7 +477,7 @@ func crashStack(t *testing.T, env realWorkspaceHost, dir string, keep bool) (*st
 	build := func(t *testing.T, deployment string) provider.Provider {
 		t.Helper()
 
-		client, err := ceph.New(env.ceph, ceph.WithMapOwner("e2e-"+deployment[:8]), ceph.WithBinary(env.sandbox.RBD))
+		client, err := ceph.New(env.ceph, ceph.WithMapOwner("e2e-"+deployment[:8]), ceph.WithBinary(env.sandbox.RBD), ceph.WithCephBinary(env.sandbox.Ceph))
 		if err != nil {
 			t.Fatalf("ceph.New: %v", err)
 		}
@@ -1408,12 +1408,13 @@ func purgeSuspended(t *testing.T, ctx context.Context, env realWorkspaceHost, na
 
 	full := append(realsandbox.CephArgs(env.ceph), "--format", "json", "trash", "ls", "--all", env.ceph.CachePool)
 
-	if out, err := exec.CommandContext(ctx, env.sandbox.RBD, full...).Output(); err == nil {
+	if out, err := exec.CommandContext(ctx, env.sandbox.OwnRBD(), full...).Output(); err == nil {
 		var entries []struct{ ID, Name string }
 		if json.Unmarshal(out, &entries) == nil {
 			for _, e := range entries {
-				if e.Name == name {
-					env.tidy(t, ctx, "trash", "restore", env.ceph.CachePool+"/"+e.ID)
+				// NOT RESTORED, so an image of that name in the pool is not this one: left, and said.
+				if e.Name == name && !env.tidy(t, ctx, "trash", "restore", env.ceph.CachePool+"/"+e.ID) {
+					return
 				}
 			}
 		}
@@ -1434,7 +1435,7 @@ func purgeSuspended(t *testing.T, ctx context.Context, env realWorkspaceHost, na
 func rbdHolds(ctx context.Context, env realWorkspaceHost, name string) (bool, error) {
 	base := realsandbox.CephArgs(env.ceph)
 
-	out, err := exec.CommandContext(ctx, env.sandbox.RBD, append(slices.Clone(base), "--format", "json", "ls",
+	out, err := exec.CommandContext(ctx, env.sandbox.OwnRBD(), append(slices.Clone(base), "--format", "json", "ls",
 		env.ceph.CachePool)...).Output()
 	if err != nil {
 		return false, err
@@ -1454,7 +1455,7 @@ func rbdHolds(ctx context.Context, env realWorkspaceHost, name string) (bool, er
 		return true, nil
 	}
 
-	out, err = exec.CommandContext(ctx, env.sandbox.RBD, append(slices.Clone(base), "--format", "json", "trash", "ls",
+	out, err = exec.CommandContext(ctx, env.sandbox.OwnRBD(), append(slices.Clone(base), "--format", "json", "trash", "ls",
 		"--all", env.ceph.CachePool)...).Output()
 	if err != nil {
 		return false, err

@@ -34,6 +34,8 @@
   vars:
     billet_upgrade_recovery_dir: "{{ billet_scenario_work.path }}/{{ billet_scenario_case.name }}/recovery"
     billet_candidate_server_state_dir: "{{ billet_scenario_work.path }}/{{ billet_scenario_case.name }}/live"
+    # Whose ledger is copied and put back is ledger-proof's; here the directory is.
+    billet_ledger_tool: ''
     billet_upgrade_manifest:
       binary_existed: true
       inputs:

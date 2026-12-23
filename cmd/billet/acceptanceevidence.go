@@ -369,33 +369,41 @@ func acceptanceAllocator(db *state.DB, cfg *config.Config) (*alloc.Allocator, er
 
 // readJobHistory reads every job this deployment recorded.
 func readJobHistory(ctx context.Context, db *state.DB) ([]acceptanceJob, error) {
-	rows, err := state.ReadQueries(db.Reader()).ListJobHistory(ctx, acceptanceJobLimit)
-	if err != nil {
+	var jobs []acceptanceJob
+
+	if err := db.View(ctx, func(q state.Querier) error {
+		rows, err := state.ReadQueries(q).ListJobHistory(ctx, acceptanceJobLimit)
+		if err != nil {
+			return err
+		}
+
+		jobs = make([]acceptanceJob, 0, len(rows))
+
+		for i := range rows {
+			r := &rows[i]
+
+			jobs = append(jobs, acceptanceJob{
+				LeaseID:       r.LeaseID,
+				Tier:          r.Tier,
+				Node:          r.Node,
+				RunID:         r.RunID,
+				GitHub:        r.Result,
+				Billet:        r.Conclusion.String,
+				FailureReason: r.FailureReason,
+				Disruption:    r.Disruption,
+				QueuedAt:      r.QueuedAt,
+				StartedAt:     r.StartedAt,
+				FinishedAt:    r.FinishedAt,
+				Repository:    r.Repo,
+				Event:         r.Event,
+				WorkflowRef:   r.WorkflowRef,
+				JobName:       r.JobName,
+			})
+		}
+
+		return nil
+	}); err != nil {
 		return nil, fmt.Errorf("read this deployment's job history: %w", err)
-	}
-
-	jobs := make([]acceptanceJob, 0, len(rows))
-
-	for i := range rows {
-		r := &rows[i]
-
-		jobs = append(jobs, acceptanceJob{
-			LeaseID:       r.LeaseID,
-			Tier:          r.Tier,
-			Node:          r.Node,
-			RunID:         r.RunID,
-			GitHub:        r.Result,
-			Billet:        r.Conclusion.String,
-			FailureReason: r.FailureReason,
-			Disruption:    r.Disruption,
-			QueuedAt:      r.QueuedAt,
-			StartedAt:     r.StartedAt,
-			FinishedAt:    r.FinishedAt,
-			Repository:    r.Repo,
-			Event:         r.Event,
-			WorkflowRef:   r.WorkflowRef,
-			JobName:       r.JobName,
-		})
 	}
 
 	return jobs, nil
@@ -409,8 +417,6 @@ func readJobHistory(ctx context.Context, db *state.DB) ([]acceptanceJob, error) 
 func describeAcceptanceJobs(
 	ctx context.Context, db *state.DB, cfg *config.Config, jobs []acceptanceJob,
 ) {
-	reads := state.ReadQueries(db.Reader())
-
 	for i := range jobs {
 		job := &jobs[i]
 
@@ -418,25 +424,30 @@ func describeAcceptanceJobs(
 			job.Trust = string(tier.Trust.Effective())
 		}
 
-		row, err := reads.ReadJob(ctx, job.LeaseID)
-		if err != nil {
+		// A VIEW FOR EACH, since a statement that fails may end its transaction.
+		if err := db.View(ctx, func(q state.Querier) error {
+			row, err := state.ReadQueries(q).ReadJob(ctx, job.LeaseID)
+			if err != nil {
+				return err
+			}
+
+			job.GitHubRunID = row.GithubRunID
+			job.Provider = row.ChosenProvider
+			job.InstanceType = row.InstanceType
+			job.Cache = acceptanceCache{
+				Image:       row.ImageCache,
+				Generation:  row.CacheGeneration,
+				Actions:     row.ActionsCache,
+				StickyDisks: row.StickyCache,
+				Git:         row.GitCache,
+				Bazel:       row.BazelCache,
+				Go:          row.GoCache,
+				Npm:         row.NpmCache,
+			}
+
+			return nil
+		}); err != nil {
 			job.Unread = "its history could not be read: " + err.Error()
-
-			continue
-		}
-
-		job.GitHubRunID = row.GithubRunID
-		job.Provider = row.ChosenProvider
-		job.InstanceType = row.InstanceType
-		job.Cache = acceptanceCache{
-			Image:       row.ImageCache,
-			Generation:  row.CacheGeneration,
-			Actions:     row.ActionsCache,
-			StickyDisks: row.StickyCache,
-			Git:         row.GitCache,
-			Bazel:       row.BazelCache,
-			Go:          row.GoCache,
-			Npm:         row.NpmCache,
 		}
 	}
 }

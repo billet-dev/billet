@@ -1,0 +1,17 @@
+---
+- name: End the process that holds the ledger
+  ansible.builtin.command:
+    argv: [kill, "{{ billet_proof_holder }}"]
+  changed_when: true
+
+- name: Wait for it to be gone
+  ansible.builtin.wait_for:
+    path: "/proc/{{ billet_proof_holder }}/fd/0"
+    state: absent
+    timeout: 20
+
+- name: Forget the process
+  ansible.builtin.file:
+    path: "{{ billet_proof_dir }}/{{ item }}"
+    state: absent
+  loop: [holder.pid, "pids/billet-{{ billet_proof_held }}.service"]

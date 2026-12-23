@@ -104,7 +104,7 @@ func requireRealWorkspaceHost(t *testing.T) (realWorkspaceHost, bool) {
 func (env realWorkspaceHost) build(t *testing.T, deployment string) provider.Provider {
 	t.Helper()
 
-	client, err := ceph.New(env.ceph, ceph.WithMapOwner("e2e-"+deployment[:8]), ceph.WithBinary(env.sandbox.RBD))
+	client, err := ceph.New(env.ceph, ceph.WithMapOwner("e2e-"+deployment[:8]), ceph.WithBinary(env.sandbox.RBD), ceph.WithCephBinary(env.sandbox.Ceph))
 	if err != nil {
 		t.Fatalf("ceph.New: %v", err)
 	}
@@ -143,7 +143,7 @@ func (env realWorkspaceHost) rbdJSON(t *testing.T, into any, args ...string) {
 
 	full := append(append(realsandbox.CephArgs(env.ceph), "--format", "json"), args...)
 
-	out, err := exec.CommandContext(t.Context(), env.sandbox.RBD, full...).Output()
+	out, err := exec.CommandContext(t.Context(), env.sandbox.OwnRBD(), full...).Output()
 	if err != nil {
 		t.Fatalf("rbd %v: %v", args, err)
 	}
@@ -179,46 +179,107 @@ func (env realWorkspaceHost) volumeListed(t *testing.T, volume string) bool {
 
 	env.rbdJSON(t, &names, "ls", env.ceph.CachePool)
 
+	// NULL, OR AN IMAGE WITH NO NAME, IS NO LISTING, and proves no volume gone.
+	if names == nil || slices.Contains(names, "") {
+		t.Fatal("rbd ls answered no listing")
+	}
+
 	return slices.Contains(names, volume)
 }
 
-// tidy runs rbd as the test's client for a cleanup, on ctx, and logs a failure: one
-// whose subject is already gone is the ordinary case, and a cleanup never fails a test.
-func (env realWorkspaceHost) tidy(t *testing.T, ctx context.Context, args ...string) {
+// tidy runs rbd as the test's client for a cleanup, on ctx: one whose subject is already gone
+// is the ordinary case, and one that leaves its subject behind fails the test, or nobody
+// knows. It reports whether the subject was dealt with.
+func (env realWorkspaceHost) tidy(t *testing.T, ctx context.Context, args ...string) bool {
 	t.Helper()
 
+	if err := env.tidied(ctx, args...); err != nil {
+		t.Errorf("cleanup: LEFT by rbd %v: %v", args, err)
+
+		return false
+	}
+
+	return true
+}
+
+// tidied is tidy's one command, for a caller that asks again itself.
+func (env realWorkspaceHost) tidied(ctx context.Context, args ...string) error {
 	// NEVER BLOCKLISTING THE HOST'S KERNEL CLIENT, which the node's own guests share: a
 	// lock a cleanup breaks is broken without it, as the store's own commands do.
 	full := append(append(realsandbox.CephArgs(env.ceph), "--rbd_blocklist_on_break_lock", "false"), args...)
 
-	if out, err := exec.CommandContext(ctx, env.sandbox.RBD, full...).CombinedOutput(); err != nil {
-		t.Logf("cleanup: rbd %v: %v (%s)", args, err, bytes.TrimSpace(out[max(0, len(out)-200):]))
+	return doneOrGone(ctx, 90*time.Second, 5*time.Second, func(ctx context.Context) ([]byte, error) {
+		return exec.CommandContext(ctx, env.sandbox.OwnRBD(), full...).CombinedOutput()
+	})
+}
+
+// doneOrGone runs one rbd command until it succeeds, or answers that its subject is not there,
+// within a bound of its own inside ctx's. A KILLED CLIENT'S WATCH LASTS ABOUT THIRTY SECONDS,
+// and an image is busy until it lapses (measured 2026-12-22, a crash row's golden left behind),
+// so a busy one is asked again after wait; every other refusal is returned at once.
+func doneOrGone(ctx context.Context, within, wait time.Duration, run func(context.Context) ([]byte, error)) error {
+	// AS rbd EXITS WITH THEM: ENOENT and EBUSY.
+	const gone, busy = 2, 16
+
+	ctx, cancel := context.WithTimeout(ctx, within)
+	defer cancel()
+
+	for {
+		out, err := run(ctx)
+		if err == nil {
+			return nil
+		}
+
+		exit, answered := errors.AsType[*exec.ExitError](err)
+		if answered && exit.ExitCode() == gone {
+			return nil
+		}
+
+		if !answered || exit.ExitCode() != busy || !pause(ctx, wait) {
+			return fmt.Errorf("%w (%s)", err, bytes.TrimSpace(out[max(0, len(out)-200):]))
+		}
 	}
 }
 
 // purgeTrashed deletes what the cache pool's trash holds under name, which a discard
 // moved there and a node's purge would delete in its own time, or an rm that failed midway
-// left there (read with --all, which lists that too).
+// left there; a trash that could not be read, or an entry left, fails the test.
 func (env realWorkspaceHost) purgeTrashed(t *testing.T, ctx context.Context, name string) {
 	t.Helper()
 
+	if err := env.trashPurged(ctx, name); err != nil {
+		t.Errorf("cleanup: %s may be LEFT in the trash: %v", name, err)
+	}
+}
+
+// trashPurged is purgeTrashed's work, for a caller that asks again itself. The trash is read
+// whole (--all), which lists an rm that failed midway too, and null is no listing.
+func (env realWorkspaceHost) trashPurged(ctx context.Context, name string) error {
 	full := append(realsandbox.CephArgs(env.ceph), "--format", "json", "trash", "ls", "--all", env.ceph.CachePool)
 
-	out, err := exec.CommandContext(ctx, env.sandbox.RBD, full...).Output()
+	out, err := exec.CommandContext(ctx, env.sandbox.OwnRBD(), full...).Output()
 	if err != nil {
-		return
+		return fmt.Errorf("list the trash: %w", err)
 	}
 
 	var entries []struct{ ID, Name string }
-	if json.Unmarshal(out, &entries) != nil {
-		return
+	if err := json.Unmarshal(out, &entries); err != nil {
+		return fmt.Errorf("decode the trash's listing: %w", err)
 	}
+
+	if entries == nil {
+		return errors.New("rbd trash ls answered no listing")
+	}
+
+	var errs []error
 
 	for _, e := range entries {
 		if e.Name == name {
-			env.tidy(t, ctx, "trash", "rm", env.ceph.CachePool+"/"+e.ID)
+			errs = append(errs, env.tidied(ctx, "trash", "rm", env.ceph.CachePool+"/"+e.ID))
 		}
 	}
+
+	return errors.Join(errs...)
 }
 
 // removeGolden removes what a golden built here left: its disk (golden-<builder>) with
@@ -227,7 +288,7 @@ func (env realWorkspaceHost) purgeTrashed(t *testing.T, ctx context.Context, nam
 func (env realWorkspaceHost) removeGolden(t *testing.T, g workspace.Golden) {
 	t.Helper()
 
-	ctx, cancel := context.WithTimeout(context.WithoutCancel(t.Context()), 2*time.Minute)
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(t.Context()), 7*time.Minute)
 	defer cancel()
 
 	disk := env.ceph.CachePool + "/golden-" + g.BuilderCompute

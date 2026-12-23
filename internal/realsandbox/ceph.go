@@ -80,11 +80,13 @@ const defaultCephConf = "/etc/ceph/ceph.conf"
 // CEPH_CLUSTER), which would reach another cluster than the conf names, is refused. The user
 // is billet's default where none is named, as the store's own client defaults it, so the
 // cluster is asked as the identity the test then uses. A test with nothing named is skipped
-// here, so no cluster leaves the guard unjudged.
+// here, so no cluster leaves the guard unjudged. IT DECLARES THE FSID IT PROVED (#2397), so a
+// client built from it refuses any other cluster its configuration comes to name.
 func Ceph(t *testing.T, vars CephVars) config.CephConfig {
 	t.Helper()
 
-	cfg, _ := CephProved(t, vars)
+	cfg, proved := CephProved(t, vars)
+	cfg.FSID = proved
 
 	return cfg
 }

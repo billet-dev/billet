@@ -209,3 +209,7 @@ billet_lambda_microvm_remote_gateway: >-
 # role renders and starts.
 billet_lambda_microvm_local_gateway: >-
   {{ billet_lambda_microvm_node | bool and not billet_lambda_microvm_remote_gateway | bool }}
+
+# HOW LONG THE BINARY TRANSACTION WAITS FOR A PROCESS TO FINISH WITH THE LEDGER (#2467),
+# before the upgrade, at its snapshot and in its recovery.
+billet_ledger_wait_seconds: 30

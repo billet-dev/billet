@@ -1,0 +1,24 @@
+---
+# One of the role's own steps, and whether it refused and what its refusal said.
+- name: Run the role's {{ billet_proof_step }}
+  block:
+    - name: Run the {{ billet_proof_step }} tasks
+      ansible.builtin.include_tasks:
+        file: "{{ billet_proof_work.path }}/{{ billet_proof_step }}.yml"
+        # The transaction's block becomes root for its tasks; the others say so themselves.
+        apply:
+          become: "{{ billet_proof_step == 'snapshot' }}"
+          environment:
+            PATH: "{{ billet_proof_dir }}/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
+
+    - name: Note that the {{ billet_proof_step }} went through
+      ansible.builtin.set_fact:
+        billet_proof_refused: false
+        billet_proof_said: ""
+        billet_proof_tool: "{{ billet_ledger_tool | default('') }}"
+  rescue:
+    - name: Note that the {{ billet_proof_step }} refused
+      ansible.builtin.set_fact:
+        billet_proof_refused: true
+        billet_proof_said: "{{ ansible_failed_result.msg | default('') }} {{ ansible_failed_result.stderr | default('') }}"
+        billet_proof_tool: "{{ billet_ledger_tool | default('') }}"
