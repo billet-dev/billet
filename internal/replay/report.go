@@ -208,9 +208,30 @@ func readReport(ctx context.Context, db *state.DB, fleet Fleet, trace Trace, dir
 	until time.Time,
 	waiting, startsSent map[int64]bool,
 ) (*Report, error) {
+	var out *Report
+
+	err := db.View(ctx, func(q state.Querier) error {
+		var err error
+
+		out, err = reportOf(ctx, state.ReadQueries(q), fleet, trace, direct, background, until, waiting, startsSent)
+
+		return err
+	})
+	if err != nil {
+		return nil, err
+	}
+
+	return out, nil
+}
+
+// reportOf is readReport over one snapshot of the ledger.
+func reportOf(ctx context.Context, reads state.ReadOps, fleet Fleet, trace Trace, direct, background bool,
+	until time.Time,
+	waiting, startsSent map[int64]bool,
+) (*Report, error) {
 	bound := int64(len(trace.Arrivals)) + historyBound
 
-	rows, err := state.ReadQueries(db.Reader()).ListJobHistory(ctx, bound)
+	rows, err := reads.ListJobHistory(ctx, bound)
 	if err != nil {
 		return nil, fmt.Errorf("read job history: %w", err)
 	}
@@ -226,7 +247,6 @@ func readReport(ctx context.Context, db *state.DB, fleet Fleet, trace Trace, dir
 
 	r := &Report{Fleet: fleet, Horizon: until}
 	seen := make(map[int64]bool, len(rows))
-	reads := state.ReadQueries(db.Reader())
 
 	for i := range rows {
 		row := &rows[i]
@@ -332,7 +352,7 @@ func readReport(ctx context.Context, db *state.DB, fleet Fleet, trace Trace, dir
 		// THE CHARGED SHAPE IS THE ROW'S, and the row is read rather than the
 		// tier's request assumed: the two agree for a host-backed backend, and
 		// reading the ledger is the point of the report.
-		placement, err := state.ReadQueries(db.Reader()).ReadJobPlacement(ctx, row.LeaseID)
+		placement, err := reads.ReadJobPlacement(ctx, row.LeaseID)
 		if err != nil {
 			return nil, fmt.Errorf("read the placement of lease %s: %w", row.LeaseID, err)
 		}

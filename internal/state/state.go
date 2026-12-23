@@ -1336,7 +1336,11 @@ func (db *DB) closeDBs() error {
 	return errors.Join(db.r.Close(), db.w.Close())
 }
 
-// Reader returns the query-only pool.
+// Reader returns the query-only pool, for tests.
+//
+// NO PRODUCTION CODE OUTSIDE THIS PACKAGE READS THROUGH IT (forbidigo, #2399): a bare read asks nothing about the
+// ledger it reads, so a handle opened before another deployment bound the ledger would read that deployment's rows.
+// View asks, in the transaction it reads in.
 //
 // AN INSPECTION HAS NO BARE READER. Its reads are refused here and answered
 // only through View, because on PostgreSQL the pool's read-only default is a

@@ -18,13 +18,23 @@ type fakeProber struct {
 	// for it as for a reflector.
 	gateway string
 	rtt     func(round int) map[string]time.Duration
-	round   int
-	waits   []time.Duration
+	// router says who answered the router's probe, nil for nobody.
+	router func(round int) (string, time.Duration, bool)
+	round  int
+	waits  []time.Duration
 }
 
 func (f *fakeProber) Reflectors() []string { return f.reflectors }
 
 func (f *fakeProber) Gateway() string { return f.gateway }
+
+func (f *fakeProber) Router() (string, time.Duration, bool) {
+	if f.router == nil {
+		return "", 0, false
+	}
+
+	return f.router(f.round - 1)
+}
 
 func (f *fakeProber) Round(_ context.Context, wait time.Duration) (map[string]time.Duration, error) {
 	f.waits = append(f.waits, wait)
