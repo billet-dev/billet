@@ -176,8 +176,12 @@ func newStopRig(t *testing.T) *stopRig {
 			return "archive-1", r.backupErr
 		},
 		instance: func(context.Context) (string, error) { return "i-0123456789abcdef0", nil },
-		bootID:   func() (string, error) { return r.boot, nil },
-		now:      clock, started: idleNow.Add(-15 * time.Minute),
+		// STARTED LONG BEFORE ANY STOP, unless a test says otherwise.
+		instanceStarted: func(context.Context) (string, time.Time, error) {
+			return "i-0123456789abcdef0", idleNow.Add(-24 * time.Hour), nil
+		},
+		bootID: func() (string, error) { return r.boot, nil },
+		now:    clock, started: idleNow.Add(-15 * time.Minute),
 		sleep: r.sleep,
 		log:   log,
 	}
@@ -1736,6 +1740,78 @@ func TestAnEarlierStopIsSettledByWhatItDid(t *testing.T) {
 			t.Errorf("%s did %q, read the judge's ledger %d times and left the record %+v; want everything held",
 				name, r.said(), r.idle.reads, r.record)
 		}
+	}
+}
+
+// A HOST ITS WAKE STARTED TAKES WORK AT ONCE (#2256): EC2 starts only an instance that has stopped, so a
+// start after an earlier boot's stop began proves it landed, and its cordon goes on the first pass. Every
+// lesser fact holds it for its landing time, as a boot's change alone does.
+func TestAStartAfterTheStopSettlesItAtOnce(t *testing.T) {
+	t.Parallel()
+
+	const host = "i-0123456789abcdef0"
+
+	began := idleNow.Add(-5 * time.Minute)
+
+	for name, c := range map[string]struct {
+		change  func(r *stopRig)
+		started time.Time
+		on      string
+		err     error
+		settled bool
+	}{
+		"started since":               {started: began.Add(time.Second), on: host, settled: true},
+		"started before the stop":     {started: began.Add(-time.Second), on: host},
+		"started as the stop began":   {started: began, on: host},
+		"another instance":            {started: idleNow, on: "i-0fedcba9876543210"},
+		"a start that cannot be read": {err: errors.New("no metadata service")},
+		"the stop's own boot": {started: idleNow, on: host,
+			change: func(r *stopRig) { r.boot = "boot-1" }},
+		"a boot that cannot be read": {started: idleNow, on: host,
+			change: func(r *stopRig) { r.s.bootID = func() (string, error) { return "", errors.New("no boot id") } }},
+		"the host's record is a later stop's": {started: began.Add(time.Minute), on: host,
+			change: func(r *stopRig) { r.mark = idlestopmark.New("boot-1", host, began.Add(2*time.Minute)) }},
+		"the host's record is this boot's": {started: idleNow, on: host,
+			change: func(r *stopRig) { r.mark = idlestopmark.New("boot-2", host, began) }},
+		"the host's record is another instance's": {started: idleNow, on: host,
+			change: func(r *stopRig) { r.mark = idlestopmark.New("boot-1", "i-0fedcba9876543210", began) }},
+		"the ledger's stop is a later one": {started: began.Add(time.Minute), on: host,
+			change: func(r *stopRig) { r.record.BeganAt = began.Add(2 * time.Minute).Format(time.RFC3339Nano) }},
+		"the ledger's stop is another instance's": {started: idleNow, on: host,
+			change: func(r *stopRig) { r.record.Instance = "i-0fedcba9876543210" }},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			r := newStopRig(t)
+			r.boot = "boot-2"
+			r.s.started = r.now
+			r.record = &alloc.IdleStop{
+				Phase: alloc.IdleStopStopAsked, Node: "host", CordonedAt: "cordon", Schedule: "dev-wake-1",
+				WakeAt: r.now.Add(time.Hour), Instance: host, BootID: "boot-1", BeganAt: began.Format(time.RFC3339Nano),
+			}
+			wake := r.s.wakeOf(*r.record)
+			r.schedule = &wake
+			r.idle.l.Cordons = []alloc.IdleCordon{{Node: "host", CordonedAt: "cordon", Actor: alloc.IdleStopActor}}
+			r.marked, r.mark = true, idlestopmark.New("boot-1", host, began)
+			r.s.instanceStarted = func(context.Context) (string, time.Time, error) { return c.on, c.started, c.err }
+
+			if c.change != nil {
+				c.change(r)
+			}
+
+			r.s.once(t.Context())
+
+			want := ""
+			if c.settled {
+				want = "end, unmark"
+			}
+
+			if r.said() != want || (len(r.idle.l.Cordons) == 0) != c.settled || r.schedule == nil {
+				t.Errorf("settling did %q, left cordons %v and the wake %v; want %q, the cordon lifted %t and the "+
+					"wake kept\n%s", r.said(), r.idle.l.Cordons, r.schedule, want, c.settled, r.log.String())
+			}
+		})
 	}
 }
 
