@@ -34,6 +34,8 @@ type fakeHost struct {
 	// onFail runs as failAt fails, for a test that changes the machine at that
 	// moment (a journal that can no longer be written).
 	onFail func()
+	// takes is how long an operation sleeps before it answers.
+	takes map[string]time.Duration
 
 	recordedDigest  string
 	recordedVersion string
@@ -41,6 +43,7 @@ type fakeHost struct {
 
 func (h *fakeHost) record(what string) error {
 	h.did = append(h.did, what)
+	time.Sleep(h.takes[what])
 
 	if h.rollingBack && what == h.failRollbackAt {
 		return errors.New("the " + what + " step failed while unwinding")
@@ -63,6 +66,7 @@ func (h *fakeHost) record(what string) error {
 
 func (h *fakeHost) StopNode(context.Context) error   { return h.record("stop-node") }
 func (h *fakeHost) StopServer(context.Context) error { return h.record("stop-server") }
+func (h *fakeHost) ReadLedgerAhead(context.Context)  { _ = h.record("read-ledger-ahead") }
 func (h *fakeHost) HideBinary(context.Context) error { return h.record("hide-binary") }
 func (h *fakeHost) PrepareImages(context.Context) error {
 	return h.record("prepare-images")
@@ -189,6 +193,9 @@ func TestAHealthyUpgradeRunsInOrder(t *testing.T) {
 		// The node first, so compute drains while the control plane can still
 		// record what happened to it.
 		"stop-node",
+		// The ledger is read while the control plane still serves, and after the
+		// drain, or its reads are downtime (#2514).
+		"read-ledger-ahead",
 		"stop-server",
 		// Then the binary goes, so no operator command can enter through either
 		// version while the swap is underway.
