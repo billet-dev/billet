@@ -17,7 +17,7 @@ import (
 // only Ceph reads.
 func guardedCephVars() []string {
 	var guarded []string
-	for _, v := range []CephVars{TestCeph, StoreCeph, CompactionCeph, HomesCeph} {
+	for _, v := range []CephVars{TestCeph, StoreCeph, OtherStoreCeph, CompactionCeph, HomesCeph} {
 		guarded = append(guarded, v.Conf, v.ImagePool, v.CachePool)
 	}
 
@@ -28,7 +28,7 @@ func guardedCephVars() []string {
 // families realsandbox gives.
 var (
 	guardedFields = []string{"Conf", "ImagePool", "CachePool"}
-	cephFamilies  = []string{"TestCeph", "StoreCeph", "CompactionCeph", "HomesCeph"}
+	cephFamilies  = []string{"TestCeph", "StoreCeph", "OtherStoreCeph", "CompactionCeph", "HomesCeph"}
 )
 
 // cephReads is each Go file under root, but the files allowed (relative to root), that names
