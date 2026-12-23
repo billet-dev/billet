@@ -1397,12 +1397,22 @@ func TestAPullWithItsKernelElsewhereIsNotVerified(t *testing.T) {
 // A KERNEL DIRECTORY THE COMPLETION'S LAUNCH WOULD READ AS ANOTHER is refused before anything is staged: the launch
 // trims the name, and the kernel would be installed under it as written.
 func TestAPullRefusesAKernelDirectoryWithSpaceAroundIt(t *testing.T) {
-	fixture := newPullFixture(t)
-	usePullSeams(t, fixture.publisher, durablefile.Installer{}, currentRunner)
-	fixture.kernelDir += " "
+	for _, suffix := range []string{" ", " /", " /."} {
+		t.Run(suffix, func(t *testing.T) {
+			fixture := newPullFixture(t)
+			usePullSeams(t, fixture.publisher, durablefile.Installer{}, currentRunner)
 
-	if err := fixture.pull(t); err == nil || !strings.Contains(err.Error(), "leading or trailing whitespace") ||
-		fixture.publisher.calls() != 0 {
-		t.Fatalf("answered %v after %d imports, want the name refused", err, fixture.publisher.calls())
+			err := cmdImagesPull(t.Context(), processEnv(), []string{"--config", fixture.cfgPath, "--from", fixture.from,
+				"--staging-dir", fixture.staging, "--kernel-dir", fixture.kernelDir + suffix,
+				"--skip-signature-verification", "--keep-staging", "ubuntu-2404-x64"})
+			if err == nil || !strings.Contains(err.Error(), "leading or trailing whitespace") ||
+				fixture.publisher.calls() != 0 {
+				t.Fatalf("answered %v after %d imports, want the name refused", err, fixture.publisher.calls())
+			}
+
+			if left, err := os.ReadDir(fixture.staging); len(left) != 0 || (err != nil && !errors.Is(err, os.ErrNotExist)) {
+				t.Errorf("it staged %v before it was refused (%v)", left, err)
+			}
+		})
 	}
 }

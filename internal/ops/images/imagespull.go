@@ -218,15 +218,8 @@ func pullImage(ctx context.Context, env cli.Env, args []string, end context.Canc
 
 	if *kernelDir == "" {
 		*kernelDir = launchDir
-	}
-
-	if *kernelDir != strings.TrimSpace(*kernelDir) {
-		return fmt.Errorf("billet images pull: --kernel-dir %q has leading or trailing whitespace, and the "+
-			"guest that completes an image would look for its kernel without it", *kernelDir)
-	}
-
-	if *kernelDir, err = filepath.Abs(*kernelDir); err != nil {
-		return fmt.Errorf("billet images pull: --kernel-dir: %w", err)
+	} else if *kernelDir, err = overrideKernelDir(*kernelDir); err != nil {
+		return err
 	}
 
 	// ELSEWHERE THAN THE NODE LAUNCHES FROM, a verification would fail once the image was downloaded and
@@ -656,6 +649,22 @@ func pullImage(ctx context.Context, env cli.Env, args []string, end context.Canc
 	}
 
 	return nil
+}
+
+// overrideKernelDir is --kernel-dir's value as the pull installs under it, absolute and clean, refused where a launch,
+// which trims the name it is given, would look in another directory.
+func overrideKernelDir(given string) (string, error) {
+	dir, err := filepath.Abs(given)
+	if err != nil {
+		return "", fmt.Errorf("billet images pull: --kernel-dir: %w", err)
+	}
+
+	if given != strings.TrimSpace(given) || dir != strings.TrimSpace(dir) {
+		return "", fmt.Errorf("billet images pull: --kernel-dir %q has leading or trailing whitespace, and the "+
+			"guest that completes an image would look for its kernel without it", given)
+	}
+
+	return dir, nil
 }
 
 // sameDirectory says whether a and b, both absolute and clean, are one directory, a link to it included. One that is not

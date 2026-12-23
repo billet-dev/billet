@@ -1452,6 +1452,11 @@ func TestAPullWithItsKernelElsewhereCompletesWithIt(t *testing.T) {
 	run := newCompletionPull(t, "google-chrome", completionReportFor("installed=google-chrome 155.0.8059.84"), store)
 	run.fixture.kernelDir = filepath.Join(t.TempDir(), "elsewhere")
 
+	there := false
+	run.backend.onLaunch = func() {
+		there = regularFileExists(filepath.Join(run.fixture.kernelDir, kernelFileName(run.fixture.manifest)))
+	}
+
 	if err := run.pull(t); err != nil {
 		t.Fatalf("images pull: %v", err)
 	}
@@ -1465,7 +1470,37 @@ func TestAPullWithItsKernelElsewhereCompletesWithIt(t *testing.T) {
 		t.Fatalf("launched %+v, want one microVM on the image as published", run.backend.launched)
 	}
 
-	if !regularFileExists(filepath.Join(run.fixture.kernelDir, kernelFileName(run.fixture.manifest))) {
-		t.Error("the kernel it launched with is not where it launched from")
+	if !there {
+		t.Error("the kernel was not where the microVM launched from when it launched")
+	}
+
+	if root := run.fixture.publisher.seen[0]; root.kernel != kernelFileName(run.fixture.manifest) {
+		t.Errorf("the image as published names the kernel %q, want the one this pull installed", root.kernel)
+	}
+}
+
+// ONE WHOSE KERNEL IS ALREADY THERE is booted, and nothing is imported to complete from.
+func TestAPullWithItsKernelElsewhereBootsAGenerationPairedWithOneThere(t *testing.T) {
+	store := &fakeCompletionStore{verified: ceph.Generation{Name: "g20260901000000"}, found: true,
+		kernel: "vmlinux-6.1.140-aaaaaaaaaaaa"}
+	run := newCompletionPull(t, "google-chrome", completionReportFor("installed=google-chrome 155.0.8059.84"), store)
+	run.fixture.kernelDir = filepath.Join(t.TempDir(), "elsewhere")
+
+	if err := os.MkdirAll(run.fixture.kernelDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := os.WriteFile(filepath.Join(run.fixture.kernelDir, store.kernel), []byte("a kernel"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := run.pull(t); err != nil {
+		t.Fatalf("images pull: %v", err)
+	}
+
+	if len(run.backend.launched) != 1 || run.backend.launched[0].CompletionRoot ||
+		run.backend.launched[0].Image != "ubuntu-2404-x64@g20260901000000" || run.fixture.publisher.calls() != 1 {
+		t.Fatalf("launched %+v after %d imports, want the verified generation and the completed image's import alone",
+			run.backend.launched, run.fixture.publisher.calls())
 	}
 }
