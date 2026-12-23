@@ -160,7 +160,7 @@ func probeLockNeed(cfg *config.Config) unitpath.Need {
 				return nil, err
 			}
 
-			lock, err := takeProbeLock(cfg.Node.LockDir, deployment)
+			lock, err := takeProbeLock(cfg.Node.LockDir, cfg.Node.Firecracker.ChrootBase, deployment)
 			if errors.Is(err, errProbeLockContended) {
 				return unitpath.NothingHeld, nil
 			}

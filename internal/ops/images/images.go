@@ -963,7 +963,7 @@ func cmdImagesVerify(ctx context.Context, env cli.Env, args []string) error {
 	// deployment on this machine contends here. The derived owner would satisfy that
 	// too, and it names, in the path an operator is handed when the lock is held, a
 	// hash that appears nowhere else.
-	lock, err := takeProbeLock(cfg.Node.LockDir, deployment)
+	lock, err := takeProbeLock(cfg.Node.LockDir, cfg.Node.Firecracker.ChrootBase, deployment)
 	if err != nil {
 		return err
 	}

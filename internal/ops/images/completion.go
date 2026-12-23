@@ -210,7 +210,7 @@ func completeImage(
 	// REMOVED AGAIN. A second pull on this node removes this node's completion roots
 	// before it publishes its own, so without it one pull removes the other's root
 	// before the other has cloned it.
-	lock, err := takeProbeLock(cfg.Node.LockDir, deployment)
+	lock, err := takeProbeLock(cfg.Node.LockDir, cfg.Node.Firecracker.ChrootBase, deployment)
 	if err != nil {
 		return completion{}, err
 	}

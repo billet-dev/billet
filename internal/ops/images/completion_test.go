@@ -545,7 +545,7 @@ func newCompletionPull(t *testing.T, accept string, report string, store *fakeCo
 		t.Fatal(err)
 	}
 	body := strings.Replace(string(cfg), "  firecracker:\n",
-		"  lock_dir: "+t.TempDir()+"\n  firecracker:\n", 1) + "images:\n  accept: [" + accept + "]\n"
+		"  lock_dir: "+t.TempDir()+"\n  firecracker:\n    chroot_base: "+t.TempDir()+"\n", 1) + "images:\n  accept: [" + accept + "]\n"
 	if err := os.WriteFile(fixture.cfgPath, []byte(body), 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -1053,7 +1053,7 @@ func TestTheProbeLockIsHeldThroughoutACompletionOnARoot(t *testing.T) {
 	var points []string
 	probe := func(point string) func() {
 		return func() {
-			lock, err := takeProbeLock(cfg.Node.LockDir, deployment)
+			lock, err := takeProbeLock(cfg.Node.LockDir, cfg.Node.Firecracker.ChrootBase, deployment)
 			if err == nil {
 				if releaseErr := lock.release(); releaseErr != nil {
 					t.Error(releaseErr)
@@ -1070,7 +1070,14 @@ func TestTheProbeLockIsHeldThroughoutACompletionOnARoot(t *testing.T) {
 	}
 	store.onRemove = probe("removal")
 	run.fixture.publisher.onImport = probe("publication")
-	run.backend.onLaunch = probe("launch")
+	atLaunch := probe("launch")
+	run.backend.onLaunch = func() {
+		// THE LOCK DIRECTORY REPLACED UNDER IT lets no other in (#2421).
+		if err := os.RemoveAll(cfg.Node.LockDir); err != nil {
+			t.Error(err)
+		}
+		atLaunch()
+	}
 
 	if err := run.pull(t); err != nil {
 		t.Fatalf("images pull: %v", err)
@@ -1106,7 +1113,8 @@ func TestAPullThatLostTheProbeLockLeavesTheRootsAlone(t *testing.T) {
 			t.Fatalf("move the lock's name: %v", err)
 		}
 
-		other, err := takeProbeLock(cfg.Node.LockDir, deployment)
+		// A billet before the lock beside the microVMs, the one that still can (#2421).
+		other, err := takeNamedLock(path)
 		if err != nil {
 			t.Fatalf("the other pull could not take the lock: %v", err)
 		}

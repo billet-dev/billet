@@ -165,6 +165,7 @@ func TestRefreshPathsDeclareWhereTheIdentityIsWritten(t *testing.T) {
 	body := strings.NewReplacer(
 		"state_dir: /var/lib/billet/server", "state_dir: "+serverDir,
 		"state_dir: /var/lib/billet/node", "state_dir: "+stateDir+"\n  lock_dir: "+filepath.Join(root, "locks"),
+		"    bridge: billet0", "    bridge: billet0\n    chroot_base: "+filepath.Join(root, "jailer"),
 	).Replace(firecrackerNodeConfig)
 
 	cfgPath := filepath.Join(root, "billet.yaml")
