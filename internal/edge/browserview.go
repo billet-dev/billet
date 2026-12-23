@@ -40,6 +40,9 @@ type ViewSource interface {
 	// OpenView opens the view ref names, its token, its key and its session read again
 	// last, after its stream opened.
 	OpenView(ctx context.Context, ref ViewRef) (*ViewStream, *api.Refusal)
+	// ViewedSessionEnded says whether the session ref opens has ended, which takes its views'
+	// tokens with it. Only for a viewer whose token opened it.
+	ViewedSessionEnded(ctx context.Context, ref ViewRef) (bool, error)
 	// ViewsRevokedSince is the tokens revoked after the cursor, oldest first, at most
 	// limit.
 	ViewsRevokedSince(ctx context.Context, since time.Time, after string, limit int) ([]EndedSession, error)
@@ -519,6 +522,17 @@ func (s *Server) view(w http.ResponseWriter, r *http.Request) {
 
 		running, code, reason := s.awaitStart(r.Context(), conn, g, ref, webauth.HashOf(token), st.RecordsHosts, early)
 		if running == nil {
+			// A TOKEN THAT WENT WITH ITS SESSION, as a failed start's does in the same write, is that
+			// session's end and no one's revocation (#2453). Unread, it is what was seen.
+			if code == websocket.CloseAuthorisationEnded {
+				ask, asked := context.WithTimeout(context.WithoutCancel(r.Context()), viewWriteWait)
+				if over, err := s.opts.Views.ViewedSessionEnded(ask, ref); err == nil && over {
+					code, reason = websocket.CloseMoved, "the browser session stopped running"
+				}
+
+				asked()
+			}
+
 			conn.Close(code, reason)
 
 			return

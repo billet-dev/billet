@@ -1342,4 +1342,18 @@ func TestAViewOfAStartingSessionWaits(t *testing.T) {
 	if len(streams.kinds) != 0 {
 		t.Errorf("%d streams were opened", len(streams.kinds))
 	}
+
+	// ITS END IS THE LEDGER'S WORD, and only its own application's.
+	for state, want := range map[browser.State]bool{browser.StateStarting: false, browser.StateRunning: false,
+		browser.StateReleasing: false, browser.StateReleased: true, browser.StateFailed: true} {
+		l.session.State = state
+
+		if over, err := e.ViewedSessionEnded(t.Context(), ref); err != nil || over != want {
+			t.Errorf("a %s session is over = %t, %v; want %t", state, over, err, want)
+		}
+	}
+
+	if over, err := e.ViewedSessionEnded(t.Context(), edge.ViewRef{SessionID: "s1", ApplicationID: "other"}); err != nil || over {
+		t.Errorf("another application's session is over = %t, %v", over, err)
+	}
 }

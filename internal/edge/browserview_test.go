@@ -55,6 +55,11 @@ type fakeViews struct {
 	during func()
 	// gone is the token no longer resolving, though nothing told the edge yet.
 	gone bool
+	// sessionOver is the session ended, and endedErr that it could not be read.
+	sessionOver bool
+	endedErr    error
+	// lostLives is how many opens answer a stream whose life is over already.
+	lostLives int
 	// startAsks is how many more opens find the session's browser still starting (#2453),
 	// below zero for every one, and startRefused what those after them are refused with, in turn.
 	startAsks    int
@@ -144,6 +149,17 @@ func (f *fakeViews) ResolveView(_ context.Context, id, hash string) (ViewRef, *a
 		OpensUntil: f.opensUntil, KeyExpiresAt: f.keyExpires}, nil
 }
 
+func (f *fakeViews) ViewedSessionEnded(_ context.Context, ref ViewRef) (bool, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+
+	if f.endedErr != nil {
+		return true, f.endedErr
+	}
+
+	return f.sessionOver && ref.SessionID == "s1", nil
+}
+
 func (f *fakeViews) OpenView(_ context.Context, _ ViewRef) (*ViewStream, *api.Refusal) {
 	if f.during != nil {
 		f.during()
@@ -178,9 +194,19 @@ func (f *fakeViews) OpenView(_ context.Context, _ ViewRef) (*ViewStream, *api.Re
 	f.engine = far
 	f.opened++
 	records := f.recordsHosts
+	life := f.life
+
+	if f.lostLives > 0 {
+		f.lostLives--
+
+		over, end := context.WithCancel(f.life)
+		end()
+
+		life = over
+	}
 	f.mu.Unlock()
 
-	return &ViewStream{Stream: &viewCloseCounted{Conn: near, f: f}, Life: f.life, RecordsHosts: records, End: func() {
+	return &ViewStream{Stream: &viewCloseCounted{Conn: near, f: f}, Life: life, RecordsHosts: records, End: func() {
 		f.mu.Lock()
 		f.ended++
 		f.mu.Unlock()

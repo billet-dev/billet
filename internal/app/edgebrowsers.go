@@ -493,6 +493,16 @@ func (e *edgeBrowserCDP) ResolveView(ctx context.Context, id, hash string) (edge
 		Input: v.Mode == browser.ViewInput, OpensUntil: v.ExpiresAt, KeyExpiresAt: key.ExpiresAt}, nil
 }
 
+// ViewedSessionEnded is whether ref's session is over, read now.
+func (e *edgeBrowserCDP) ViewedSessionEnded(ctx context.Context, ref edge.ViewRef) (bool, error) {
+	s, err := e.a.BrowserSession(ctx, ref.SessionID)
+	if err != nil {
+		return false, err
+	}
+
+	return s.ApplicationID == ref.ApplicationID && s.State.Terminal(), nil
+}
+
 // OpenView opens the view ref names: its stream (the engine's view port, or its input
 // port for a token of input), checked again last, as a CDP stream is, the token read
 // again by its id as liveView reads it, its expiry included, so a token that expired or

@@ -168,10 +168,9 @@ func (s *Server) awaitStart(req context.Context, conn *websocket.Conn, g *webaut
 		switch {
 		case refused == nil && st.Starting:
 		case refused == nil && st.Life.Err() != nil:
+			// STOPPED, OR ONLY UNREAD FOR TOO LONG: the next ask is told which.
 			st.Abort()
 			st.End()
-
-			return nil, websocket.CloseMoved, "the browser session stopped running"
 		case refused == nil:
 			return st, 0, ""
 		case refused.Status == http.StatusServiceUnavailable:

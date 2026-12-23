@@ -601,6 +601,10 @@ func (r *realStreams) OpenCDP(ctx context.Context, _ *webauth.Grant, id string) 
 	return &edge.CDPStream{Stream: stream, Life: r.life, End: func() {}, Abort: func() { _ = stream.Close() }}, nil
 }
 
+func (r *realStreams) ViewedSessionEnded(context.Context, edge.ViewRef) (bool, error) {
+	return false, nil
+}
+
 func (r *realStreams) ResolveView(_ context.Context, id, hash string) (edge.ViewRef, *api.Refusal) {
 	if id != r.session || hash != r.tokenHash {
 		return edge.ViewRef{}, &api.Refusal{Status: http.StatusNotFound, Code: api.CodeNotFound,

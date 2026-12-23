@@ -3,6 +3,7 @@ package edge
 import (
 	"bytes"
 	"context"
+	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -159,6 +160,25 @@ func TestAWaitForAStartingSessionEndsAsWhatEndedIt(t *testing.T) {
 
 			vr.views.gone, vr.views.startAsks = true, 0
 		}, want: websocket.CloseAuthorisationEnded},
+		// A FAILED START TAKES ITS TOKENS IN THE SAME WRITE, so its token is all that is missing.
+		"its token gone with its session": {turn: func(vr *viewRig, _ context.CancelFunc) {
+			vr.views.mu.Lock()
+			defer vr.views.mu.Unlock()
+
+			vr.views.gone, vr.views.sessionOver = true, true
+		}, want: websocket.CloseMoved},
+		"its token gone with its session, the edge told": {turn: func(vr *viewRig, _ context.CancelFunc) {
+			vr.views.mu.Lock()
+			vr.views.sessionOver = true
+			vr.views.mu.Unlock()
+			vr.srv.views.held.end("v1")
+		}, want: websocket.CloseMoved},
+		"its token gone, its session unread": {turn: func(vr *viewRig, _ context.CancelFunc) {
+			vr.views.mu.Lock()
+			defer vr.views.mu.Unlock()
+
+			vr.views.gone, vr.views.endedErr = true, errors.New("unread")
+		}, want: websocket.CloseAuthorisationEnded},
 		"its session ended": {turn: func(vr *viewRig, _ context.CancelFunc) {
 			vr.views.startFor(0, refusal(http.StatusConflict))
 		}, want: websocket.CloseMoved},
@@ -299,8 +319,12 @@ func endedAsItOpens(t *testing.T, turn func(vr *viewRig), want int) {
 	asks := 0
 	vr.views.during = func() {
 		asks++
-		if asks == 2 {
+		switch asks {
+		case 2:
 			turn(vr)
+		case 3:
+			// THE LEDGER'S WORD ON A SESSION THAT STOPPED, once it is asked again.
+			vr.views.startFor(0, &api.Refusal{Status: http.StatusConflict, Message: "refused"})
 		}
 	}
 
@@ -389,4 +413,32 @@ func TestAMessageSentOnceTheBrowserRunsIsKept(t *testing.T) {
 	case <-time.After(10 * time.Second):
 		t.Fatal("a message sent once the browser ran was dropped")
 	}
+}
+
+// A STREAM WHOSE LIFE IS OVER AS IT OPENS is no word on its session, which may only have been unread
+// for too long: it is ended, and the next ask opens the view.
+func TestAWaitingViewAsksAgainAfterAStreamThatDidNotLast(t *testing.T) {
+	t.Parallel()
+
+	vr := newViewRig(t, false)
+	vr.srv.views.startPoll = 5 * time.Millisecond
+	vr.views.startFor(1)
+	vr.views.mu.Lock()
+	vr.views.lostLives = 1
+	vr.views.mu.Unlock()
+
+	s, err := vr.open(t, viewToken)
+	if err != nil {
+		t.Fatalf("open: %v", err)
+	}
+
+	readFrame(t, s, sessionFrame(false, true), "while it starts")
+	readFrame(t, s, sessionFrame(false, false), "once it runs")
+
+	_, ended, _, _ := vr.views.counts()
+	if opened := vr.views.opens(); opened != 2 || ended != 1 {
+		t.Errorf("%d streams were opened and %d ended, want two and the first", opened, ended)
+	}
+
+	_ = s.Close()
 }
