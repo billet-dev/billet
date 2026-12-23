@@ -86,7 +86,7 @@ func (e *earlyReads) join() {
 // one the token still has to open, and when the session leaves starting, which the controller
 // makes it do by its start_timeout.
 func (s *Server) awaitStart(req context.Context, conn *websocket.Conn, g *webauth.Grant, ref ViewRef,
-	recordsHosts bool, early *earlyReads,
+	tokenHash string, recordsHosts bool, early *earlyReads,
 ) (*ViewStream, int, string) {
 	held, release := g.Bind(req)
 	defer release()
@@ -142,7 +142,15 @@ func (s *Server) awaitStart(req context.Context, conn *websocket.Conn, g *webaut
 		}
 
 		open, opened := context.WithTimeout(ctx, s.views.admitWait)
-		st, refused := s.opts.Views.OpenView(open, ref)
+
+		// THE TOKEN FIRST, EVERY TIME, as a view opened now would: its stream takes input from
+		// the viewer holding it as it opens, which one revoked while it waited must never do.
+		var st *ViewStream
+
+		_, refused := s.opts.Views.ResolveView(open, ref.SessionID, tokenHash)
+		if refused == nil {
+			st, refused = s.opts.Views.OpenView(open, ref)
+		}
 
 		opened()
 

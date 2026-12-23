@@ -53,6 +53,8 @@ type fakeViews struct {
 	markHook func()
 	// during, when set, runs as a view opens, after the edge holds its grant.
 	during func()
+	// gone is the token no longer resolving, though nothing told the edge yet.
+	gone bool
 	// startAsks is how many more opens find the session's browser still starting (#2453),
 	// below zero for every one, and startRefused what those after them are refused with, in turn.
 	startAsks    int
@@ -133,6 +135,10 @@ func (f *fakeViews) ResolveView(_ context.Context, id, hash string) (ViewRef, *a
 
 	f.mu.Lock()
 	defer f.mu.Unlock()
+
+	if f.gone {
+		return ViewRef{}, refuseLiveView
+	}
 
 	return ViewRef{SessionID: "s1", ApplicationID: appID, KeyID: keyID, ViewID: "v1", Input: f.input,
 		OpensUntil: f.opensUntil, KeyExpiresAt: f.keyExpires}, nil

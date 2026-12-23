@@ -152,6 +152,13 @@ func TestAWaitForAStartingSessionEndsAsWhatEndedIt(t *testing.T) {
 		"its token no longer opening": {turn: func(vr *viewRig, _ context.CancelFunc) {
 			vr.views.startFor(0, refusal(http.StatusNotFound))
 		}, want: websocket.CloseAuthorisationEnded},
+		// ITS BROWSER RUNS BY THEN: a stream opened would have taken input from its holder.
+		"its token revoked and the edge not told": {turn: func(vr *viewRig, _ context.CancelFunc) {
+			vr.views.mu.Lock()
+			defer vr.views.mu.Unlock()
+
+			vr.views.gone, vr.views.startAsks = true, 0
+		}, want: websocket.CloseAuthorisationEnded},
 		"its session ended": {turn: func(vr *viewRig, _ context.CancelFunc) {
 			vr.views.startFor(0, refusal(http.StatusConflict))
 		}, want: websocket.CloseMoved},

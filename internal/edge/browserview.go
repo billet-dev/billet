@@ -517,7 +517,7 @@ func (s *Server) view(w http.ResponseWriter, r *http.Request) {
 		early := readEarly(wire, conn)
 		defer early.join()
 
-		running, code, reason := s.awaitStart(r.Context(), conn, g, ref, st.RecordsHosts, early)
+		running, code, reason := s.awaitStart(r.Context(), conn, g, ref, webauth.HashOf(token), st.RecordsHosts, early)
 		if running == nil {
 			conn.Close(code, reason)
 
@@ -536,6 +536,10 @@ func (s *Server) view(w http.ResponseWriter, r *http.Request) {
 		// A VIEWER THAT LEFT BY NOW opened nothing.
 		stay := context.AfterFunc(early.gone, cancel) //nolint:contextcheck // the viewer's connection is a second lifetime its open ends with
 		defer stay()
+
+		if early.gone.Err() != nil {
+			cancel()
+		}
 
 		bound = opening
 	}
