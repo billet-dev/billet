@@ -392,6 +392,7 @@
           and {{ 'the previous billet is back at /usr/bin/billet'
                  if billet_upgrade_manifest.binary_existed | bool else 'no billet was installed before' }}.
           Next: {{ 'end that process, or let it finish' if why is search('still (open|running) in process')
+                   else 'let the billet command that is changing the directory finish' if 'may still be changing' in why
                    else 'put right what that says' }}, then converge this host again, which puts the
           ledger back, starts billet and asks for one more converge. Run no other billet
           command here before that.

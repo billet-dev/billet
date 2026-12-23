@@ -138,6 +138,7 @@
               - "%U"
               - "{{ billet_proof_dir }}/recovery/server/billet.db"
               - "{{ billet_proof_dir }}/live/billet.lock"
+              - "{{ billet_proof_dir }}/live/ca.lock"
           register: billet_proof_owners
           changed_when: false
           failed_when: billet_proof_owners.stdout_lines | difference([billet_service_user]) | length > 0 or billet_proof_owners.rc != 0
@@ -285,7 +286,7 @@
                   - billet_proof_after.results[0].stat.checksum == billet_proof_before.results[0].stat.checksum
                   - billet_proof_after.results[0].stat.inode == billet_proof_before.results[0].stat.inode
                   # Its log too, which a python that holds it left, and a by-name holder did not.
-                  - billet_proof_before.results[1].stat.exists == (billet_proof_knows | bool)
+                  - billet_proof_before.results[1].stat.exists == (billet_proof_knows | bool and billet_proof_case.holds | default('ledger') == 'ledger')
                   - billet_proof_after.results[4].stat.inode | default(0) == billet_proof_before.results[1].stat.inode | default(0)
                   - billet_proof_after.results[4].stat.checksum | default('') == billet_proof_before.results[1].stat.checksum | default('')
                   - billet_proof_after.results[1].stat.checksum == billet_proof_after.results[2].stat.checksum

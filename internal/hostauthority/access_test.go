@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/billet-dev/billet/internal/retirement"
+	"github.com/billet-dev/billet/internal/state"
 	"github.com/billet-dev/billet/internal/wirecert"
 )
 
@@ -506,5 +507,48 @@ func TestAnIdleStopsExclusionSaysALockItMayNotOpen(t *testing.T) {
 
 	if _, _, err := HeldLock(t.Context(), held); err == nil || LockUnopenable(err) {
 		t.Errorf("a lock another command holds: %v, want refused and not unopenable", err)
+	}
+}
+
+// A command that changes the directory reads the fence under the locks (#2479): refused by
+// the fence's own sentinel, holding nothing afterwards, while the fencing command gets in.
+func TestAFencedDirectoryRefusesACommandThatWouldChangeIt(t *testing.T) {
+	useRetirementRoot(t)
+
+	dir := t.TempDir()
+	lock := wirecert.AuthorityLockPath(dir)
+
+	acc, err := Open(t.Context(), dir, Intent{})
+	if err != nil {
+		t.Fatalf("with no fence: %v", err)
+	}
+
+	if err := acc.Release(); err != nil {
+		t.Fatal(err)
+	}
+
+	if _, err := state.WriteMaintenanceFence(dir, "a test's upgrade"); err != nil {
+		t.Fatal(err)
+	}
+
+	if _, err := Open(t.Context(), dir, Intent{}); !errors.Is(err, state.ErrMaintenance) {
+		t.Fatalf("under a fence: %v, want %v", err, state.ErrMaintenance)
+	}
+
+	if locked(t, lock) || Held(dir) {
+		t.Fatal("the refused command still holds the directory")
+	}
+
+	acc, err = Open(t.Context(), dir, Intent{AcrossFence: true})
+	if err != nil {
+		t.Fatalf("across the fence: %v", err)
+	}
+
+	if !locked(t, lock) {
+		t.Error("the fence was crossed without the lock")
+	}
+
+	if err := acc.Release(); err != nil {
+		t.Fatal(err)
 	}
 }

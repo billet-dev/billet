@@ -42,6 +42,7 @@ Each invariant below is one line here and stated in full, with the incident or m
 - **A retirement's own exclusion acquires and never admits.**
 - **An observer of the authority takes no lock and creates nothing.**
 - **Every writer of the identity directory takes the exclusion before its first access, and borrows it downward.**
+- **A writer reads the maintenance fence once it holds the exclusion, and refuses under it unless its intent crosses it (#2479).**
 
 Measured facts for this area, dated: [references/measured-facts.md](references/measured-facts.md).
 

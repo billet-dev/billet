@@ -18,8 +18,10 @@ import (
 	"golang.org/x/sys/unix"
 
 	"github.com/billet-dev/billet/internal/cli"
+	"github.com/billet-dev/billet/internal/hostauthority"
 	"github.com/billet-dev/billet/internal/state"
 	"github.com/billet-dev/billet/internal/state/ledgertest"
+	"github.com/billet-dev/billet/internal/wirecert"
 )
 
 func hostLedger(t *testing.T, args ...string) (string, error) {
@@ -307,7 +309,8 @@ func TestALedgersCopyIsItsOwners(t *testing.T) {
 	}
 
 	uid, gid := ownerOf(t, state.LedgerPath(dir))
-	if want := []chownCall{{path: copied, uid: uid, gid: gid}}; !slices.Equal(*calls, want) {
+	want := []chownCall{{path: wirecert.AuthorityLockPath(dir), uid: uid, gid: gid}, {path: copied, uid: uid, gid: gid}}
+	if !slices.Equal(*calls, want) {
 		t.Errorf("the snapshot gave away %+v, want %+v", *calls, want)
 	}
 }
@@ -691,5 +694,67 @@ func TestALedgersHolderIsNamedWithoutItsArguments(t *testing.T) {
 		if got := holderCommand(pid); got != tc.want {
 			t.Errorf("%q is named %q, want %q", tc.cmdline, got, tc.want)
 		}
+	}
+}
+
+// A COMMAND CHANGING THE DIRECTORY HAS ENDED BEFORE IT IS COPIED OR PUT BACK (#2479),
+// though it opens no ledger, and where there is no ledger at all.
+func TestADirectoryACommandIsChangingIsNeitherCopiedNorReplaced(t *testing.T) {
+	seeing(t)
+
+	for name, ledger := range map[string]bool{"a ledger": true, "no ledger": false} {
+		t.Run(name, func(t *testing.T) {
+			dir := t.TempDir()
+			if ledger {
+				dir = ledgertest.Dir(t)
+			}
+
+			copied := filepath.Join(t.TempDir(), "billet.db")
+			snapshot := []string{"snapshot", "--state-dir", dir, "--to", copied}
+			restore := []string{"restore", "--state-dir", dir, "--no-ledger"}
+
+			// Nothing is said of a directory that could be opened a moment later.
+			if out, err := hostLedger(t, append(snapshot, "--wait", "1ms")...); err == nil ||
+				!strings.Contains(err.Error(), "no maintenance fence") {
+				t.Fatalf("with no fence: %q, %v", out, err)
+			}
+
+			fence(t, dir)
+
+			change, err := hostauthority.Open(t.Context(), dir, hostauthority.Intent{AcrossFence: true})
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			for _, args := range [][]string{snapshot, restore} {
+				if out, err := hostLedger(t, append(args, "--wait", "50ms")...); err == nil ||
+					!strings.Contains(err.Error(), "a command may still be changing "+dir) {
+					t.Errorf("%s beside a change: %q, %v", args[0], out, err)
+				}
+			}
+
+			absent(t, copied)
+
+			if _, err := os.Lstat(state.LedgerPath(dir)); (err == nil) != ledger {
+				t.Errorf("the refused restore left the ledger as %v", err)
+			}
+
+			released := make(chan error, 1)
+
+			time.AfterFunc(200*time.Millisecond, func() { released <- change.Release() })
+
+			out, err := hostLedger(t, append(snapshot, "--wait", "1m")...)
+			if err != nil {
+				t.Errorf("a snapshot whose change ended: %v", err)
+			}
+
+			if want := map[bool]string{true: "copied the ledger", false: "no ledger"}[ledger]; !strings.Contains(out, want) {
+				t.Errorf("the snapshot said %q, want %q", out, want)
+			}
+
+			if err := <-released; err != nil {
+				t.Fatal(err)
+			}
+		})
 	}
 }

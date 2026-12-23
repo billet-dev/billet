@@ -271,7 +271,7 @@ func runLocalRestore(ctx context.Context, env cli.Env, o restoreOptions) error {
 	// bare target is initialised under the lock beside it, borrowing the
 	// lifecycle lock this command already holds rather than refusing itself.
 	acc, err := hostauthority.Open(ctx, plan.Target.StateDir,
-		hostauthority.Intent{Create: true, Wait: hostauthority.Wait, LifecycleHeld: true})
+		hostauthority.Intent{Create: true, Wait: hostauthority.Wait, LifecycleHeld: true, AcrossFence: true})
 	if err != nil {
 		return err
 	}

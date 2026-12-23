@@ -103,6 +103,8 @@
             - {name: held before the upgrade, held: ask}
             - {name: held at the snapshot, held: snapshot}
             - {name: held at the recovery, held: recovery}
+            - {name: a CA change under way at the snapshot, held: snapshot, holds: authority}
+            - {name: a CA change under way at the recovery, held: recovery, holds: authority}
             - {name: no ledger before the upgrade, ledger: false}
             - {name: held by the control plane's own process before the upgrade, held: server}
             - {name: a billet command that has no ledger open, held: command}
