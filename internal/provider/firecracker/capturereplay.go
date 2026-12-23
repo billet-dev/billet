@@ -110,14 +110,19 @@ func (p *Provider) replayCapture(ctx context.Context, id, snapshot, scope string
 		return provider.SnapshotEvidence{}, true, fmt.Errorf("firecracker: capture %s again: %w", id, err)
 	}
 
-	components, recorded, err := goldens.GenerationComponents(ctx, shape.Image)
-	if err != nil {
-		return provider.SnapshotEvidence{}, true, fmt.Errorf("firecracker: capture %s again: read what its "+
-			"generation carries: %w", id, err)
-	}
+	// AS THE CAPTURE READ IT, never read again (#2412); a record from before billet kept it is read as it was.
+	ev.Components = record.Components
 
-	if recorded {
-		ev.Components = &components
+	if !record.ComponentsRead {
+		components, recorded, err := goldens.GenerationComponents(ctx, shape.Image)
+		if err != nil {
+			return provider.SnapshotEvidence{}, true, fmt.Errorf("firecracker: capture %s again: read what its "+
+				"generation carries: %w", id, err)
+		}
+
+		if recorded {
+			ev.Components = &components
+		}
 	}
 
 	ev.BarrierRevision = record.Revision

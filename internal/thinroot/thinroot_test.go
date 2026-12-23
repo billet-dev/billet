@@ -33,7 +33,9 @@ const (
 
 // fakeStore is the site's Ceph store as a Disk sees it.
 type fakeStore struct {
-	mu sync.Mutex
+	// otherPool is the origins cloned from another image pool than the store reads now (#2412).
+	otherPool []string
+	mu        sync.Mutex
 	// boundReleases says, for each origin released, whether it ran under a context this store bound (#2369), and
 	// cloneStores the store each clone made in the store was bound to, "" for none.
 	boundReleases []bool
@@ -207,6 +209,10 @@ func (s *fakeStore) MapOrigin(_ context.Context, generation, name string) (*ceph
 
 	if s.origins[name] != generation {
 		return nil, fmt.Errorf("origin %s is not %s's", name, generation)
+	}
+
+	if slices.Contains(s.otherPool, name) {
+		return nil, fmt.Errorf("%w: %s", ceph.ErrOriginSource, name)
 	}
 
 	s.mapped = append(s.mapped, name)

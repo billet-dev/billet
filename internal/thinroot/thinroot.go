@@ -1594,7 +1594,8 @@ func (d *Disk) originFor(ctx context.Context, reg *thinpool.Registry, generation
 // origin that will not map is asked where it is (#1503): one of another store, or one that
 // cannot be told, no volume reads is kept and another made in this node's store; one a
 // volume reads stays, and the launch is made in the store (errPoolAbsent), since the
-// registry holds one origin a generation.
+// registry holds one origin a generation. So is one of another image pool than this node's
+// now (#2412), which is in this store and is released there instead.
 func (d *Disk) mapOrigin(ctx context.Context, reg *thinpool.Registry, generation string) (string,
 	*ceph.OriginDevice, error,
 ) {
@@ -1606,6 +1607,10 @@ func (d *Disk) mapOrigin(ctx context.Context, reg *thinpool.Registry, generation
 	held, mapErr := d.store.MapOrigin(ctx, generation, origin)
 	if mapErr == nil {
 		return origin, held, nil
+	}
+
+	if errors.Is(mapErr, ceph.ErrOriginSource) {
+		return d.replaceOrigin(ctx, reg, generation, origin, mapErr)
 	}
 
 	records, err := readOriginStores(d.dir)
@@ -1639,6 +1644,33 @@ func (d *Disk) mapOrigin(ctx context.Context, reg *thinpool.Registry, generation
 	}
 
 	return origin, held, nil
+}
+
+// replaceOrigin maps a new origin of generation in place of origin, another image pool's (cause),
+// which is released once nothing reads it.
+func (d *Disk) replaceOrigin(ctx context.Context, reg *thinpool.Registry, generation, origin string,
+	cause error,
+) (string, *ceph.OriginDevice, error) {
+	if readByAVolume(reg, origin) {
+		return "", nil, fmt.Errorf("%w: a volume still reads generation %s's origin: %w", errPoolAbsent, generation,
+			cause)
+	}
+
+	if err := d.releaseIfUnread(ctx, reg, origin); err != nil {
+		return "", nil, errors.Join(cause, err)
+	}
+
+	made, err := d.makeOrigin(ctx, reg, generation)
+	if err != nil {
+		return "", nil, err
+	}
+
+	held, err := d.store.MapOrigin(ctx, generation, made)
+	if err != nil {
+		return "", nil, err
+	}
+
+	return made, held, nil
 }
 
 // displayStore names a store for a message, or says it could not be told.

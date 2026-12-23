@@ -2,6 +2,7 @@ package thinroot
 
 import (
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"slices"
@@ -158,6 +159,54 @@ func TestALaunchWhoseOriginIsInAnotherStoreMakesAnotherHere(t *testing.T) {
 			t.Fatalf("an origin a volume reads was kept: %+v", keptOf(t, h))
 		}
 	})
+}
+
+// NO LAUNCH BOOTS ANOTHER IMAGE POOL'S GENERATION OF THE NAME (#2412), after a node's image pool was changed: its
+// origin is released and another made of this pool's, and one a volume still reads stays, the launch made in the store.
+func TestALaunchWhoseOriginIsAnotherImagePoolsMakesAnother(t *testing.T) {
+	t.Parallel()
+
+	for _, read := range []bool{false, true} {
+		t.Run(fmt.Sprintf("read by a volume %t", read), func(t *testing.T) {
+			t.Parallel()
+
+			h := newHarness(t)
+
+			old := testPrefix + "000000000000000000000077"
+			if err := h.registry().RecordOrigin(old, generation); err != nil {
+				t.Fatal(err)
+			}
+
+			h.store.mu.Lock()
+			h.store.origins[old] = generation
+			h.store.mu.Unlock()
+
+			if read {
+				if _, err := h.disk.CloneRootRecording(t.Context(), generation, nameA, 0, h.recorder(nameA)); err != nil {
+					t.Fatal(err)
+				}
+			}
+
+			h.store.mu.Lock()
+			h.store.otherPool = []string{old}
+			h.store.mu.Unlock()
+
+			if _, err := h.disk.CloneRootRecording(t.Context(), generation, nameB, 0, h.recorder(nameB)); err != nil {
+				t.Fatal(err)
+			}
+
+			origins, inStore := h.registry().Origins(), h.store.recorded[nameB] != ""
+			if len(origins) != 1 || (origins[0].Name == old) != read || inStore != read ||
+				slices.Contains(h.store.released, old) == read {
+				t.Fatalf("the registry records %+v, the launch was made in the store %t, and %v were released; want "+
+					"the old origin kept and the store used only while it is read", origins, inStore, h.store.released)
+			}
+
+			if len(keptOf(t, h)) != 0 {
+				t.Errorf("an origin of this store is kept for another: %+v", keptOf(t, h))
+			}
+		})
+	}
 }
 
 // AN ORIGIN FROM BEFORE STORES WERE RECORDED IS THIS STORE'S ONLY ONCE ITS LISTING NAMES IT

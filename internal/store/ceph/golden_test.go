@@ -726,6 +726,33 @@ func TestAReclaimedGoldensClonesAreReadFromTheTrash(t *testing.T) {
 	}
 }
 
+// NOR IS A CLONE OF ANOTHER IMAGE POOL (#2412): the generation lock and what a generation carries are this pool's. Refused
+// before its builder's guest is paused, and again under the lock.
+func TestACloneOfAnotherImagePoolIsNotPublished(t *testing.T) {
+	t.Parallel()
+
+	f := newCloneFake()
+	cfg := valid()
+	cfg.ImagePool = "new-images"
+
+	c, err := New(cfg, WithBinary("/usr/bin/rbd"), WithCephBinary("/usr/bin/ceph"), withRunner(f.run))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if err := c.GoldenSourceLive(t.Context(), testBuilder); err == nil || !strings.Contains(err.Error(), "new-images") {
+		t.Errorf("GoldenSourceLive = %v, want it refused naming the configured pool", err)
+	}
+
+	if _, err := publishTestGolden(t.Context(), c); err == nil || !strings.Contains(err.Error(), "new-images") {
+		t.Errorf("PublishRoot = %v, want it refused naming the configured pool", err)
+	}
+
+	if callIndex(f, "rename") >= 0 {
+		t.Errorf("PublishRoot renamed another pool's clone: %v", f.calls)
+	}
+}
+
 // A CLONE WHOSE GENERATION A REAP REMOVED IS NEVER PUBLISHED AS A GOLDEN: its kernel
 // pairing went with it. The proof and the rename are made under the generation lock
 // a reap holds, which is let go after.
