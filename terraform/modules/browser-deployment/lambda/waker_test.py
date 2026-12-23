@@ -186,6 +186,7 @@ class WakerTest(unittest.TestCase):
         self.assertEqual(config["retries"], {"total_max_attempts": 1})
         with open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "waker.tf")) as f:
             timeout = int(re.search(r"^  timeout\s*= (\d+)$", f.read(), re.M).group(1))
+        self.assertGreater(waker.WAKE_SECONDS, 0)
         self.assertLessEqual(waker.WAKE_SECONDS + 5, timeout)
 
     def test_only_a_post_wakes(self):

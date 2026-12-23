@@ -92,7 +92,10 @@ def handler(event, _context):
 
 @contextlib.contextmanager
 def _within(seconds):
-    """Raise TimeoutError in what it wraps once the seconds have passed, whatever that waits on."""
+    """Raise TimeoutError in what it wraps once the seconds have passed.
+
+    A name's lookup is the C library's, which ends by its own bound before this can interrupt it.
+    """
 
     def expired(_signal, _frame):
         raise TimeoutError("EC2 did not answer in time")
