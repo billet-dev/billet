@@ -878,6 +878,9 @@ func (c *Controller) Schedule(
 	// out, and a dry run starts none.
 	var browsers *browserctl.Controller
 	if !opts.DryRun {
+		// BEFORE THE FIRST KEEP-ALIVE FIRES: what is overdue now, no control plane was there to fire.
+		began := time.Now()
+
 		browsers, err = newBrowserController(cp.cfg, cp.allocator, wire.nodes, cp.deployment, cp.steering.Browsers)
 		if err != nil {
 			return nil, err
@@ -929,6 +932,17 @@ func (c *Controller) Schedule(
 		}
 
 		c.loops.Background("idle stop", stopper.run)
+
+		// AND WHAT A STOPPED HOST MISSED, wherever a wake is configured: whether this host may stop
+		// itself now decides nothing of what an earlier stop left.
+		if idle := cp.cfg.Server.IdleStop; idle != nil && idle.Wake != nil {
+			missed, err := newIdleMissed(cp.cfg, cp.allocator, began, stopper.log)
+			if err != nil {
+				return nil, err
+			}
+
+			c.loops.Background("missed wakes", missed.run)
+		}
 	}
 
 	// AND THE SCHEDULES (#1321), on a loop of their own: only the controller fires a slot
