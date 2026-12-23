@@ -4,8 +4,9 @@ write NAME           append a line five times a second in three ways until stopp
                      line's outcome recorded on the guest's own disk
 want NAME            read what NAME's workspace writes, and record how long that waited
 stop                 end the writer
-judge NAME AT LASTS  what the home holds of what NAME's writer was told was saved, as JSON,
-                     for a cut that began at AT and lasted LASTS; times in seconds from AT
+judge NAME AT LASTS KEPT  what the home holds of what NAME's writer was told was saved, as JSON,
+                     for a cut that began at AT and lasted LASTS, a line saved KEPT before
+                     it counted as saved before; times in seconds from AT
 """
 import json
 import os
@@ -28,7 +29,9 @@ def write(way, path, record):
             if way == "held":
                 held = f
             try:
-                os.write(f, b"%s %d\n" % (way.encode(), n))
+                line = b"%s %d\n" % (way.encode(), n)
+                if os.write(f, line) != len(line):
+                    raise OSError(0, "a short write")
                 if way == "synced":
                     os.fsync(f)
             finally:
@@ -48,7 +51,7 @@ def write(way, path, record):
         time.sleep(0.2)
 
 
-def judge(where, at, lasts):
+def judge(where, at, lasts, kept):
     said = {}
     for way in WAYS:
         with open("%s/homecut.%s.record" % (where, way)) as f:
@@ -61,10 +64,11 @@ def judge(where, at, lasts):
         lost = [float(r[2]) - at for r in saved if "%s %s" % (way, r[0]) not in held]
         said[way] = {
             "saved": len(saved),
+            "saved_before": sum(1 for r in saved if float(r[2]) - at < -kept),
             "failed": len(rows) - len(saved),
             "missing": len(lost),
-            "earliest_missing": round(min(lost), 1) if lost else None,
-            "latest_missing": round(max(lost), 1) if lost else None,
+            "earliest_missing": round(min(lost), 3) if lost else None,
+            "latest_missing": round(max(lost), 3) if lost else None,
             "longest": round(max((float(r[2]) - float(r[1]) for r in rows), default=0), 1),
             # BEGUN AFTER THE CUT ENDED, AND IN THE HOME: the writer goes on.
             "saved_after": sum(
@@ -103,7 +107,7 @@ def main():
             time.sleep(0.1)
         sys.exit("the writer never ended")
     elif what == "judge":
-        judge(HOME + sys.argv[2], float(sys.argv[3]), float(sys.argv[4]))
+        judge(HOME + sys.argv[2], float(sys.argv[3]), float(sys.argv[4]), float(sys.argv[5]))
 
 
 main()
