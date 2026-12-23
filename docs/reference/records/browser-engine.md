@@ -191,6 +191,7 @@ What was tried and not taken:
 - **One client is told of a challenge.** Between sessions on a page it is the one whose session is the oldest, whichever enabled `Fetch` first; one that takes requests and not sign-ins does not count. A session on the browser itself is told before any on a page, and would take every sign-in from an application, so the engine uses one on each page.
 - **Joining again** (attach, enable, detach the older) took 1 to 3 ms. Ten in a second, with 20 fetches at a time and one streaming, failed none of them, and the page loaded as many as without.
 - **What a page's session is not told of:** the first document of a page opened by `Target.createTarget` with an address, though that of one opened by a click is, and a frame already on another site, which is a target of its own.
+- **Going back to a page** still restores it from Chrome's back-forward cache with the engine's session on it. Chrome empties that cache by itself (`CacheFlushed`): a page left for 2 seconds just after a launch was restored in 4 of 4 launches, and one left for 3, 5 or 8 seconds in none of 12, the same with no session of the engine's.
 - **A reload that names a document** was refused 85 µs after its commit was read ("the page already navigated"), and is taken a moment later.
 
 A client certificate prompt was not reached: with the test server's certificate errors ignored, the page loaded with none asked for.

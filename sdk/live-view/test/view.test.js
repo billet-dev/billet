@@ -954,6 +954,9 @@ test("a sign-in too long to send, or to no site, is not sent or shown", () => {
 
   // NOT SENT, IT IS NOT ANSWERED: gone while its person still types, the page takes no key of it.
   assert.equal(doc.activeElement, view.dialogPassword);
+  view.dialogUser.value = "é".repeat(1025);
+  press(view, "Sign in");
+  assert.equal(doc.activeElement, view.dialogUser);
   view.onMessage(message(KIND.dialog, { dialog: null }));
   assert.notEqual(doc.activeElement, view.surface);
 

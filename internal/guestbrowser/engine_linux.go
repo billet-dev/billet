@@ -1681,7 +1681,7 @@ func (b *browser) joinSignIns(ctx context.Context, page, target string) error {
 	s, old, left := b.hub.ownSignIns(page, target)
 	b.attachMu.Unlock()
 
-	b.hub.leaveSignIns(ctx, old, left)
+	b.hub.leaveSignIns(ctx, old, "", left)
 
 	return b.hub.takeSignIns(ctx, s)
 }
@@ -1690,7 +1690,7 @@ func (b *browser) joinSignIns(ctx context.Context, page, target string) error {
 // were taken on: a page that is still there would have a request held on one wait for ever.
 func (b *browser) signInsGone(ctx context.Context, page string) {
 	if left := b.hub.signInsGone(page); len(left) > 0 {
-		b.loops.Go(func() { b.hub.leaveSignIns(ctx, page, left) })
+		b.loops.Go(func() { b.hub.leaveSignIns(ctx, page, "", left) })
 	}
 }
 

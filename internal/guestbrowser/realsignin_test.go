@@ -3,6 +3,7 @@
 package guestbrowser
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"net"
@@ -91,12 +92,16 @@ func TestRealChromesHTTPSignInsAreAnsweredThroughTheLiveView(t *testing.T) {
 
 				var got string
 
-				for end := time.Now().Add(10 * time.Second); got != want; time.Sleep(20 * time.Millisecond) {
-					if time.Now().After(end) {
-						t.Fatalf("%s is %q, want %q", expr, got, want)
+				ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+				defer cancel()
+
+				// REFUSED WHILE ONE PAGE TAKES ANOTHER'S PLACE, it is asked again.
+				for err := error(nil); got != want; time.Sleep(20 * time.Millisecond) {
+					if ctx.Err() != nil {
+						t.Fatalf("%s is %q, want %q: %v", expr, got, want, err)
 					}
 
-					r.eval(t, session, "String("+expr+")", &got)
+					err = evaluate(ctx, r.running(t).cdp, session, "String("+expr+")", &got)
 				}
 			}
 
@@ -328,15 +333,33 @@ func TestRealChromesHTTPSignInsAreAnsweredThroughTheLiveView(t *testing.T) {
 			})
 
 			t.Run("back to a page", func(t *testing.T) {
-				session := r.page(t, address+"/")
+				// CHROME DROPS EVERY PAGE IT KEEPS once, 2 to 3 seconds after it starts, sign-ins taken or not
+				// (CacheFlushed, measured 2026-12-22), so one page dropped is tried again.
+				for try := 1; ; try++ {
+					session := r.page(t, address+"/")
 
-				var ok bool
+					var ok bool
 
-				r.eval(t, session, "(addEventListener('pageshow', (e) => { globalThis.kept = e.persisted }), true)", &ok)
-				r.navigate(t, session, address+"/two")
-				r.eval(t, session, "(setTimeout(() => history.back(), 50), true)", &ok)
-				reads(t, session, "location.pathname + (globalThis.kept ? '' : ' not kept: ' + "+
-					"JSON.stringify(performance.getEntriesByType('navigation')[0].notRestoredReasons))", "/")
+					r.eval(t, session, "(addEventListener('pageshow', (e) => { globalThis.kept = e.persisted }), true)", &ok)
+					r.navigate(t, session, address+"/two")
+					r.eval(t, session, "(setTimeout(() => history.back(), 50), true)", &ok)
+					reads(t, session, "location.pathname", "/")
+
+					// ONCE IT IS SHOWN, which a page loaded anew is without its listener.
+					reads(t, session, "document.readyState", "complete")
+
+					var kept bool
+
+					r.eval(t, session, "!!globalThis.kept", &kept)
+
+					if kept {
+						break
+					}
+
+					if try == 3 {
+						t.Fatal("a page whose sign-ins are taken is never kept for going back")
+					}
+				}
 			})
 		})
 	}

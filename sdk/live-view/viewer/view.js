@@ -28,6 +28,7 @@ import {
   SUBPROTOCOL,
   TOKEN_PROTOCOL,
   answerFrame,
+  signInTooLong,
   buttonName,
   decodeFrame,
   decodeScreen,
@@ -514,7 +515,8 @@ export class LiveView {
         this.send(frame);
       } else {
         // TOO LONG TO SEND: back to what is to be shortened, and never to a page behind it.
-        (dialog.signin ? this.dialogPassword : this.dialogText).focus();
+        const long = signInTooLong(this.dialogUser.value) ? this.dialogUser : this.dialogPassword;
+        (dialog.signin ? long : this.dialogText).focus();
       }
     }
   }

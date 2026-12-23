@@ -872,11 +872,14 @@ export function readDialog(v) {
   };
 }
 
+// signInTooLong says whether a user name or a password is more than an answer carries.
+export const signInTooLong = (v) => encoder.encode(v).length > MAX_SIGN_IN;
+
 // answerFrame is a person's answer to dialog, or null for one too long to send.
 export function answerFrame(dialog, accept, text, user = "", password = "") {
   if (dialog.signin) {
     const given = accept ? { user, password } : { user: "", password: "" };
-    if (Object.values(given).some((v) => encoder.encode(v).length > MAX_SIGN_IN)) {
+    if (Object.values(given).some(signInTooLong)) {
       return null;
     }
     return encodeFrame(KIND.answer, { page: dialog.page, id: dialog.id, accept, text: "", ...given });

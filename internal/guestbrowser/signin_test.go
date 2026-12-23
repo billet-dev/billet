@@ -52,7 +52,7 @@ func (h *hub) kept() *credential {
 // joinSignIns is what the engine does of a page attached.
 func (h *hub) joinSignIns(ctx context.Context, page, target string) error {
 	s, old, left := h.ownSignIns(page, target)
-	h.leaveSignIns(ctx, old, left)
+	h.leaveSignIns(ctx, old, "", left)
 
 	return h.takeSignIns(ctx, s)
 }
@@ -898,6 +898,83 @@ func TestASessionGoneAsItIsEnabledReplacesNothing(t *testing.T) {
 	})
 }
 
+// THE SESSION THAT WAS TO TAKE ITS PLACE GONE as it waited to be left, the older one stays.
+func TestASessionIsNotLeftForOneThatWent(t *testing.T) {
+	t.Parallel()
+
+	synctest.Test(t, func(t *testing.T) {
+		h, f, _ := signInHub(t)
+
+		gate := make(chan struct{})
+		f.mu.Lock()
+		f.hold = map[string]chan struct{}{"Target.detachFromTarget": gate}
+		f.mu.Unlock()
+
+		done := make(chan struct{})
+
+		go func() {
+			rejoin(t, h)
+			close(done)
+		}()
+
+		synctest.Wait()
+		h.signInSessionGone("J2")
+		close(gate)
+		<-done
+
+		if s := h.signIns["T1"]; !slices.Equal(s.taking, []string{"J1"}) || len(f.of("Target.detachFromTarget")) != 0 {
+			t.Errorf("%v takes sign-ins once the newer went", s.taking)
+		}
+	})
+}
+
+// A PAGE ATTACHED ANEW AS IT WAS JOINED has nothing taken on the session joined for the one before.
+func TestASessionOfAPageReplacedTakesNothing(t *testing.T) {
+	t.Parallel()
+
+	synctest.Test(t, func(t *testing.T) {
+		h, f, _ := signInHub(t)
+
+		gate := make(chan struct{})
+		f.mu.Lock()
+		f.hold = map[string]chan struct{}{"Target.attachToTarget": gate}
+		f.mu.Unlock()
+
+		done := make(chan struct{})
+
+		go func() {
+			defer close(done)
+
+			rejoin(t, h)
+		}()
+
+		synctest.Wait()
+		_, _, _ = h.ownSignIns("S2", "T1")
+		close(gate)
+		<-done
+
+		if got := f.of("Fetch.enable"); len(got) != 1 || !slices.Contains(f.sentTo("Target.detachFromTarget"), "J2") {
+			t.Errorf("sign-ins were enabled on %v, and %v left", got, f.sentTo("Target.detachFromTarget"))
+		}
+	})
+}
+
+// sentTo is the sessions named in method's parameters.
+func (f *fakeCaller) sentTo(method string) []string {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+
+	var out []string
+
+	for _, c := range f.calls {
+		if p, ok := c.params.(map[string]any); ok && c.method == method {
+			out = append(out, fmt.Sprint(p["sessionId"]))
+		}
+	}
+
+	return out
+}
+
 // A SESSION WHOSE LEAVING WAS NOT WRITTEN is told again, or a request held on it waits for ever.
 func TestASessionIsLeftThoughItsDetachWaited(t *testing.T) {
 	t.Parallel()
@@ -907,10 +984,18 @@ func TestASessionIsLeftThoughItsDetachWaited(t *testing.T) {
 		f.mu.Lock()
 		f.unwritten = map[string]int{"Target.detachFromTarget": 1}
 		f.mu.Unlock()
-		h.leaveSignIns(t.Context(), "S1", h.signInsGone("S1"))
+		h.leaveSignIns(t.Context(), "S1", "", h.signInsGone("S1"))
 
 		if len(f.of("Target.detachFromTarget")) != 1 {
 			t.Error("a session was not left")
+		}
+
+		// WRITTEN, ITS REPLY LATE, it is not told again.
+		f.failing(map[string]error{"Target.detachFromTarget": context.DeadlineExceeded})
+		h.leaveSignIns(t.Context(), "S1", "", []string{"J1"})
+
+		if got := len(f.of("Target.detachFromTarget")); got != 2 {
+			t.Errorf("a detach whose reply was late was written %d times", got-1)
 		}
 	})
 }

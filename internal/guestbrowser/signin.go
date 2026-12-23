@@ -192,7 +192,15 @@ func (h *hub) takeSignIns(ctx context.Context, s *signIns) error {
 
 	// DOCUMENTS ALONE: every request taken is paused until it is let go on, and a page's others are
 	// many.
-	err := h.cdp.Call(ctx, at.SessionID, "Fetch.enable", map[string]any{"handleAuthRequests": true,
+	// NEVER ON A PAGE ATTACHED ANEW meanwhile, whose own are joined for it.
+	owned := func() bool {
+		h.mu.Lock()
+		defer h.mu.Unlock()
+
+		return h.signIns[s.target] == s
+	}
+
+	err := h.cdp.CallIf(ctx, owned, at.SessionID, "Fetch.enable", map[string]any{"handleAuthRequests": true,
 		"patterns": []any{map[string]any{"urlPattern": "*", "resourceType": "Document"}}}, nil)
 
 	h.mu.Lock()
@@ -214,23 +222,39 @@ func (h *hub) takeSignIns(ctx context.Context, s *signIns) error {
 	})
 	h.mu.Unlock()
 
-	h.leaveSignIns(ctx, s.page, leave)
+	next := ""
+	if took {
+		next = at.SessionID
+	}
+
+	h.leaveSignIns(ctx, s.page, next, leave)
+
+	// A PAGE ATTACHED ANEW OR GONE is nothing of this one's failing.
+	if errors.Is(err, errCDPNotSent) {
+		return nil
+	}
 
 	return err
 }
 
 // leaveSignIns detaches sessions, the engine's own on the page whose session is page, each with its
 // own bound whatever is left of ctx's, and again if it was not written.
-func (h *hub) leaveSignIns(ctx context.Context, page string, sessions []string) {
+// next, unless it is empty, is the session that takes the page's sign-ins in their place.
+func (h *hub) leaveSignIns(ctx context.Context, page, next string, sessions []string) {
 	for _, o := range sessions {
-		// ASKED AGAIN AS IT IS WRITTEN: a sign-in begun while it waited keeps its session.
+		turn := false
+
+		// ASKED AGAIN AS IT IS WRITTEN: a sign-in begun while it waited keeps its session, and so does the
+		// end of the one that was to take its place.
 		still := func() bool {
 			h.mu.Lock()
 			defer h.mu.Unlock()
 
+			turn = true
+
 			s := h.signInsOfLocked(o)
 
-			return s == nil || s.page != page || !s.holds(o)
+			return s == nil || s.page != page || !s.holds(o) && (next == "" || slices.Contains(s.taking, next))
 		}
 
 		var err error
@@ -241,7 +265,8 @@ func (h *hub) leaveSignIns(ctx context.Context, page string, sessions []string) 
 
 			cancel()
 
-			if !errors.Is(err, errCDPClosed) && !errors.Is(err, context.DeadlineExceeded) {
+			// ONE WRITTEN is not written again: Chrome says when the session is gone.
+			if turn && !errors.Is(err, errCDPClosed) {
 				break
 			}
 		}
