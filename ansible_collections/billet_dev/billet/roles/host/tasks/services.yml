@@ -217,9 +217,12 @@
     that:
       - billet_ledger_holders_before_upgrade.rc == 0
     fail_msg: >-
-      The upgrade did not start, and billet was not stopped:
-      {{ billet_ledger_holders_before_upgrade.stderr | default('') | trim | regex_replace('^billet: ', '') }}.
-      End that process, or let the command finish, and converge again.
+      {% set why = billet_ledger_holders_before_upgrade.stderr | default('') | trim
+                   | regex_replace('(?s)\\A(.*\\n)?billet: ', '') -%}
+      The upgrade did not start, and billet was not stopped: {{ why }}.
+      Next: {{ 'end that process, or let it finish' if why is search('still (open|running) in process')
+               else 'let the billet command that is changing the directory finish' if 'may still be changing' in why
+               else 'put right what that says' }}, and converge again.
   when:
     - billet_binary_upgrade | default(false)
     - not ansible_check_mode

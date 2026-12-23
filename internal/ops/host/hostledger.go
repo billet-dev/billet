@@ -290,13 +290,7 @@ func holdIdentity(ctx context.Context, env cli.Env, dir string, wait time.Durati
 		return nil, fmt.Errorf("inspect %s: %w", dir, err)
 	}
 
-	acc, err := hostauthority.Open(ctx, dir, hostauthority.Intent{
-		// Never no wait at all, which answers a held lock with no error of its own.
-		Wait:        max(wait, time.Millisecond),
-		BackupWait:  retirement.BackupWait,
-		Waiting:     waitingOnBackup(env, "billet host-ledger", retirement.BackupWait),
-		AcrossFence: true,
-	})
+	acc, err := hostauthority.Open(ctx, dir, ledgerIntent(env, wait))
 	if errors.Is(err, context.DeadlineExceeded) {
 		return nil, fmt.Errorf("a command may still be changing %s: %w", dir, err)
 	}
@@ -312,6 +306,16 @@ func holdIdentity(ctx context.Context, env cli.Env, dir string, wait time.Durati
 	}
 
 	return acc, nil
+}
+
+func ledgerIntent(env cli.Env, wait time.Duration) hostauthority.Intent {
+	return hostauthority.Intent{
+		// Never no wait at all, which answers a held lock with no error of its own.
+		Wait:        max(wait, time.Millisecond),
+		BackupWait:  retirement.BackupWait,
+		Waiting:     waitingOnBackup(env, "billet host-ledger", retirement.BackupWait),
+		AcrossFence: true,
+	}
 }
 
 // releaseIdentity drops the exclusion. WHAT WAS DONE STANDS, so its failure after a success

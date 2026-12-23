@@ -612,7 +612,8 @@ func TestAFencePutUpDuringTheWaitForTheLocksRefuses(t *testing.T) {
 	}
 }
 
-// AN UPGRADE'S PROBE IS A SERVER STARTED UNDER THE UPGRADE'S FENCE, on every kind of host.
+// AN UPGRADE'S PROBE IS A SERVER STARTED UNDER THE UPGRADE'S FENCE. A prepared host's is
+// TestAPreparedHostsServerTakesTheExclusionUnderAFence.
 func TestTheServerTakesTheExclusionUnderAFence(t *testing.T) {
 	for _, platform := range []string{"linux", "darwin"} {
 		t.Run(platform, func(t *testing.T) {
@@ -643,7 +644,7 @@ func TestOnlyTheListedCommandsCrossAFence(t *testing.T) {
 	want := map[string]int{
 		"hostauthority/access.go Under": 1, "hostauthority/access.go ServerAccess": 3,
 		"ops/host/check.go checkIntent": 1, "ops/host/localrecover.go runLocalRecover": 1,
-		"ops/host/localrestore.go runLocalRestore": 1, "ops/host/hostledger.go holdIdentity": 1,
+		"ops/host/localrestore.go runLocalRestore": 1, "ops/host/hostledger.go ledgerIntent": 1,
 		"ops/host/unitpaths.go backupPaths": 1,
 	}
 	got := map[string]int{}
@@ -669,6 +670,10 @@ func TestOnlyTheListedCommandsCrossAFence(t *testing.T) {
 					switch n := n.(type) {
 					case *ast.KeyValueExpr:
 						if key, ok := n.Key.(*ast.Ident); ok && key.Name == "AcrossFence" {
+							if v, ok := n.Value.(*ast.Ident); !ok || v.Name != "true" {
+								t.Errorf("%s: %s says AcrossFence other than as true", path, fn.Name.Name)
+							}
+
 							got[strings.TrimPrefix(filepath.ToSlash(path), "../")+" "+fn.Name.Name]++
 						}
 					case *ast.AssignStmt:

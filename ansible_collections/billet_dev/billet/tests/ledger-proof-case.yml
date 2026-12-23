@@ -93,6 +93,10 @@
         that:
           - billet_proof_refused == (billet_proof_held == 'ask')
           - billet_proof_held != 'ask' or ('billet was not stopped' in billet_proof_said and billet_proof_named in billet_proof_said)
+          - >-
+            billet_proof_held != 'ask' or
+            ('let the billet command that is changing the directory finish' if billet_proof_case.holds | default('ledger') == 'authority'
+             else 'end that process, or let it finish') in billet_proof_said
           - billet_proof_tool == ('' if not (billet_proof_knows | bool) else
             (billet_proof_work.path ~ '/installed' if billet_proof_case.candidate | default('new') == 'old' else billet_proof_dir ~ '/recovery/billet.candidate'))
         fail_msg: "refused {{ billet_proof_refused }} by {{ billet_proof_tool }}: {{ billet_proof_said }}"

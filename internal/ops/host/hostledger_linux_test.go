@@ -110,6 +110,9 @@ func holdLedger(t *testing.T, dir string) (int, func()) {
 func seeing(t *testing.T, pids ...int) {
 	t.Helper()
 
+	// The commands take the directory's exclusion, and never this machine's own.
+	useRetirementRoot(t)
+
 	proc := t.TempDir()
 
 	for _, pid := range append(pids, os.Getpid()) {
@@ -702,7 +705,6 @@ func TestALedgersHolderIsNamedWithoutItsArguments(t *testing.T) {
 // though it opens no ledger, and where there is no ledger at all. The first ask, made
 // while billet serves, waits for it too.
 func TestADirectoryACommandIsChangingIsNeitherCopiedNorReplaced(t *testing.T) {
-	useRetirementRoot(t)
 	seeing(t)
 
 	for name, ledger := range map[string]bool{"a ledger": true, "no ledger": false} {
@@ -802,7 +804,6 @@ func (w waitedOn) Done() <-chan struct{} {
 // ONLY A HELD LOCK IS A COMMAND TO WAIT FOR: a host whose authority record is damaged is
 // said to be that, since nothing there will finish.
 func TestADamagedAuthorityIsNotACommandToWaitFor(t *testing.T) {
-	useRetirementRoot(t)
 	seeing(t)
 
 	dir := ledgertest.Dir(t)
@@ -829,5 +830,22 @@ func TestAnAbsentDirectoryHasNoLedger(t *testing.T) {
 		"--to", filepath.Join(t.TempDir(), "billet.db"), "--wait", "1ms")
 	if err != nil || !strings.Contains(out, "no ledger") {
 		t.Errorf("an absent directory: %q, %v", out, err)
+	}
+}
+
+// A RUNNING BACKUP IS WAITED OUT, as `billet check` waits one out (#1776), and said on
+// standard error, which the role quotes only the end of.
+func TestTheLedgersCommandsWaitOutABackup(t *testing.T) {
+	var out, errOut bytes.Buffer
+
+	intent := ledgerIntent(cli.Env{Stdout: &out, Stderr: &errOut}, time.Second)
+	if intent.Create || intent.Wait != time.Second || intent.BackupWait != retirement.BackupWait || intent.Waiting == nil {
+		t.Fatalf("the exclusion is asked for as %+v", intent)
+	}
+
+	intent.Waiting("pid 7 (billet local backup)")
+
+	if out.Len() != 0 || !strings.Contains(errOut.String(), "held by pid 7 (billet local backup), a backup") {
+		t.Errorf("the wait is said as stdout %q, stderr %q", out.String(), errOut.String())
 	}
 }
