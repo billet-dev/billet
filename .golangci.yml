@@ -1984,6 +1984,10 @@ linters:
           msg: "Build the allocator through internal/app (app.NewAllocator), which charges the control plane's own limits (ADR-015)."
         - pattern: '^state\.Open'
           msg: "Open the ledger through internal/app (app.OpenLedger), whose modes apply the release watermark and the identity check (ADR-015)."
+        # A BARE READ ASKS NOTHING ABOUT THE LEDGER IT READS (#2399): View re-reads the schema, the fence and the
+        # deployment's binding in the transaction it reads in. Tests are exempt; internal/state reads its own pool.
+        - pattern: '^state\.DB\.Reader$'
+          msg: "Read the ledger through DB.View (or ViewSnapshot), which holds the handle to its deployment's binding; DB.Reader asks nothing."
         - pattern: '^scaleset\.New$'
           msg: "Build the scale-set client through internal/app (app.NewScaleSetClientFor) (ADR-015)."
         - pattern: '^ledgerdb\.New$'

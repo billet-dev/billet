@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -387,5 +388,94 @@ func TestAConfiguredDeploymentHoldsAnOpenWithNoIdentity(t *testing.T) {
 
 		t.Errorf("an open whose identity directory holds another than the configured deployment: %v; want "+
 			"ErrDeploymentIDMismatch", err)
+	}
+}
+
+// A SNAPSHOT OF ANOTHER DEPLOYMENT'S LEDGER IS NOT KEPT (#2399), bound after the handle opened: before the copy was
+// asked for, or as it was, when what the copy holds is what decides.
+func TestASnapshotOfAnotherDeploymentsLedgerIsNotKept(t *testing.T) {
+	t.Parallel()
+
+	for _, during := range []bool{false, true} {
+		dir := t.TempDir()
+
+		if _, err := DeploymentID(dir); err != nil {
+			t.Fatalf("DeploymentID: %v", err)
+		}
+
+		be := &hookedBackend{sqliteBackend: newSQLiteBackend(dir)}
+		db := besideAController(t, dir, be)
+
+		if during {
+			be.atSnapshot = func() { bindRaw(t, db) }
+		} else {
+			bindRaw(t, db)
+		}
+
+		to := filepath.Join(t.TempDir(), "snapshot.db")
+		if err := db.SnapshotInto(t.Context(), to); !errors.Is(err, ErrForeignLedger) {
+			t.Errorf("bound during the copy %v: SnapshotInto: %v, want it refused", during, err)
+		}
+
+		if _, err := os.Lstat(to); !errors.Is(err, os.ErrNotExist) {
+			t.Errorf("bound during the copy %v: the snapshot was kept (%v)", during, err)
+		}
+	}
+}
+
+// A SNAPSHOT IS JUDGED BY WHAT IT HOLDS, not by the ledger it was taken from: one taken while the ledger was unbound is
+// kept, alone, though another deployment binds the ledger before it is judged; and one gone by then is an error, never
+// a file made in its place.
+func TestASnapshotIsJudgedByItsOwnBinding(t *testing.T) {
+	t.Parallel()
+
+	for _, gone := range []bool{false, true} {
+		dir := t.TempDir()
+
+		if _, err := DeploymentID(dir); err != nil {
+			t.Fatalf("DeploymentID: %v", err)
+		}
+
+		be := &hookedBackend{sqliteBackend: newSQLiteBackend(dir)}
+		db := besideAController(t, dir, be)
+		to := filepath.Join(t.TempDir(), "snapshot.db")
+		copied := false
+
+		be.atCompare = func() error {
+			be.atCompare = nil
+
+			_, err := os.Lstat(to)
+			copied = err == nil
+
+			if gone {
+				if err := os.Remove(to); err != nil {
+					t.Errorf("remove the copy: %v", err)
+				}
+			} else {
+				bindRaw(t, db)
+			}
+
+			return be.unreplaced()
+		}
+
+		err := db.SnapshotInto(t.Context(), to)
+
+		if !copied {
+			t.Fatal("the ledger was compared before the copy was made; the test stages nothing")
+		}
+
+		// The binding's own read is what refuses it, not a later step that also finds no file.
+		if (err != nil) != gone || gone && !strings.Contains(err.Error(), "bound could not be told") {
+			t.Errorf("the copy gone %v: SnapshotInto: %v", gone, err)
+		}
+
+		want := 1
+		if gone {
+			want = 0
+		}
+
+		if beside, err := os.ReadDir(filepath.Dir(to)); err != nil || len(beside) != want {
+			t.Errorf("the copy gone %v: its directory holds %v, %v, want %d file", gone, beside, err, want)
+		}
 	}
 }

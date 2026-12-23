@@ -73,6 +73,7 @@ Retiring a controller (`billet server retire`, the guard's retirement marker, th
 - **The Ansible host role is the second implementation of the transaction, and it runs inside the guard the role's preparation holds.**
 - **The transaction's node stop, its recovery's stop and finalize's start each go through the node's ending (#127).**
 - **The Ansible role gives way to the rollout.**
+- **The ledger is copied and replaced only by `billet host-ledger`, which proves no process has it open, and by name only where no billet here has the command (#2467).**
 - **The rollback judges the ledger snapshot before it hides the executable, and validates it only for a previous configuration that names a server (#1621).**
 
 ### Guest images

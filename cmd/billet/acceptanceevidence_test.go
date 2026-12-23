@@ -2,6 +2,7 @@ package main
 
 import (
 	"encoding/json"
+	"errors"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -284,5 +285,47 @@ func TestTheEvidenceNamesAJobWhoseHistoryCouldNotBeRead(t *testing.T) {
 	}
 	if n := strings.Count(string(body), `"unread":`); n != 1 {
 		t.Errorf("the rendered jobs carry %d unread fields, want only the unreadable job's:\n%s", n, body)
+	}
+}
+
+// THE EVIDENCE IS NEVER ANOTHER DEPLOYMENT'S JOBS (#2399): a ledger bound to one after this handle opened is refused
+// by both of its reads.
+func TestAcceptanceEvidenceRefusesAnotherDeploymentsLedger(t *testing.T) {
+	t.Parallel()
+
+	dir := ledgertest.Dir(t)
+	if _, err := state.DeploymentID(dir); err != nil {
+		t.Fatalf("DeploymentID: %v", err)
+	}
+
+	server, err := state.Open(t.Context(), dir)
+	if err != nil {
+		t.Fatalf("Open: %v", err)
+	}
+
+	t.Cleanup(func() { _ = server.Close() })
+
+	db, err := state.OpenAdmin(t.Context(), dir)
+	if err != nil {
+		t.Fatalf("OpenAdmin: %v", err)
+	}
+
+	t.Cleanup(func() { _ = db.Close() })
+
+	if _, err := readJobHistory(t.Context(), db); err != nil {
+		t.Fatalf("readJobHistory before the ledger was bound: %v", err)
+	}
+
+	ledgertest.StageForeignBinding(t, server, "fedcba9876543210fedcba9876543210")
+
+	if _, err := readJobHistory(t.Context(), db); !errors.Is(err, state.ErrForeignLedger) {
+		t.Errorf("readJobHistory: %v, want it refused", err)
+	}
+
+	jobs := []acceptanceJob{{LeaseID: "a-lease"}}
+	describeAcceptanceJobs(t.Context(), db, &config.Config{}, jobs)
+
+	if !strings.Contains(jobs[0].Unread, "fedcba9876543210") {
+		t.Errorf("unread = %q, want it to name the deployment the ledger is bound to", jobs[0].Unread)
 	}
 }

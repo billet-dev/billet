@@ -18,6 +18,8 @@ type recordedCall struct {
 	// args are its arguments as the wrapper recorded them whole, nil where they were not,
 	// kept only to name a call the plan cannot read.
 	args []string
+	// own says a test made it itself, through OwnRBD, and not billet's client.
+	own bool
 	// pid and start are the rbd's own, recorded before it ran; ran says they were.
 	pid   int
 	start uint64
@@ -227,19 +229,25 @@ func describeUnread(c recordedCall) string {
 		return c.name
 	}
 
-	shown := make([]string, 0, min(len(c.args), unreadArgs)+1)
+	return c.name + ": rbd " + describeArgs(c.args)
+}
 
-	for i, a := range c.args {
+// describeArgs is a call's arguments as a message shows them: quoted, bounded, and with any
+// secret's value withheld.
+func describeArgs(args []string) string {
+	shown := make([]string, 0, min(len(args), unreadArgs)+1)
+
+	for i, a := range args {
 		if i == unreadArgs {
-			shown = append(shown, fmt.Sprintf("and %d more", len(c.args)-i))
+			shown = append(shown, fmt.Sprintf("and %d more", len(args)-i))
 
 			break
 		}
 
-		shown = append(shown, strconv.Quote(cutArg(withheld(c.args, i, a))))
+		shown = append(shown, strconv.Quote(cutArg(withheld(args, i, a))))
 	}
 
-	return c.name + ": rbd " + strings.Join(shown, " ")
+	return strings.Join(shown, " ")
 }
 
 // withheld is the argument a at i of args with any secret it carries withheld: the value

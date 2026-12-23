@@ -814,8 +814,8 @@ func TestTheRecordsTheWrapperWritesAreWhatIsUnmapped(t *testing.T) {
 	wrapper, records := writeWrapper(t, "#!/bin/sh\nexit 0\n")
 
 	for _, args := range [][]string{
-		{"--id", "billet", "create", "cache/billet-w", "--size", "1"},
-		{"--id", "billet", "device", "map", "-o", "x=1", "cache/billet-w"},
+		{"-m", monA, "--id", "billet", "create", "cache/billet-w", "--size", "1"},
+		{"-m", monA, "--id", "billet", "device", "map", "-o", "x=1", "cache/billet-w"},
 	} {
 		if err := exec.CommandContext(t.Context(), wrapper, args...).Run(); err != nil {
 			t.Fatalf("%v: %v", args, err)
@@ -826,8 +826,8 @@ func TestTheRecordsTheWrapperWritesAreWhatIsUnmapped(t *testing.T) {
 	undoRecordedMaps(t, &made{records: records, hostRBD: fake}, true)
 
 	body, err := os.ReadFile(log)
-	if want := "--id billet --format json device list\n--id billet device unmap cache/billet-w\n" +
-		"--id billet --format json device list\n"; err != nil ||
+	if want := "-m " + monA + " --id billet --format json device list\n-m " + monA + " --id billet device unmap cache/billet-w\n" +
+		"-m " + monA + " --id billet --format json device list\n"; err != nil ||
 		string(body) != want {
 		t.Errorf("the host's rbd was asked %q (%v), want the image the records name unmapped by its spec", body, err)
 	}

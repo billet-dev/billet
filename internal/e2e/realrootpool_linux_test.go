@@ -111,7 +111,7 @@ func requireRealRootPool(t *testing.T) (*realRootPool, bool) {
 	env.deployment = hex.EncodeToString(id)
 	env.prefix = ceph.OriginPrefixFor(env.deployment, "rootpool-"+sandbox.Tag())
 
-	client, err := ceph.New(env.cephCfg, ceph.WithMapOwner("rp-"+sandbox.Tag()), ceph.WithBinary(sandbox.RBD))
+	client, err := ceph.New(env.cephCfg, ceph.WithMapOwner("rp-"+sandbox.Tag()), ceph.WithBinary(sandbox.RBD), ceph.WithCephBinary(sandbox.Ceph))
 	if err != nil {
 		t.Fatalf("ceph.New: %v", err)
 	}
@@ -236,7 +236,7 @@ func (env *realRootPool) inStore(t *testing.T, name string) bool {
 
 	args := append(realsandbox.CephArgs(env.cephCfg), "info", env.cephCfg.CachePool+"/"+name)
 
-	out, err := exec.CommandContext(t.Context(), env.sandbox.RBD, args...).CombinedOutput()
+	out, err := exec.CommandContext(t.Context(), env.sandbox.OwnRBD(), args...).CombinedOutput()
 	if err == nil {
 		return true
 	}
@@ -463,7 +463,7 @@ func (env *realRootPool) generationSize(t *testing.T) int64 {
 
 	args := append(realsandbox.CephArgs(env.cephCfg), "--format", "json", "info", env.cephCfg.ImagePool+"/"+image)
 
-	out, err := exec.CommandContext(t.Context(), env.sandbox.RBD, args...).Output()
+	out, err := exec.CommandContext(t.Context(), env.sandbox.OwnRBD(), args...).Output()
 	if err != nil {
 		t.Fatalf("rbd info %s: %v", image, err)
 	}

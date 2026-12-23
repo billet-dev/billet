@@ -1,0 +1,31 @@
+---
+# WHICH BILLET COPIES THIS HOST'S LEDGER AND PUTS IT BACK (#2467): the first of
+# billet_ledger_tool_from that has `billet host-ledger`, whose snapshot and restore take the
+# ledger's lock and refuse while any process has the file open. A release from before it has
+# not, and an inventory may pin one, so billet_ledger_tool is then empty and the caller waits
+# for billet's processes by name and copies the directory itself. Asked for its help, which
+# reads nothing of the host's; an executable that is missing or refuses is one without it.
+- name: Ask which billet can copy the ledger
+  ansible.builtin.command:
+    argv: ["{{ item }}", host-ledger, restore, -h]
+  loop: "{{ billet_ledger_tool_from }}"
+  register: billet_ledger_tool_help
+  changed_when: false
+  failed_when: false
+  check_mode: false
+  become: true
+
+- name: Choose the billet that copies the ledger
+  ansible.builtin.set_fact:
+    billet_ledger_tool: >-
+      {{ billet_ledger_tool_help.results
+         | selectattr('stdout', 'defined')
+         | selectattr('stdout', 'search', 'Usage of billet host-ledger restore:')
+         | map(attribute='item') | first | default('') }}
+
+- name: Say how the ledger's copy is proved
+  ansible.builtin.debug:
+    msg: >-
+      {{ ('ledger proof: ' ~ billet_ledger_tool ~ ' host-ledger, under the ledger\'s lock and with no process having it open')
+         if billet_ledger_tool | length > 0 else
+         'ledger proof: the older one, a wait for processes named billet, because no billet here has host-ledger' }}
