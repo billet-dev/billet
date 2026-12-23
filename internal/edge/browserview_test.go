@@ -51,6 +51,10 @@ type fakeViews struct {
 	markHook func()
 	// during, when set, runs as a view opens, after the edge holds its grant.
 	during func()
+	// startAsks is how many more opens find the session's browser still starting (#2453),
+	// below zero for every one, and startRefused what those after them are refused with, in turn.
+	startAsks    int
+	startRefused []*api.Refusal
 	// opensUntil and keyExpires are what the token and its key say, by the source's clock,
 	// which is skew from this one.
 	opensUntil, keyExpires time.Time
@@ -136,6 +140,29 @@ func (f *fakeViews) OpenView(_ context.Context, _ ViewRef) (*ViewStream, *api.Re
 	if f.during != nil {
 		f.during()
 	}
+
+	f.mu.Lock()
+
+	if f.startAsks != 0 {
+		defer f.mu.Unlock()
+
+		if f.startAsks > 0 {
+			f.startAsks--
+		}
+
+		return StartingView(f.life, f.recordsHosts), nil
+	}
+
+	if len(f.startRefused) > 0 {
+		defer f.mu.Unlock()
+
+		refused := f.startRefused[0]
+		f.startRefused = f.startRefused[1:]
+
+		return nil, refused
+	}
+
+	f.mu.Unlock()
 
 	near, far := net.Pipe()
 
@@ -615,7 +642,7 @@ func TestAViewPastItsBoundOpensNothing(t *testing.T) {
 		t.Fatal("a view past its application's bound opened")
 	}
 
-	if _, _, opened := vr.views.opens(); opened != 0 {
+	if opened := vr.views.opens(); opened != 0 {
 		t.Errorf("a view past its bound opened %d streams", opened)
 	}
 }
@@ -716,11 +743,11 @@ func TestAWriteToTheEngineIsBounded(t *testing.T) {
 	}
 }
 
-func (f *fakeViews) opens() (asked, ended, opened int) {
+func (f *fakeViews) opens() int {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 
-	return f.asked, f.ended, f.opened
+	return f.opened
 }
 
 // AN OPEN VIEW ENDS AT ITS KEY'S OWN EXPIRY, without waiting for the watch: its grant
@@ -1267,7 +1294,7 @@ func TestAViewWhoseRecordFailedSaysWhatEndedAroundIt(t *testing.T) {
 func toldOfSession(t *testing.T, s io.Reader, recordsHosts bool) {
 	t.Helper()
 
-	want := sessionFrame(recordsHosts)
+	want := sessionFrame(recordsHosts, false)
 	got := make([]byte, len(want))
 
 	if _, err := io.ReadFull(s, got); err != nil || !bytes.Equal(got, want) {
@@ -1326,7 +1353,7 @@ func TestAnEngineSpeakingAsTheEdgeEndsTheView(t *testing.T) {
 	engine := vr.engineEnd(t)
 
 	go func() {
-		_, _ = engine.Write(sessionFrame(false))           //nolint:errcheck // the viewer's read says
+		_, _ = engine.Write(sessionFrame(false, false))    //nolint:errcheck // the viewer's read says
 		_, _ = engine.Write(frame('f', "after the claim")) //nolint:errcheck // the viewer's read says
 	}()
 

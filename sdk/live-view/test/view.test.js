@@ -799,6 +799,23 @@ test("the edge's first frame says whether the session records the sites it loads
   assert.equal(other.view.recordingNote.hidden, true, "a session that does not record shows no notice");
 });
 
+test("a view of a session still starting says so and gives up on no picture until its browser runs", () => {
+  const { view, events, ended } = connected();
+  view.onMessage(message(KIND.session, { records_hosts: true, starting: true }));
+  assert.equal(view.status.textContent, "The browser is starting…");
+  assert.equal(view.recordingNote.hidden, false, "what the session records is said at once");
+  assert.equal(view.display.check(1e12, false).step, "paused", "a start is no page that shows nothing");
+
+  view.onMessage(message(KIND.session, { records_hosts: true, starting: true }));
+  assert.equal(view.status.textContent, "The browser is starting…");
+
+  view.onMessage(message(KIND.session, { records_hosts: true }));
+  assert.equal(view.status.textContent, "Waiting for the page…");
+  assert.equal(view.display.check(1e12, false).step, "end", "the wait for a picture runs from here");
+  assert.equal(events.filter((e) => e.type === "session").length, 1, "its page is told of the session once");
+  assert.equal(ended().length, 0);
+});
+
 test("the edge's session kind is none the engine or a viewer speaks", () => {
   const kinds = Object.values(KIND);
   assert.equal(new Set(kinds).size, kinds.length, "every kind is one letter of its own");

@@ -1289,3 +1289,41 @@ func TestAViewsOpenRecordRefusedIsSaidInTheEdgesWords(t *testing.T) {
 		st.End()
 	}
 }
+
+// A VIEW OF A SESSION STILL STARTING IS ONE TO WAIT FOR, NOT A REFUSAL (#2453), and opens no
+// stream; CDP to it is refused in words of its own, and one asked to end is not starting.
+func TestAViewOfAStartingSessionWaits(t *testing.T) {
+	t.Parallel()
+
+	l := viewLedger()
+	l.session.State = browser.StateStarting
+	l.recordsHosts = true
+
+	streams := &cdpStreamsFake{}
+	e := &edgeBrowserCDP{a: l, plane: streams, base: t.Context(), every: time.Minute,
+		log: slog.New(slog.DiscardHandler)}
+
+	ref, refused := e.ResolveView(t.Context(), "s1", "h-view")
+	if refused != nil {
+		t.Fatalf("ResolveView: %v", refused)
+	}
+
+	st, refused := e.OpenView(t.Context(), ref)
+	if refused != nil || !st.Starting || !st.RecordsHosts || st.Stream != nil {
+		t.Fatalf("a starting session's view = %+v, %v; want one to wait for, saying it records", st, refused)
+	}
+
+	if _, refused := e.openStream(t.Context(), "app1", "s1", nodeapi.StreamBrowserCDP, true, e.sessionNow("s1")); refused != refuseCDPStarting {
+		t.Errorf("CDP to a starting session answered %v", refused)
+	}
+
+	l.session.Request = browser.RequestRelease
+
+	if st, refused := e.OpenView(t.Context(), ref); st != nil || refused != refuseCDPNotRunning {
+		t.Errorf("a starting session asked to end = %+v, %v; want not running", st, refused)
+	}
+
+	if len(streams.kinds) != 0 {
+		t.Errorf("%d streams were opened", len(streams.kinds))
+	}
+}

@@ -149,6 +149,7 @@ export class LiveView {
     this.gesture = null;
     this.remoteTouch = null;
     this.press = null;
+    this.starting = false;
     this.say("Connecting…");
   }
 
@@ -244,6 +245,19 @@ export class LiveView {
     }
     const first = !this.framed;
     this.framed = true;
+    // A SESSION STILL STARTING (#2453), as the edge says until its browser runs: whatever comes
+    // after it says so no longer is the browser's.
+    if (frame.kind === KIND.session && frame.payload.length <= MAX_FOCUS && (readJSON(frame.payload) || {}).starting === true) {
+      this.starting = true;
+      this.say("The browser is starting…");
+      this.display.starting();
+      this.checkDisplay();
+    } else if (this.starting) {
+      this.starting = false;
+      this.say("Waiting for the page…");
+      this.display.connected(clock());
+      this.checkDisplay();
+    }
     switch (frame.kind) {
       case KIND.session: {
         // THE EDGE'S OWN WORD, ITS FIRST FRAME ALONE (#1587): whether this session records the

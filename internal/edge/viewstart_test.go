@@ -1,0 +1,282 @@
+package edge
+
+import (
+	"bytes"
+	"context"
+	"io"
+	"net/http"
+	"slices"
+	"testing"
+	"time"
+
+	"github.com/billet-dev/billet/internal/api"
+	"github.com/billet-dev/billet/internal/websocket"
+)
+
+// readFrame reads the viewer's next bytes and holds them to want.
+func readFrame(t *testing.T, s io.Reader, want []byte, what string) {
+	t.Helper()
+
+	got := make([]byte, len(want))
+	if _, err := io.ReadFull(s, got); err != nil || !bytes.Equal(got, want) {
+		t.Fatalf("%s: the viewer read %q (%v), want %q", what, got, err, want)
+	}
+}
+
+func (f *fakeViews) startFor(asks int, then ...*api.Refusal) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+
+	f.startAsks, f.startRefused = asks, then
+}
+
+// A VIEW OPENED WHILE ITS SESSION STARTS IS TOLD SO AND CARRIED ONCE THE BROWSER RUNS (#2453):
+// told again while it waits, asked again past a read that could not tell, recorded as opened
+// only at the end, and given nothing its viewer sent before.
+func TestAViewOfAStartingSessionWaitsForItsBrowser(t *testing.T) {
+	t.Parallel()
+
+	vr := newViewRig(t, true)
+	vr.srv.views.startPoll, vr.srv.views.startTell = 5*time.Millisecond, 20*time.Millisecond
+	vr.views.recordsHosts = true
+	vr.views.startFor(-1)
+
+	s, err := vr.open(t, viewToken)
+	if err != nil {
+		t.Fatalf("a view of a starting session was refused: %v", err)
+	}
+
+	for range 3 {
+		readFrame(t, s, sessionFrame(true, true), "while it starts")
+	}
+
+	if _, err := s.Write(frame('x', "before the browser")); err != nil {
+		t.Fatalf("send: %v", err)
+	}
+
+	// READ AGAIN AFTER IT, so the edge had time to take the early frame.
+	for range 3 {
+		readFrame(t, s, sessionFrame(true, true), "after an early message")
+	}
+
+	if opened := vr.views.opens(); opened != 0 || vr.views.marks() != 0 {
+		t.Fatalf("a view still waiting opened %d streams and recorded %d opens", opened, vr.views.marks())
+	}
+
+	unread := &api.Refusal{Status: http.StatusServiceUnavailable, Code: api.CodeUnavailable, Message: "try again"}
+	vr.views.startFor(0, unread, unread)
+
+	// AND THEN THE SESSION'S FRAME WITHOUT IT, past any told meanwhile.
+	starting, runs := sessionFrame(true, true), sessionFrame(true, false)
+
+	for {
+		head := make([]byte, 5)
+		if _, err := io.ReadFull(s, head); err != nil {
+			t.Fatalf("read: %v", err)
+		}
+
+		rest := make([]byte, int(head[4]))
+		if _, err := io.ReadFull(s, rest); err != nil {
+			t.Fatalf("read: %v", err)
+		}
+
+		got := slices.Concat(head, rest)
+		if bytes.Equal(got, runs) {
+			break
+		}
+
+		if !bytes.Equal(got, starting) {
+			t.Fatalf("the viewer read %q before its browser ran", got)
+		}
+	}
+
+	engine := vr.engineEnd(t)
+
+	if got := vr.views.marks(); got != 1 {
+		t.Errorf("the view recorded %d opens, want one", got)
+	}
+
+	sent := frame('f', "a screencast's frame")
+
+	go func() { _, _ = engine.Write(sent) }() //nolint:errcheck // the viewer's read says
+
+	readFrame(t, s, sent, "once it runs")
+
+	typed := frame('x', "after")
+	if _, err := s.Write(typed); err != nil {
+		t.Fatalf("send: %v", err)
+	}
+
+	got := make([]byte, len(typed))
+	if _, err := io.ReadFull(engine, got); err != nil || !bytes.Equal(got, typed) {
+		t.Fatalf("the engine read %q (%v), want what was sent once the browser ran alone", got, err)
+	}
+
+	_ = s.Close()
+
+	waitFor(t, func() bool {
+		vr.srv.views.mu.Lock()
+		defer vr.srv.views.mu.Unlock()
+
+		return vr.srv.views.byApp[appID] == 0 && len(vr.srv.views.slots) == 0
+	})
+}
+
+// A WAIT FOR A STARTING SESSION ENDS AS AN OPEN VIEW DOES, by whatever ends it, saying which,
+// opening and recording nothing and giving its place back.
+func TestAWaitForAStartingSessionEndsAsWhatEndedIt(t *testing.T) {
+	t.Parallel()
+
+	refusal := func(status int) *api.Refusal { return &api.Refusal{Status: status, Message: "refused"} }
+
+	for name, c := range map[string]struct {
+		before func(vr *viewRig)
+		turn   func(vr *viewRig, stop context.CancelFunc)
+		want   int
+	}{
+		"its token or key revoked": {turn: func(vr *viewRig, _ context.CancelFunc) { vr.srv.views.held.end("v1") },
+			want: websocket.CloseAuthorisationEnded},
+		"its token expired": {before: func(vr *viewRig) {
+			vr.views.skew = -time.Hour
+			vr.views.opensUntil = time.Now().Add(-time.Hour + 500*time.Millisecond)
+		}, want: websocket.CloseAuthorisationEnded},
+		"its token no longer opening": {turn: func(vr *viewRig, _ context.CancelFunc) {
+			vr.views.startFor(0, refusal(http.StatusNotFound))
+		}, want: websocket.CloseAuthorisationEnded},
+		"its session ended": {turn: func(vr *viewRig, _ context.CancelFunc) {
+			vr.views.startFor(0, refusal(http.StatusConflict))
+		}, want: websocket.CloseMoved},
+		"another refusal": {turn: func(vr *viewRig, _ context.CancelFunc) {
+			vr.views.startFor(0, refusal(http.StatusNotImplemented))
+		}, want: websocket.CloseRelayLost},
+		"the edge stopping": {turn: func(_ *viewRig, stop context.CancelFunc) { stop() },
+			want: websocket.CloseGoingAway},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			base, stop := context.WithCancel(t.Context())
+			t.Cleanup(stop)
+
+			vr := newViewRigIn(t, base, false)
+			vr.srv.views.startPoll = 5 * time.Millisecond
+			vr.views.startFor(-1)
+
+			if c.before != nil {
+				c.before(vr)
+			}
+
+			s, err := vr.open(t, viewToken)
+			if err != nil {
+				t.Fatalf("open: %v", err)
+			}
+
+			readFrame(t, s, sessionFrame(false, true), "while it starts")
+
+			if c.turn != nil {
+				c.turn(vr, stop)
+			}
+
+			done := make(chan error, 1)
+
+			go func() {
+				_, err := io.ReadAll(s)
+				done <- err
+			}()
+
+			select {
+			case err := <-done:
+				// GOING AWAY READS AS THE STREAM'S CLEAN END to a client's stream.
+				if code := websocket.CloseCode(err); code != c.want && (c.want != websocket.CloseGoingAway || err != nil) {
+					t.Errorf("closed with %d (%v), want %d", code, err, c.want)
+				}
+			case <-time.After(10 * time.Second):
+				t.Fatal("the wait never ended")
+			}
+
+			vr.gaveBack(t)
+		})
+	}
+}
+
+// gaveBack waits for the view's place to be given back, and holds that nothing was opened.
+func (vr *viewRig) gaveBack(t *testing.T) {
+	t.Helper()
+
+	waitFor(t, func() bool {
+		vr.srv.views.mu.Lock()
+		defer vr.srv.views.mu.Unlock()
+
+		return vr.srv.views.byApp[appID] == 0 && len(vr.srv.views.slots) == 0
+	})
+
+	if opened := vr.views.opens(); opened != 0 || vr.views.marks() != 0 {
+		t.Errorf("a wait that ended opened %d streams and recorded %d opens", opened, vr.views.marks())
+	}
+}
+
+// A VIEWER THAT LEAVES WHILE ITS SESSION STARTS, or sends what is no frame, gives its place
+// back at once: nothing but its own connection says so, as the session goes on starting.
+func TestAViewerThatLeavesAStartingSessionIsLetGo(t *testing.T) {
+	t.Parallel()
+
+	for name, leave := range map[string]func(s *websocket.Stream) error{
+		"closing":  func(s *websocket.Stream) error { return s.Close() },
+		"no frame": func(s *websocket.Stream) error { _, err := s.Write([]byte("x")); return err },
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			vr := newViewRig(t, false)
+			vr.srv.views.startPoll = time.Hour
+			vr.views.startFor(-1)
+
+			s, err := vr.open(t, viewToken)
+			if err != nil {
+				t.Fatalf("open: %v", err)
+			}
+
+			readFrame(t, s, sessionFrame(false, true), "while it starts")
+
+			if err := leave(s); err != nil {
+				t.Fatalf("leave: %v", err)
+			}
+
+			go func() { _, _ = io.Copy(io.Discard, s) }() //nolint:errcheck // it answers the edge's close
+
+			vr.gaveBack(t)
+		})
+	}
+}
+
+// A VIEW WHOSE TOKEN ENDED AS ITS BROWSER'S STREAM OPENED CARRIES NOTHING, its stream reset.
+func TestATokenEndedAsAStartingSessionsViewOpensAdmitsNone(t *testing.T) {
+	t.Parallel()
+
+	vr := newViewRig(t, false)
+	vr.srv.views.startPoll = 5 * time.Millisecond
+	vr.views.startFor(1)
+
+	asks := 0
+	vr.views.during = func() {
+		asks++
+		if asks == 2 {
+			vr.srv.views.held.end("v1")
+		}
+	}
+
+	s, err := vr.open(t, viewToken)
+	if err != nil {
+		t.Fatalf("open: %v", err)
+	}
+
+	if _, err := io.ReadAll(s); websocket.CloseCode(err) != websocket.CloseAuthorisationEnded {
+		t.Errorf("closed with %v, want %d", err, websocket.CloseAuthorisationEnded)
+	}
+
+	waitFor(t, func() bool { _, ended, aborted, _ := vr.views.counts(); return ended == 1 && aborted == 1 })
+
+	if got := vr.views.marks(); got != 0 {
+		t.Errorf("a view refused after its wait recorded %d opens", got)
+	}
+}

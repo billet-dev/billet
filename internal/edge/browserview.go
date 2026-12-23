@@ -6,6 +6,7 @@ import (
 	"errors"
 	"io"
 	"net/http"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -80,21 +81,35 @@ type ViewStream struct {
 	// RecordsHosts says the session records the hostnames its requests name (#1587), which the
 	// edge tells the viewer in its first frame, so the person in the session is told by billet.
 	RecordsHosts bool
+	// Starting says the session's browser is not running yet and its token stands (#2453):
+	// there is no stream, and the edge asks again until there is one. StartingView makes it.
+	Starting bool
+}
+
+// StartingView is what a view opens of a session whose browser is still starting: nothing
+// to relay, reset or let go. life is the edge's, as a running session's is within it.
+func StartingView(life context.Context, recordsHosts bool) *ViewStream {
+	return &ViewStream{Life: life, End: func() {}, Abort: func() {}, RecordsHosts: recordsHosts,
+		Starting: true}
 }
 
 // kindSession is the one frame the edge itself sends a viewer, first, once its view is open
-// (#1587): {"records_hosts": bool}. No engine sends it, and it is held apart from every kind the
+// (#1587): {"records_hosts": bool}, and "starting": true beside it while the session's browser
+// is not running yet (#2453), sent again while that lasts and once without it when the browser
+// runs. A viewer reads the recording from the first alone. No engine sends it, and it is held apart from every kind the
 // engine and a viewer speak (guestbrowser's live.go, the viewer's core.js); a viewer that does
 // not know it drops it.
 const kindSession byte = 'n'
 
 // sessionFrame is the edge's session frame, in the engine's encoding: its kind, its payload's
 // length as four big-endian bytes, and its JSON.
-func sessionFrame(recordsHosts bool) []byte {
-	payload := []byte(`{"records_hosts":false}`)
-	if recordsHosts {
-		payload = []byte(`{"records_hosts":true}`)
+func sessionFrame(recordsHosts, starting bool) []byte {
+	payload := []byte(`{"records_hosts":` + strconv.FormatBool(recordsHosts))
+	if starting {
+		payload = append(payload, `,"starting":true`...)
 	}
+
+	payload = append(payload, '}')
 
 	out := make([]byte, 5, 5+len(payload))
 	out[0] = kindSession
@@ -121,6 +136,10 @@ const (
 	maxViewerFrame     = 64 << 10
 	viewWriteWait      = 10 * time.Second
 	viewAdmitWait      = 45 * time.Second
+	// A view of a session still starting asks for its browser every viewStartPoll, and says so
+	// again every viewStartTell, so nothing between it and its viewer takes it for idle.
+	viewStartPoll = time.Second
+	viewStartTell = 20 * time.Second
 )
 
 // views is the edge's live-view state, on its own lock.
@@ -133,6 +152,8 @@ type views struct {
 	held inflight
 	// frameWait is viewWriteWait and admitWait viewAdmitWait, which a test shortens.
 	frameWait, admitWait time.Duration
+	// startPoll is viewStartPoll and startTell viewStartTell, which a test shortens.
+	startPoll, startTell time.Duration
 	// budget is each view's bandwidth, in bytes a second, and pauseCap the longest one
 	// wait for it, viewPauseCap, which a test shortens.
 	budget   int64
@@ -486,6 +507,34 @@ func (s *Server) view(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	wire := context.WithoutCancel(r.Context())
+	read := func() ([]byte, error) { return conn.ReadMessage(wire) }
+
+	// A SESSION STILL STARTING (#2453): its viewer is told so and kept until the browser runs,
+	// since a refused handshake shows a browser no reason.
+	if st.Starting {
+		early := readEarly(wire, conn)
+		defer early.join()
+
+		running, code, reason := s.awaitStart(r.Context(), conn, g, ref, st.RecordsHosts, early)
+		if running == nil {
+			conn.Close(code, reason)
+
+			return
+		}
+		defer running.End()
+
+		st, read = running, early.next
+
+		held, release := g.Bind(r.Context())
+		defer release()
+
+		opening, cancel := context.WithTimeout(held, s.views.admitWait)
+		defer cancel()
+
+		bound = opening
+	}
+
 	// RECORDED ONLY ONCE OPEN, within the admission's bound and the grant: an open the
 	// ledger did not take is no view, and its viewer may connect again.
 	if st.Opened != nil {
@@ -516,7 +565,7 @@ func (s *Server) view(w http.ResponseWriter, r *http.Request) {
 	// could not be told it is ended as a relay lost, so it connects again rather than showing a
 	// recording session as one that does not say.
 	tellCtx, told := context.WithTimeout(r.Context(), viewWriteWait)
-	err = conn.WriteMessage(tellCtx, sessionFrame(st.RecordsHosts))
+	err = conn.WriteMessage(tellCtx, sessionFrame(st.RecordsHosts, false))
 
 	told()
 
@@ -527,7 +576,7 @@ func (s *Server) view(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	s.relayView(r.Context(), conn, g, st, ref.Input, ref.ApplicationID)
+	s.relayView(r.Context(), conn, read, g, st, ref.Input, ref.ApplicationID)
 }
 
 // takeView holds a place for one more view of an application, and answers what gives
@@ -576,8 +625,8 @@ func (s *Server) viewSource() heldSource {
 // for a token of input, until either ends, the grant ends (its token or its key revoked),
 // the session stops running, or the edge stops; then it resets the relay and closes
 // the WebSocket with the code that says why.
-func (s *Server) relayView(req context.Context, conn *websocket.Conn, g *webauth.Grant, st *ViewStream,
-	input bool, application string,
+func (s *Server) relayView(req context.Context, conn *websocket.Conn, read func() ([]byte, error),
+	g *webauth.Grant, st *ViewStream, input bool, application string,
 ) {
 	authority, endAuthority := g.Bind(req)
 	defer endAuthority()
@@ -738,7 +787,7 @@ func (s *Server) relayView(req context.Context, conn *websocket.Conn, g *webauth
 		defer endAuthority()
 
 		for {
-			msg, err := conn.ReadMessage(wire)
+			msg, err := read()
 			if err != nil || !viewerFrame(msg) || ended() {
 				return
 			}

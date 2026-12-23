@@ -642,6 +642,14 @@ export class Display {
     this.restart(now);
   }
 
+  // starting is a session whose browser does not run yet (#2453): there is no page to show, and
+  // connected starts the wait once it does.
+  starting() {
+    this.open = false;
+    this.since = null;
+    this.graceUntil = null;
+  }
+
   // pages is the count of pages a list names, at now: none pauses the wait, and the
   // first after none starts it again.
   pages(count, now) {
@@ -794,7 +802,7 @@ export function endedWords(code, opened) {
     default:
       return opened
         ? { why: "lost", words: "The connection was lost." }
-        : { why: "unavailable", words: "This view could not be opened. Its link may have expired or been used up." };
+        : { why: "unavailable", words: "This view could not be opened. Its link may have expired." };
   }
 }
 
