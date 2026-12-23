@@ -188,15 +188,32 @@ func TestARealUnmapLeavesAnotherClustersImageOfTheNameMapped(t *testing.T) {
 		release := alsoElsewhere(t, volume)
 
 		refused(t, "the volume's unmap", c.UnmapWorkspaceVolume(t.Context(), volume, "two-"+id))
-		refused(t, "the volume's discard", c.DiscardWorkspaceVolume(t.Context(), volume, "two-"+id))
 		want(t, "refused", volume, 1, 1)
 		release()
+
+		if err := c.UnmapWorkspaceVolume(t.Context(), volume, "two-"+id); err != nil {
+			t.Fatalf("UnmapWorkspaceVolume alone: %v", err)
+		}
 
 		if err := c.DiscardWorkspaceVolume(t.Context(), volume, "two-"+id); err != nil {
 			t.Fatalf("DiscardWorkspaceVolume alone: %v", err)
 		}
 
 		want(t, "discarded", volume, 0, 0)
+	})
+
+	// ONE ITS OWN CLUSTER NO LONGER HOLDS, whose image has no id left to tell the other cluster's mapping by.
+	t.Run("a removed workspace volume", func(t *testing.T) {
+		volume := WorkspaceVolumePrefix + "0" + id[1:]
+		if volume == WorkspaceVolumePrefix+id {
+			volume = WorkspaceVolumePrefix + "1" + id[1:]
+		}
+
+		release := alsoElsewhere(t, volume)
+
+		refused(t, "the removed volume's unmap", c.UnmapWorkspaceVolume(t.Context(), volume, "two-"+id))
+		want(t, "refused", volume, 0, 1)
+		release()
 	})
 
 	// AN ORIGIN, unmapped by its name.
