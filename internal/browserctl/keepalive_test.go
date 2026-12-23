@@ -546,6 +546,10 @@ func TestSharedSlotsComeDueTogether(t *testing.T) {
 		t.Errorf("a second before the epoch the slot is %s", slot)
 	}
 
+	if slot := sharedSlot("c", at, 6*time.Hour, time.Millisecond); slot.Unix()%int64((6*time.Hour)/time.Second) != 0 {
+		t.Errorf("within less than a second the slot is %s", slot)
+	}
+
 	const longest = time.Duration(1<<63-1) / time.Second * time.Second
 	if slot := sharedSlot("c", at, longest, within); !slot.After(at) || slot.After(at.Add(longest)) {
 		t.Errorf("on the longest interval the slot is %s", slot)

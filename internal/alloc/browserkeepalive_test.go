@@ -816,7 +816,20 @@ func TestASetKeepAliveNamesNoSlotThatHasRun(t *testing.T) {
 		k = set
 	}
 
+	// NOR BY A FIRING, whose next slot ran before the clock stepped back and this one was set.
+	unrun := k.NextAt
+	k, err := f.a.SetKeepAlive(t.Context(), KeepAliveSet{ApplicationID: f.app.ID, ContextID: c.ID, Every: k.Every,
+		Probe:  browser.KeepAliveProbe{URL: "https://example.com/earlier", SignedIn: "#a", SignedOut: "#b"},
+		NextAt: unrun.Add(-3 * k.Every), By: "application"})
+	if err != nil {
+		t.Fatalf("SetKeepAlive: %v", err)
+	}
+
 	if _, _, err := f.a.FireKeepAlive(t.Context(), f.fireOf(t, k, time.Hour, 10)); err != nil {
-		t.Errorf("the slot it was given does not fire: %v", err)
+		t.Fatalf("the slot it was given does not fire: %v", err)
+	}
+
+	if got := keepAliveOf(t, f, c.ID).NextAt; !got.Equal(unrun) {
+		t.Errorf("a firing whose next slot ran before left %s next, want %s", got, unrun)
 	}
 }

@@ -118,7 +118,7 @@ func sharedSlot(contextID string, after time.Time, every, within time.Duration) 
 
 	// IN WHOLE SECONDS, as intervals and stored slots are: a nanosecond count of the clock and a long
 	// interval together pass what an int64 holds.
-	offset, interval := int64(h.Sum64()%uint64(within/time.Second)), int64(every/time.Second)
+	offset, interval := int64(h.Sum64()%uint64(max(within/time.Second, 1))), int64(every/time.Second)
 	past := ((after.Unix()-offset)%interval + interval) % interval
 
 	return time.Unix(after.Unix()-past+interval, 0).UTC()
