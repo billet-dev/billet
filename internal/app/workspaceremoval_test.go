@@ -2,6 +2,7 @@ package app
 
 import (
 	"testing"
+	"time"
 
 	"github.com/billet-dev/billet/internal/nodeapi"
 	"github.com/billet-dev/billet/internal/workspace"
@@ -64,6 +65,16 @@ func TestARemovalRefusedAtItsNodeLeavesTheWorkspaceRunning(t *testing.T) {
 	}{
 		"unsaved": {answer: nodeapi.WorkspaceResult{CheckoutUnsaved: true}, want: workspace.RemovalUnsaved},
 		"unread":  {answer: nodeapi.WorkspaceResult{CheckoutUnread: true}, want: workspace.RemovalUnread},
+		"home unreachable": {answer: nodeapi.WorkspaceResult{HomeKept: nodeapi.HomeKeptUnreachable},
+			want: workspace.RemovalHomeUnreachable},
+		"home unsettled": {answer: nodeapi.WorkspaceResult{HomeKept: nodeapi.HomeKeptUnsettled, AgentRestarted: true},
+			want: workspace.RemovalHomeUnsettledAgentRestarted},
+		"home unreachable, its agent stopped": {answer: nodeapi.WorkspaceResult{
+			HomeKept: nodeapi.HomeKeptUnreachable, AgentNotRestarted: true},
+			want: workspace.RemovalHomeUnreachableAgentStopped},
+		// A REASON THIS PLANE DOES NOT KNOW still stops nothing.
+		"home kept for another reason": {answer: nodeapi.WorkspaceResult{HomeKept: "later"},
+			want: workspace.RemovalHomeUnsettled},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
@@ -236,5 +247,121 @@ func TestAGuardedRemovalOfAWorkspaceNoLongerRunningIsRefused(t *testing.T) {
 
 	if got, err := a.Workspace(ctx, ws.ID); err != nil || !got.State.Terminal() && got.State != workspace.StateDestroying {
 		t.Fatalf("a removal with discard left %s (%v)", got.State, err)
+	}
+}
+
+// A REMOVAL ASKS ITS NODE TO KEEP THE HOME ONLY WHERE THE NODE CAN (#1182): one a version behind is
+// asked for the removal as before, which is carried out on the saved checkout.
+func TestARemovalKeepsItsHomeOnlyAtTheWireThatDoes(t *testing.T) {
+	t.Parallel()
+
+	for wireVersion, keeps := range map[int]bool{nodeapi.VersionHomeKept - 1: false, nodeapi.VersionHomeKept: true} {
+		ctx := t.Context()
+		ctl, a, wire := controllerOver(t)
+		ws := runningWorkspace(t, ctl, a)
+
+		wire.mu.Lock()
+		wire.wires = map[string]int{ctlNode: wireVersion}
+		wire.mu.Unlock()
+
+		if err := a.RequestRemoval(ctx, ws.ID, "octocat", true); err != nil {
+			t.Fatalf("RequestRemoval: %v", err)
+		}
+
+		if err := ctl.Pass(ctx); err != nil {
+			t.Fatalf("Pass: %v", err)
+		}
+
+		asked := 0
+
+		wire.mu.Lock()
+		for idx := range wire.asked {
+			if c := wire.asked[idx]; c.Kind == nodeapi.CommandWorkspaceDestroySaved {
+				asked++
+
+				if got := c.Workspace.KeepHome != nil; got != keeps {
+					t.Errorf("at wire %d the removal keeps its home %t, want %t", wireVersion, got, keeps)
+				}
+			}
+		}
+		wire.mu.Unlock()
+
+		if asked != 1 {
+			t.Fatalf("at wire %d the node was asked %d removals, want 1", wireVersion, asked)
+		}
+	}
+}
+
+// A REMOVAL WAITS FOR ITS HOME FROM ITS REQUEST (#1182), by the ledger alone: asked again while its
+// node says it waits, told it is the last once 30 seconds have passed whoever asks, and what the home
+// was recorded to hold before put back each time.
+func TestARemovalWaitsForItsHomeFromItsRequest(t *testing.T) {
+	t.Parallel()
+
+	ctx := t.Context()
+	ctl, wire, _, clock, a := homesController(t, time.Hour)
+	ws := runningWorkspace(t, ctl, a)
+
+	wire.mu.Lock()
+	wire.wires = map[string]int{ctlNode: nodeapi.VersionHomeKept}
+	wire.removal = &nodeapi.WorkspaceResult{HomeWaiting: true}
+	wire.mu.Unlock()
+
+	if err := a.SetHomeUnsettled(ctx, ws.ID, nodeapi.HomeTooOld); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := a.RequestRemoval(ctx, ws.ID, "octocat", true); err != nil {
+		t.Fatalf("RequestRemoval: %v", err)
+	}
+
+	// THE REQUEST'S OWN TIME, which the ledger's clock wrote.
+	asked, err := a.Workspace(ctx, ws.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	requested, err := time.Parse(time.RFC3339Nano, asked.RequestedAt)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	for _, step := range []struct {
+		after time.Duration
+		last  bool
+	}{{0, false}, {20 * time.Second, false}, {40 * time.Second, true}, {time.Hour, true}} {
+		clock.advance(requested.Add(step.after).Sub(clock.now()))
+
+		before := wire.count(nodeapi.CommandWorkspaceDestroySaved)
+
+		if err := ctl.Pass(ctx); err != nil {
+			t.Fatalf("Pass: %v", err)
+		}
+
+		var keep *nodeapi.KeepHome
+
+		wire.mu.Lock()
+		for idx := range wire.asked {
+			if c := wire.asked[idx]; c.Kind == nodeapi.CommandWorkspaceDestroySaved {
+				keep = c.Workspace.KeepHome
+			}
+		}
+		wire.mu.Unlock()
+
+		// ONE ASK A PASS, naming the home, whose record that ask replaces until it is answered.
+		if n := wire.count(nodeapi.CommandWorkspaceDestroySaved) - before; n != 1 {
+			t.Fatalf("%s after its request a pass asked %d removals, want 1", step.after, n)
+		}
+
+		if keep == nil || keep.Last != step.last || !keep.Owed {
+			t.Fatalf("%s after its request the removal keeps its home %+v, want it owed and last %t", step.after, keep, step.last)
+		}
+
+		got, err := a.Workspace(ctx, ws.ID)
+		if err != nil || got.Request != workspace.RequestDestroy || got.RemovalRefusal != "" ||
+			got.HomeUnsettled != nodeapi.HomeTooOld {
+			t.Fatalf("a waiting removal left request %q, refusal %q, home %q (%v)", got.Request, got.RemovalRefusal,
+				got.HomeUnsettled, err)
+		}
 	}
 }

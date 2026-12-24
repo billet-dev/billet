@@ -952,7 +952,12 @@ func (a *Allocator) requestWorkspace(ctx context.Context, id, onCompute string, 
 				ErrWorkspaceRefused, ws.ID, ws.Request)
 		}
 
-		// A REQUEST IS SOMEONE USING IT.
+		// A REQUEST IS SOMEONE USING IT, and a schedule asking for its ended run is nobody: read as
+		// use, its own ask would end its asking (#1182).
+		if strings.HasPrefix(by, "schedule:") {
+			return nil
+		}
+
 		return recordActivityTx(ctx, q, ws.ID, ts(a.now()))
 	})
 }
@@ -2433,7 +2438,12 @@ func (a *Allocator) FinishStart(ctx context.Context, id string, epoch int64, com
 		}
 
 		// A START IS ACTIVITY: a workspace just started or resumed is not idle, whatever
-		// its age.
+		// its age. A SCHEDULE'S OWN FIRST START IS NOBODY'S USE: one finishing after its run ended
+		// would read as its owner taking the workspace over (#1182).
+		if strings.HasPrefix(ws.CreatedBy, "schedule:") && ws.State == workspace.StateCreating && !ws.Recovering() {
+			return nil
+		}
+
 		return recordActivityTx(ctx, q, ws.ID, ts(a.now()))
 	})
 }

@@ -152,7 +152,8 @@ type WorkspaceResponse struct {
 	HomePersistRefusal string `json:"home_persist_refusal"`
 	// RemovalRefusal says why the last removal asked without discard was refused when it
 	// was carried out: its checkout held work that is nowhere else, or could not be read
-	// with its writes held, or it was not running (#1039). The workspace runs on. Empty
+	// with its writes held, or it was not running (#1039), or what it last wrote to its
+	// owner's home could not be written back (#1182). The workspace runs on. Empty
 	// when none was refused, or a removal was asked since.
 	RemovalRefusal string `json:"removal_refusal"`
 	// SuspendRefusal says why its last suspend was answered without being carried out (#1430), in
