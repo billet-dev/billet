@@ -232,7 +232,7 @@ classify() {
 	# and release-config reads the module sources.
 	actions/* | scripts/*_test.go | scripts/testdata/* | scripts/install.sh | \
 		.claude/settings.json | .claude/hooks/* | \
-		scripts/check-guest-image.sh | scripts/boot-guest-image.sh | scripts/check-module-sources.sh | \
+		scripts/check-guest-image.sh | scripts/boot-guest-image.sh | scripts/check-module-sources.sh | scripts/scheduled-failure.sh | \
 		scripts/release-ref.sh | scripts/release-contents.sh | scripts/plan-release.sh | scripts/publish-actions-tag.sh | \
 		scripts/run-runner-images.sh | scripts/runner-images/* | \
 		scripts/known-answer-job.sh | scripts/power-log.sh | scripts/power-summary.sh | scripts/verify-changed.sh | scripts/verify-heavy.tsv | scripts/verify-readers.tsv | \
