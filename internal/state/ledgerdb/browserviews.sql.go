@@ -295,39 +295,34 @@ SELECT v.view_id, v.session_id, v.application_id, v.key_id, v.mode, v.created_at
        s.compute_id AS session_compute_id, s.request AS session_request,
        k.application_id AS key_application_id, k.created_at AS key_created_at, k.expires_at AS key_expires_at,
        k.revoked_at AS key_revoked_at, a.removed_at AS application_removed_at,
-       s.started_at AS session_started_at,
-       CAST(COALESCE(g.passkeys, '') AS TEXT) AS golden_passkeys,
-       CAST(COALESCE(g.passkeys_at, '') AS TEXT) AS golden_passkeys_at
+       s.passkeys_not_refused AS session_passkeys_not_refused
   FROM browser_live_views v
   JOIN browser_sessions s ON s.id = v.session_id
   JOIN application_keys k ON k.key_id = v.key_id
   JOIN applications a ON a.application_id = k.application_id
-  LEFT JOIN goldens g ON g.id = s.golden_id
  WHERE v.view_id = $1
 `
 
 type ReadBrowserViewAdmissionRow struct {
-	ViewID               string
-	SessionID            string
-	ApplicationID        string
-	KeyID                string
-	Mode                 string
-	CreatedAt            string
-	ExpiresAt            string
-	RevokedAt            string
-	RevokedBy            string
-	SessionApplicationID string
-	SessionState         string
-	SessionComputeID     string
-	SessionRequest       string
-	KeyApplicationID     string
-	KeyCreatedAt         string
-	KeyExpiresAt         string
-	KeyRevokedAt         string
-	ApplicationRemovedAt string
-	SessionStartedAt     string
-	GoldenPasskeys       string
-	GoldenPasskeysAt     string
+	ViewID                    string
+	SessionID                 string
+	ApplicationID             string
+	KeyID                     string
+	Mode                      string
+	CreatedAt                 string
+	ExpiresAt                 string
+	RevokedAt                 string
+	RevokedBy                 string
+	SessionApplicationID      string
+	SessionState              string
+	SessionComputeID          string
+	SessionRequest            string
+	KeyApplicationID          string
+	KeyCreatedAt              string
+	KeyExpiresAt              string
+	KeyRevokedAt              string
+	ApplicationRemovedAt      string
+	SessionPasskeysNotRefused int64
 }
 
 // A live view's token, its session and the key that minted it, read in one statement
@@ -356,9 +351,7 @@ func (q *Queries) ReadBrowserViewAdmission(ctx context.Context, viewID string) (
 		&i.KeyExpiresAt,
 		&i.KeyRevokedAt,
 		&i.ApplicationRemovedAt,
-		&i.SessionStartedAt,
-		&i.GoldenPasskeys,
-		&i.GoldenPasskeysAt,
+		&i.SessionPasskeysNotRefused,
 	)
 	return i, err
 }

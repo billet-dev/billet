@@ -17,7 +17,8 @@ const newestMigration = 186
 
 // undoGoldenPasskeys is what migration 186 added, taken back with its record.
 var undoGoldenPasskeys = []string{
-	`ALTER TABLE goldens DROP COLUMN passkeys_at`,
+	`ALTER TABLE browser_sessions DROP COLUMN passkeys_not_refused`,
+	`ALTER TABLE goldens DROP COLUMN passkeys_round`,
 	`ALTER TABLE goldens DROP COLUMN passkeys_product`,
 	`ALTER TABLE goldens DROP COLUMN passkeys`,
 	`DELETE FROM schema_migrations WHERE version = 186`,

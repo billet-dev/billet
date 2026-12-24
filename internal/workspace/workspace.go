@@ -16,7 +16,6 @@ import (
 	"regexp"
 	"slices"
 	"strings"
-	"time"
 
 	"github.com/billet-dev/billet/internal/config"
 )
@@ -952,11 +951,12 @@ type Golden struct {
 	Chrome GoldenChrome
 	// Passkeys is whether a browser golden's Chrome refuses passkeys (#2452), and PasskeysProduct the
 	// Chrome that answered, as "Chrome/<build>", empty where it said no build. The guest's word,
-	// taken before anyone reaches its session; recorded once, never changed.
+	// taken before anyone reaches its session; recorded once, until an operator has it asked again.
 	Passkeys        GoldenPasskeys
 	PasskeysProduct string
-	// PasskeysAt is when Passkeys was recorded, zero where it is empty.
-	PasskeysAt time.Time
+	// PasskeysRound counts the times an operator had the golden asked again: an answer is recorded only
+	// in the round it was asked for in.
+	PasskeysRound int64
 	// Application is the application the golden was built from (#518): the canonical
 	// encoding of its repository's .billet/golden.yaml (goldenspec), read at
 	// ApplicationCommit, whose file's digest as read is ApplicationDigest. Written once,

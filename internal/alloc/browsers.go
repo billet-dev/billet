@@ -74,8 +74,10 @@ type BrowserSessionRequest struct {
 type BrowserStarted struct {
 	Launch, Product, Identity  string
 	RestoreMillis, StartMillis int64
-	// Passkeys is what the start found of its Chrome's passkeys (#2452), empty for could-not-tell.
-	Passkeys workspace.GoldenPasskeys
+	// Passkeys is what the start found of its Chrome's passkeys (#2452), empty for could-not-tell,
+	// asked for in round PasskeysRound of its golden's.
+	Passkeys      workspace.GoldenPasskeys
+	PasskeysRound int64
 }
 
 // CreateBrowserSession admits a session against its application's quotas, places and
@@ -561,13 +563,11 @@ func (a *Allocator) MarkBrowserStarted(ctx context.Context, id string, epoch int
 
 		// AN INTERACTIVE SESSION WHOSE CHROME DOES NOT REFUSE PASSKEYS NEVER RUNS (#2452): it stays
 		// starting and is released, which ends it failed on its compute's proof, saying why.
-		at := a.now()
-
-		err = recordGoldenPasskeysTx(ctx, q, s, at, started)
+		err = recordGoldenPasskeysTx(ctx, q, s, started)
 		if notRefused, ok := errors.AsType[*PasskeysNotRefused](err); ok {
 			if s.Request != browser.RequestRelease {
 				s.Request, s.Reason = browser.RequestRelease, browser.ReleasePasskeysNotRefused
-				s.RequestedBy, s.RequestedAt = passkeysReleasedBy, at
+				s.RequestedBy, s.RequestedAt = passkeysReleasedBy, a.now()
 				s.Detail = strings.TrimPrefix(notRefused.Error(), "alloc: ")
 			}
 
@@ -578,6 +578,7 @@ func (a *Allocator) MarkBrowserStarted(ctx context.Context, id string, epoch int
 			return err
 		}
 
+		at := a.now()
 		s.State, s.Launch, s.Product, s.Identity = browser.StateRunning, started.Launch, started.Product,
 			started.Identity
 
@@ -804,6 +805,7 @@ func setSessionTx(ctx context.Context, q state.WriteOps, s browser.Session) erro
 		ReleaseReason: string(s.Reason), RequestedBy: s.RequestedBy, RequestedAt: stampOrEmpty(s.RequestedAt),
 		RestoreMs: s.RestoreMillis, StartMs: s.StartMillis, StartedAt: stampOrEmpty(s.StartedAt),
 		EndedAt: stampOrEmpty(s.EndedAt), Detail: boundDetail(s.Detail),
+		PasskeysNotRefused: boolInt(s.PasskeysNotRefused),
 	})
 	if err != nil {
 		return fmt.Errorf("alloc: write browser session %s: %w", s.ID, err)
@@ -932,7 +934,8 @@ func sessionFrom(r *ledgerdb.BrowserSession) browser.Session {
 	s := browser.Session{
 		ID: r.ID, ApplicationID: r.ApplicationID, KeyID: r.KeyID, ContextID: r.ContextID,
 		Persist: r.Persist == 1, FromVersion: r.FromVersion, KeepAliveRun: r.KeepAliveRun, Strict: r.StrictEgress == 1,
-		Interactive: r.Interactive == 1, GoldenID: r.GoldenID, State: browser.State(r.State), Epoch: r.Epoch,
+		PasskeysNotRefused: r.PasskeysNotRefused == 1,
+		Interactive:        r.Interactive == 1, GoldenID: r.GoldenID, State: browser.State(r.State), Epoch: r.Epoch,
 		ComputeID: r.ComputeID, Asked: r.Asked, Learn: r.Learn == 1, Identity: r.Identity, Launch: r.Launch,
 		Product: r.Product, IdleTimeout: time.Duration(r.IdleTimeoutS) * time.Second,
 		Deadline: parseStamp(r.Deadline), StartBy: parseStamp(r.StartBy),

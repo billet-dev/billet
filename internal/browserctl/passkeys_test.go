@@ -17,8 +17,7 @@ func (h *harness) goldenPasskeys(t *testing.T, golden string, passkeys workspace
 	t.Helper()
 
 	if err := h.db.Tx(t.Context(), func(tx *sql.Tx) error {
-		_, err := tx.ExecContext(t.Context(), `UPDATE goldens SET passkeys = $1, passkeys_at = $2 WHERE id = $3`,
-			string(passkeys), h.clock().UTC().Format(time.RFC3339Nano), golden)
+		_, err := tx.ExecContext(t.Context(), `UPDATE goldens SET passkeys = $1 WHERE id = $2`, string(passkeys), golden)
 
 		return err
 	}); err != nil {
@@ -333,5 +332,31 @@ func TestARunningInteractiveSessionGoesOnWhenItsGoldenIsFoundToTakePasskeys(t *t
 
 	if s = h.session(t, s.ID); s.State != browser.StateRunning || s.Request == browser.RequestRelease {
 		t.Errorf("the running session reads %s, request %q for %q", s.State, s.Request, s.Reason)
+	}
+}
+
+// A RECHECK IS ASKED AT ONCE (#2452): a start that could not tell holds back the round it was asked in alone,
+// or an operator who had the golden asked again would wait out its hour. The new round has an hour of its own.
+func TestARecheckIsAskedWithinTheHourOfACouldNotTell(t *testing.T) {
+	h := newHarness(t)
+	h.goldenPasskeys(t, h.golden, "")
+	h.answersPasskeys("")
+
+	if _, asked, _ := h.startAndPass(t, StartRequest{}); !asked {
+		t.Fatal("the golden's first start was not asked")
+	}
+
+	h.goldenPasskeys(t, h.golden, workspace.GoldenPasskeysNotRefused)
+
+	if err := h.a.ForgetPasskeys(t.Context(), h.golden); err != nil {
+		t.Fatalf("ForgetPasskeys: %v", err)
+	}
+
+	if _, asked, _ := h.startAndPass(t, StartRequest{}); !asked {
+		t.Error("the first start since the recheck was not asked")
+	}
+
+	if _, asked, _ := h.startAndPass(t, StartRequest{}); asked {
+		t.Error("a start was asked within the hour of the recheck's own could-not-tell")
 	}
 }

@@ -12,7 +12,6 @@ import (
 	"github.com/billet-dev/billet/internal/browser"
 	"github.com/billet-dev/billet/internal/state"
 	"github.com/billet-dev/billet/internal/state/ledgerdb"
-	"github.com/billet-dev/billet/internal/workspace"
 )
 
 // ErrBrowserLiveViewNotFound is a live view's token never minted, forgotten, or
@@ -112,15 +111,22 @@ func (a *Allocator) MintBrowserLiveView(ctx context.Context, n NewBrowserLiveVie
 			return fmt.Errorf("alloc: session %s reads a state billet does not know, %q", n.SessionID, s.State)
 		}
 
-		// ANY SESSION MAY BE GIVEN A VIEW, marked interactive or not, so its golden is judged here
-		// too (#2452), a session that ran before the golden was found so keeping its views.
-		golden, err := readGoldenTx(ctx, q, s.GoldenID)
-		if err != nil {
-			return err
-		}
+		// ANY SESSION MAY BE GIVEN A VIEW, marked interactive or not (#2452): one still starting is
+		// judged by its golden as it is, and one that runs by what its golden recorded when it began.
+		if s.State == browser.StateStarting || s.PasskeysNotRefused {
+			golden, err := readGoldenTx(ctx, q, s.GoldenID)
+			if err != nil {
+				return err
+			}
 
-		if err := goldenTakesViews(golden, s.StartedAt); err != nil {
-			return err
+			if refusal := goldenTakesPeople(golden); refusal != nil {
+				return refusal
+			}
+
+			if s.PasskeysNotRefused {
+				// ITS GOLDEN ASKED AGAIN SINCE: the session still runs the Chrome that was found so.
+				return &PasskeysNotRefused{GoldenID: golden.ID, Product: s.Product}
+			}
 		}
 
 		if _, err := q.DeleteRevokedBrowserLiveViewsOfSession(ctx,
@@ -399,8 +405,6 @@ type BrowserViewAdmission struct {
 	View    browser.LiveView
 	Session browser.Session
 	Key     ApplicationKey
-	// Golden is what the session's golden records of its Chrome's passkeys alone (#2452).
-	Golden workspace.Golden
 }
 
 // BrowserViewAdmission reads token id, its session and its key in one statement:
@@ -439,12 +443,11 @@ func viewAdmissionTx(ctx context.Context, q state.ReadOps, id string) (BrowserVi
 			r.RevokedAt, r.RevokedBy),
 		Session: browser.Session{ID: r.SessionID, ApplicationID: r.SessionApplicationID,
 			State: browser.State(r.SessionState), ComputeID: r.SessionComputeID,
-			Request: browser.Request(r.SessionRequest), StartedAt: parseStamp(r.SessionStartedAt)},
+			Request:            browser.Request(r.SessionRequest),
+			PasskeysNotRefused: r.SessionPasskeysNotRefused == 1},
 		Key: ApplicationKey{ID: r.KeyID, ApplicationID: r.KeyApplicationID, CreatedAt: parseStamp(r.KeyCreatedAt),
 			ExpiresAt: expiryStamp(r.KeyExpiresAt), RevokedAt: endedStamp(r.KeyRevokedAt),
 			ApplicationRemovedAt: endedStamp(r.ApplicationRemovedAt)},
-		Golden: workspace.Golden{Passkeys: workspace.GoldenPasskeys(r.GoldenPasskeys),
-			PasskeysAt: parseStamp(r.GoldenPasskeysAt)},
 	}, nil
 }
 
@@ -486,7 +489,7 @@ func (a *Allocator) AdmitBrowserView(ctx context.Context, applicationID, id, ses
 			return ErrBrowserLiveViewNotFound
 		case s.State != browser.StateRunning || s.ComputeID != computeID:
 			return fmt.Errorf("%w: session %s is %s", ErrBrowserViewNotRunning, s.ID, s.State)
-		case goldenTakesViews(adm.Golden, s.StartedAt) != nil:
+		case s.PasskeysNotRefused:
 			// FOUND SINCE THE TOKEN WAS MINTED (#2452): a view of a session still starting then.
 			return fmt.Errorf("%w: session %s", ErrPasskeysNotRefused, s.ID)
 		}

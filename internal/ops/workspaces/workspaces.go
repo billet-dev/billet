@@ -1240,8 +1240,8 @@ func recheckPasskeys(ctx context.Context, env cli.Env, args []string) error {
 		return err
 	}
 
-	fmt.Fprintf(env.Stdout, "The next session started from golden %s asks its Chrome again whether it refuses "+
-		"passkeys. Until then every session may start from it.\n", id)
+	fmt.Fprintf(env.Stdout, "The next session started from golden %s on a host that can ask has its Chrome asked "+
+		"again whether it refuses passkeys. Until then every session may start from it.\n", id)
 
 	return nil
 }

@@ -1551,9 +1551,9 @@ func goldenFrom(r ledgerdb.Golden) workspace.Golden {
 		Rebuild: r.Rebuild, Sizes: r.Sizes, Components: components, BarrierRevision: int(r.BarrierRevision),
 		Chrome:   workspace.GoldenChrome(r.Chrome),
 		Passkeys: workspace.GoldenPasskeys(r.Passkeys), PasskeysProduct: r.PasskeysProduct,
-		PasskeysAt: parseStamp(r.PasskeysAt),
-		RootDisk:   config.ByteSize(r.RootBytes),
-		DiskBytes:  r.DiskBytes,
+		PasskeysRound: r.PasskeysRound,
+		RootDisk:      config.ByteSize(r.RootBytes),
+		DiskBytes:     r.DiskBytes,
 		// WHAT ITS BUILD RESERVED, AND WHETHER ITS NODE HOLDS IT TO IT (#516 stage 4c).
 		ReservedBytes: r.ReservedBytes, RootHeld: r.RootHeld == 1, RefusedRootBytes: r.RefusedRootBytes,
 		RefusedReason: r.RefusedReason,

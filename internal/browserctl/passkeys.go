@@ -20,16 +20,18 @@ import (
 const passkeysAskAgain = time.Hour
 
 // passkeysAsk is one kind of asking of a golden: a session held to a list and one that is not are
-// told apart, since an engine that knows no lists still answers for a session without one.
+// told apart, since an engine that knows no lists still answers for a session without one, and so are
+// the rounds an operator had it asked in.
 type passkeysAsk struct {
 	golden string
+	round  int64
 	listed bool
 }
 
 // asksPasskeys says whether a start on cmp asks its engine: the golden records no answer, its host
 // runs a process that asks, and no start of its kind, listed or not, could not tell within
-// passkeysAskAgain. NEVER A RECORDING
-// SESSION'S (#1587), whose record the check's own page would be in.
+// passkeysAskAgain of the round it is in. NEVER A RECORDING SESSION'S (#1587), whose record the check's
+// own page would be in.
 func (c *Controller) asksPasskeys(g workspace.Golden, cmp workspace.Compute, record, listed bool) bool {
 	if g.Passkeys != "" || record {
 		return false
@@ -42,20 +44,21 @@ func (c *Controller) asksPasskeys(g workspace.Golden, cmp workspace.Compute, rec
 	c.mu.Lock()
 	defer c.mu.Unlock()
 
-	at, untold := c.passkeysUntold[passkeysAsk{golden: g.ID, listed: listed}]
+	at, untold := c.passkeysUntold[passkeysAsk{golden: g.ID, round: g.PasskeysRound, listed: listed}]
 
 	return !untold || !c.now().Before(at.Add(passkeysAskAgain))
 }
 
 // passkeysSaid is what b says of the passkeys s's start was asked of, empty for could-not-tell, a
 // word outside the closed set among it.
-func (c *Controller) passkeysSaid(s browser.Session, b *nodeapi.BrowserStarted) workspace.GoldenPasskeys {
+func (c *Controller) passkeysSaid(s browser.Session, round int64, b *nodeapi.BrowserStarted) workspace.GoldenPasskeys {
 	switch b.Passkeys {
 	case nodeapi.BrowserPasskeysRefused:
 		return workspace.GoldenPasskeysRefused
 	case nodeapi.BrowserPasskeysNotRefused:
 		c.log.Warn("a browser golden's Chrome does not refuse passkeys, so no new interactive session and no live "+
-			"view of a new session runs on it; build another from an image whose Chrome does", "golden", s.GoldenID, "session", s.ID)
+			"view of a new session runs on it; build another from an image whose Chrome does", "golden", s.GoldenID,
+			"session", s.ID)
 
 		return workspace.GoldenPasskeysNotRefused
 	case nodeapi.BrowserPasskeysEngineTooOld:
@@ -71,7 +74,7 @@ func (c *Controller) passkeysSaid(s browser.Session, b *nodeapi.BrowserStarted) 
 	c.mu.Lock()
 	defer c.mu.Unlock()
 
-	c.passkeysUntold[passkeysAsk{golden: s.GoldenID, listed: s.AllowedHosts != nil}] = c.now()
+	c.passkeysUntold[passkeysAsk{golden: s.GoldenID, round: round, listed: s.AllowedHosts != nil}] = c.now()
 
 	return ""
 }

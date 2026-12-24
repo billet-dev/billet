@@ -1198,7 +1198,7 @@ func (c *Controller) start(ctx context.Context, s browser.Session, cmp workspace
 		return err
 	}
 
-	return c.markStarted(ctx, s, res, passkeys)
+	return c.markStarted(ctx, s, g, res, passkeys)
 }
 
 // askingWire is the wire a start is held to: a recording one's only by a process that records
@@ -1338,13 +1338,13 @@ func (c *Controller) answeredAgain(ctx context.Context, s browser.Session, cmp w
 		return workspacectl.ResultErr(res, err)
 	}
 
-	return c.markStarted(ctx, s, res.Workspace, passkeys)
+	return c.markStarted(ctx, s, g, res.Workspace, passkeys)
 }
 
 // markStarted records what a start's answer carries of the browser it started, and, where passkeys
 // was asked, what it said of them.
-func (c *Controller) markStarted(ctx context.Context, s browser.Session, res *nodeapi.WorkspaceResult,
-	passkeys bool,
+func (c *Controller) markStarted(ctx context.Context, s browser.Session, g workspace.Golden,
+	res *nodeapi.WorkspaceResult, passkeys bool,
 ) error {
 	// AN ANSWER THAT SAYS NOTHING OF ITS BROWSER IS NO START: the session stays starting,
 	// charged, and is asked again.
@@ -1359,7 +1359,7 @@ func (c *Controller) markStarted(ctx context.Context, s browser.Session, res *no
 		RestoreMillis: b.RestoreMillis, StartMillis: b.StartMillis}
 
 	if passkeys {
-		started.Passkeys = c.passkeysSaid(s, b)
+		started.Passkeys, started.PasskeysRound = c.passkeysSaid(s, g.PasskeysRound, b), g.PasskeysRound
 	}
 
 	// THE SESSION AS IT IS NOW, read again each time a release moved it: the start it

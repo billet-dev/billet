@@ -6,7 +6,6 @@ import (
 	"errors"
 	"fmt"
 	"regexp"
-	"time"
 
 	"github.com/billet-dev/billet/internal/browser"
 	"github.com/billet-dev/billet/internal/state"
@@ -45,27 +44,15 @@ func goldenTakesPeople(golden workspace.Golden) error {
 	return &PasskeysNotRefused{GoldenID: golden.ID, Product: golden.PasskeysProduct}
 }
 
-// goldenTakesViews refuses golden to a live view of a session that began running at started, zero
-// while it has not: one that ran before golden was found so keeps its views, a page reload's among
-// them, since a person may be halfway through signing in.
-func goldenTakesViews(golden workspace.Golden, started time.Time) error {
-	if !started.IsZero() && started.Before(golden.PasskeysAt) {
-		return nil
-	}
-
-	return goldenTakesPeople(golden)
-}
-
 // chromeProduct is what Chrome calls itself, "Chrome/<build>". THE GUEST'S WORD, so anything else is
 // recorded as none and never repeated.
 var chromeProduct = regexp.MustCompile(`^Chrome/\d{1,5}(\.\d{1,6}){0,3}$`)
 
 // recordGoldenPasskeysTx records on s's golden what its start found of its Chrome's passkeys, once a
-// golden, and answers whether s may run: an interactive session of a golden whose Chrome does not
-// refuse them, whichever start found it, is refused as a *PasskeysNotRefused.
-func recordGoldenPasskeysTx(ctx context.Context, q state.WriteOps, s *browser.Session, at time.Time,
-	started BrowserStarted,
-) error {
+// golden and round, marks s with what its golden records, and answers whether s may run: an interactive
+// session of a golden whose Chrome does not refuse them, whichever start found it, is refused as a
+// *PasskeysNotRefused.
+func recordGoldenPasskeysTx(ctx context.Context, q state.WriteOps, s *browser.Session, started BrowserStarted) error {
 	switch started.Passkeys {
 	case workspace.GoldenPasskeysRefused, workspace.GoldenPasskeysNotRefused, workspace.GoldenPasskeysTooOld:
 		product := started.Product
@@ -74,14 +61,10 @@ func recordGoldenPasskeysTx(ctx context.Context, q state.WriteOps, s *browser.Se
 		}
 
 		if _, err := q.RecordGoldenPasskeys(ctx, ledgerdb.RecordGoldenPasskeysParams{
-			Passkeys: string(started.Passkeys), Product: product, At: ts(at), ID: s.GoldenID,
+			Passkeys: string(started.Passkeys), Product: product, ID: s.GoldenID, Round: started.PasskeysRound,
 		}); err != nil {
 			return fmt.Errorf("alloc: record whether golden %s refuses passkeys: %w", s.GoldenID, err)
 		}
-	}
-
-	if !s.Interactive {
-		return nil
 	}
 
 	golden, err := readGoldenTx(ctx, q, s.GoldenID)
@@ -89,7 +72,14 @@ func recordGoldenPasskeysTx(ctx context.Context, q state.WriteOps, s *browser.Se
 		return err
 	}
 
-	return goldenTakesPeople(golden)
+	refusal := goldenTakesPeople(golden)
+	s.PasskeysNotRefused = refusal != nil
+
+	if !s.Interactive {
+		return nil
+	}
+
+	return refusal
 }
 
 // UncheckedPasskeys is every published browser golden not proved to refuse passkeys, oldest first:
@@ -119,30 +109,31 @@ func (a *Allocator) UncheckedPasskeys(ctx context.Context) ([]workspace.Golden, 
 
 // ForgetPasskeys has published browser golden id asked again whether its Chrome refuses passkeys, by
 // the next session started from it: an answer is kept for good, and one odd answer must not be.
-// Until then the golden runs every session.
+// Until then the golden runs every session. An answer a start was asked for before is not recorded.
 func (a *Allocator) ForgetPasskeys(ctx context.Context, id string) error {
 	return a.db.Tx(ctx, func(tx *sql.Tx) error {
 		q := state.WriteQueries(tx)
 
 		golden, err := readGoldenTx(ctx, q, id)
-		if err != nil {
-			return err
-		}
-
-		rows, err := q.ForgetGoldenPasskeys(ctx, id)
 
 		switch {
 		case err != nil:
-			return fmt.Errorf("alloc: forget golden %s's passkeys answer: %w", id, err)
-		case rows > 0:
-			return nil
+			return err
 		case golden.Kind != workspace.GoldenBrowser:
 			return fmt.Errorf("%w: golden %s is no browser golden, so it has no passkeys answer", ErrWorkspaceRefused, id)
 		case golden.State != workspace.GoldenPublished:
 			return fmt.Errorf("%w: golden %s is %s, so no session asks it again", ErrWorkspaceRefused, id, golden.State)
 		}
 
-		// NOTHING RECORDED: the next session asks already.
+		rows, err := q.ForgetGoldenPasskeys(ctx, id)
+		if err != nil {
+			return fmt.Errorf("alloc: forget golden %s's passkeys answer: %w", id, err)
+		}
+
+		if rows == 0 {
+			return fmt.Errorf("%w: golden %s moved while its passkeys answer was forgotten", ErrFenced, id)
+		}
+
 		return nil
 	})
 }

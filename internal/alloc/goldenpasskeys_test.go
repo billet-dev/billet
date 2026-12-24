@@ -59,7 +59,8 @@ func (r *passkeysRig) markStarted(t *testing.T, s browser.Session, passkeys work
 	t.Helper()
 
 	if err := r.a.MarkBrowserStarted(t.Context(), s.ID, s.Epoch, BrowserStarted{Launch: "l1", Product: product,
-		Identity: `{"locale":"en-US"}`, Passkeys: passkeys}); err != nil {
+		Identity: `{"locale":"en-US"}`, Passkeys: passkeys,
+		PasskeysRound: goldenOf(t, r.a, s.GoldenID).PasskeysRound}); err != nil {
 		t.Fatalf("MarkBrowserStarted: %v", err)
 	}
 }
@@ -330,8 +331,8 @@ func TestAGoldenIsAskedOfItsPasskeysAgain(t *testing.T) {
 			t.Fatalf("ForgetPasskeys: %v", err)
 		}
 
-		if g := goldenOf(t, r.a, r.golden.ID); g.Passkeys != "" || g.PasskeysProduct != "" || !g.PasskeysAt.IsZero() {
-			t.Fatalf("the golden still records %q by %q at %s", g.Passkeys, g.PasskeysProduct, g.PasskeysAt)
+		if g := goldenOf(t, r.a, r.golden.ID); g.Passkeys != "" || g.PasskeysProduct != "" {
+			t.Fatalf("the golden still records %q by %q", g.Passkeys, g.PasskeysProduct)
 		}
 	}
 
@@ -339,8 +340,8 @@ func TestAGoldenIsAskedOfItsPasskeysAgain(t *testing.T) {
 		t.Errorf("the next interactive session reads %s, want running", s.State)
 	}
 
-	if g := goldenOf(t, r.a, r.golden.ID); g.Passkeys != workspace.GoldenPasskeysRefused || g.PasskeysAt.IsZero() {
-		t.Errorf("the golden records %q at %s, want refused", g.Passkeys, g.PasskeysAt)
+	if g := goldenOf(t, r.a, r.golden.ID); g.Passkeys != workspace.GoldenPasskeysRefused {
+		t.Errorf("the golden records %q, want refused", g.Passkeys)
 	}
 
 	if err := r.a.RetireGolden(t.Context(), r.golden.ID); err != nil {
@@ -350,4 +351,61 @@ func TestAGoldenIsAskedOfItsPasskeysAgain(t *testing.T) {
 	if err := r.a.ForgetPasskeys(t.Context(), r.golden.ID); !errors.Is(err, ErrWorkspaceRefused) {
 		t.Errorf("having a retired golden asked again answered %v, want it refused", err)
 	}
+}
+
+// AN ANSWER ASKED FOR BEFORE AN OPERATOR HAD THE GOLDEN ASKED AGAIN IS NOT RECORDED: it was taken as the one
+// that was forgotten was, and would shut the golden again with nothing asked since.
+func TestAnAnswerAskedForBeforeARecheckIsNotRecorded(t *testing.T) {
+	r := newPasskeysRig(t)
+	late := r.startingOf(t, true)
+	r.startOf(t, false, workspace.GoldenPasskeysNotRefused, "Chrome/160")
+
+	if err := r.a.ForgetPasskeys(t.Context(), r.golden.ID); err != nil {
+		t.Fatalf("ForgetPasskeys: %v", err)
+	}
+
+	if err := r.a.MarkBrowserStarted(t.Context(), late.ID, late.Epoch, BrowserStarted{Launch: "l1",
+		Product: "Chrome/160", Identity: `{"locale":"en-US"}`, Passkeys: workspace.GoldenPasskeysNotRefused}); err != nil {
+		t.Fatalf("MarkBrowserStarted: %v", err)
+	}
+
+	if g := goldenOf(t, r.a, r.golden.ID); g.Passkeys != "" {
+		t.Errorf("the golden records %q from before it was asked again", g.Passkeys)
+	}
+
+	if s := sessionOf(t, r.a, late.ID); s.State != browser.StateRunning || s.PasskeysNotRefused {
+		t.Errorf("the late session reads %s, marked %t, want running and unmarked", s.State, s.PasskeysNotRefused)
+	}
+}
+
+// A SESSION REFUSED ITS VIEWS STAYS REFUSED THEM once its golden is asked again, whatever that finds: it runs the
+// Chrome that was found so, and is named with it.
+func TestARecheckGivesNoViewToASessionThatWasRefusedThem(t *testing.T) {
+	r := newPasskeysRig(t)
+
+	key, err := r.a.CreateApplicationKey(t.Context(), keyFor(r.app, "lv", "browser:live-view"))
+	if err != nil {
+		t.Fatalf("CreateApplicationKey: %v", err)
+	}
+
+	s := r.startOf(t, false, workspace.GoldenPasskeysNotRefused, "Chrome/160")
+
+	refused := func(when, token string) {
+		t.Helper()
+
+		var named *PasskeysNotRefused
+		if _, err := r.a.MintBrowserLiveView(t.Context(), NewBrowserLiveView{SessionID: s.ID, ApplicationID: r.app.ID,
+			KeyID: key.ID, Mode: browser.ViewInput, Hash: hashOf(token), TTL: time.Minute}); !errors.As(err, &named) ||
+			named.GoldenID != r.golden.ID || named.Product != "Chrome/160" {
+			t.Errorf("%s, a view answered %v, want it refused naming its golden and Chrome", when, err)
+		}
+	}
+
+	if err := r.a.ForgetPasskeys(t.Context(), r.golden.ID); err != nil {
+		t.Fatalf("ForgetPasskeys: %v", err)
+	}
+
+	refused("once forgotten", "forgotten")
+	r.startOf(t, false, workspace.GoldenPasskeysNotRefused, "Chrome/160")
+	refused("once found again", "again")
 }
