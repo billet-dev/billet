@@ -134,20 +134,23 @@ func TestTheScheduledFailureWorkflowReportsTheRunItWatched(t *testing.T) {
 	}
 }
 
-// fakeIssuesGH answers the three questions the script asks from files, the first time with
-// a failure where $FAKE/flaky says so, refuses one whose
+// fakeIssuesGH answers the questions the script asks from files, and fails each of them, and
+// each write, twice before it does where $FAKE/flaky says so, refuses one whose
 // file is absent as gh does (exit 1, and a body on stdout only where GitHub sent one), and
 // records every write as one line a call, its arguments each between brackets.
 const fakeIssuesGH = `#!/usr/bin/env bash
 case "$1 $3" in
 "api repos/o/r/issues?state=open&per_page=100") f=issues ;;
 "api repos/o/r/actions/workflows/5/runs?branch=main&status=completed&per_page=100") f=runs ;;
+"api repos/o/r/actions/runs/77/jobs?per_page=100") f=jobs ;;
+"api repos/o/r/actions/runs/81/jobs?per_page=100") f=jobs-81 ;;
+"api repos/o/r/actions/runs/80/jobs?per_page=100") f=jobs-80 ;;
 "api repos/o/r/actions/runs/77/attempts/2/jobs?per_page=100") f=jobs ;;
 "issue "*)
 	line=""
 	for a in "$@"; do line="$line[$a]"; done
 	printf '%s\n' "${line//$'\n'/ | }" >>"$FAKE/writes"
-	[ ! -f "$FAKE/write-fails" ]
+	[ ! -f "$FAKE/write-fails" ] && { [ ! -f "$FAKE/flaky" ] || [ "$(wc -l <"$FAKE/writes")" -ge 3 ]; }
 	exit
 	;;
 *) echo "the fake gh was asked $*" >&2; exit 2 ;;
@@ -184,10 +187,10 @@ func TestAScheduledFailureKeepsOneIssue(t *testing.T) {
 			`{"jobs":[{"name":"late","conclusion":"timed_out","steps":[]},{"name":"lost","conclusion":null}]}`
 		run = "[This run](https://example.invalid/77)"
 		// This run, an older one, and three newer that answer nothing: one a person
-		// dispatched, one GitHub cancelled and one skipped.
+		// dispatched, one GitHub cancelled before it had a job, and one skipped.
 		runs = `{"workflow_runs":[{"id":80,"event":"schedule","conclusion":"cancelled"},` +
 			`{"id":79,"event":"push","conclusion":"skipped"},{"id":78,"event":"workflow_dispatch","conclusion":"success"},` +
-			`{"id":77,"event":"schedule","conclusion":"failure"}]}{"workflow_runs":[{"id":76,"event":"schedule","conclusion":"success"}]}`
+			`{"id":77,"run_attempt":2,"event":"schedule","conclusion":"failure"}]}{"workflow_runs":[{"id":76,"event":"schedule","conclusion":"success"}]}`
 		none = "none"
 	)
 
@@ -249,12 +252,35 @@ func TestAScheduledFailureKeepsOneIssue(t *testing.T) {
 			runs: `{"workflow_runs":[{"id":78,"event":"push","conclusion":"success"}]}`,
 		},
 		{
+			name: "an earlier attempt that passes closes nothing", conclusion: "success", issues: ours, jobs: jobs,
+			runs: `{"workflow_runs":[{"id":77,"run_attempt":3,"event":"schedule","conclusion":"failure"}]}`,
+		},
+		{
+			// 81 had jobs when it was cancelled, so it is an answer.
+			name: "a newer run cancelled at work is an answer", conclusion: "success", issues: ours, jobs: jobs,
+			runs: `{"workflow_runs":[{"id":80,"event":"schedule","conclusion":"cancelled"},` +
+				`{"id":81,"event":"schedule","conclusion":"cancelled"}]}`,
+		},
+		{
 			name: "a run that may not be the newest closes nothing", conclusion: "success", issues: ours, jobs: jobs,
 			runs: none, fails: true,
 		},
 		{
+			// 82's jobs are not answered for.
+			name: "a cancelled run that cannot be read closes nothing", conclusion: "success", issues: ours, jobs: jobs,
+			runs: `{"workflow_runs":[{"id":82,"event":"schedule","conclusion":"cancelled"}]}`, fails: true,
+		},
+		{
+			name: "a failure that may not be the newest is reported", conclusion: "failure", issues: ours, jobs: jobs,
+			runs: none, writes: []string{"[issue][comment][9]"}, says: []string{"The one"},
+		},
+		{
+			name: "jobs that are not what GitHub answers are still reported", conclusion: "failure", issues: `[]`,
+			jobs: `{"jobs":7}`, writes: []string{"[issue][create]"}, says: []string{"Its jobs could not be read."},
+		},
+		{
 			name: "GitHub is asked again", conclusion: "failure", issues: ours, jobs: jobs, flaky: true,
-			writes: []string{"[issue][comment][9]"}, says: []string{"The one"},
+			writes: slices.Repeat([]string{"[issue][comment][9]"}, 3), says: []string{"The one"},
 		},
 		{
 			name: "a failure whose jobs cannot be read is still reported", conclusion: "failure", issues: `[]`,
@@ -276,15 +302,15 @@ func TestAScheduledFailureKeepsOneIssue(t *testing.T) {
 		{name: "issues nothing answers for open no second one", conclusion: "failure", jobs: jobs, silent: true, fails: true},
 		{
 			name: "an issue that cannot be written fails the run", conclusion: "failure", issues: `[]`, jobs: jobs,
-			writeFails: true, writes: []string{"[issue][create]"}, fails: true,
+			writeFails: true, writes: slices.Repeat([]string{"[issue][create]"}, 3), fails: true,
 		},
 		{
 			name: "a comment that cannot be written fails the run", conclusion: "failure", issues: ours, jobs: jobs,
-			writeFails: true, writes: []string{"[issue][comment][9]"}, fails: true,
+			writeFails: true, writes: slices.Repeat([]string{"[issue][comment][9]"}, 3), fails: true,
 		},
 		{
 			name: "an issue that cannot be closed fails the run", conclusion: "success", issues: ours,
-			writeFails: true, writes: []string{"[issue][close][9]"}, fails: true,
+			writeFails: true, writes: slices.Repeat([]string{"[issue][close][9]"}, 3), fails: true,
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -297,7 +323,10 @@ func TestAScheduledFailureKeepsOneIssue(t *testing.T) {
 				tc.runs = runs
 			}
 
-			for name, body := range map[string]string{"issues": tc.issues, "jobs": tc.jobs, "runs": tc.runs} {
+			for name, body := range map[string]string{
+				"issues": tc.issues, "jobs": tc.jobs, "runs": tc.runs,
+				"jobs-80": `{"jobs":[]}`, "jobs-81": `{"jobs":[{"name":"lane","conclusion":"cancelled"}]}`,
+			} {
 				if body == "" || body == none {
 					continue
 				}
