@@ -21,11 +21,11 @@ func TestMigration171ForgetsADispatchedUnreadReservation(t *testing.T) {
 	}
 
 	// AT 170, JUST BEFORE THE MIGRATION UNDER TEST, which the open below applies again: rewindNewest
-	// takes back 184, and this 183, 182, 181, 180, 179, 178, 177, 176, 175, 174, 173, 172 and 171.
+	// takes back 186, and this 185, 184, 183, 182, 181, 180, 179, 178, 177, 176, 175, 174, 173, 172 and 171.
 	rewindNewest(t, db)
 
 	if err := db.Tx(ctx, func(tx *sql.Tx) error {
-		for _, stmt := range slices.Concat(undoJobGitHubStartedAt, undoWorkspaceRootDiscards, undoLeaseProvedCustodyHash, undoGoldenRootReservations, undoLeaseScaleSet, undoGoldenFamilyOwed, undoKeptAssignmentEnds, undoGoldenStoreListings, undoHomeRemovalGuard, undoLeaseLaunch, undoIdleStop, undoGoldenDiskBytes, undoWorkspaceReservationsUnchecked) {
+		for _, stmt := range slices.Concat(undoKeepAliveRefusals, undoIdleMissed, undoJobGitHubStartedAt, undoWorkspaceRootDiscards, undoLeaseProvedCustodyHash, undoGoldenRootReservations, undoLeaseScaleSet, undoGoldenFamilyOwed, undoKeptAssignmentEnds, undoGoldenStoreListings, undoHomeRemovalGuard, undoLeaseLaunch, undoIdleStop, undoGoldenDiskBytes, undoWorkspaceReservationsUnchecked) {
 			if _, err := tx.ExecContext(ctx, stmt); err != nil {
 				return err
 			}

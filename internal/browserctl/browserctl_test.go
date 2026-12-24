@@ -306,6 +306,10 @@ func newHarnessOn(t *testing.T, provider config.ProviderKind, opts ...alloc.Opti
 
 	h.golden = g.ID
 
+	// ASKED OF ITS PASSKEYS ALREADY (#2452), so a start asks nothing of the wire that carries it; a
+	// test of the asking forgets it.
+	h.goldenPasskeys(t, g.ID, workspace.GoldenPasskeysRefused)
+
 	h.app, err = a.CreateApplication(t.Context(), alloc.NewApplication{Name: "app",
 		Owner:    alloc.ApplicationOwner{ID: 4242, Login: "acme", Type: "Organization"},
 		Quotas:   application.Quotas{Contexts: 1, ConcurrentSessions: 3, SessionsPerMinute: 30},

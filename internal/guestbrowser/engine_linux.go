@@ -2242,7 +2242,7 @@ func (e *Engine) Passkeys(ctx context.Context, launch string) (PasskeyAnswer, er
 		return "", err
 	}
 
-	page := "http://localhost:" + port + "/"
+	page := PasskeyPageOrigin + ":" + port + "/"
 
 	var created struct {
 		TargetID string `json:"targetId"`

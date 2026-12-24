@@ -196,14 +196,37 @@ type fakeEngine struct {
 	recorded     guestbrowser.RecordedHosts
 	hostsErr     error
 	hostsOf      []string
+	// passkeys is what a passkeys request answers, passkeysErr its refusal, and passkeysOf the
+	// launches it was asked of (#2452); neither set, no launch runs.
+	passkeys    guestbrowser.PasskeyAnswer
+	passkeysErr error
+	passkeysOf  []string
+	// passkeysThen is what every request after the first answers, where it is set.
+	passkeysThen guestbrowser.PasskeyAnswer
 }
 
 // LaunchMode answers the leaves' mode (#2156), which the node logs and nothing decides from.
 func (e *fakeEngine) LaunchMode() guestbrowser.LaunchMode { return guestbrowser.LaunchesInLeaves }
 
-// Passkeys is asked by an image's validation alone (#2452), never of a session's engine.
-func (e *fakeEngine) Passkeys(context.Context, string) (guestbrowser.PasskeyAnswer, error) {
-	return "", guestbrowser.ErrNotRunning
+func (e *fakeEngine) Passkeys(_ context.Context, launch string) (guestbrowser.PasskeyAnswer, error) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+
+	e.passkeysOf = append(e.passkeysOf, launch)
+
+	if len(e.passkeysThen) > 0 && len(e.passkeysOf) > 1 {
+		return e.passkeysThen, nil
+	}
+
+	if e.passkeysErr != nil {
+		return "", e.passkeysErr
+	}
+
+	if e.passkeys == "" {
+		return "", guestbrowser.ErrNotRunning
+	}
+
+	return e.passkeys, nil
 }
 
 func (e *fakeEngine) Hosts(_ context.Context, launch string) (guestbrowser.RecordedHosts, error) {
@@ -363,6 +386,8 @@ type browsingHost struct {
 	// silentDials is how many dials of the control port find nothing listening first.
 	silentDials int
 	dialed      []int
+	// wrote is what the node asked its engine, as it was on the wire.
+	wrote []byte
 }
 
 func newBrowsingHost(t *testing.T, engine *fakeEngine) *browsingHost {
@@ -433,13 +458,27 @@ func (h *browsingHost) DialBrowser(ctx context.Context, _, _ string, port int) (
 
 	select {
 	case h.listener.conns <- guest:
-		return node, nil
+		return askingConn{node, h}, nil
 	case <-ctx.Done():
 		_ = node.Close()
 		_ = guest.Close()
 
 		return nil, ctx.Err()
 	}
+}
+
+// askingConn keeps what the node asks over it, as it is on the wire.
+type askingConn struct {
+	net.Conn
+	h *browsingHost
+}
+
+func (c askingConn) Write(b []byte) (int, error) {
+	c.h.mu.Lock()
+	c.h.wrote = append(c.h.wrote, b...)
+	c.h.mu.Unlock()
+
+	return c.Conn.Write(b)
 }
 
 // aWholeIdentity is an identity every check passes, as a context would pin it.

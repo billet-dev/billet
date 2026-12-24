@@ -368,6 +368,13 @@ func (p *Plane) WorkspaceCommand(
 		pend.minWire = max(pend.minWire, nodeapi.VersionBrowserRecordHosts)
 	}
 
+	// A START ASKED OF ITS PASSKEYS ONLY TO A PROCESS THAT ASKS ITS ENGINE (VersionBrowserPasskeys,
+	// #2452): an older one would drop the question unread, and its silence is a newer one's
+	// could-not-tell.
+	if body.Browser != nil && body.Browser.Passkeys {
+		pend.minWire = max(pend.minWire, nodeapi.VersionBrowserPasskeys)
+	}
+
 	// A CLONE, AND THE QUESTION OF WHAT BECAME OF ONE, ONLY TO A PROCESS THAT KNOWS THEM
 	// (VersionWorkspaceClone, #1150): an older one would start the workspace leniently
 	// without its clone, and answer as if it had been asked for none.
@@ -465,7 +472,7 @@ func checkBrowserStart(kind nodeapi.CommandKind, body nodeapi.WorkspaceCommand) 
 			return fmt.Errorf("nodeplane: a %s names its session and its compute by their ids", kind)
 		case b.Probe == nil:
 			return fmt.Errorf("nodeplane: a %s names the probe it runs, and this one names none", kind)
-		case b.Identity != "" || b.Learn || b.Open || b.Profile != nil || b.SaveWithin != 0 || b.RecordHosts:
+		case b.Identity != "" || b.Learn || b.Open || b.Profile != nil || b.SaveWithin != 0 || b.RecordHosts || b.Passkeys:
 			return fmt.Errorf("nodeplane: a %s names its session, its launch and its probe alone", kind)
 		case body.Network != nil && len(body.Network.Hosts) > 0:
 			// A LIST OF ALLOWED HOSTS IS A BROWSER LAUNCH'S (#1031), which a probe never carries.
@@ -495,7 +502,8 @@ func checkBrowserStart(kind nodeapi.CommandKind, body nodeapi.WorkspaceCommand) 
 			return fmt.Errorf("nodeplane: a %s names its session and its compute by their ids", kind)
 		case b.SaveWithin < 0:
 			return fmt.Errorf("nodeplane: a %s's bound is no time left", kind)
-		case b.Identity != "" || b.Learn || b.Open || b.Profile != nil || b.RecordHosts || body.Network != nil:
+		case b.Identity != "" || b.Learn || b.Open || b.Profile != nil || b.RecordHosts || b.Passkeys ||
+			body.Network != nil:
 			return fmt.Errorf("nodeplane: a %s names its session and its launch alone", kind)
 		}
 
@@ -509,7 +517,7 @@ func checkBrowserStart(kind nodeapi.CommandKind, body nodeapi.WorkspaceCommand) 
 		case b == nil || workspace.CheckID(b.Session) != nil || workspace.CheckID(body.Compute) != nil:
 			return fmt.Errorf("nodeplane: a %s names its session and its compute by their ids", kind)
 		case b.Identity != "" || b.Learn || b.Open || b.Profile != nil || b.SaveWithin != 0 || b.RecordHosts ||
-			body.Network != nil:
+			b.Passkeys || body.Network != nil:
 			return fmt.Errorf("nodeplane: a %s names its session and its launch alone", kind)
 		}
 

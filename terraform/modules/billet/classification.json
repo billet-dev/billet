@@ -302,7 +302,7 @@
   },
   "aws_db_parameter_group.ledger": {
     "class": "draining",
-    "reason": "holds synchronous_commit = on, which billet checks at startup and refuses without. Its VALUE is dynamic and applies without a restart (measured: describe-engine-default-parameters reports ApplyType dynamic) — but attaching a DIFFERENT group to the instance is pending-reboot, and that reboot takes the controller's connection with it mid-transaction.",
+    "reason": "holds synchronous_commit = on, which billet checks at startup and refuses without. The parameter is dynamic (measured: describe-engine-default-parameters reports ApplyType dynamic), but the module declares it pending-reboot, as RDS reports it, so a value put back after somebody turned it off waits for the database's next reboot. Attaching a DIFFERENT group to the instance is pending-reboot too, and that reboot takes the controller's connection with it mid-transaction.",
     "remedy": "billet drain --wait"
   },
   "aws_db_subnet_group.ledger": {

@@ -796,7 +796,11 @@ func TestASlotWaitsItsTurnForAnHourAtMost(t *testing.T) {
 	}
 
 	k, _ := h.keepAlive(t)
-	h.advance(k.NextAt.Sub(h.clock()) + time.Hour - time.Second)
+
+	// FIRST TRIED LONG AFTER IT WAS DUE, as one the deployment's cap held is: its hour begins there.
+	h.advance(k.NextAt.Sub(h.clock()) + 2*turnWait)
+	h.pass(t)
+	h.advance(time.Hour - time.Second)
 	h.pass(t)
 
 	if waiting, _ := h.keepAlive(t); !waiting.NextAt.Equal(k.NextAt) || waiting.Attempts != 0 {
@@ -820,16 +824,75 @@ func TestASlotWaitsItsTurnForAnHourAtMost(t *testing.T) {
 		t.Errorf("its second try left it %+v, want it skipped at once", again)
 	}
 
-	// THE HOUR OF A SLOT OVERDUE SINCE BEFORE THIS CONTROLLER IS FROM ITS START.
-	c := &Controller{Requests: &Requests{now: h.clock, shareSlots: time.Minute}, began: h.clock()}
+	c := &Controller{Requests: &Requests{now: h.clock, shareSlots: time.Minute}}
 	old := browser.KeepAlive{NextAt: h.clock().Add(-24 * time.Hour)}
-
-	if !c.waitsItsTurn(old, browser.RunNoCapacity, alloc.ErrNoCapacity) {
-		t.Error("a slot overdue since before the controller began does not wait its turn")
-	}
 
 	if c.waitsItsTurn(old, browser.RunNoCapacity, fmt.Errorf("%w: %w", ErrNoGolden, alloc.ErrNoCapacity)) {
 		t.Error("a slot with no golden to run waits its turn")
+	}
+
+	// REFUSED BY A CLOCK SET BACK SINCE.
+	old.RefusedAt = h.clock().Add(time.Second)
+	if c.waitsItsTurn(old, browser.RunNoCapacity, alloc.ErrNoCapacity) {
+		t.Error("a slot refused at a time still to come waits for it")
+	}
+}
+
+// A SLOT'S HOUR IS COUNTED ONCE (#2535): a control plane begun again within it gives it no other, nor does
+// the same keep-alive set again once the slot has been skipped.
+func TestASlotsHourIsCountedOnce(t *testing.T) {
+	t.Parallel()
+
+	h := newKeepAliveHarness(t, WithSharedSlots(10*time.Minute))
+	outlastSlots(t, h, WithSharedSlots(10*time.Minute))
+
+	for range 3 {
+		if _, err := h.c.Start(t.Context(), StartRequest{ApplicationID: h.app.ID}); err != nil {
+			t.Fatalf("Start: %v", err)
+		}
+	}
+
+	k, _ := h.keepAlive(t)
+	h.advance(k.NextAt.Sub(h.clock()))
+	h.pass(t)
+
+	refused := h.clock()
+	if waiting, _ := h.keepAlive(t); !waiting.NextAt.Equal(k.NextAt) || !waiting.RefusedAt.Equal(refused) {
+		t.Fatalf("the slot with no room is %+v, want it due still and refused at %s", waiting, refused)
+	}
+
+	// BEGUN AGAIN HALF AN HOUR IN: the ledger holds when it was refused.
+	h.advance(30 * time.Minute)
+	outlastSlots(t, h, WithSharedSlots(10*time.Minute))
+	h.pass(t)
+
+	if waiting, _ := h.keepAlive(t); !waiting.NextAt.Equal(k.NextAt) || !waiting.RefusedAt.Equal(refused) {
+		t.Fatalf("half an hour in the slot is %+v, want it due still and refused at %s", waiting, refused)
+	}
+
+	h.advance(30 * time.Minute)
+	h.pass(t)
+
+	skipped, run := h.keepAlive(t)
+	if run == nil || run.Reason != browser.RunQuota || skipped.Attempts != 1 {
+		t.Fatalf("an hour after its first refusal the slot ran %+v and is %+v, want it skipped", run, skipped)
+	}
+
+	// SET AGAIN AS IT WAS, which forgets its attempts.
+	if _, err := h.c.SetKeepAlive(t.Context(), KeepAliveRequest{ApplicationID: h.app.ID, ContextID: h.context.ID,
+		Every: skipped.Every, Probe: skipped.Probe, By: "application test"}); err != nil {
+		t.Fatalf("SetKeepAlive: %v", err)
+	}
+
+	if again, _ := h.keepAlive(t); again.Attempts != 0 || !again.NextAt.Equal(skipped.NextAt) {
+		t.Fatalf("set again it is %+v, want no attempts and its slot kept", again)
+	}
+
+	h.advance(skipped.NextAt.Sub(h.clock()))
+	h.pass(t)
+
+	if again, _ := h.keepAlive(t); again.Attempts != 1 || !again.NextAt.After(h.clock()) {
+		t.Errorf("its retry, set again, is %+v, want it skipped at once", again)
 	}
 }
 

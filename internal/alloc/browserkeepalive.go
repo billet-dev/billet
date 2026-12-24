@@ -375,6 +375,8 @@ func (a *Allocator) FireKeepAlive(ctx context.Context, fire KeepAliveFire) (brow
 			return err
 		}
 
+		k.RefusedAt = time.Time{}
+
 		return a.advanceTx(ctx, q, k, fire.Next, now)
 	})
 	if err != nil {
@@ -418,6 +420,12 @@ func (a *Allocator) SkipKeepAliveSlot(ctx context.Context, contextID string, epo
 			k.Attempts++
 		}
 
+		// ITS RETRY CARRIES WHEN IT WAS FIRST REFUSED, so a slot that waited for room does not wait again at
+		// the retry, whatever its attempts say by then (#2535).
+		if reason != browser.RunNoCapacity && reason != browser.RunQuota {
+			k.RefusedAt = time.Time{}
+		}
+
 		at := parseStamp(ts(now))
 
 		if err := insertKeepAliveRunTx(ctx, q, browser.KeepAliveRun{ID: runID, ContextID: contextID,
@@ -428,6 +436,76 @@ func (a *Allocator) SkipKeepAliveSlot(ctx context.Context, contextID string, epo
 
 		return a.advanceTx(ctx, q, k, next, now)
 	})
+}
+
+// RefuseKeepAliveSlot records that room or a quota refused a keep-alive's due slot now, once a slot: a
+// later refusal of it, or one of a slot the schedule has moved past, writes nothing.
+func (a *Allocator) RefuseKeepAliveSlot(ctx context.Context, contextID string, slot time.Time) error {
+	return a.db.Tx(ctx, func(tx *sql.Tx) error {
+		if err := state.WriteQueries(tx).RefuseBrowserKeepAliveSlot(ctx, ledgerdb.RefuseBrowserKeepAliveSlotParams{
+			Slot: ts(slot), At: ts(a.now()), ContextID: contextID}); err != nil {
+			return fmt.Errorf("alloc: record that browser context %s's slot was refused: %w", contextID, err)
+		}
+
+		return nil
+	})
+}
+
+// KeepAliveHold answers room and owed, in that order, which say when a keep-alive slot due by now can
+// start, where the deployment has started limit keep-alive sessions or more within window: room is when
+// fewer than limit are, and owed when the host must be up, which is sooner where another slot comes due
+// first, since a host asleep then would be told it missed one. Both are zero for a window with room.
+func (a *Allocator) KeepAliveHold(ctx context.Context, window time.Duration, limit int) (time.Time, time.Time, error) {
+	if window <= 0 || limit <= 0 {
+		return time.Time{}, time.Time{}, fmt.Errorf("%w: a window and its cap are positive", ErrKeepAliveRefused)
+	}
+
+	var room, owed time.Time
+
+	err := a.db.View(ctx, func(tx querier) error {
+		q, now := state.ReadQueries(tx), a.now()
+		room, owed = time.Time{}, time.Time{}
+
+		// COUNTED AS A FIRING COUNTS THEM (FireKeepAlive).
+		started, err := q.NthNewestBrowserKeepAliveStartSince(ctx, ledgerdb.NthNewestBrowserKeepAliveStartSinceParams{
+			Since: ts(now.Add(-window)), Newer: int64(limit - 1)})
+
+		switch {
+		case errors.Is(err, sql.ErrNoRows):
+			return nil
+		case err != nil:
+			return fmt.Errorf("alloc: read the keep-alive sessions in the window: %w", err)
+		}
+
+		at := parseStamp(started)
+		if at.IsZero() {
+			return fmt.Errorf("%w: when a keep-alive session started", ErrIdleUnreadable)
+		}
+
+		later, err := q.EarliestBrowserKeepAliveAfter(ctx, ts(now))
+		if err != nil {
+			return fmt.Errorf("alloc: read the next keep-alive slot: %w", err)
+		}
+
+		next, err := earliestAt(later.Slots, later.NextAt)
+		if err != nil {
+			return fmt.Errorf("the next keep-alive slot: %w", err)
+		}
+
+		room = at.Add(window)
+		owed = room
+
+		if !next.IsZero() && next.Before(room) {
+			owed = next
+		}
+
+		return nil
+	})
+	if err != nil {
+		return time.Time{}, time.Time{}, err
+	}
+
+	return room, owed, nil
 }
 
 // firingTx reads a keep-alive for its firing as its caller read it: still at the epoch and
@@ -590,7 +668,8 @@ func (a *Allocator) recordProbeTx(ctx context.Context, q state.WriteOps, runID s
 		if reason.Pauses() {
 			k.Paused = reason
 		} else if retry := now.Add(browser.RetryAfter(k.Attempts-1, k.Every)); retry.Before(k.NextAt) {
-			k.NextAt = retry
+			// ANOTHER SLOT, which nothing has refused.
+			k.NextAt, k.RefusedAt = retry, time.Time{}
 		}
 	}
 
@@ -655,10 +734,16 @@ func setKeepAliveTx(ctx context.Context, q state.WriteOps, k browser.KeepAlive, 
 		return err
 	}
 
+	refusedSlot := ""
+	if !k.RefusedAt.IsZero() {
+		refusedSlot = ts(next)
+	}
+
 	n, err := q.SetBrowserKeepAliveState(ctx, ledgerdb.SetBrowserKeepAliveStateParams{
 		ContextID: k.ContextID, Epoch: k.Epoch, NextAt: ts(next), Attempts: int64(k.Attempts),
 		PausedReason: string(k.Paused), SignIn: string(k.SignIn), ProbedAt: stampOrEmpty(k.ProbedAt),
 		SignOutVersion: k.SignOutVersion, NeedsSignInAt: stampOrEmpty(k.NeedsSignInAt), UpdatedAt: ts(now),
+		RefusedSlot: refusedSlot, RefusedAt: stampOrEmpty(k.RefusedAt),
 	})
 	if err != nil {
 		return fmt.Errorf("alloc: write browser context %s's keep-alive: %w", k.ContextID, err)
@@ -688,7 +773,13 @@ func insertKeepAliveRunTx(ctx context.Context, q state.WriteOps, r browser.KeepA
 }
 
 func keepAliveFrom(r *ledgerdb.BrowserKeepaliveSchedule) browser.KeepAlive {
+	var refused time.Time
+	if r.RefusedSlot == r.NextAt {
+		refused = endedStamp(r.RefusedAt)
+	}
+
 	return browser.KeepAlive{
+		RefusedAt: refused,
 		ContextID: r.ContextID, ApplicationID: r.ApplicationID, Every: time.Duration(r.EveryS) * time.Second,
 		Probe:  browser.KeepAliveProbe{URL: r.ProbeUrl, SignedIn: r.ProbeSignedIn, SignedOut: r.ProbeSignedOut},
 		NextAt: parseStamp(r.NextAt), Attempts: int(r.Attempts), Paused: browser.RunReason(r.PausedReason),

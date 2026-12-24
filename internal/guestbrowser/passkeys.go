@@ -67,10 +67,11 @@ func answerPasskeys(ctx context.Context, conn net.Conn, req controlRequest, b Br
 	return controlReply{OK: true, State: StateRunning, Launch: req.Launch, Passkeys: answer}
 }
 
-// PasskeysOn asks the engine on conn whether launch's browser refuses passkey requests (#2452).
+// PasskeysOn asks the engine on conn whether launch's browser refuses passkey requests (#2452), the
+// launch held to a list of allowed hosts where listed says so.
 // An engine older than the request refuses it, which is ErrEngineTooOld; anything that cannot be
 // read, an answer outside the closed set among it, is ErrUnknown: could not tell, never refused.
-func PasskeysOn(ctx context.Context, conn net.Conn, launch string) (PasskeyAnswer, error) {
+func PasskeysOn(ctx context.Context, conn net.Conn, launch string, listed bool) (PasskeyAnswer, error) {
 	if !launchShape.MatchString(launch) {
 		return "", ErrRequestInvalid
 	}
@@ -81,7 +82,7 @@ func PasskeysOn(ctx context.Context, conn net.Conn, launch string) (PasskeyAnswe
 	}
 	defer unbind()
 
-	if err := sendRequest(conn, controlRequest{Op: opPasskeys, Launch: launch}); err != nil {
+	if err := sendRequest(conn, controlRequest{Op: opPasskeys, Launch: launch, Listed: listed}); err != nil {
 		return "", err
 	}
 

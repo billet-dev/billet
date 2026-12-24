@@ -181,7 +181,8 @@ type BrowserSessionResponse struct {
 	// was not yet recorded when its site left server.browsers.sites), keep_alive (a
 	// keep-alive's session whose probe answered, or could not), egress_mismatch (a strict
 	// context's session seen at its start from an address that is not its context's pin) or
-	// egress_unmeasured (a strict context's session whose address could not be measured).
+	// egress_unmeasured (a strict context's session whose address could not be measured), or
+	// passkeys_not_refused (an interactive session whose golden's Chrome does not refuse passkeys).
 	ReleaseReason browser.ReleaseReason `json:"release_reason,omitempty"`
 	// ContextID is the context it starts from, Persist whether it saves to it at its
 	// release, and FromVersion the context's version it starts from, chosen when it was
@@ -543,12 +544,48 @@ func (e *EgressUnavailable) Error() string {
 	return "api: no host is known at the strict context's pin"
 }
 
+// PasskeysNotRefused is an interactive session, or a live view of any, on a browser golden whose
+// Chrome does not refuse passkeys (#2452), named with that Chrome, empty where it named no build. Rechecked says
+// the golden has been asked again since, and only the session, which began before, is refused.
+type PasskeysNotRefused struct {
+	GoldenID, Product string
+	Rechecked         bool
+}
+
+func (e *PasskeysNotRefused) Error() string {
+	return "api: the browser golden's Chrome does not refuse passkeys"
+}
+
+// refusal is e in billet's words.
+func (e *PasskeysNotRefused) refusal() *Refusal {
+	chrome := "a Chrome"
+	if e.Product != "" {
+		chrome = e.Product + ", a Chrome"
+	}
+
+	if e.Rechecked {
+		return &Refusal{http.StatusConflict, CodeConflict, "this session began while its browser golden " + e.GoldenID +
+			" was found to run " + chrome + " that does not refuse passkeys, so no live view of it opens; the golden " +
+			"is being asked again, or was, so start another session"}
+	}
+
+	return &Refusal{http.StatusConflict, CodeConflict, "browser golden " + e.GoldenID + " runs " + chrome +
+		" that does not refuse passkeys, whose dialog would take a person's clicks and keys where no live view " +
+		"shows it, so no new interactive session and no live view of a new session runs on it; to fix it, an operator " +
+		"builds another browser golden from an image whose Chrome refuses them and retires this one, or has this one " +
+		"asked again with billet workspaces goldens recheck-passkeys"}
+}
+
 // browserRefusal is a Browsers error in billet's words.
 func browserRefusal(err error) *Refusal {
 	if unavailable, ok := errors.AsType[*EgressUnavailable](err); ok {
 		return &Refusal{http.StatusConflict, CodeEgressUnavailable, "the browser context is strict and pinned to " +
 			unavailable.Pin + ", and no host is known at that address now; to let its next session leave from " +
 			"another address, clear its pin with DELETE /api/v1/browser/contexts/" + unavailable.ContextID + "/egress"}
+	}
+
+	if notRefused, ok := errors.AsType[*PasskeysNotRefused](err); ok {
+		return notRefused.refusal()
 	}
 
 	switch {
