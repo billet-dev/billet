@@ -25,6 +25,7 @@ func evictingClient(t *testing.T, f *cacheFake, run runner) *Client {
 	if err != nil {
 		t.Fatalf("New: %v", err)
 	}
+	c.evictSettle = time.Millisecond
 
 	return c
 }

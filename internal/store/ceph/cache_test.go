@@ -868,6 +868,7 @@ func cacheClient(t *testing.T, f *cacheFake, opts ...Option) *Client {
 	if err != nil {
 		t.Fatalf("New: %v", err)
 	}
+	c.evictSettle = time.Millisecond
 
 	return c
 }
