@@ -1,6 +1,7 @@
 package images
 
 import (
+	"bytes"
 	"errors"
 	"net/http"
 	"net/http/httptest"
@@ -42,7 +43,7 @@ func wantKernelAlone(t *testing.T, f *pullFixture, err error) {
 		t.Fatalf("the pull answered %v, want the kernel installed and nothing imported (exit 2)", err)
 	}
 
-	if got, err := os.ReadFile(kernel); err != nil || string(got) != string(f.kernelBytes) {
+	if got, err := os.ReadFile(kernel); err != nil || !bytes.Equal(got, f.kernelBytes) {
 		t.Fatalf("the kernel holds %d bytes (%v), want the image's own", len(got), err)
 	}
 
@@ -56,15 +57,21 @@ func wantKernelAlone(t *testing.T, f *pullFixture, err error) {
 func TestAPullThatImportsNothingStagesTheKernelAlone(t *testing.T) {
 	for name, stage := range map[string]func(t *testing.T) *pullFixture{
 		"the acceptance is not recorded": func(t *testing.T) *pullFixture {
+			t.Helper()
+
 			return firstPull(t, "google-chrome").fixture
 		},
 		"the architectures cannot be told": func(t *testing.T) *pullFixture {
+			t.Helper()
+
 			f := firstPull(t, everyComponent()).fixture
 			f.publisher.learnErr = errors.New("rbd: the cluster could not be reached")
 
 			return f
 		},
 		"the store cannot be bound": func(t *testing.T) *pullFixture {
+			t.Helper()
+
 			f := newPullFixture(t)
 			f.publisher.pinErr = errors.New("ceph: read the monitor map: timed out")
 			usePullSeams(t, f.publisher, durablefile.Installer{}, currentRunner)
@@ -103,10 +110,14 @@ func TestAPullThatImportsNothingStagesTheKernelAlone(t *testing.T) {
 func TestAPullThatMayImportStagesTheWholeImage(t *testing.T) {
 	for name, stage := range map[string]func(t *testing.T) *pullFixture{
 		"registered": func(t *testing.T) *pullFixture {
+			t.Helper()
+
 			return newCompletionPull(t, "google-chrome",
 				completionReportFor("installed=google-chrome 155.0.8059.84"), &fakeCompletionStore{}).fixture
 		},
 		"accepts everything": func(t *testing.T) *pullFixture {
+			t.Helper()
+
 			return firstPull(t, everyComponent()).fixture
 		},
 	} {

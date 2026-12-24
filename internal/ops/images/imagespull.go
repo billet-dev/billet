@@ -92,6 +92,18 @@ var openGenerationPublisher = func(cfg *config.Config) (generationPublisher, err
 // what cmdImagesPull does NEXT when one happens.
 var kernelInstaller = durablefile.Installer{}
 
+// importJudgement is whether a pull may import its image: the components this node
+// accepts, or why it installs the kernel alone.
+type importJudgement struct {
+	accepted []config.ImageComponent
+	refused  error
+}
+
+// kernelAlone says the pull imports no generation.
+func (j importJudgement) kernelAlone() bool {
+	return j.refused != nil
+}
+
 // cmdImagesPull fetches a published guest image and publishes it as a generation.
 //
 // THE STAGES ARE SEPARATE ON PURPOSE: fetch, verify, unpack, import. The obvious
@@ -350,32 +362,32 @@ func pullImage(ctx context.Context, env cli.Env, args []string, end context.Canc
 			"install the kernel it needs to start, and any import judges again\n", err)
 	}
 
-	// WHY THIS PULL INSTALLS THE KERNEL AND IMPORTS NOTHING, or nil: a store it could not
-	// bind to, whatever the schema (#2397); and for an image that leaves components out,
-	// an acceptance this node has not recorded, or architectures it could not learn, even
+	// REFUSED ONLY FOR A REASON THE KERNEL SURVIVES: a store the pull could not bind to,
+	// whatever the schema (#2397); and for an image that leaves components out, an
+	// acceptance this node has not recorded, or architectures it could not learn, even
 	// though it accepts every component.
-	judge := func(m *imagesource.Manifest) (accepted []config.ImageComponent, kernelAlone, err error) {
+	judge := func(m *imagesource.Manifest) (importJudgement, error) {
 		if bindErr != nil {
-			return nil, bindErr, nil
+			return importJudgement{refused: bindErr}, nil
 		}
 
 		if m.Schema != imagesource.SchemaV3 {
-			return nil, nil, nil
+			return importJudgement{}, nil
 		}
 
-		accepted, err = acceptedComponents(cfg)
+		accepted, err := acceptedComponents(cfg)
 
 		switch {
 		case errors.Is(err, errAcceptanceUnknown):
-			return nil, err, nil
+			return importJudgement{refused: err}, nil
 		case err != nil:
-			return nil, nil, fmt.Errorf("billet images pull: %w", err)
+			return importJudgement{}, fmt.Errorf("billet images pull: %w", err)
 		}
 
-		return accepted, unlearned, nil
+		return importJudgement{accepted: accepted, refused: unlearned}, nil
 	}
 
-	var kernelAlone error
+	var judged importJudgement
 
 	manifest, dir, cleanup, forget, err := stageImage(ctx, env, cfg, stageOptions{
 		from:     *from,
@@ -389,11 +401,11 @@ func pullImage(ctx context.Context, env cli.Env, args []string, end context.Canc
 		// throw away.
 		wanted: func(m *imagesource.Manifest) ([]imagesource.Asset, error) {
 			var err error
-			if _, kernelAlone, err = judge(m); err != nil {
+			if judged, err = judge(m); err != nil {
 				return nil, err
 			}
 
-			if kernelAlone != nil {
+			if judged.kernelAlone() {
 				fmt.Fprintln(env.Stdout, "this pull imports no generation, so it fetches the image's kernel alone")
 
 				return []imagesource.Asset{m.Kernel}, nil
@@ -410,7 +422,7 @@ func pullImage(ctx context.Context, env cli.Env, args []string, end context.Canc
 			case *budget < 0:
 			case *budget == 0:
 				b, what := pullBudget(m, *completionWait), "what the image publishes"
-				if kernelAlone != nil {
+				if judged.kernelAlone() {
 					b, what = pullBudgetBase, "the kernel alone"
 				}
 				fmt.Fprintf(env.Stdout, "this pull may run %s, for %s\n", b.Round(time.Minute), what)
@@ -499,8 +511,8 @@ func pullImage(ctx context.Context, env cli.Env, args []string, end context.Canc
 	}
 
 	// NOTHING ELSE WAS STAGED, so this is decided by what was judged then, not asked again.
-	if kernelAlone != nil {
-		return kernelOnly(kernelAlone)
+	if judged.kernelAlone() {
+		return kernelOnly(judged.refused)
 	}
 
 	raw, err := unpackRootfs(ctx, env, manifest, dir, forget)
@@ -525,16 +537,16 @@ func pullImage(ctx context.Context, env cli.Env, args []string, end context.Canc
 
 	if manifest.Schema == imagesource.SchemaV3 {
 		// ASKED AGAIN after the download, during which a record may have gone.
-		accepted, why, err := judge(manifest)
+		again, err := judge(manifest)
 		if err != nil {
 			return err
 		}
 
-		if why != nil {
-			return kernelOnly(why)
+		if again.kernelAlone() {
+			return kernelOnly(again.refused)
 		}
 
-		plan = planCompletion(manifest, accepted)
+		plan = planCompletion(manifest, again.accepted)
 
 		asPublished := func(ctx context.Context) (string, error) {
 			lock, err := takeKernelDirLock(ctx, env, *kernelDir,
