@@ -25,7 +25,7 @@ if [ -f "$TC_CONF" ]; then
 fi
 
 for c in "$TC_NAME-mds" "$TC_NAME-osd" "$TC_NAME-mgr" "$TC_NAME-mon"; do
-	docker rm -f "$c" >/dev/null 2>&1
+	docker rm -f -v "$c" >/dev/null 2>&1
 	if ! names=$(docker ps -a --format '{{.Names}}'); then
 		echo "docker could not list its containers; $TC_ROOT is left" >&2
 		exit 1
