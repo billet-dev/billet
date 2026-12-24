@@ -81,10 +81,10 @@ func TestAGuestNoListShowsKeepsItsCapacityAcrossARestart(t *testing.T) {
 		return s.wire.CurrentIncarnationForTest(s.node) == replacement.incarnation
 	})
 
-	// SWEPT AGAIN AND AGAIN, each asking about it by name.
-	asked := gate.lostAsked.Load()
-	waitUntil(t, "the replacement to ask about the guest at three more sweeps", func() bool {
-		return gate.lostAsked.Load() >= asked+3
+	// SWEPT AGAIN AND AGAIN, each sweep listing once and a guest's name asked beside it.
+	lists, asked := gate.inventoryReads.Load(), gate.lostAsked.Load()
+	waitUntil(t, "the replacement's next sweeps", func() bool {
+		return gate.inventoryReads.Load() >= lists+3 && gate.lostAsked.Load() >= asked+3
 	})
 
 	if lease := charged("after the replacement's sweeps"); lease.Phase != alloc.PhaseQuarantine {

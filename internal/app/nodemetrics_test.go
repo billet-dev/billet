@@ -821,6 +821,13 @@ func TestTheInventoryGaugesSayNothingBeforeASweepHasJudged(t *testing.T) {
 		}
 	}
 
+	n := &Node{}
+	n.runner.Store(new(node.Runner))
+
+	if got, err := n.InventoryMetrics().read(t.Context()); err != nil || len(got[familyNodeInventoryUnreported]) != 1 {
+		t.Errorf("a node's runner is not read: %v, %v", got, err)
+	}
+
 	if got, err := (&Node{}).InventoryMetrics().read(t.Context()); err != nil || len(got) != 0 {
 		t.Errorf("a node with no runner yet reported %v, %v", got, err)
 	}

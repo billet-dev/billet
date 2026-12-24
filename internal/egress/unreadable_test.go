@@ -345,7 +345,7 @@ func TestBookedIsEveryGuestAnyRecordNames(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	for _, name := range []string{"billet-recorded" + recordSuffix, "no record of a guest"} {
+	for _, name := range []string{"billet-recorded" + recordSuffix, "billet-nosuffix", "Not A Key" + recordSuffix} {
 		if err := os.WriteFile(filepath.Join(h.stateDir, name), []byte("{}"), 0o600); err != nil {
 			t.Fatal(err)
 		}

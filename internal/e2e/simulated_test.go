@@ -174,7 +174,6 @@ func (g *gatedProvider) endLost(t *testing.T) {
 
 	g.mu.Lock()
 	name := g.lost
-	g.lost = ""
 	g.mu.Unlock()
 
 	inst, found, err := g.Provider.Find(t.Context(), name)
@@ -185,6 +184,11 @@ func (g *gatedProvider) endLost(t *testing.T) {
 	if _, err := g.Provider.Destroy(t.Context(), inst.ID); err != nil {
 		t.Fatalf("end %s: %v", name, err)
 	}
+
+	// ONLY NOW, so no look finds it running with its jail back and adopts it.
+	g.mu.Lock()
+	g.lost = ""
+	g.mu.Unlock()
 }
 
 func (g *gatedProvider) lostJail(name string) bool {

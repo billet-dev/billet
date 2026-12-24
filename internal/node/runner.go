@@ -1934,7 +1934,7 @@ func (r *Runner) recoverLeftovers(ctx context.Context) error {
 	// AND SO ARE THE NETWORK RULES OF COMPUTE THE LIST NO LONGER SHOWS, while the
 	// ones it does show get a resolver again, and a workspace its DHCP.
 	r.reconcileEgress(ctx, here.instances)
-	r.keepWorkspaces(ctx, instances)
+	r.keepWorkspaces(ctx, slices.Concat(instances, here.unseen))
 
 	if len(instances) == 0 {
 		if reported != nil {
@@ -2425,7 +2425,7 @@ func (r *Runner) Sweep(ctx context.Context) error {
 	// took a list's rules away has left that job open until something looks. A
 	// workspace whose DHCP stopped is served again on the same look.
 	r.reconcileEgress(ctx, here.instances)
-	r.keepWorkspaces(ctx, instances)
+	r.keepWorkspaces(ctx, slices.Concat(instances, here.unseen))
 	r.reportWorkspaceEgress(ctx)
 	r.releaseUnchargedHomes(ctx, here.instances)
 
@@ -2487,13 +2487,17 @@ func (r *Runner) Sweep(ctx context.Context) error {
 			continue
 		}
 
-		if _, ws := workspaces[leaseID]; ws || open[leaseID] || held[leaseID] {
+		// A JOB NO LIST SHOWED THAT IS IN THIS ONE IS HELD BY NOBODY HERE (#2574), its lease open or not, for a
+		// recovery adopts only what its own list showed.
+		back := r.unheld(leaseID)
+
+		if _, ws := workspaces[leaseID]; ws || open[leaseID] && !back || held[leaseID] {
 			continue
 		}
 
-		if quarantined[leaseID] {
-			if err := r.adoptQuarantined(ctx, leaseID, inst); err != nil {
-				r.log.Error("could not take custody of compute whose lease is quarantined; "+
+		if back || quarantined[leaseID] {
+			if err := r.takeUp(ctx, leaseID, inst, quarantined[leaseID]); err != nil {
+				r.log.Error("could not take custody of compute that nothing here holds; "+
 					"its capacity stays charged until this succeeds",
 					"name", inst.Name, "lease", leaseID, "error", err)
 			}
@@ -2597,7 +2601,7 @@ func (r *Runner) Instances(ctx context.Context) ([]string, error) {
 	return leaseIDsOf(instances), nil
 }
 
-// adoptQuarantined puts a quarantined lease's compute into custody.
+// takeUp puts a quarantined lease's compute into custody, and an open one's that came back into the list.
 //
 // CUSTODY IS ALREADY THE RIGHT MACHINERY, and this is the same situation it was
 // built for: compute nobody is managing, whose capacity must stay charged until
@@ -2605,31 +2609,48 @@ func (r *Runner) Instances(ctx context.Context) ([]string, error) {
 // what has exited, releases afterwards, and RETRIES a release that fails —
 // which a destroy-then-release here could not, because destroying the instance
 // removes the only thing that would bring the sweep back to it.
-func (r *Runner) adoptQuarantined(ctx context.Context, leaseID string, inst *provider.Instance) error {
+func (r *Runner) takeUp(ctx context.Context, leaseID string, inst *provider.Instance, quarantined bool) error {
 	lease, err := r.alloc.Lease(ctx, leaseID)
 	if err != nil {
 		if errors.Is(err, alloc.ErrLeaseNotFound) {
 			// Terminalized between the two reads, so its capacity is already back.
+			r.forgetUntold(leaseID)
+
 			return nil
 		}
 
-		return fmt.Errorf("node: read quarantined lease %s: %w", leaseID, err)
+		return fmt.Errorf("node: read the lease %s to adopt it: %w", leaseID, err)
 	}
 
-	a, err := r.takeQuarantinedCustody(ctx, lease, inst)
+	take := func() (adoption, error) {
+		if quarantined || lease.Phase == alloc.PhaseQuarantine {
+			return r.takeQuarantinedCustody(ctx, lease, inst)
+		}
+
+		return r.takeCustody(ctx, lease, inst, true)
+	}
+
+	a, err := take()
 
 	// ITS CLAIMANT ENDED (#2347): taken again once this process holds the lease on the proof.
 	if errors.Is(err, dispatch.ErrHeldElsewhere) {
 		// AN UNREAD ANSWER LEAVES IT for the next sweep to ask again.
 		if moved, claimErr := r.claimFromEndedHolder(ctx, leaseID); moved && claimErr == nil {
-			a, err = r.takeQuarantinedCustody(ctx, lease, inst)
+			a, err = take()
 		}
 	}
 
 	// ANOTHER PROCESS OF THIS NODE HOLDS IT ON A PROVED CLAIM (#2340): not this process's to adopt,
 	// and nothing to fail on every sweep; the instance stays, its capacity charged.
 	if errors.Is(err, dispatch.ErrHeldElsewhere) {
+		r.forgetUntold(leaseID)
+
 		return nil
+	}
+
+	// HELD HERE NOW, a failed renewal's too, so its end is custody's to say.
+	if r.holds(leaseID) {
+		r.forgetUntold(leaseID)
 	}
 
 	return errors.Join(err, r.completeAdoption(ctx, a, lease, inst))

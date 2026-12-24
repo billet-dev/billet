@@ -277,7 +277,8 @@ func TestAVMMWithoutItsJailLeavesTheListWhole(t *testing.T) {
 
 			// AND SAID, in an error a caller that does not ask for it reads as a failed List.
 			unproved, failed := provider.SplitUnproved(err)
-			if err == nil || failed != nil || len(unproved) != 1 || unproved[gone] == nil {
+			if err == nil || failed != nil || len(unproved) != 1 || unproved[gone] == nil ||
+				strings.HasPrefix(events, "populated 1") && !strings.Contains(err.Error(), filepath.Join(cgroup, "cgroup.kill")) {
 				t.Fatalf("List answers %v, want %s said not proved ended", err, gone)
 			}
 

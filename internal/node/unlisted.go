@@ -1,6 +1,7 @@
 package node
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -13,11 +14,10 @@ import (
 	"github.com/billet-dev/billet/internal/provider"
 )
 
-// How long one compute is asked about, and every one of a round together (#2574). A question that has
-// not answered by then is could-not-tell, which keeps its compute reported.
 const (
-	unlistedAskTimeout  = 10 * time.Second
-	unlistedRoundBudget = 30 * time.Second
+	// unlistedAskTimeout is how long one compute is asked about (#2574), and a round of them takes at most
+	// three of it. A question not answered by then is could-not-tell, which keeps its compute reported.
+	unlistedAskTimeout = 10 * time.Second
 	// unlistedSaidEvery is how often what is waited for is named between sweeps, which a drain runs none of.
 	unlistedSaidEvery = 15 * time.Minute
 )
@@ -26,12 +26,13 @@ const (
 // leaves out (#2574): a microVM whose jail was taken from under it is in no list and still runs.
 type unlistedComputes struct {
 	mu sync.Mutex
-	// charged is what the ledger last said it charges this node, nil until it has said once.
+	// charged is what the ledger last said it charges this node, true for a workspace's; nil until it has said.
 	charged map[string]bool
-	// untold is why each compute the list left out could not be proved gone, as of the last round.
+	// untold is why each compute the list left out could not be proved gone, as of the last round, and
+	// errUnheld for a job of theirs that is here again and that this process has not taken up.
 	untold map[string]error
-	// asking is each question that outlived its bound and has not returned: never asked again beside it.
-	asking map[string]bool
+	// asking is each question that has not returned: never asked again beside it.
+	asking map[string]*question
 	// unreported counts the sweeps and recoveries in a row whose inventory the control plane did not take.
 	unreported int
 	// said is when tendUntold last named what is waited for.
@@ -54,7 +55,15 @@ func (r *Runner) InventoryState() InventoryState {
 	r.unlisted.mu.Lock()
 	defer r.unlisted.mu.Unlock()
 
-	return InventoryState{Untold: len(r.unlisted.untold), Known: r.unlisted.known, Unreported: r.unlisted.unreported}
+	state := InventoryState{Known: r.unlisted.known, Unreported: r.unlisted.unreported}
+
+	for _, why := range r.unlisted.untold {
+		if !errors.Is(why, errUnheld) {
+			state.Untold++
+		}
+	}
+
+	return state
 }
 
 // noteReported counts a round whose inventory the control plane did not take, and forgets them once one is.
@@ -69,7 +78,8 @@ func (r *Runner) noteReported(err error) {
 	}
 }
 
-// chargedHere is every compute the ledger charges this node: launched, quarantined and workspaces'.
+// chargedHere is every compute the ledger charges this node, launched, quarantined and workspaces', true
+// for a workspace's.
 //
 // LAUNCHED BEFORE QUARANTINED, and that order must not move: a lease whose holder stops heartbeating
 // goes from the first to the second, so read this way it is in one of them whenever it moves.
@@ -93,8 +103,12 @@ func (r *Runner) chargedHere(ctx context.Context) (map[string]bool, error) {
 	}
 
 	charged := make(map[string]bool, len(launched)+len(quarantined)+len(workspaces))
-	maps.Copy(charged, launched)
-	maps.Copy(charged, quarantined)
+
+	for _, jobs := range []map[string]bool{launched, quarantined} {
+		for id := range jobs {
+			charged[id] = false
+		}
+	}
 
 	for id := range workspaces {
 		charged[id] = true
@@ -118,11 +132,17 @@ func (r *Runner) chargedHere(ctx context.Context) (map[string]bool, error) {
 // could be, which keeps what it names and is no report of what it does not.
 //
 // WHAT THE LIST ITSELF COULD NOT PROVE ENDED (unproved) IS HERE WHETHER OR NOT IT IS CHARGED.
+//
+// A JOB THAT IS IN THE LIST AGAIN, as once its chroot base is mounted again, is untold until this process
+// holds it (errUnheld), since nothing else here says it runs: a drain would end without it and a destroy
+// of it would answer that there is nothing here. The sweep takes it up.
+//
+// Second, it answers which of them the backend does not show.
 func (r *Runner) accounted(
 	ctx context.Context, listed []*provider.Instance, unproved map[string]error,
-) ([]*provider.Instance, error) {
+) ([]*provider.Instance, []*provider.Instance, error) {
 	if !r.provider.Kind().RunsOnHost() {
-		return listed, nil
+		return listed, nil, nil
 	}
 
 	charged, readErr := r.chargedHere(ctx)
@@ -133,6 +153,8 @@ func (r *Runner) accounted(
 	} else {
 		charged = r.unlisted.charged
 	}
+
+	before := r.unlisted.untold
 	r.unlisted.mu.Unlock()
 
 	named := make(map[string]bool, len(listed))
@@ -143,8 +165,11 @@ func (r *Runner) accounted(
 	out := listed[:len(listed):len(listed)]
 	untold := make(map[string]error)
 
+	var unseen []*provider.Instance
+
 	keep := func(id, name string, why error) {
 		untold[id] = why
+		unseen = append(unseen, stillHere(name))
 		out = append(out, stillHere(name))
 
 		r.log.Warn("a compute this host's list does not show could not be proved gone; it is reported as still here, "+
@@ -183,6 +208,17 @@ func (r *Runner) accounted(
 			keep(id, name, err)
 		case found:
 			out = append(out, inst)
+
+			if !charged[id] && !r.holds(id) {
+				untold[id] = errUnheld
+			}
+		}
+	}
+
+	for id := range before {
+		workspace, still := charged[id]
+		if _, again := untold[id]; !again && still && !workspace && named[provider.InstanceName(id)] && !r.holds(id) {
+			untold[id] = errUnheld
 		}
 	}
 
@@ -195,7 +231,31 @@ func (r *Runner) accounted(
 	}
 	r.unlisted.mu.Unlock()
 
-	return out, readErr
+	return out, unseen, readErr
+}
+
+// errUnheld is a job no list showed, which is here again and which this process does not hold yet.
+var errUnheld = errors.New("it is here again and this process does not hold it yet")
+
+// holds says whether this process answers for lease id: running, launching or in custody here.
+func (r *Runner) holds(id string) bool {
+	return slices.Contains(r.CustodyLeases(), id)
+}
+
+// unheld says whether id is a job that came back and that the sweep is to take up.
+func (r *Runner) unheld(id string) bool {
+	r.unlisted.mu.Lock()
+	defer r.unlisted.mu.Unlock()
+
+	return errors.Is(r.unlisted.untold[id], errUnheld)
+}
+
+// forgetUntold is id answered for: gone, held by this process, or another's.
+func (r *Runner) forgetUntold(id string) {
+	r.unlisted.mu.Lock()
+	defer r.unlisted.mu.Unlock()
+
+	delete(r.unlisted.untold, id)
 }
 
 // list is the backend's list, with the instances it could not prove ended apart from it (#2574).
@@ -217,18 +277,28 @@ func stillHere(name string) *provider.Instance {
 
 // holdsUntold says whether a compute that could not be proved gone may still run here. A stop that asked
 // for a drain would otherwise be told there is nothing left, and take the host apart under it.
+//
+// NOT A WORKSPACE'S, which outlives this process whether its list shows it or not (ADR-017): a drain
+// that waited for one would wait until its owner ended it.
 func (r *Runner) holdsUntold() bool {
 	r.unlisted.mu.Lock()
 	defer r.unlisted.mu.Unlock()
 
-	return len(r.unlisted.untold) > 0
+	for id := range r.unlisted.untold {
+		if !r.unlisted.charged[id] {
+			return true
+		}
+	}
+
+	return false
 }
 
 // tendUntold asks again about each, so a drain waiting for one ends once it has, with no sweep running.
 func (r *Runner) tendUntold(ctx context.Context) {
 	r.unlisted.mu.Lock()
-	ids := slices.Collect(maps.Keys(r.unlisted.untold))
-	say := len(ids) > 0 && (r.unlisted.said.IsZero() || r.now().Sub(r.unlisted.said) >= unlistedSaidEvery)
+	untold := maps.Clone(r.unlisted.untold)
+	maps.DeleteFunc(untold, func(id string, _ error) bool { return r.unlisted.charged[id] })
+	say := len(untold) > 0 && (r.unlisted.said.IsZero() || r.now().Sub(r.unlisted.said) >= unlistedSaidEvery)
 	if say {
 		r.unlisted.said = r.now()
 	}
@@ -237,22 +307,26 @@ func (r *Runner) tendUntold(ctx context.Context) {
 	round, cancel := context.WithTimeout(ctx, r.unlistedRound())
 	defer cancel()
 
-	for _, id := range ids {
+	for id, why := range untold {
+		if r.holds(id) {
+			r.forgetUntold(id)
+
+			continue
+		}
+
 		name := provider.InstanceName(id)
 
 		if _, found, err := r.askUnlisted(round, name); err != nil || found {
 			// SAID HERE TOO, for a drain an upgrade began may wait on it with nobody watching.
 			if say {
 				r.log.Warn("a compute this host's list does not show may still run here, and a stop or an upgrade of "+
-					"this node that drains waits until it ends", "name", name, "lease", id, "error", err)
+					"this node that drains waits until it ends", "name", name, "lease", id, "error", cmp.Or(err, why))
 			}
 
 			continue
 		}
 
-		r.unlisted.mu.Lock()
-		delete(r.unlisted.untold, id)
-		r.unlisted.mu.Unlock()
+		r.forgetUntold(id)
 	}
 }
 
@@ -267,6 +341,8 @@ func (r *Runner) letUntoldGo() {
 // present is what this host runs or may still run.
 type present struct {
 	instances []*provider.Instance
+	// unseen is which of them the backend does not show, and could not prove gone.
+	unseen []*provider.Instance
 	// read says what the ledger charges this node was read for this answer, so an absence here is one.
 	read bool
 }
@@ -279,7 +355,7 @@ type present struct {
 func (r *Runner) reportHere(
 	ctx context.Context, listed []*provider.Instance, unproved map[string]error, mark time.Time,
 ) (present, error) {
-	instances, readErr := r.accounted(ctx, listed, unproved)
+	instances, unseen, readErr := r.accounted(ctx, listed, unproved)
 
 	err := readErr
 	if err == nil {
@@ -288,63 +364,86 @@ func (r *Runner) reportHere(
 
 	r.noteReported(err)
 
-	return present{instances: instances, read: readErr == nil}, err
+	return present{instances: instances, unseen: unseen, read: readErr == nil}, err
 }
 
 // errUnlistedNoAnswer is a backend that did not say in time whether it has a compute.
 var errUnlistedNoAnswer = errors.New("the backend did not answer in time whether it still runs")
 
+// question is one asked of the backend. late says its first asker gave up on it.
+type question struct {
+	done chan struct{}
+	late bool
+
+	inst  *provider.Instance
+	found bool
+	err   error
+}
+
 // askUnlisted asks the backend for name within its bound. OUTSIDE THE CALLER, since a read of a file
 // does not end with its context: one that hangs costs its own compute's capacity and no other's.
+//
+// ONE QUESTION AT A TIME FOR EACH NAME: another asker waits for the same answer, and for none once the first
+// has given up on it, so a question that hangs is waited for once.
 func (r *Runner) askUnlisted(ctx context.Context, name string) (*provider.Instance, bool, error) {
 	if ctx.Err() != nil {
 		return nil, false, errUnlistedNoAnswer
 	}
 
+	ctx, cancel := context.WithTimeout(ctx, r.unlistedAsk())
+	defer cancel()
+
 	r.unlisted.mu.Lock()
-	if r.unlisted.asking[name] {
+
+	q := r.unlisted.asking[name]
+	if q != nil && q.late {
 		r.unlisted.mu.Unlock()
 
 		return nil, false, errUnlistedNoAnswer
 	}
 
-	if r.unlisted.asking == nil {
-		r.unlisted.asking = make(map[string]bool)
+	if q == nil {
+		q = &question{done: make(chan struct{})}
+
+		if r.unlisted.asking == nil {
+			r.unlisted.asking = make(map[string]*question)
+		}
+		r.unlisted.asking[name] = q
+
+		// ITS OWN BOUND AND NOT ITS FIRST ASKER'S CONTEXT, whose end is no answer for another that waits.
+		go r.find(context.WithoutCancel(ctx), name, q)
 	}
-	r.unlisted.asking[name] = true
 	r.unlisted.mu.Unlock()
 
-	type answer struct {
-		inst  *provider.Instance
-		found bool
-		err   error
-	}
-
-	ctx, cancel := context.WithTimeout(ctx, r.unlistedAsk())
-	answered := make(chan answer, 1)
-
-	go func() {
-		defer cancel()
-
-		inst, found, err := r.provider.Find(ctx, name)
-
+	select {
+	case <-q.done:
+	case <-ctx.Done():
 		r.unlisted.mu.Lock()
-		delete(r.unlisted.asking, name)
+		q.late = true
 		r.unlisted.mu.Unlock()
 
-		answered <- answer{inst, found, err}
-	}()
-
-	select {
-	case a := <-answered:
-		if a.err == nil && a.found && a.inst == nil {
-			return nil, false, fmt.Errorf("node: the backend found %s and described nothing", name)
-		}
-
-		return a.inst, a.found, a.err
-	case <-ctx.Done():
 		return nil, false, errUnlistedNoAnswer
 	}
+
+	if q.err == nil && q.found && q.inst == nil {
+		return nil, false, fmt.Errorf("node: the backend found %s and described nothing", name)
+	}
+
+	return q.inst, q.found, q.err
+}
+
+// find answers q, and lets name be asked about again.
+func (r *Runner) find(ctx context.Context, name string, q *question) {
+	ctx, cancel := context.WithTimeout(ctx, r.unlistedAsk())
+	defer cancel()
+
+	q.inst, q.found, q.err = r.provider.Find(ctx, name)
+
+	r.unlisted.mu.Lock()
+	delete(r.unlisted.asking, name)
+	r.unlisted.mu.Unlock()
+
+	close(q.done)
 }
 
 func (r *Runner) unlistedAsk() time.Duration {
@@ -355,7 +454,7 @@ func (r *Runner) unlistedAsk() time.Duration {
 	return unlistedAskTimeout
 }
 
-func (r *Runner) unlistedRound() time.Duration { return max(unlistedRoundBudget, 3*r.unlistedAsk()) }
+func (r *Runner) unlistedRound() time.Duration { return 3 * r.unlistedAsk() }
 
 func (r *Runner) launchingHere(leaseID string) bool {
 	r.mu.Lock()
@@ -394,7 +493,7 @@ func (r *Runner) unlistedRequest(ctx context.Context, requestID int64) error {
 
 		_, found, err := r.askUnlisted(ctx, name)
 		if err == nil && found {
-			err = errors.New("the backend has it, and this process does not hold it yet")
+			err = errUnheld
 		}
 
 		if err != nil {
@@ -417,7 +516,7 @@ func (r *Runner) Inventory(ctx context.Context) ([]string, error) {
 		return nil, fmt.Errorf("node: list what is running here: %w", err)
 	}
 
-	instances, err = r.accounted(ctx, instances, unproved)
+	instances, _, err = r.accounted(ctx, instances, unproved)
 	if err != nil {
 		return nil, err
 	}
