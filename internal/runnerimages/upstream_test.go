@@ -30,12 +30,19 @@ const maxUpstream = 4 << 20
 // file that differs or is not there.
 var errUnread = errors.New("upstream gave no answer")
 
+// errUnreached is an errUnread that never got as far as an answer, as on a machine with no
+// egress.
+var errUnreached = fmt.Errorf("%w, not even a refusal", errUnread)
+
 // upstreamReader reads a pinned file, asking again while upstream will not answer.
 type upstreamReader struct {
 	client *http.Client
 	// bound is how long it goes on asking, and pause how long it waits after its first
 	// try, twice as long after each one, or what Retry-After asks for if longer.
 	bound, pause time.Duration
+	// persist asks an upstream that cannot be reached again too, which a local run with no
+	// network is not made to wait for.
+	persist bool
 }
 
 // read answers url's bytes; errUnread once the bound allows no other try; and any other
@@ -48,7 +55,7 @@ func (r upstreamReader) read(ctx context.Context, url string) ([]byte, error) {
 
 	for pause := r.pause; ; pause *= 2 {
 		body, after, err := r.try(ctx, url)
-		if !errors.Is(err, errUnread) {
+		if !errors.Is(err, errUnread) || errors.Is(err, errUnreached) && !r.persist {
 			return body, err
 		}
 
@@ -74,7 +81,7 @@ func (r upstreamReader) try(ctx context.Context, url string) ([]byte, time.Durat
 
 	resp, err := r.client.Do(req)
 	if err != nil {
-		return nil, 0, fmt.Errorf("%w: %w", errUnread, err)
+		return nil, 0, fmt.Errorf("%w: %w", errUnreached, err)
 	}
 	defer func() { _ = resp.Body.Close() }()
 
@@ -122,7 +129,7 @@ func upstreamDigest(t *testing.T, url string) string {
 
 	reader := upstreamReader{client: ownClient(), bound: 45 * time.Second, pause: 2 * time.Second}
 	if required {
-		reader.bound = 8 * time.Minute
+		reader.bound, reader.persist = 8*time.Minute, true
 	}
 
 	body, err := reader.read(t.Context(), url)
@@ -209,8 +216,17 @@ func TestAnUpstreamThatWillNotAnswerIsAskedAgain(t *testing.T) {
 
 			var asked atomic.Int64
 
+			ctx, giveUp := context.WithCancel(t.Context())
+			defer giveUp()
+
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-				switch n := asked.Add(1); {
+				n := asked.Add(1)
+				if tc.unread && n == 3 {
+					// THE READER'S TIME ENDS HERE, by a count and not a clock.
+					giveUp()
+				}
+
+				switch {
 				case n > int64(tc.refusals):
 					_, _ = fmt.Fprint(w, "the file")
 				case tc.truncated:
@@ -222,18 +238,13 @@ func TestAnUpstreamThatWillNotAnswerIsAskedAgain(t *testing.T) {
 			}))
 			defer server.Close()
 
-			// A BOUND WELL PAST THE REFUSALS THAT END, and a short one where none does.
 			reader := upstreamReader{client: ownClient(), bound: time.Minute, pause: time.Millisecond}
-			if tc.unread {
-				reader.bound = 2 * time.Second
-			}
-
-			body, err := reader.read(t.Context(), server.URL)
+			body, err := reader.read(ctx, server.URL)
 
 			switch {
 			case tc.unread:
-				if !errors.Is(err, errUnread) || asked.Load() < 2 {
-					t.Errorf("read = %v after %d requests, want could-not-tell after several", err, asked.Load())
+				if !errors.Is(err, errUnread) || asked.Load() != 3 {
+					t.Errorf("read = %v after %d requests, want could-not-tell after 3", err, asked.Load())
 				}
 			case tc.wrong:
 				if err == nil || errors.Is(err, errUnread) || asked.Load() != 1 {
@@ -290,6 +301,41 @@ func TestARetryAfterIsKept(t *testing.T) {
 		})
 	}
 }
+
+// AN UPSTREAM THAT CANNOT BE REACHED IS ASKED ONCE, so a machine with no network does not
+// wait out the bound, unless the reader persists.
+func TestAnUnreachedUpstreamIsAskedAgainOnlyByOneThatPersists(t *testing.T) {
+	t.Parallel()
+
+	for _, persist := range []bool{false, true} {
+		asked := 0
+		client := &http.Client{Transport: roundTrip(func(*http.Request) (*http.Response, error) {
+			asked++
+			if asked == 1 {
+				return nil, errors.New("no route to host")
+			}
+
+			return &http.Response{StatusCode: http.StatusOK, Body: http.NoBody}, nil
+		})}
+
+		reader := upstreamReader{client: client, bound: time.Minute, pause: time.Millisecond, persist: persist}
+		_, err := reader.read(t.Context(), "https://upstream.invalid")
+
+		want := 1
+		if persist {
+			want = 2
+		}
+
+		if errors.Is(err, errUnread) == persist || persist && err != nil || asked != want {
+			t.Errorf("persisting %t: read = %v after %d requests, want %d", persist, err, asked, want)
+		}
+	}
+}
+
+// roundTrip is a transport that is a function.
+type roundTrip func(*http.Request) (*http.Response, error)
+
+func (f roundTrip) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
 
 // ONLY COULD-NOT-TELL IS SKIPPED, and nothing is where the check is required.
 func TestOnlyAnUnreadUpstreamIsSkipped(t *testing.T) {
