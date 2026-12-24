@@ -384,12 +384,14 @@ type fakeIMDS struct {
 	v1Only bool
 	// identity serves the instance identity document and its signature.
 	identity bool
+	// document is the identity document served.
+	document string
 }
 
 func newFakeIMDS(t *testing.T, keyID string, expires time.Time) *fakeIMDS {
 	t.Helper()
 
-	f := &fakeIMDS{role: "billet-node-role"}
+	f := &fakeIMDS{role: "billet-node-role", document: `{"instanceId":"i-1","region":"us-west-2"}`}
 
 	f.Server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		f.attempts++
@@ -473,7 +475,7 @@ func newFakeIMDS(t *testing.T, keyID string, expires time.Time) *fakeIMDS {
 			write(t, w, f.public)
 
 		case r.URL.Path == "/latest/dynamic/instance-identity/document" && f.identity:
-			write(t, w, `{"instanceId":"i-1","region":"us-west-2"}`)
+			write(t, w, f.document)
 
 		case r.URL.Path == "/latest/dynamic/instance-identity/signature" && f.identity:
 			// WRAPPED, as IMDS serves it.
@@ -510,6 +512,36 @@ func TestAnInstanceIdentityIsReadOverIMDSv2(t *testing.T) {
 	v1.identity, v1.v1Only = true, true
 	if _, _, err := InstanceIdentity(t.Context(), v1.URL); err == nil {
 		t.Fatal("an IMDSv1 host's identity was read without a session token")
+	}
+}
+
+// WHEN EC2 STARTED THIS INSTANCE is its document's own word, and a document without it, or without the
+// instance it is of, is an error, never a time of zero.
+func TestWhenAnInstanceWasStartedIsRead(t *testing.T) {
+	t.Parallel()
+
+	imds := newFakeIMDS(t, "ASIAFROMROLEEXAMP001", time.Now().Add(time.Hour))
+	imds.identity = true
+	imds.document = `{"instanceId":"i-1","pendingTime":"2026-12-23T22:53:11Z"}`
+
+	id, at, err := InstanceStarted(t.Context(), imds.URL)
+	if err != nil || id != "i-1" || !at.Equal(time.Date(2026, 12, 23, 22, 53, 11, 0, time.UTC)) {
+		t.Fatalf("read %q started at %v, %v", id, at, err)
+	}
+
+	for _, doc := range []string{`{"instanceId":"i-1"}`, `{"pendingTime":"2026-12-23T22:53:11Z"}`,
+		`{"instanceId":"i-1","pendingTime":"soon"}`, `not a document`} {
+		imds := newFakeIMDS(t, "ASIAFROMROLEEXAMP001", time.Now().Add(time.Hour))
+		imds.identity, imds.document = true, doc
+
+		if id, at, err := InstanceStarted(t.Context(), imds.URL); err == nil {
+			t.Errorf("%s answered %q started at %v", doc, id, at)
+		}
+	}
+
+	none := newFakeIMDS(t, "ASIAFROMROLEEXAMP001", time.Now().Add(time.Hour))
+	if _, _, err := InstanceStarted(t.Context(), none.URL); err == nil {
+		t.Error("a host with no identity document answered a start")
 	}
 }
 
