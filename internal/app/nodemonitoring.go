@@ -119,6 +119,18 @@ func requireJobAccounting(p provider.Provider) error {
 	return fc.RequireJobAccounting()
 }
 
+// requireStoppable refuses a Firecracker node on a host where a microVM could not be stopped through its
+// cgroup, or proved gone by it (#1212): every launch there is refused, and what one was charged would
+// never be released. Every other backend refuses nothing.
+func requireStoppable(p provider.Provider) error {
+	fc, ok := p.(*firecracker.Provider)
+	if !ok {
+		return nil
+	}
+
+	return fc.RequireStoppable()
+}
+
 // requirePageReporting refuses a Firecracker node asked for free page reporting
 // whose VMM would refuse the balloon's field (#753), so no launch is accepted that
 // would fail at its configuration. Every other node refuses nothing.

@@ -235,6 +235,16 @@ func TestTheNodeProvesPageReportingBeforeKeepingItsProvider(t *testing.T) {
 	}
 }
 
+// AND IT REFUSES A HOST WHERE NO MICROVM COULD BE STOPPED OR PROVED GONE (#1212) before it keeps its
+// provider, in the same shape: `billet check` alone asked it, which a start does not wait for.
+func TestTheNodeProvesItsVMMsStoppableBeforeKeepingItsProvider(t *testing.T) {
+	t.Parallel()
+
+	if err := guardsBeforeKeeping(nodeFunc(t, "node.go", "open").Body, "requireStoppable", "p"); err != nil {
+		t.Errorf("Node.open: %v", err)
+	}
+}
+
 // AND THE CHECKERS CATCH THE BYPASSES: a refusal inside a condition or a
 // closure, a discarded error, and options built where nothing returns them.
 func TestTheRefusalCheckersCatchTheirBypasses(t *testing.T) {

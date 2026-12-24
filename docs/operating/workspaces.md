@@ -37,14 +37,16 @@ A launch whose answer was lost stays charged, and the controller asks again; a d
 
 "No instance" is the host's answer only where there is neither a jail nor a running process. On Firecracker a jail is a directory under the node's chroot base, and one removed by hand, or a chroot base unmounted, leaves its VMM running ([#1212](https://github.com/billet-dev/billet/issues/1212)). So a host with no jail for a VMM also reads the VMM's cgroup, which it cannot leave: while that holds a process, in it or beneath it, or cannot be read, the host answers an error, and the workspace's checkout, home and capacity all stay held. After a restart of the host the cgroups are gone with the processes, and the answer is "no instance" as before.
 
-`billet check` on the node names each such cgroup under `microVMs without a jail`, and the control plane's log carries the host's error each time it asks. To end one:
+`billet check` on the node names each such cgroup under `microVMs without a jail`, and the control plane's log carries the host's error each time it asks. Where only the jail is gone and billet's own record of the VMM is still there, the node's sweeps also fail until the VMM ends, and a node that restarts meanwhile takes no work. To put it right:
 
-1. Read what runs in it: `cat <cgroup>/cgroup.procs`, and the same in any directory beneath it. Another deployment on the same host has its jails under its own chroot base, so a VMM of its own is listed here too: leave that one alone.
-2. If the chroot base was only unmounted, mount it again and stop there: billet finds the jail and the VMM is an ordinary one.
-3. Otherwise end the VMM: `echo 1 > <cgroup>/cgroup.kill`, as root. Its guest loses what it had not written, as at a power cut.
-4. The host's next two answers, at least two minutes apart, release what it held, and the workspace then needs recovery.
+1. **Find out whose it is.** The cgroup's directory is named `billet-<id>`, the id of a job's lease or of a workspace's compute. Another deployment on the same host has its jails under its own chroot base, so its running VMMs are listed here too: if `<its chroot base>/*/billet-<id>` exists, the VMM is that deployment's and is healthy. Leave it, and leave any you cannot place.
+2. **If the chroot base was unmounted**, mount it again rather than end anything. Stop the node first, because it goes on launching into the directory under the mount point, and mounting over that would hide the new jails in turn. Then look there for `*/billet-*` directories, which are VMMs started since. If there are any, start the node again, wait for them to end and begin this step again. Once there are none, mount the base, start the node and run `billet check`.
+3. **If the jail was removed**, end the VMM: `echo 1 > <cgroup>/cgroup.kill`, as root. Its guest loses what it had not written, as at a power cut.
+4. The host's next answers release what it held: two, at least two minutes apart, for a running workspace, which then needs recovery, and one for a workspace already being stopped.
 
 A process that does not end when it is killed is stuck in the kernel, usually on storage that does not answer. Nothing is released while it is there, because it may still write to the checkout. Restore the storage, or restart the host.
+
+A Firecracker node does not start on a host whose cgroup v2 hierarchy it cannot prove, such as inside a container or a unit with private cgroups, because no VMM could be stopped or proved gone there. `billet check` says why.
 
 ## A golden build that fails to start
 

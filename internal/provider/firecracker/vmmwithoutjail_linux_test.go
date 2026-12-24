@@ -9,6 +9,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"syscall"
 	"testing"
 	"time"
@@ -65,8 +66,12 @@ func TestAJailRemovedUnderARunningProcessIsNoVMMGone(t *testing.T) {
 	}
 	defer in.Close()
 
-	cmd := exec.CommandContext(t.Context(), "sleep", "600")
-	cmd.SysProcAttr = &syscall.SysProcAttr{UseCgroupFD: true, CgroupFD: int(in.Fd())}
+	cmd := exec.CommandContext(t.Context(), "sleep", "60")
+	// KILLED WITH THIS TEST'S THREAD, whatever ends the test binary.
+	runtime.LockOSThread()
+	t.Cleanup(runtime.UnlockOSThread)
+
+	cmd.SysProcAttr = &syscall.SysProcAttr{UseCgroupFD: true, CgroupFD: int(in.Fd()), Pdeathsig: syscall.SIGKILL}
 
 	if err := cmd.Start(); err != nil {
 		t.Fatal(err)
