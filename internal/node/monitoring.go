@@ -685,6 +685,8 @@ type EgressHost interface {
 	// whether that is a lower bound; false is could-not-tell (#1513).
 	Refused(key string) ([]egress.Refused, bool, bool)
 	Forget(key string)
+	// Booked is every guest this host holds rules or a policy file of, by key.
+	Booked() []string
 	// ReconcileNamed judges the rules an earlier process left, given what a List that succeeded showed
 	// running and, of each instance its backend named one for, the interface its compute was given.
 	ReconcileNamed(ctx context.Context, running map[string]bool, named map[string]egress.Running)
@@ -763,6 +765,22 @@ func (r *Runner) reconcileEgress(ctx context.Context, instances []*provider.Inst
 		}
 
 		named[inst.Name] = egress.Running{Interface: inst.Interface, Kind: kind}
+	}
+
+	// RULES COME OFF ONLY A GUEST THE BACKEND SAYS IS GONE (#2574). One whose jail was taken from under it is
+	// in no list and still runs, and without its rules would run with no list of hosts at all. Asked of
+	// the backend for each guest that holds rules here, whatever the ledger charges or cannot say.
+	round, cancel := context.WithTimeout(ctx, r.unlistedRound())
+	defer cancel()
+
+	for _, key := range r.egress.Booked() {
+		if running[key] {
+			continue
+		}
+
+		if _, found, err := r.askUnlisted(round, key); err != nil || found {
+			running[key] = true
+		}
 	}
 
 	r.egress.ReconcileNamed(ctx, running, named)

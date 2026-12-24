@@ -228,3 +228,76 @@ func TestAVMMStartingOrEndingIsNotListedWithoutItsJail(t *testing.T) {
 		})
 	}
 }
+
+// ONE VMM WITH NO JAIL FAILS NO LIST (#2574): the rest of the host is listed beside it, nothing it holds is
+// cleaned up while its process is not proved ended, and a later List cleans it up once it is.
+func TestAVMMWithoutItsJailLeavesTheListWhole(t *testing.T) {
+	t.Parallel()
+
+	for name, events := range map[string]string{
+		"its process runs":          "populated 1\nfrozen 0\n",
+		"its cgroup cannot be told": "frozen 0\n",
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			// theInstance RUNS WITH ITS JAIL, and gone is one whose jail was taken from under it.
+			const gone = "billet-ffffffffffffffffffffffffffffffff"
+
+			h := newHarness(t)
+			h.launch(t)
+
+			before := len(h.disk.discards())
+			h.p.cgroupStateFn = func(j jail) (cgroupState, error) {
+				if j.id == gone {
+					return h.p.cgroupStateOf(j)
+				}
+
+				return h.cgroupState(j)
+			}
+
+			if err := h.p.writeLifecycleOwner(gone); err != nil {
+				t.Fatalf("stage lifecycle authority: %v", err)
+			}
+
+			cgroup := filepath.Join(cgroupBaseOf(t, h), h.p.execName, gone)
+			cgroupSaying(t, cgroup, events)
+
+			var removed []string
+			h.p.removeCgroupFn = func(j jail) error {
+				removed = append(removed, j.id)
+
+				return nil
+			}
+
+			instances, err := h.p.List(t.Context())
+			if len(instances) != 1 || instances[0].Name != theInstance {
+				t.Fatalf("List = %v, %v, want the host's other microVM", instances, err)
+			}
+
+			// AND SAID, in an error a caller that does not ask for it reads as a failed List.
+			unproved, failed := provider.SplitUnproved(err)
+			if err == nil || failed != nil || len(unproved) != 1 || unproved[gone] == nil {
+				t.Fatalf("List answers %v, want %s said not proved ended", err, gone)
+			}
+
+			if len(removed) != 0 || len(h.disk.discards()) != before {
+				t.Errorf("a List cleaned up %v and discarded %v of a VMM not proved ended", removed, h.disk.discards())
+			}
+
+			if _, err := os.Stat(h.p.lifecycleFile(gone)); err != nil {
+				t.Errorf("its lifecycle record went with its VMM not proved ended: %v", err)
+			}
+
+			cgroupSaying(t, cgroup, "populated 0\nfrozen 0\n")
+
+			if instances, err := h.p.List(t.Context()); err != nil || len(instances) != 1 {
+				t.Fatalf("List once it ended = %v, %v", instances, err)
+			}
+
+			if _, err := os.Stat(h.p.lifecycleFile(gone)); !errors.Is(err, os.ErrNotExist) || len(removed) != 1 {
+				t.Errorf("once it ended its record reads %v and %v were cleaned up, want both done", err, removed)
+			}
+		})
+	}
+}

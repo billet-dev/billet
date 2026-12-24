@@ -28,6 +28,8 @@ type fakeEgressHost struct {
 	// named is what each sweep was told of the interfaces its instances' backend recorded.
 	named      []map[string]egress.Running
 	handedOver int
+	// booked is what Booked answers.
+	booked []string
 	// refused is what Refused answers for every guest, refusedOK false for could-not-tell.
 	refused           []egress.Refused
 	refusedIncomplete bool
@@ -73,6 +75,13 @@ func (f *fakeEgressHost) Forget(key string) {
 	// AS THE REAL ONE DOES: a Take after this finds nothing, so a forget ahead of the
 	// report loses it.
 	delete(f.destroyed, key)
+}
+
+func (f *fakeEgressHost) Booked() []string {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+
+	return slices.Clone(f.booked)
 }
 
 func (f *fakeEgressHost) ReconcileNamed(_ context.Context, running map[string]bool, named map[string]egress.Running) {

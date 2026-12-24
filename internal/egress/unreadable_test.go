@@ -189,8 +189,17 @@ func TestARunningGuestWithNoRulesAndAnUnreadableRecordIsClosedWhereItsInventoryN
 				t.Fatalf("a drop its verdicts prove was written again: %d", n)
 			}
 
+			// ITS CALLER IS TOLD OF IT, to prove it gone before it says so (#2574).
+			if got := h.Booked(); !slices.Equal(got, []string{guestKey}) {
+				t.Fatalf("Booked = %v, want the closed guest", got)
+			}
+
 			// GONE: its rules and its record come off.
 			h.ReconcileNamed(t.Context(), map[string]bool{}, map[string]Running{})
+
+			if got := h.Booked(); len(got) != 0 {
+				t.Fatalf("Booked = %v once the guest has gone", got)
+			}
 
 			if _, held := h.live[guestKey]; held {
 				t.Fatal("a closed guest that has gone is still booked")
@@ -321,4 +330,28 @@ func TestARunningGuestWithNoRulesAndAnUnreadableRecordIsClosedWhereItsInventoryN
 			t.Fatalf("the mark %#x reserved for a guest that has gone is still held", reserved)
 		}
 	})
+}
+
+// WHAT A HOST HOLDS RULES OF IS WHAT IT ATTACHED, WHAT IT FOUND AND WHAT A POLICY FILE NAMES (#2574): a
+// caller told of fewer would call a guest it was not told of gone without asking.
+func TestBookedIsEveryGuestAnyRecordNames(t *testing.T) {
+	t.Parallel()
+
+	h := aHost(t, newFakeNft())
+	h.live["billet-attached"] = &attached{}
+	h.foundOnStart["billet-found"] = &attached{}
+
+	if err := os.MkdirAll(h.stateDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+
+	for _, name := range []string{"billet-recorded" + recordSuffix, "no record of a guest"} {
+		if err := os.WriteFile(filepath.Join(h.stateDir, name), []byte("{}"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	if got, want := h.Booked(), []string{"billet-attached", "billet-found", "billet-recorded"}; !slices.Equal(got, want) {
+		t.Fatalf("Booked = %v, want %v", got, want)
+	}
 }

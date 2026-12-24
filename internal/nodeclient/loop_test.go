@@ -80,6 +80,8 @@ type fakeCompute struct {
 
 	// instances is what this host reports running at registration.
 	instances []string
+	// unlisted is what Inventory adds to them.
+	unlisted []string
 	// instancesErr makes the provider unreadable, which is a DIFFERENT answer
 	// from an empty list and must never arrive as the same one.
 	instancesErr error
@@ -138,6 +140,20 @@ func (f *fakeCompute) Instances(context.Context) ([]string, error) {
 	}
 
 	return append([]string(nil), f.instances...), nil
+}
+
+// Inventory is Instances and what this fake says its provider does not list, which only a barrier's
+// question is answered with.
+func (f *fakeCompute) Inventory(ctx context.Context) ([]string, error) {
+	ids, err := f.Instances(ctx)
+	if err != nil {
+		return nil, err
+	}
+
+	f.mu.Lock()
+	defer f.mu.Unlock()
+
+	return append(ids, f.unlisted...), nil
 }
 
 func (f *fakeCompute) KeepAlive(ctx context.Context) {
@@ -1089,7 +1105,8 @@ func TestAnUnknownCommandIsRefused(t *testing.T) {
 func TestAnInventoryCommandReportsWhatTheProviderHolds(t *testing.T) {
 	t.Parallel()
 
-	compute := &fakeCompute{instances: []string{"l1", "l2"}}
+	// l2 IS IN NO LIST OF THE PROVIDER'S and may still run (#2574), which a barrier is told too.
+	compute := &fakeCompute{instances: []string{"l1"}, unlisted: []string{"l2"}}
 
 	res := nodeclient.ExecuteForTest(t.Context(), compute, nodeapi.Command{
 		ID: "c1", Kind: nodeapi.CommandInventory, BarrierID: "b1",

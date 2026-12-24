@@ -177,6 +177,10 @@ type Runner struct {
 	purging atomic.Bool
 	// recovered is set by the first Recover that succeeds; see Idle.
 	recovered atomic.Bool
+	// unlisted is what the ledger charges this node that its backend does not list (#2574), and
+	// unlistedAskBound how long one of them is asked about, where a test shortens it.
+	unlisted         unlistedComputes
+	unlistedAskBound time.Duration
 	// spawn runs the purge in the background; a seam so a test controls when it
 	// runs instead of racing a goroutine. Nil is `go`.
 	spawn func(func())
@@ -1155,6 +1159,11 @@ func (r *Runner) destroy(ctx context.Context, requestID int64) error {
 			return r.unknownBeforeRecovery(ctx, requestID)
 		}
 
+		// ITS COMPUTE MAY RUN HERE UNLISTED (#2574), which is not nothing.
+		if err := r.unlistedRequest(ctx, requestID); err != nil {
+			return err
+		}
+
 		// Idempotent: a request nothing was started for is success, because this
 		// runs on redelivered completions, on shutdown, and after a failure.
 		return nil
@@ -1883,7 +1892,7 @@ func (r *Runner) recoverLeftovers(ctx context.Context) error {
 	// THE MARK BEFORE THE LIST, so the list is known to be taken after it (#1163).
 	mark := r.alloc.InventoryMark()
 
-	instances, err := r.provider.List(ctx)
+	instances, unproved, err := r.list(ctx)
 	if err != nil {
 		return fmt.Errorf("node: list what is already running: %w", err)
 	}
@@ -1900,14 +1909,17 @@ func (r *Runner) recoverLeftovers(ctx context.Context) error {
 	// as soon as the list is taken, since the plane reads what it omits as absence. An
 	// empty one too: a recovery that succeeds is the plane's acceptance of what this
 	// host lists under its name, which is what its loop's Recovered records.
-	reported := r.reportInventory(ctx, instances, mark)
+	here, reported := r.reportHere(ctx, instances, unproved, mark)
 
+	// WHAT THE LIST LEAVES OUT AND MAY STILL RUN KEEPS WHAT IT HOLDS (#2574), so what is closed below is
+	// what neither the list nor the ledger's charges name, and nothing is while those cannot be read:
+	// this recovery fails then, and the next one closes it.
 	// NOT A REASON TO REFUSE WORK. What this closes is storage whose compute the
 	// list just proved absent, and the compute accounting below does not depend
 	// on it; a node that refused work over it stopped the host for as long as its
 	// storage cluster refused `rbd rm`.
-	if r.cache != nil {
-		if err := r.cache.ReconcileInventory(ctx, instances); err != nil {
+	if r.cache != nil && here.read {
+		if err := r.cache.ReconcileInventory(ctx, here.instances); err != nil {
 			r.log.Warn("could not close the cache sessions of compute that is gone; their "+
 				"volumes are discarded once they close", "error", err)
 		}
@@ -1915,11 +1927,13 @@ func (r *Runner) recoverLeftovers(ctx context.Context) error {
 
 	// A HANDOVER'S CHECKPOINTS ARE FOR WHAT THE LIST STILL SHOWS; the rest
 	// describe compute that is gone, which no adoption will read.
-	r.pruneCheckpoints(instances)
+	if here.read {
+		r.pruneCheckpoints(here.instances)
+	}
 
 	// AND SO ARE THE NETWORK RULES OF COMPUTE THE LIST NO LONGER SHOWS, while the
 	// ones it does show get a resolver again, and a workspace its DHCP.
-	r.reconcileEgress(ctx, instances)
+	r.reconcileEgress(ctx, here.instances)
 	r.keepWorkspaces(ctx, instances)
 
 	if len(instances) == 0 {
@@ -2376,7 +2390,7 @@ func (r *Runner) Sweep(ctx context.Context) error {
 	// THE MARK BEFORE THE LIST, so the list is known to be taken after it (#1163).
 	mark := r.alloc.InventoryMark()
 
-	instances, err := r.provider.List(ctx)
+	instances, unproved, err := r.list(ctx)
 	if err != nil {
 		return fmt.Errorf("node: list running instances: %w", err)
 	}
@@ -2400,20 +2414,20 @@ func (r *Runner) Sweep(ctx context.Context) error {
 	// ran under another name lists, so an orphan here is destroyed only once the plane
 	// accepted this very list. Refused or unanswered, every orphan is held and asked
 	// about again at the next sweep.
-	reported := r.reportInventory(ctx, instances, mark)
+	here, reported := r.reportHere(ctx, instances, unproved, mark)
 	if reported != nil {
 		r.log.Warn("could not tell the control plane what this host is running; capacity for "+
 			"compute it cannot account for stays held, and no orphan is destroyed, until this succeeds",
-			"error", reported)
+			"sweeps", r.InventoryState().Unreported, "error", reported)
 	}
 
 	// A HEALTHY NODE MAY NOT REGISTER AGAIN FOR THE LENGTH OF A JOB, and something that
 	// took a list's rules away has left that job open until something looks. A
 	// workspace whose DHCP stopped is served again on the same look.
-	r.reconcileEgress(ctx, instances)
+	r.reconcileEgress(ctx, here.instances)
 	r.keepWorkspaces(ctx, instances)
 	r.reportWorkspaceEgress(ctx)
-	r.releaseUnchargedHomes(ctx, instances)
+	r.releaseUnchargedHomes(ctx, here.instances)
 
 	// A SPOOL A REMOVAL FAILED ON IS TRIED AGAIN HERE, not only at a registration a healthy
 	// node may not make for days: it may be an end user's profile, in plaintext. ONLY ONCE THE
@@ -2560,15 +2574,7 @@ func (r *Runner) Sweep(ctx context.Context) error {
 // reportInventory tells the control plane which leases this host is running, a list begun
 // after mark (#1163).
 func (r *Runner) reportInventory(ctx context.Context, instances []*provider.Instance, mark time.Time) error {
-	ids := make([]string, 0, len(instances))
-
-	for _, inst := range instances {
-		if leaseID, ours := provider.LeaseOf(inst.Name); ours {
-			ids = append(ids, leaseID)
-		}
-	}
-
-	_, err := r.alloc.Reconcile(ctx, r.node, ids, mark)
+	_, err := r.alloc.Reconcile(ctx, r.node, leaseIDsOf(instances), mark)
 
 	return err
 }
@@ -2578,20 +2584,17 @@ func (r *Runner) reportInventory(ctx context.Context, instances []*provider.Inst
 // FROM THE PROVIDER, never from the ledger: the point of sending it is to tell
 // the control plane something it cannot see for itself.
 func (r *Runner) Instances(ctx context.Context) ([]string, error) {
-	instances, err := r.provider.List(ctx)
+	instances, unproved, err := r.list(ctx)
 	if err != nil {
 		return nil, fmt.Errorf("node: list what is running here: %w", err)
 	}
 
-	ids := make([]string, 0, len(instances))
-
-	for _, inst := range instances {
-		if leaseID, ours := provider.LeaseOf(inst.Name); ours {
-			ids = append(ids, leaseID)
-		}
+	// WITH WHAT THE LIST COULD NOT PROVE ENDED (#2574), so a host renamed is refused for it too.
+	for name := range unproved {
+		instances = append(instances, stillHere(name))
 	}
 
-	return ids, nil
+	return leaseIDsOf(instances), nil
 }
 
 // adoptQuarantined puts a quarantined lease's compute into custody.

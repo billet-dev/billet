@@ -268,8 +268,9 @@ func TestTheCheckNamesAVMMWithoutItsJail(t *testing.T) {
 		err     error
 		want    []string
 	}{
-		"none":   {want: []string{"microVMs without a jail: none"}},
-		"one":    {cgroups: []string{cgroup}, want: []string{"WARNING", "1 still run", cgroup, "A VMM whose jail is gone"}},
+		"none": {want: []string{"microVMs without a jail: none"}},
+		"one": {cgroups: []string{cgroup}, want: []string{"WARNING", "1 still run", cgroup, "cgroup.kill",
+			"A VMM whose jail is gone"}},
 		"unread": {err: errors.New("no hierarchy"), want: []string{"WARNING", "could not be told", "no hierarchy"}},
 	} {
 		got := withoutJailSummary(tc.cgroups, tc.err)
