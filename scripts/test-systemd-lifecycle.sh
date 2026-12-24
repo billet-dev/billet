@@ -74,13 +74,17 @@ storage=$(mktemp -d)
 
 cleanup() {
     docker rm -f "${name}" >/dev/null 2>&1 || true
-    # What the container's own docker wrote there is root's, which only a container of
-    # root's may remove for an account that is not.
-    docker run --rm -v "${storage}:/storage" ubuntu:24.04 \
+    # The container's own docker wrote these as root, so an unprivileged account removes
+    # them through a container. A bind that must exist, so that none is made here as root.
+    docker run --rm --pull never --mount "type=bind,src=${storage},dst=/storage" ubuntu:24.04 \
         rm -rf /storage/docker /storage/containerd >/dev/null 2>&1 || true
     rm -rf "${storage}" || true
 }
-trap cleanup EXIT INT TERM
+trap cleanup EXIT
+# A SIGNAL ENDS IT: a trap that only cleaned up would let the script go on without its
+# container.
+trap 'exit 130' INT
+trap 'exit 143' TERM
 
 mkdir -p "${storage}/docker" "${storage}/containerd"
 
@@ -142,12 +146,15 @@ docker cp "${BILLET_SYSTEMD_LIFECYCLE_CONFIG}" "${name}":/tmp/billet.yaml
 docker cp "$(pwd)/scripts/systemd-lifecycle.sh" "${name}":/tmp/systemd-lifecycle.sh
 docker exec "${name}" chmod +x /tmp/systemd-lifecycle.sh
 
-docker exec "${name}" /tmp/systemd-lifecycle.sh
-result=$?
+# ITS STATUS IS KEPT, so the journal is printed for a run that failed, the one that needs it.
+result=0
+docker exec "${name}" /tmp/systemd-lifecycle.sh || result=$?
+lines=30
+[ "${result}" -eq 0 ] || lines=400
 
 echo
 echo "=== the container's journal for billet's units ==="
 docker exec "${name}" journalctl -u billet-server -u billet-node \
-    -n 30 --no-pager -o cat 2>&1 | tail -30 || true
+    -n "${lines}" --no-pager -o cat 2>&1 || true
 
 exit "${result}"

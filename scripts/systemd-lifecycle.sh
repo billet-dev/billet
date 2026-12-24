@@ -106,10 +106,10 @@ node_before=$(active billet-node.service)
 echo "before: server=$server_before node=$node_before"
 
 # STARTED AGAIN WHENEVER IT GOES, because the node removes a container whose lease nothing
-# holds, every five minutes from its own start. The drain below asks the hosts three
-# minutes in, and once asked just after that sweep, of a host that was truly empty
-# (2026-12-24).
-keep=$(mktemp)
+# holds, about every five minutes. The drain below asks the hosts from three minutes in,
+# every thirty seconds, and once asked only after that sweep, of a host that was truly
+# empty (2026-12-24).
+keep=$(mktemp) || exit 1
 while [ -e "$keep" ]; do
     [ "$(docker inspect -f '{{.State.Status}}' "$STRAY" 2>/dev/null)" = running ] || start_stray
     sleep 1
