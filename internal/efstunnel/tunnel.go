@@ -313,6 +313,34 @@ func (t *Tunnel) claim(ln net.Listener) error {
 	return nil
 }
 
+// Drop lets go of ln, a listener Carry was handed: when it returns ln is closed and every
+// connection it admitted is ended, a dial in flight among them, and the tunnel, still
+// open, takes the next Carry. A listener that took ln's place is left as it is.
+func (t *Tunnel) Drop(ln net.Listener) {
+	if ln == nil {
+		return
+	}
+
+	t.mu.Lock()
+
+	if t.ln == ln {
+		t.ln = nil
+	}
+
+	var retired []retiredConn
+
+	for c, by := range t.conns {
+		if by.ln == ln {
+			retired = append(retired, retiredConn{conn: c, cancel: by.cancel})
+		}
+	}
+	t.mu.Unlock()
+
+	_ = ln.Close()
+
+	retire(retired)
+}
+
 // carried is what a carried connection holds: the listener that admitted it, and what ends
 // the dial its guest's connection makes.
 type carried struct {
@@ -339,11 +367,17 @@ func (t *Tunnel) retireLocked(keep net.Listener) []retiredConn {
 	return out
 }
 
-// retire ends what retireLocked chose: each dial, then each connection.
+// retire ends each of rs, its dial and then its connection, before it returns. A TLS ONE IS
+// CLOSED BENEATH ITS TLS: that Close waits up to 5 s for a peer that reads nothing to take
+// its goodbye, and answers at once, the connection still open, when another is closing it.
 func retire(rs []retiredConn) {
 	for _, r := range rs {
 		if r.cancel != nil {
 			r.cancel()
+		}
+
+		if c, ok := r.conn.(*tls.Conn); ok {
+			_ = c.NetConn().Close()
 		}
 
 		_ = r.conn.Close()

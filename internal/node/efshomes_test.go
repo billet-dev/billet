@@ -29,6 +29,8 @@ func (*efsTestTunnel) Carry(context.Context, net.Listener) error { return nil }
 
 func (*efsTestTunnel) Carrying(net.Listener) bool { return true }
 
+func (*efsTestTunnel) Drop(net.Listener) {}
+
 // efsTestHomes is an EFS attacher that answers an nfs home carried by a tunnel of the
 // compute's own, and records what it was asked.
 type efsTestHomes struct {
@@ -124,23 +126,13 @@ func (h *efsTestHomes) Attach(_ context.Context, compute string, req agentauth.H
 
 	h.attached = append(h.attached, req)
 
-	return h.answer(compute), nil
+	return h.staged(compute), nil
 }
 
-func (h *efsTestHomes) Renew(_ context.Context, compute string, _ agentauth.HomeRequest) (HomeAttachment, error) {
-	h.mu.Lock()
-	defer h.mu.Unlock()
-
-	if h.renewErr != nil {
-		return HomeAttachment{}, h.renewErr
-	}
-
-	h.renewed = append(h.renewed, compute)
-
+// staged is the compute's attachment with its credential staged, as the EFS attacher's is
+// for a start and a renewal alike.
+func (h *efsTestHomes) staged(compute string) HomeAttachment {
 	att := h.answer(compute)
-
-	// A RENEWAL IS STAGED, as the EFS attacher's is: a held tunnel's credential, and a made
-	// one's expiry.
 	att.Commit = func() error {
 		h.mu.Lock()
 		defer h.mu.Unlock()
@@ -154,7 +146,20 @@ func (h *efsTestHomes) Renew(_ context.Context, compute string, _ agentauth.Home
 		return nil
 	}
 
-	return att, nil
+	return att
+}
+
+func (h *efsTestHomes) Renew(_ context.Context, compute string, _ agentauth.HomeRequest) (HomeAttachment, error) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+
+	if h.renewErr != nil {
+		return HomeAttachment{}, h.renewErr
+	}
+
+	h.renewed = append(h.renewed, compute)
+
+	return h.staged(compute), nil
 }
 
 func (h *efsTestHomes) Detach(_ context.Context, compute string, _ agentauth.HomeRequest) error {
@@ -285,6 +290,90 @@ func TestAWorkspaceIsStartedWithItsOwnersEFSHome(t *testing.T) {
 		t.Errorf("the spec carries the tunnel %v, not the compute's", d.HomeTunnel)
 	case len(specs[0].Egress.Storage()) > 0:
 		t.Errorf("an nfs home gave the guest's egress the storage network %v", specs[0].Egress.Storage())
+	case d.HomeServed == nil:
+		t.Fatal("the spec carries no way to give the tunnel its credential")
+	}
+
+	// ITS CREDENTIAL IS THE BACKEND'S TO GIVE, once it served the tunnel, and never the node's.
+	if len(homes.committed) != 0 {
+		t.Errorf("the node gave the tunnel its credential itself: %v", homes.committed)
+	}
+
+	if err := d.HomeServed(); err != nil || !slices.Equal(homes.committed, []string{cmd.Compute}) {
+		t.Errorf("serving the home answered %v and committed %v, want the compute's once", err, homes.committed)
+	}
+}
+
+// servingSuspendingHost is a suspending host that serves running workspaces' nfs homes.
+type servingSuspendingHost struct {
+	*suspendingHost
+
+	homes *homeServingHost
+}
+
+func (h servingSuspendingHost) ServeWorkspaceHome(ctx context.Context, instance, workspace string,
+	home agentauth.GuestHome, t provider.HomeTunnel,
+) error {
+	return h.homes.ServeWorkspaceHome(ctx, instance, workspace, home, t)
+}
+
+// A RESUME ASKED AGAIN AND FOUND RUNNING HAS ITS EFS HOME SERVED BEFORE IT IS ANSWERED
+// (#1275): a node restarted since holds no tunnel for the guest's mount, which would wait
+// for the next renewal. One whose home could not be served could not be told, and is asked
+// again.
+func TestAResumeFoundRunningServesItsEFSHomeAgain(t *testing.T) {
+	t.Parallel()
+
+	homes := &efsTestHomes{}
+	launching := &launchingHost{fakeProvider: &fakeProvider{kind: config.ProviderFirecracker,
+		live: map[string]*provider.Instance{}}}
+	host := servingSuspendingHost{suspendingHost: &suspendingHost{launchingHost: launching},
+		homes: &homeServingHost{launchingHost: launching}}
+	a, node := newAllocatorWithHost(t)
+	r := New(workspaceLedger{Allocator: a}, node, &fakeJIT{setID: 7}, host, nil,
+		WithGenerationSealers(fakeGenerationSealers),
+		WithHomes(map[string]HomeAttacher{config.HomesEFS: homes}, filepath.Join(t.TempDir(), "homes")))
+
+	cmd := withGenerationKey(aLaunch())
+	cmd.GenerationEvidence = &nodeapi.GenerationEvidence{}
+	cmd.Deliveries = nodeapi.WorkspaceDeliveries{anEFSHomeDelivery("ASIAEXAMPLEEXAMPLE01")}
+
+	if res := r.WorkspaceCommand(t.Context(), nodeapi.CommandWorkspaceResume, cmd, false); !res.OK {
+		t.Fatalf("the resume answered %+v (%s)", res.Workspace, res.Error)
+	}
+
+	name := provider.InstanceName(cmd.Compute)
+
+	launching.mu.Lock()
+	launching.live[name] = &provider.Instance{ID: name, Name: name, Running: true}
+	launching.mu.Unlock()
+
+	homes.forget()
+
+	if res := r.WorkspaceCommand(t.Context(), nodeapi.CommandWorkspaceResume, cmd, false); !res.OK {
+		t.Fatalf("the resume asked again answered %+v (%s)", res.Workspace, res.Error)
+	}
+
+	if host.resumed != 1 {
+		t.Fatalf("the backend was asked %d resumes, so the one found running was not found", host.resumed)
+	}
+
+	if !slices.Equal(host.homes.served, []string{name + " " + cmd.Workspace}) ||
+		host.homes.tunnel[0] != provider.HomeTunnel(homes.tunnels[cmd.Compute]) ||
+		!slices.Equal(homes.committed, []string{cmd.Compute}) {
+		t.Errorf("a resume found running served %v and committed %v, want its new tunnel served and given its "+
+			"credential once", host.homes.served, homes.committed)
+	}
+
+	host.homes.serveErr = errors.New("its namespace is not proved its VMM's")
+
+	res := r.WorkspaceCommand(t.Context(), nodeapi.CommandWorkspaceResume, cmd, false)
+	if res.OK || !strings.Contains(res.Error, "not proved its VMM's") {
+		t.Errorf("a resume found running whose home could not be served answered %+v (%s)", res.Workspace, res.Error)
+	}
+
+	if res.Workspace != nil && (res.Workspace.NothingStarted || res.Workspace.NotAttempted) {
+		t.Errorf("a resume whose guest runs answered %+v, want could-not-tell", res.Workspace)
 	}
 }
 
