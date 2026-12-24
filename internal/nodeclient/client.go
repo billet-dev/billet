@@ -1916,6 +1916,8 @@ func (c *Client) ReportMemory(ctx context.Context, reading nodeapi.MemoryReportR
 		return errUnregistered
 	case wire < nodeapi.VersionMemoryGuard:
 		return nil
+	case wire < nodeapi.VersionAdoptedMemory:
+		reading.AdoptedMemory = nil
 	}
 
 	return c.do(ctx, http.MethodPost, c.nodePath("/memory"), reading, nil)

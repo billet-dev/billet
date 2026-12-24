@@ -44,7 +44,7 @@ const (
 	kindRefused byte = 'r' // no payload: too many viewers
 	kindDialog  byte = 'd' // {"dialog": the watched page's open dialog, or null}
 	// From a viewer on InputPort holding input; dropped from any other.
-	kindHold    byte = 'h' // no payload: the edge's, first on an input connection it will say is admitted
+	kindHold    byte = 'h' // no payload: the node's, first on an input connection the edge will say is admitted
 	kindJoin    byte = 'j' // no payload: the edge's, on an input connection it admitted
 	kindSelect  byte = 's' // {"id": page}
 	kindPointer byte = 'p'
@@ -70,9 +70,10 @@ const (
 	inputCallBound   = 5 * time.Second
 	castCallBound    = 10 * time.Second
 	viewerControl    = 8
-	// admitWait is how long an input connection waits for its first byte before it takes the
-	// input without one, as an edge from before kindHold (#2500) sends none.
-	admitWait = 5 * time.Second
+	// AdmitWait is how long an input connection waits for its first byte before it takes the
+	// input without one, as a billet from before kindHold (#2500) sends none. NEVER SHORTER: a node
+	// already deployed writes the hold within a bound of its own, set under this one.
+	AdmitWait = 5 * time.Second
 	// pendingViewers is how many connections a port holds beyond its viewers, joined,
 	// turned away or ended and still saying so; one more is closed at once. An ended
 	// viewer is given endedWriteBound to be told, so its room comes back soon.
@@ -1369,13 +1370,14 @@ func serveViewer(ctx context.Context, conn net.Conn, h *hub, input bool, log *sl
 // admitted waits until an input connection's view was admitted, and answers the connection to go on
 // with, or nil once it never will be. THE EDGE OPENS A STREAM BEFORE IT READS ITS VIEW'S TOKEN FOR THE
 // LAST TIME (#2500), and resets it if that refuses the view, so a connection that joined as it came
-// would take the input from the person who has it for a view nobody gets. The edge's kindHold says
-// that its word will come, which is then waited for until the connection ends, since the edge bounds
+// would take the input from the person who has it for a view nobody gets. kindHold, which the
+// node sends for it (nodeapi.BrowserInputHold; the plane for a node below that wire, #2506), says that
+// the edge's word will come, which is then waited for until the connection ends, since the edge bounds
 // its own admission; its kindJoin is that word. An edge from before them says neither: its viewer's
-// first byte lets a connection in, and so does admitWait without one. ONE BYTE IS READ at a time, so
+// first byte lets a connection in, and so does AdmitWait without one. ONE BYTE IS READ at a time, so
 // a wait that ends never ends inside a frame.
 func admitted(conn net.Conn) net.Conn {
-	if err := conn.SetReadDeadline(time.Now().Add(admitWait)); err != nil {
+	if err := conn.SetReadDeadline(time.Now().Add(AdmitWait)); err != nil {
 		return nil
 	}
 

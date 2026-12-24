@@ -7,6 +7,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"io/fs"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
@@ -25,6 +26,8 @@ import (
 	"github.com/billet-dev/billet/internal/node/reapi"
 	"github.com/billet-dev/billet/internal/provider"
 	storecontract "github.com/billet-dev/billet/internal/store"
+
+	"golang.org/x/sys/unix"
 )
 
 // deviceVolumes is a mount manager that gives every device a directory of its
@@ -1034,5 +1037,199 @@ func TestAPublicationWhoseWriterIsHeldWaitsItsTurn(t *testing.T) {
 	if storage.published != 1 || storage.current != "next" {
 		t.Fatalf("the next pass published %d and current is %q, want the job's writes published",
 			storage.published, storage.current)
+	}
+}
+
+// A MERGE COPIES WHAT FITS, action results first, and asks of each entry by its size: one
+// too large leaves the smaller ones after it their place (#2565).
+func TestAMergeLeavesOutOnlyWhatDoesNotFit(t *testing.T) {
+	t.Parallel()
+
+	write := func(root, table, body string) {
+		t.Helper()
+		dir := filepath.Join(root, table, digestOf(body)[:2])
+		if err := os.MkdirAll(dir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(dir, digestOf(body)), []byte(body), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	held := func(root, table, body string) bool {
+		_, err := os.Stat(filepath.Join(root, table, digestOf(body)[:2], digestOf(body)))
+
+		return err == nil
+	}
+	results := []string{"result 1", "result 2"}
+	objects := []string{"object 001", "object 002", "an object far larger than any other"}
+
+	for name, tc := range map[string]struct {
+		room         int64
+		copied, left int
+		held         []string
+	}{
+		"room for all":                 {room: 1000, copied: 5, held: append(slices.Clone(results), objects...)},
+		"room for all but the largest": {room: 40, copied: 4, left: 1, held: append(slices.Clone(results), objects[:2]...)},
+		"room for the results":         {room: 16, copied: 2, left: 3, held: results},
+		"no room":                      {left: 5},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			source, target := t.TempDir(), t.TempDir()
+			for _, body := range results {
+				write(source, "ac", body)
+			}
+			for _, body := range objects {
+				write(source, "cas", body)
+			}
+
+			room := tc.room
+			copied, left, err := copyMissingObjects(t.Context(), source, target, func(size int64) (bool, error) {
+				if size > room {
+					return false, nil
+				}
+				room -= size
+
+				return true, nil
+			})
+			if err != nil {
+				t.Fatalf("copyMissingObjects: %v", err)
+			}
+			if copied != tc.copied || left != tc.left {
+				t.Errorf("copied %d and left %d, want %d and %d", copied, left, tc.copied, tc.left)
+			}
+			for _, body := range results {
+				if got, want := held(target, "ac", body), slices.Contains(tc.held, body); got != want {
+					t.Errorf("the target holds %q = %v, want %v", body, got, want)
+				}
+			}
+			for _, body := range objects {
+				if got, want := held(target, "cas", body), slices.Contains(tc.held, body); got != want {
+					t.Errorf("the target holds %q = %v, want %v", body, got, want)
+				}
+			}
+		})
+	}
+
+	t.Run("could not tell", func(t *testing.T) {
+		t.Parallel()
+
+		source, target := t.TempDir(), t.TempDir()
+		write(source, "cas", "object")
+		unread := errors.New("statfs failed")
+		if _, _, err := copyMissingObjects(t.Context(), source, target,
+			func(int64) (bool, error) { return true, unread }); !errors.Is(err, unread) {
+			t.Errorf("err = %v, want the failed read", err)
+		}
+		if held(target, "cas", "object") {
+			t.Error("an object was copied though the room for it could not be read")
+		}
+	})
+}
+
+// A PUBLISHED MERGE IS NEVER PAST THE FILL LINE, where the next job would start it over
+// unread: what does not fit is left out, and a merge with room for nothing publishes
+// nothing. The volume measured is the merge's, never the job's.
+func TestAMergeIntoANearlyFullGenerationStaysUnderTheLine(t *testing.T) {
+	t.Parallel()
+
+	// THE SMALLER OBJECT IS NOT A WHOLE NUMBER OF BLOCKS: it takes 30 and not 29.
+	const total, block = 1000, 10
+	fitting, tooLarge := strings.Repeat("a", 295), strings.Repeat("b", 1000)
+
+	for name, tc := range map[string]struct {
+		theirs    int
+		same      bool
+		published int
+	}{
+		"room for one":         {theirs: 850, published: 1},
+		"room for one, barely": {theirs: 860, published: 1},
+		"inside the margin":    {theirs: 861},
+		"room for none":        {theirs: 895},
+		"nothing to add":       {theirs: 700, same: true},
+		"nothing to add, full": {theirs: 950, same: true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			storage := &fakeCacheStore{}
+			service, volumes, token, instance := casService(t, provider.TrustTrusted, goBazelCache(), storage)
+			service.casFill = casFullFraction
+			// A FILESYSTEM OF total BLOCKS, holding the whole blocks its files take.
+			service.statfs = func(path string, stat *unix.Statfs_t) error {
+				root, err := filepath.EvalSymlinks(path)
+				if err != nil {
+					return err
+				}
+				var used int64
+				err = filepath.WalkDir(root, func(_ string, entry fs.DirEntry, err error) error {
+					if err != nil || !entry.Type().IsRegular() {
+						return err
+					}
+					info, err := entry.Info()
+					if err == nil {
+						used += (info.Size() + block - 1) / block
+					}
+
+					return err
+				})
+				stat.Bsize, stat.Blocks, stat.Bavail = block, total, uint64(max(0, total-used))
+
+				return err
+			}
+			for _, body := range []string{fitting, tooLarge} {
+				if code := putObject(t, service, token, body); code != http.StatusOK {
+					t.Fatalf("PUT = %d", code)
+				}
+			}
+			storage.current = "theirs"
+			theirs := volumes.dir("/dev/rbd8")
+			if err := os.WriteFile(filepath.Join(theirs, "what they hold"),
+				bytes.Repeat([]byte("t"), tc.theirs*block), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			if tc.same {
+				for _, body := range []string{fitting, tooLarge} {
+					dir := filepath.Join(theirs, "cas", digestOf(body)[:2])
+					if err := os.MkdirAll(dir, 0o700); err != nil {
+						t.Fatal(err)
+					}
+					if err := os.WriteFile(filepath.Join(dir, digestOf(body)), nil, 0o600); err != nil {
+						t.Fatal(err)
+					}
+				}
+			}
+
+			finish(t, service, instance)
+			if err := service.RetryClosed(t.Context()); err != nil {
+				t.Fatalf("RetryClosed: %v", err)
+			}
+
+			current := "theirs"
+			if tc.published > 0 {
+				current = "next"
+			}
+			if storage.published != tc.published || storage.snapshots != tc.published || storage.current != current {
+				t.Errorf("snapshots/publications = %d/%d and current %q, want %d of each and %q",
+					storage.snapshots, storage.published, storage.current, tc.published, current)
+			}
+			if full, err := service.casFull(theirs); err != nil || full && tc.published > 0 {
+				t.Errorf("the published merge is past the fill line: %v, %v", full, err)
+			}
+			for body, want := range map[string]bool{fitting: tc.published > 0 || tc.same, tooLarge: tc.same} {
+				_, err := os.Stat(filepath.Join(theirs, "cas", digestOf(body)[:2], digestOf(body)))
+				if got := err == nil; got != want {
+					t.Errorf("the merge holds the %d-byte object = %v, want %v", len(body), got, want)
+				}
+			}
+			// THE WRITER GOES EITHER WAY, a publication's with its pointer's move.
+			if len(storage.writers) != 0 {
+				t.Errorf("the key's writer is still held: %v", storage.writers)
+			}
+			if tc.published == 0 && storage.discarded != 2 {
+				t.Errorf("discarded %d clones, want the job's and the merge's", storage.discarded)
+			}
+		})
 	}
 }

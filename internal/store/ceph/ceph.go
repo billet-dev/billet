@@ -197,6 +197,11 @@ type Client struct {
 	mapSightingsMu sync.Mutex
 	mapSightings   map[string]time.Time
 
+	// lockLine orders this process's waits for the cache index lock.
+	lockLine lockLine
+	// sweepOnward is supersededSweepOnward, unless a test sets it.
+	sweepOnward time.Duration
+
 	// evictResume is the last generation an eviction pass cut short by its lock
 	// budget reached, so the next pass begins after it; sweepResume is the same for
 	// the superseded sweep, kept apart so neither moves the other's.

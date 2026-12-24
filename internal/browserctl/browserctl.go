@@ -568,6 +568,9 @@ type Controller struct {
 	// pushed is, by session, the pack this process pushed to its node (#1187), forgotten once
 	// the session is no longer open; under mu.
 	pushed map[string]nodeapi.BrowserProfile
+	// storeAsked is, by session, when a save whose node is away was last looked for in its
+	// store (#2557); under mu.
+	storeAsked map[string]time.Time
 	// passkeysUntold is when a start asked of its passkeys last could not tell (#2452); under mu.
 	passkeysUntold map[passkeysAsk]time.Time
 	// busySessions is the sessions whose own worker is still carrying a step.
@@ -620,8 +623,9 @@ func New(a *alloc.Allocator, wire workspacectl.Wire, cfg *config.BrowsersConfig,
 		computes: computes, wire: wire, log: log, every: o.every, deny: o.deny, egressProbe: o.egressProbe,
 		busy:         map[string]bool{},
 		busySessions: map[string]bool{}, startingOn: map[string]int{}, startsPerHost: StartsPerHost,
-		pushed: map[string]nodeapi.BrowserProfile{}, passkeysUntold: map[passkeysAsk]time.Time{},
-		heldBack: map[string]bool{}, kicked: map[string]time.Time{},
+		pushed: map[string]nodeapi.BrowserProfile{}, storeAsked: map[string]time.Time{},
+		passkeysUntold: map[passkeysAsk]time.Time{},
+		heldBack:       map[string]bool{}, kicked: map[string]time.Time{},
 	}, nil
 }
 
