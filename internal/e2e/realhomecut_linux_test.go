@@ -216,6 +216,21 @@ func (g cutGuest) agentProcess(t *testing.T) string {
 	return ""
 }
 
+// attempt is the attempt the agent runs under, read again where it answered nothing.
+func (g cutGuest) attempt(t *testing.T) string {
+	t.Helper()
+
+	for range 3 {
+		if now := attemptIn(t, g.sh); now != "" {
+			return now
+		}
+
+		time.Sleep(time.Second)
+	}
+
+	return ""
+}
+
 // guestNow is the guest's own clock, in seconds, which its writer dates its lines by.
 func (g cutGuest) guestNow(t *testing.T) string {
 	t.Helper()
@@ -520,11 +535,36 @@ func goThroughACut(t *testing.T, env cli.Env, g cutGuest, lasts time.Duration, d
 	}
 
 	// THE ATTEMPT AS THE CUT ENDS: one started during it is told of a reconnection as any other.
-	ending := attemptIn(t, g.sh)
+	ending := g.attempt(t)
 
 	told := waitHomeSaid(t, env, g.ws.ID, began, 5*time.Minute, []apiwire.HomeStorageStatus{
 		apiwire.HomeStorageReconnected, apiwire.HomeStorageAnswering}, quiet...)
-	under := attemptIn(t, g.sh)
+
+	// WHAT IS SAID AND THE ATTEMPT IT IS SAID UNDER, of one moment: an agent started again between
+	// the two reads clears the message rightly, so both are read again until neither moved.
+	under := g.attempt(t)
+
+	for range 5 {
+		if told == nil {
+			break
+		}
+
+		_, shown := homeSaid(t, env, g.ws.ID)
+		now := g.attempt(t)
+
+		if shown.HomeStorage != nil && shown.HomeStorage.Read == apiwire.HomeStorageRead {
+			if now == under && *shown.HomeStorage == *told {
+				break
+			}
+
+			told = shown.HomeStorage
+		}
+
+		under = now
+
+		time.Sleep(3 * time.Second)
+	}
+
 	said, _ := g.sh.run(t, "sudo dmesg | grep -i ceph | tail -20")
 
 	t.Logf("%s's kernel said:\n%s", g.ws.Name, said)
