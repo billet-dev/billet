@@ -7,6 +7,8 @@ import (
 	"fmt"
 	"io/fs"
 	"log/slog"
+	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -2356,4 +2358,35 @@ func (m *rigMarks) Read() (idlestopmark.Mark, bool, error) {
 // markOf is the rig's record of the stop st, as a controller that wrote it would have.
 func (r *stopRig) markOf(st alloc.IdleStop) {
 	r.marked, r.mark = true, idlestopmark.New(st.BootID, st.Instance, r.now)
+}
+
+// A BOOT ID THE KERNEL WOULD NOT WRITE IS UNREAD, so no record is named by one: writing that record is
+// refused, and beside none a converge does not wait.
+func TestOnlyABootIDIsRead(t *testing.T) {
+	t.Parallel()
+
+	const boot = "3f2b8c1e-5a4d-4e6f-9b7a-0c1d2e3f4a5b"
+
+	for name, c := range map[string]struct {
+		holds string
+		want  string
+	}{
+		"a boot id":       {boot + "\n", boot},
+		"nothing":         {"\n", ""},
+		"not a boot id":   {"not-a-boot-id\n", ""},
+		"a truncated one": {boot[:20] + "\n", ""},
+	} {
+		path := filepath.Join(t.TempDir(), "boot_id")
+		if err := os.WriteFile(path, []byte(c.holds), 0o600); err != nil {
+			t.Fatal(err)
+		}
+
+		if got, err := bootIDAt(path); got != c.want || (err == nil) != (c.want != "") {
+			t.Errorf("%s reads as %q, %v; want %q", name, got, err, c.want)
+		}
+	}
+
+	if got, err := bootIDAt(filepath.Join(t.TempDir(), "none")); err == nil {
+		t.Errorf("a missing file reads as %q", got)
+	}
 }
