@@ -21,8 +21,7 @@ const (
 	// and then folds SQLite's log into the ledger, and pays for every page written since
 	// the last did: on a disk of 3,000 writes a second that commit held the writer for over
 	// 50 ms in 24 of 33 with no pause between batches of 10, and for 309 ms at worst with
-	// batches of 50 (2026-12-23). With
-	// this pause 3 batches in 1,200 did, 87 ms at worst.
+	// batches of 50 (2026-12-23). With this pause 3 batches in 1,200 did, 87 ms at worst.
 	historyPause = 50 * time.Millisecond
 )
 

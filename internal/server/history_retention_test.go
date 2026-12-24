@@ -323,6 +323,41 @@ func TestAHistoryPassStopsAtItsPause(t *testing.T) {
 	}
 }
 
+// RUNS' RECORDS ARE ASKED ABOUT UNTIL A PASS HAS READ THEM ALL, then not again until a job
+// is deleted: a ledger with nothing to delete is written to once a process, not every pass.
+func TestRunsRecordsAreAskedAboutUntilReadAndAfterADelete(t *testing.T) {
+	t.Parallel()
+
+	a, db, ids, now := historyLedger(t, 1)
+	s := New(a, &fakeProvisioner{}, nil, "test", slog.New(slog.DiscardHandler),
+		WithJobHistoryRetention(config.JobHistoryPolicy{Retention: 90 * 24 * time.Hour}))
+	asked := 0
+	s.betweenHistoryBatches = func(context.Context) bool {
+		asked++
+
+		return true
+	}
+	s.retirePass(t.Context(), *now)
+	s.retirePass(t.Context(), *now)
+	if asked != 1 {
+		t.Errorf("two passes with nothing to delete asked %d times, want once", asked)
+	}
+
+	if err := db.Tx(t.Context(), func(tx *sql.Tx) error {
+		_, err := tx.ExecContext(t.Context(), `INSERT INTO run_pull_request_reads (repository_id, run_id, read_at)
+			VALUES (5, 1, '2026-06-01T00:00:00Z')`)
+
+		return err
+	}); err != nil {
+		t.Fatalf("seed a run's record: %v", err)
+	}
+	*now = now.Add(100 * 24 * time.Hour)
+	s.retirePass(t.Context(), *now)
+	if n, runs := kept(t, a, ids), runReads(t, db); n != 0 || runs != 0 {
+		t.Errorf("the pass that deleted a job left %d jobs and %d runs' records", n, runs)
+	}
+}
+
 // THE PAUSE A SERVER IS BUILT WITH LASTS historyPause, and ends with its context.
 func TestTheHistorysPauseLastsAndEndsWithItsContext(t *testing.T) {
 	t.Parallel()
