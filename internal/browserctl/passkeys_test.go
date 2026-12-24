@@ -296,6 +296,9 @@ func TestAPinnedContextsInteractiveSessionNamesItsGoldensPasskeys(t *testing.T) 
 
 	h.goldenPasskeys(t, h.golden, workspace.GoldenPasskeysNotRefused)
 
+	// A NEWER GOLDEN IS NOT TRIED while the pinned one is published, which is why its operator retires it.
+	h.publishNewerGolden(t, true)
+
 	_, err := h.c.Start(t.Context(), StartRequest{ApplicationID: h.app.ID, ContextID: h.context.ID, Interactive: true})
 
 	var named *alloc.PasskeysNotRefused
