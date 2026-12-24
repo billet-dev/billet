@@ -25,13 +25,13 @@
   ansible.builtin.set_fact:
     billet_ledger_parameter_named: >-
       {{ billet_ledger_parameter_state.backend | default('') == 'postgres'
-         and billet_ledger_parameter is mapping and billet_ledger_parameter | length > 0
+         and (billet_ledger_parameter_state.postgres | default({}, true)).dsn_ssm_parameter | default(none) is not none
          and not (billet_node_prepare_only | default(false) | bool) }}
     billet_ledger_parameter_shaped: >-
       {{ billet_ledger_parameter is mapping
          and billet_ledger_parameter.region | default('', true) | string is match('[a-z]{2,}(-[a-z]+)+-[0-9]+\Z')
          and billet_ledger_parameter.name | default('', true) | string is match('(/[A-Za-z0-9_.-]+)+\Z') }}
-  # A connection string written where the name goes would be logged with its password.
+  # A connection string written in the parameter's place would be logged with its password.
   no_log: true
 
 # BEFORE IT IS ANY PROCESS'S ARGUMENT, which every account on the host can read.
@@ -110,9 +110,10 @@
           - billet_ledger_parameter_read.rc == 0
         quiet: true
         fail_msg: >-
-          This host cannot read the ledger's parameter with its own AWS role, so nothing was
+          The ledger's parameter could not be used from this host as root, so nothing was
           installed, configured or stopped: {{ (billet_ledger_parameter_read.stderr | default('') | trim | truncate(2000))
-                      or 'no answer, exit ' ~ (billet_ledger_parameter_read.rc | default('none')) }}.
+                      or ('its time ran out' if billet_ledger_parameter_read.rc | default(1) in [124, 137]
+                          else 'no answer, exit ' ~ (billet_ledger_parameter_read.rc | default('none'))) }}.
           The commands this role runs as root read the parameter themselves, and AWS credentials
           set in billet_server_environment reach only the server. If it has no credentials of
           its own or was denied, give the host a role that has ssm:GetParameter on the

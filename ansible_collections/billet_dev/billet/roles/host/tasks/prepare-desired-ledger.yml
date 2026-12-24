@@ -165,7 +165,8 @@
 # asked nothing here: only the host can read it, with its own role, and
 # ledger-parameter.yml asks the staged candidate to, before the stop. A candidate that
 # cannot be asked is found out when the upgraded server is probed, and the transaction
-# rolls back to the binary and configuration it replaced, which is why the variable that configuration reads must still be supplied (below).
+# rolls back to the binary and configuration it replaced, which is why the variable that
+# configuration reads must still be supplied (below).
 - name: Note whether a single controller's DSN is supplied
   vars:
     billet_preparation_dsn_env: >-
