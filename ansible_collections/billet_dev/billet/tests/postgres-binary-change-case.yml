@@ -6,7 +6,7 @@
   ansible.builtin.set_fact:
     binary_change_refused: false
     binary_change_message: ""
-    billet_preparation_dsn_supplied: true
+    billet_preparation_dsn_supplied: false
 
 - name: Install the configuration this case replaces
   ansible.builtin.copy:
@@ -37,7 +37,7 @@
 - name: Hold the case to how it must end
   ansible.builtin.assert:
     that:
-      - "'postgres://u:p@h' not in binary_change_message"
+      - "'u:p@h' not in binary_change_message"
       - binary_change_refused == case.refused
       - not case.refused or case.says in binary_change_message
       - case.and_says is not defined or case.and_says in binary_change_message

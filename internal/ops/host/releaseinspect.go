@@ -1639,10 +1639,10 @@ func processStartWallClock(ticks int64) (time.Time, error) {
 	return time.Time{}, errors.New("no btime in /proc/stat")
 }
 
-// inspectDSN reports, for a PostgreSQL controller whose DSN is in its environment, whether the DSN variable is
-// present in the process's environment and whether its value equals the one
-// the unit's environment file holds NOW. The values are compared here and
-// never leave this process.
+// inspectDSN reports, for a PostgreSQL controller whose DSN is in its environment,
+// whether the DSN variable is present in the process's environment and whether its
+// value equals the one the unit's environment file holds NOW. The values are compared
+// here and never leave this process.
 func inspectDSN(env []byte, role string, cfg *config.Config, envFiles []string) maybe {
 	if role != "server" {
 		return known(nil)

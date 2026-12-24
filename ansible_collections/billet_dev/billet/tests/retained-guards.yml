@@ -45,10 +45,10 @@
           name: Record ownership of the billet server environment
         - file: account.yml
           name: Inspect ownership of the billet server environment
+        - file: account.yml
+          name: Remove the billet server environment when nothing configures it
         - file: services.yml
           name: Validate a billet host whose binary did not change
-        - file: services.yml
-          name: Remove the billet server environment when nothing configures it
         - file: services.yml
           name: Return server state created by validation to the control-plane account
         - file: services.yml

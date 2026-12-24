@@ -1044,36 +1044,6 @@
     - not billet_node_prepare_only | default(false) | bool
   become: true
 
-# AND REMOVED WHEN IT IS NO LONGER CONFIGURED, which is not tidiness.
-#
-# The unit stops naming the EnvironmentFile as soon as billet_server_environment
-# is empty, so a host moved back to SQLite — or to some other way of delivering
-# the DSN — would keep a database password in a file nothing reads and nothing
-# rotates, indefinitely, with no line in any config to remind anyone it is there.
-# A credential that outlives its purpose is the one kind of leftover worth
-# deleting rather than leaving for an operator to find.
-#
-# THIS IS THE ROLE REMOVING WHAT THE ROLE WROTE. An operator who manages that
-# file themselves leaves billet_server_environment empty AND does not get this,
-# because they would never have had the role write it — which is the same
-# distinction the msmtprc ownership sidecar draws.
-#
-# NOT BEFORE THE NEW CONFIGURATION HAS PROVED ITSELF (#2382): a converge that moves the DSN
-# into a parameter the host turns out not to be able to read fails above, in the check or
-# in the transaction, and the configuration it goes back to reads this file.
-- name: Remove the billet server environment when nothing configures it
-  ansible.builtin.file:
-    path: "{{ item }}"
-    state: absent
-  loop:
-    - "{{ billet_server_environment_path }}"
-    - "{{ billet_server_environment_marker_path }}"
-  become: true
-  when:
-    - billet_server_environment | length == 0
-    - billet_server_environment_marker.stat.exists | default(false)
-    - not billet_retirement_node_ordinary | bool
-
 # EVERY CONTROLLER'S SEALING EVIDENCE PUT TOGETHER (#1599): a key values wait on that no
 # controller holds fails here, once a play, where each host's check only warns of its own.
 - name: Judge whether any controller holds each sealing key values wait on

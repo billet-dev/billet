@@ -194,9 +194,10 @@ func openRecoveryLedger(ctx context.Context, cfg *config.Config) (*state.DB, err
 // LedgerDSN reads the connection string from where the config says it is: the
 // environment, or the Parameter Store parameter it names (#2382).
 //
-// NEVER FROM THE FILE, and the config only names the variable or the parameter — a DSN carries a password, and a secret written into YAML ends up in
-// a backup, a paste buffer and eventually a support thread. The same rule the
-// GitHub App private key follows.
+// NEVER FROM THE FILE, and the config only names the variable or the parameter — a DSN
+// carries a password, and a secret written into YAML ends up in a backup, a paste
+// buffer and eventually a support thread. The same rule the GitHub App private key
+// follows.
 //
 // AN EMPTY VALUE IS REFUSED HERE rather than passed on, so the diagnostic names
 // the variable an operator has to set instead of arriving several layers down as

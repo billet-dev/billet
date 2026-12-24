@@ -166,10 +166,12 @@ func TestTheLedgerDSNMayBeAParameter(t *testing.T) {
 		t.Errorf("a connection string for a name answered %v, want a refusal without it", err)
 	}
 
-	_, err = loadServer(t, serverWith("  identity_dir: /srv/billet\n  state:\n    backend: postgres\n    postgres:\n"+
-		"      dsn_env: postgres://billet:hunter2@db/billet\n"))
-	if err == nil || strings.Contains(err.Error(), "hunter2") {
-		t.Errorf("a connection string for a variable answered %v, want a refusal without it", err)
+	for _, secret := range []string{"postgres://billet:hunter2@db/billet", "password=hunter2", "hunter2!"} {
+		_, err = loadServer(t, serverWith("  identity_dir: /srv/billet\n  state:\n    backend: postgres\n"+
+			"    postgres:\n      dsn_env: "+secret+"\n"))
+		if err == nil || strings.Contains(err.Error(), "hunter2") || !strings.Contains(err.Error(), "dsn_env") {
+			t.Errorf("a secret for a variable's name answered %v, want a refusal without it", err)
+		}
 	}
 }
 

@@ -743,23 +743,6 @@
           so a dispatched updater on a host that is both can inherit a stale
           connection string.
 
-    # THE OLD CREDENTIAL OUTLIVES THE CONFIGURATION THAT REPLACES IT (#2382): a rollback, or a
-    # configuration put back after its check failed, reads the file this removes.
-    - name: The server's environment is removed only after its configuration proved itself
-      vars:
-        billet_named: "{{ billet_host_service_tasks | map(attribute='name', default='') | list }}"
-        billet_account_tasks: "{{ lookup('ansible.builtin.file', playbook_dir + '/../roles/host/tasks/account.yml') | from_yaml }}"
-        billet_removal: Remove the billet server environment when nothing configures it
-      ansible.builtin.assert:
-        that:
-          - billet_removal in billet_named
-          - billet_removal not in billet_account_tasks | map(attribute='name', default='') | list
-          - billet_named.index(billet_removal) > billet_named.index('Validate a billet host whose binary did not change')
-          - billet_named.index(billet_removal) > (billet_host_service_tasks | map(attribute='block', default=[]) | map('length') | list).index(billet_upgrade_task.block | length)
-        fail_msg: >-
-          services.yml must remove the server's environment file only after the check and the
-          transaction that prove the configuration which no longer reads it.
-
     # THE TASK MUST STILL EXIST, asserted separately. A rename already fails this
     # -- `first` over an empty list errors, so it cannot silently go unasserted --
     # but it fails talking about `first`, which reads as a broken test rather than

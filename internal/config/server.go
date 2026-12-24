@@ -794,9 +794,9 @@ func CheckDSNEnv(name string) error {
 	}
 
 	if !envVarName.MatchString(name) {
-		return fmt.Errorf(
-			"%q is not a legal environment variable name; nothing could export it, so the "+
-				"DSN would always read as empty", name)
+		return errors.New(
+			"it is not a legal environment variable name; nothing could export it, so the " +
+				"DSN would always read as empty")
 	}
 
 	return nil
