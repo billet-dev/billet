@@ -1692,9 +1692,9 @@ func destroysRunning(r *http.Request) []string {
 	return ids
 }
 
-// closedPullRequests answers which of a ref-scoped tier's repository's pull requests GitHub lists
-// as closed (#1733), as the plane last read them: only for a repository a ref-scoped tier caches
-// for, over the window the plane fixes, never one a node names. GitHub refusing the App the list,
+// closedPullRequests answers which of a repository's pull requests GitHub lists as closed
+// (#1733), as the plane last read them: only for a repository a tier publishes caches for by
+// proof, over the window the plane fixes, never one a node names. GitHub refusing the App the list,
 // an App without pull_requests: read, is refused; anything else that could not be read is
 // unavailable, and a node retires nothing on either.
 func (h *handler) closedPullRequests(w http.ResponseWriter, r *http.Request) {
@@ -1703,7 +1703,7 @@ func (h *handler) closedPullRequests(w http.ResponseWriter, r *http.Request) {
 
 	tier, spec, ok := h.plane.provenTierFor(owner, repository)
 	if !ok {
-		writeErr(w, http.StatusForbidden, nodeapi.CodeRefused, "no tier scopes caches by pull request for that repository")
+		writeErr(w, http.StatusForbidden, nodeapi.CodeRefused, "no tier publishes caches by proof for that repository")
 
 		return
 	}

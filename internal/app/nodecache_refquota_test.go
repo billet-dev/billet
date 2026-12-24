@@ -28,8 +28,10 @@ type quotaHolder struct {
 	expired  [][]string
 	marks    []ceph.QuotaMark
 	scopes   [][]string
-	unread   int
-	markErr  error
+	// left are the keys a pass said it could not judge.
+	left    []string
+	unread  int
+	markErr error
 }
 
 func (q *quotaHolder) RefQuotas(context.Context) (map[string]int64, int, error) {
@@ -64,10 +66,16 @@ func (q *quotaHolder) KeyBytes(_ context.Context, keys []string) (ceph.KeyByteCo
 func (q *quotaHolder) SetQuotaMarks(_ context.Context, scopes []string, take []ceph.QuotaMark,
 ) ([]string, error) {
 	q.scopes = append(q.scopes, slices.Clone(scopes))
-	q.marks = append(q.marks, take...)
 
 	keys := []string{}
 	for _, m := range take {
+		if m.Leave {
+			q.left = append(q.left, m.Key)
+
+			continue
+		}
+
+		q.marks = append(q.marks, m)
 		keys = append(keys, m.Key)
 	}
 
@@ -555,8 +563,7 @@ func actionsKeyOf(digest string) string {
 
 // A CLOSED PULL REQUEST'S ACTIONS CACHES ARE RETIRED WITH THE REST, AND NO BRANCH'S IS (#1733):
 // said by count and by the bytes recorded for them; and a pool whose bytes could not be counted
-// holds nothing to a quota, says so, and retires them all the same, touching no mark of a
-// repository whose list was not read.
+// holds nothing to a quota, says so, and retires them all the same, leaving what a quota marked.
 func TestAClosedPullRequestsActionsCachesAreRetiredWhateverTheCount(t *testing.T) {
 	t.Parallel()
 
@@ -588,25 +595,72 @@ func TestAClosedPullRequestsActionsCachesAreRetiredWhateverTheCount(t *testing.T
 			var logs bytes.Buffer
 			holdRefQuotas(t.Context(), holder, quotaNamespace, now, plane, slog.New(slog.NewTextHandler(&logs, nil)))
 
-			took, scopes := []string{closedKey, sticky}, []string{acme, other}
+			took, left := []string{closedKey, sticky}, []string(nil)
 			if countErr != nil {
-				took, scopes = []string{closedKey}, []string{acme}
+				took, left = []string{closedKey}, []string{sticky}
+			}
+
+			if !slices.Equal(holder.left, left) {
+				t.Errorf("left %v unjudged, want %v", holder.left, left)
 			}
 
 			if len(holder.expired) != 1 || !slices.Equal(holder.expired[0], took) {
 				t.Errorf("took %v, want %v", holder.expired, took)
 			}
 
-			if len(holder.scopes) != 1 || !slices.Equal(holder.scopes[0], scopes) {
-				t.Errorf("set the marks of %v, want %v", holder.scopes, scopes)
+			if len(holder.scopes) != 1 || !slices.Equal(holder.scopes[0], []string{acme, other}) {
+				t.Errorf("set the marks of %v, want both quotas' scopes", holder.scopes)
 			}
 
 			if !strings.Contains(logs.String(), "keys=1 recorded_bytes=5242880") {
-				t.Errorf("the pass did not say what it retired:\n%s", logs.String())
+				t.Errorf("the pass did not say what is to go:\n%s", logs.String())
 			}
 
 			if said := strings.Contains(logs.String(), "rbd did not answer"); said != (countErr != nil) {
 				t.Errorf("said the count failed %t:\n%s", said, logs.String())
+			}
+		})
+	}
+}
+
+// A LIST THAT DOES NOT ANSWER FOR A PULL REQUEST WITHDRAWS NO MARK OF ITS ACTIONS CACHES (#1733),
+// whether it was cut short or not read at all: what it lists goes, and the rest is left as
+// earlier passes marked it. A key a quota governs is the quota's to judge, and is not left.
+func TestAListCutShortLeavesWhatItDoesNotName(t *testing.T) {
+	t.Parallel()
+
+	now := time.Now()
+	listed, unlisted, sticky := actionsKeyOf(node.PullRequestDigest(7)), actionsKeyOf(node.PullRequestDigest(8)), prKeyOf(8)
+
+	for name, tc := range map[string]struct {
+		plane      *closedPlane
+		took, left []string
+	}{
+		"whole": {plane: &closedPlane{answers: map[string]nodeapi.ClosedPullRequestsResponse{
+			"acme/api": {Numbers: []int64{7}, AsOf: now, Whole: true}}}, took: []string{listed}},
+		"cut short": {plane: &closedPlane{answers: map[string]nodeapi.ClosedPullRequestsResponse{
+			"acme/api": {Numbers: []int64{7}, AsOf: now}}}, took: []string{listed}, left: []string{unlisted}},
+		"not read": {plane: &closedPlane{errs: map[string]error{"acme/api": errors.New("GitHub throttled this App")}},
+			left: []string{listed, unlisted}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			holder := &quotaHolder{quotas: map[string]int64{quotaNamespace + ".scoped/untrusted/acme/api/": 1 << 30}}
+			for _, key := range []string{listed, unlisted, sticky} {
+				holder.report.Keys = append(holder.report.Keys,
+					ceph.KeyGenerations{Key: key, Current: "billet-cache/cache-g-1-x", LastUsed: now.Add(-3 * time.Hour)})
+			}
+
+			holdRefQuotas(t.Context(), holder, quotaNamespace, now, tc.plane, slog.New(slog.DiscardHandler))
+
+			var took []string
+			for _, m := range holder.marks {
+				took = append(took, m.Key)
+			}
+
+			if !slices.Equal(took, tc.took) || !slices.Equal(holder.left, tc.left) || len(holder.scopes) != 1 {
+				t.Errorf("took %v and left %v of %v, want %v and %v", took, holder.left, holder.scopes, tc.took, tc.left)
 			}
 		})
 	}

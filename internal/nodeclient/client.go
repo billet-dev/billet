@@ -1513,9 +1513,15 @@ func (c *Client) CacheAllowed(
 // ErrPlaneTooOld is a question this node's plane is too old to be asked.
 var ErrPlaneTooOld = errors.New("nodeclient: the control plane is too old to be asked this")
 
+// closedPullRequestsTimeout is past the two minutes the plane gives one read of the list, so a
+// slow read is answered, not asked for again at the node's next pass, hours later.
+const closedPullRequestsTimeout = 150 * time.Second
+
 // ClosedPullRequests asks the plane which of a ref-scoped tier's repository's pull requests
 // GitHub lists as closed (#1733). A plane below VersionClosedPullRequests is never asked:
 // ErrPlaneTooOld, which retires nothing.
+//
+// It waits as long as the plane may take to read GitHub's list, closedPullRequestsTimeout.
 func (c *Client) ClosedPullRequests(ctx context.Context, owner, repository string,
 ) (nodeapi.ClosedPullRequestsResponse, error) {
 	switch v := c.WireVersion(); {
@@ -1528,8 +1534,12 @@ func (c *Client) ClosedPullRequests(ctx context.Context, owner, repository strin
 	query := url.Values{nodeapi.ClosedPullRequestsOwnerParam: {owner},
 		nodeapi.ClosedPullRequestsRepositoryParam: {repository}}
 
+	// ITS OWN BOUND, NOT do's: the plane may read a dozen pages of GitHub's list first.
+	ctx, cancel := context.WithTimeout(ctx, closedPullRequestsTimeout)
+	defer cancel()
+
 	var response nodeapi.ClosedPullRequestsResponse
-	if err := c.do(ctx, http.MethodGet, c.nodePath("/closed-pull-requests")+"?"+query.Encode(),
+	if _, err := c.doStatus(ctx, nil, http.MethodGet, c.nodePath("/closed-pull-requests")+"?"+query.Encode(),
 		nil, &response); err != nil {
 		return nodeapi.ClosedPullRequestsResponse{}, err
 	}
@@ -2337,7 +2347,7 @@ func (c *Client) leasePath(leaseID, suffix string) string {
 
 // do performs an ordinary request under the standard deadline.
 //
-// Every caller but Poll goes through here, which is what makes the bound
+// Every caller but Poll and ClosedPullRequests goes through here, which is what makes the bound
 // universal rather than something each call site remembers.
 func (c *Client) do(ctx context.Context, method, path string, body, into any) error {
 	return c.doAt(ctx, nil, method, path, body, into)

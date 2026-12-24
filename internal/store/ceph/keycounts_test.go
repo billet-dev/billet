@@ -57,7 +57,7 @@ func TestEachKeysGenerationsAreCountedFromTheIndex(t *testing.T) {
 	// EVICTED: its image is gone and its record not yet, whose bytes are gone with it.
 	record(generationKey(goKey, gens["d"]), cachePointer{Key: goKey, Handle: gens["d"], UsedAt: now, OwnBytes: &four})
 	// THE SAME GENERATION RECORDED TWICE, under another record name, counts once.
-	record(cacheMetaPrefix+"generation.duplicate", cachePointer{Key: goKey, Handle: gens["a"]})
+	record(cacheMetaPrefix+"generation.duplicate", cachePointer{Key: goKey, Handle: gens["a"], OwnBytes: &three})
 
 	// ONE GENERATION, TWO KEYS: once in each row, once in the pool.
 	record(pointerKey(npmKey), cachePointer{Key: npmKey, Handle: gens["x"], UsedAt: now.Add(-3 * time.Hour)})

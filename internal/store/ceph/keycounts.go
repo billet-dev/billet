@@ -245,6 +245,7 @@ func (c *Client) keyGenerationsAt(ctx context.Context, now time.Time) (Generatio
 	all := map[string]bool{}
 	held := map[string]bool{}
 	used := map[string]time.Time{}
+	counted := map[[2]string]bool{}
 
 	entry := func(key string) *KeyGenerations {
 		if byKey[key] == nil {
@@ -295,7 +296,9 @@ func (c *Client) keyGenerationsAt(ctx context.Context, now time.Time) (Generatio
 		}
 
 		if present[record.Handle] {
-			if !handles[record.Key][record.Handle] && record.OwnBytes != nil {
+			// ONCE, by whichever of a generation's records says it.
+			if at := [2]string{record.Key, record.Handle}; record.OwnBytes != nil && !counted[at] {
+				counted[at] = true
 				e.RecordedBytes += *record.OwnBytes
 			}
 
@@ -692,9 +695,13 @@ func (c *Client) RefQuotas(ctx context.Context) (map[string]int64, int, error) {
 type QuotaMark struct {
 	Key      string
 	LastUsed time.Time
+	// Leave says the plan could not judge the key, so a mark it has stands and one it lacks
+	// is not made: could-not-tell withdraws nothing (#1733).
+	Leave bool
 }
 
-// SetQuotaMarks makes the quota marks of the keys under scopes exactly take (#1720), under the
+// SetQuotaMarks makes the quota marks of the keys under scopes exactly take (#1720), but for the keys
+// take leaves as they are, under the
 // cache lock: a key of take is marked, its pointer and every generation record of it, so the
 // lineage its pointer kept goes with it, only where neither its pointer nor its current
 // generation was used since the plan read it nor within supersededGrace, and no job's live
@@ -716,10 +723,16 @@ func (c *Client) SetQuotaMarks(ctx context.Context, scopes []string, take []Quot
 		return nil, pinErr
 	}
 
-	wanted := map[string]time.Time{}
+	wanted, leave := map[string]time.Time{}, map[string]bool{}
 	for _, m := range take {
 		if err := checkCacheKey(m.Key); err != nil {
 			return nil, err
+		}
+
+		if m.Leave {
+			leave[m.Key] = true
+
+			continue
 		}
 
 		wanted[m.Key] = m.LastUsed
@@ -729,7 +742,7 @@ func (c *Client) SetQuotaMarks(ctx context.Context, scopes []string, take []Quot
 		return slices.ContainsFunc(scopes, func(scope string) bool { return scope != "" && strings.HasPrefix(key, scope) })
 	}
 
-	pass := quotaMarkPass{wanted: wanted, inScope: inScope}
+	pass := quotaMarkPass{wanted: wanted, leave: leave, inScope: inScope}
 
 	// IN SHORT HOLDS, as eviction takes the lock (evictionHoldLimit): a job waiting to clone
 	// gives up after a minute, which one hold for the whole budget would spend.
@@ -773,6 +786,7 @@ func (c *Client) SetQuotaMarks(ctx context.Context, scopes []string, take []Quot
 // quotaMarkPass is one SetQuotaMarks across the holds of the cache lock it takes.
 type quotaMarkPass struct {
 	wanted  map[string]time.Time
+	leave   map[string]bool
 	inScope func(key string) bool
 	// marked are the keys the last hold found or left marked, and spent how long the holds
 	// took together.
@@ -918,6 +932,10 @@ func (c *Client) applyQuotaMarks(ctx context.Context, now time.Time, pass *quota
 				}
 			}
 
+			continue
+		}
+
+		if pass.leave[key] {
 			continue
 		}
 

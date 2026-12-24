@@ -49,6 +49,10 @@ type refQuotaPlan struct {
 	takings    []refQuotaTaking
 	retirings  []refRetiring
 	unreadable int
+	// leave are the keys the pass could not judge, whose marks stand: an Actions cache whose
+	// pull request GitHub's list, unread or cut short, does not say is open or closed, and, where
+	// the count failed, every key a quota governs.
+	leave []ceph.QuotaMark
 	// uncounted is why the pull requests' caches could not be counted, so none is held to a
 	// quota this pass; what is retired needs no count.
 	uncounted error
@@ -64,8 +68,8 @@ type closedPullsAsker interface {
 
 const (
 	// closedPullsAskTimeout bounds one repository's question to the plane, which may read GitHub,
-	// up to twelve pages one after another.
-	closedPullsAskTimeout = 90 * time.Second
+	// up to twelve pages one after another, within two minutes.
+	closedPullsAskTimeout = 150 * time.Second
 	// closedPullsRegisterWait is how long a pass waits for its node to register before it asks:
 	// a node's first pass begins as it starts, and the next is hours away.
 	closedPullsRegisterWait = 2 * time.Minute
@@ -99,6 +103,9 @@ func planeAnswersClosed(ctx context.Context, closed closedPullsAsker) bool {
 type refRetiring struct {
 	scope, repository string
 	retire            []ceph.QuotaMark
+	// judged are the keys whose pull request the list answers for: listed as closed, or absent
+	// from a list read whole.
+	judged []string
 	// bytes is what the retired keys' records say was written to them.
 	bytes        int64
 	couldNotTell error
@@ -148,7 +155,8 @@ func holdRefQuotas(ctx context.Context, storage any, namespace string, now time.
 			log.Info("could not tell which of a repository's pull requests closed, so none of their caches is "+
 				"retired this pass", "repository", r.repository, "reason", r.couldNotTell)
 		case len(r.retire) > 0:
-			log.Info("retiring the caches of pull requests GitHub lists as closed", "repository", r.repository,
+			// WHAT STILL STANDS OF THEM, one an earlier pass marked and no sweep has reached among it.
+			log.Info("the caches of pull requests GitHub lists as closed are to go", "repository", r.repository,
 				"keys", len(r.retire), "recorded_bytes", r.bytes)
 		}
 
@@ -172,7 +180,7 @@ func holdRefQuotas(ctx context.Context, storage any, namespace string, now time.
 		take = append(take, t.take...)
 	}
 
-	marked, err := holder.SetQuotaMarks(ctx, plan.scopes, take)
+	marked, err := holder.SetQuotaMarks(ctx, plan.scopes, slices.Concat(take, plan.leave))
 
 	// STOPPED AT ITS BUDGET ALONE is no failure; anything joined to it, such as the lock's
 	// release, is.
@@ -247,13 +255,16 @@ func planRefQuotas(ctx context.Context, holder refQuotaHolder, namespace string,
 		scopes[scope] = true
 	}
 
-	// listed are the scopes whose closed pull requests were read.
-	retired, listed := map[string]bool{}, map[string]bool{}
+	retired, judged := map[string]bool{}, map[string]bool{}
 
 	if closed != nil {
 		for _, r := range retireClosedPulls(ctx, closed, namespace, report.Keys, now) {
 			if r.couldNotTell == nil {
-				scopes[r.scope], listed[r.scope] = true, true
+				scopes[r.scope] = true
+			}
+
+			for _, key := range r.judged {
+				judged[key] = true
 			}
 
 			for _, m := range r.retire {
@@ -265,6 +276,13 @@ func planRefQuotas(ctx context.Context, holder refQuotaHolder, namespace string,
 	}
 
 	plan.scopes = slices.Sorted(maps.Keys(scopes))
+
+	for _, k := range report.Keys {
+		// NO QUOTA GOVERNS AN ACTIONS CACHE, so only the list says its mark goes or stands.
+		if _, _, ok := node.CacheKeyRef(namespace, k.Key); ok && !judged[k.Key] && !node.CacheKeyIsRef(namespace, k.Key) {
+			plan.leave = append(plan.leave, ceph.QuotaMark{Key: k.Key, Leave: true})
+		}
+	}
 
 	byScope := map[string][]ceph.KeyGenerations{}
 	var all []string
@@ -292,9 +310,11 @@ func planRefQuotas(ctx context.Context, holder refQuotaHolder, namespace string,
 	count, err := holder.KeyBytes(ctx, all)
 	if err != nil {
 		// WHAT IS RETIRED STANDS WITHOUT A COUNT (#1733), which reads every image of the pool and
-		// can run past its bound. A scope whose list was not read keeps the marks it has.
+		// can run past its bound; what a quota marked before is not judged, and stands.
 		plan.uncounted = err
-		plan.scopes = slices.DeleteFunc(plan.scopes, func(scope string) bool { return !listed[scope] })
+		for _, key := range all {
+			plan.leave = append(plan.leave, ceph.QuotaMark{Key: key, Leave: true})
+		}
 
 		return plan, nil
 	}
@@ -415,6 +435,10 @@ func retireClosedPulls(ctx context.Context, closed closedPullsAsker, namespace s
 		}
 
 		for _, h := range byScope[scope] {
+			if answer.Whole || digests[h.digest] {
+				r.judged = append(r.judged, h.key.Key)
+			}
+
 			if digests[h.digest] && h.key.Current != "" && h.key.LastUsed.Before(answer.AsOf) &&
 				now.Sub(h.key.LastUsed) >= refQuotaIdle {
 				r.retire = append(r.retire, ceph.QuotaMark{Key: h.key.Key, LastUsed: h.key.LastUsed})
