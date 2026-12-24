@@ -1,6 +1,7 @@
 package ceph
 
 import (
+	"cmp"
 	"context"
 	"fmt"
 	"log/slog"
@@ -11,8 +12,8 @@ import (
 	"time"
 )
 
-// lockLine is this process's own line for the cache index lock: whoever is at its head
-// asks Ceph for the lock, and everyone else waits here.
+// lockLine is this process's own line for the cache index lock. It decides who asks Ceph
+// for the lock and never who has it.
 //
 // THE LOCK ITSELF HAS NO ORDER. Every waiter asked again each cacheLockRetryDelay and
 // whoever asked at the right moment had it, so an eviction pass that let it go every few
@@ -20,11 +21,18 @@ import (
 // ten minutes, every holder this same process (the reference deployment, 2026-12-24). A
 // waiter on another node is still seen only by the gap eviction leaves.
 type lockLine struct {
-	mu      sync.Mutex
-	head    *lockTurn
-	waiting []*lockTurn
-	stats   map[string]*lockUse
-	since   time.Time
+	mu sync.Mutex
+	// turns are everyone in the line, whether waiting or asking, and holding is the one
+	// that has the lock, no longer among them.
+	turns   []*lockTurn
+	holding *lockTurn
+	// still is when the line last moved: when it stopped being empty, or a hold ended.
+	still time.Time
+	// changed is closed, and made again, whenever any of these change.
+	changed chan struct{}
+
+	stats map[string]*lockUse
+	since time.Time
 }
 
 // lockTurn is one operation's place in the line.
@@ -32,17 +40,19 @@ type lockTurn struct {
 	op      string
 	class   lockClass
 	arrived time.Time
-	// began is when it last came to the head.
-	began time.Time
-	ready chan struct{}
+	// held is when it took the lock, and patient whether it had waited lockPatience by then.
+	held    time.Time
+	patient bool
 }
 
 // lockClass orders the line, the lowest first.
 type lockClass int
 
 const (
+	// lockPastPatience is any turn that has waited lockPatience.
+	lockPastPatience lockClass = iota
 	// lockForClone is what a job is waiting for before it goes on.
-	lockForClone lockClass = iota
+	lockForClone
 	lockForJob
 	// lockForUpkeep is eviction, its sweeps and the index's own bookkeeping.
 	lockForUpkeep
@@ -52,6 +62,17 @@ const (
 // arrived, ahead of every one that has waited less, so nothing starves: upkeep that never
 // ran would let the pool fill, which costs every job its cache.
 const lockPatience = 10 * time.Second
+
+// lockAskAlone is how long only the first in the line asks Ceph. Past it, with nobody of
+// this process holding the lock, every operation a job makes asks for itself: what keeps
+// the first from it is outside this process, and taking turns at it would have a store
+// that does not answer fail them one after another, and a lock whose holder died be
+// watched by one alone, whose time can end before CacheLockStaleAfter's proof does.
+const lockAskAlone = 2 * time.Second
+
+// lockLineRecheck is how often a waiter looks at the line though nothing changed it, since
+// lockPatience and lockAskAlone pass by themselves.
+const lockLineRecheck = 250 * time.Millisecond
 
 // lockUse is what one kind of operation did with the lock since it was last logged.
 type lockUse struct {
@@ -67,77 +88,91 @@ func (l *lockLine) enter(op string, class lockClass) *lockTurn {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 
-	turn := &lockTurn{op: op, class: class, arrived: time.Now(), ready: make(chan struct{})}
-	l.waiting = append(l.waiting, turn)
-	l.advance()
+	turn := &lockTurn{op: op, class: class, arrived: time.Now()}
+	if len(l.turns) == 0 && l.holding == nil {
+		l.still = turn.arrived
+	}
+	l.turns = append(l.turns, turn)
+	l.wake()
 
 	return turn
 }
 
-// leave takes turn out of the line, wherever it is in it.
+// took records that turn has the lock.
+func (l *lockLine) took(turn *lockTurn) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+
+	turn.held = time.Now()
+	turn.patient = turn.held.Sub(turn.arrived) >= lockPatience
+	l.turns = slices.DeleteFunc(l.turns, func(t *lockTurn) bool { return t == turn })
+	l.holding = turn
+	l.wake()
+}
+
+// leave takes turn out of the line, whether it held the lock or gave up.
 func (l *lockLine) leave(turn *lockTurn) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 
-	if l.head == turn {
-		l.head = nil
+	if l.holding == turn {
+		l.holding, l.still = nil, time.Now()
 	}
-	l.waiting = slices.DeleteFunc(l.waiting, func(t *lockTurn) bool { return t == turn })
-	l.advance()
+	l.turns = slices.DeleteFunc(l.turns, func(t *lockTurn) bool { return t == turn })
+	l.wake()
 }
 
-// cede puts the head back in the line where it arrived, for one that found the lock held
-// elsewhere: a turn that goes before it need not wait behind it for that holder.
-func (l *lockLine) cede(turn *lockTurn) {
+// wake has every waiter look at the line again. Called with mu held.
+func (l *lockLine) wake() {
+	if l.changed != nil {
+		close(l.changed)
+	}
+	l.changed = make(chan struct{})
+}
+
+// mayAsk reports whether turn asks Ceph for the lock now, and otherwise what is closed
+// when the line changes.
+func (l *lockLine) mayAsk(turn *lockTurn) (bool, <-chan struct{}) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 
-	if l.head != turn {
-		return
-	}
-	l.head = nil
-	turn.ready = make(chan struct{})
-	l.waiting = append(l.waiting, turn)
-	l.advance()
-}
-
-// advance brings the next turn to an empty head. Called with mu held.
-func (l *lockLine) advance() {
-	if l.head != nil || len(l.waiting) == 0 {
-		return
+	if l.holding != nil {
+		return false, l.changed
 	}
 
 	now := time.Now()
 	class := func(t *lockTurn) lockClass {
 		if now.Sub(t.arrived) >= lockPatience {
-			return -1
+			return lockPastPatience
 		}
 
 		return t.class
 	}
-	next := slices.MinFunc(l.waiting, func(a, b *lockTurn) int {
-		if by := int(class(a)) - int(class(b)); by != 0 {
-			return by
-		}
-
-		return a.arrived.Compare(b.arrived)
+	if now.Sub(l.still) >= lockAskAlone && class(turn) != lockForUpkeep {
+		return true, nil
+	}
+	first := slices.MinFunc(l.turns, func(a, b *lockTurn) int {
+		return cmp.Or(cmp.Compare(class(a), class(b)), a.arrived.Compare(b.arrived))
 	})
-	l.waiting = slices.DeleteFunc(l.waiting, func(t *lockTurn) bool { return t == next })
-	next.began = now
-	l.head = next
-	close(next.ready)
+
+	return first == turn, l.changed
 }
 
-// wait blocks until turn is at the head, calling slow once if late elapses first.
+// wait blocks until turn may ask Ceph for the lock, calling slow once if late elapses
+// first.
 func (l *lockLine) wait(ctx context.Context, turn *lockTurn, late <-chan time.Time, slow func()) error {
-	l.mu.Lock()
-	ready := turn.ready
-	l.mu.Unlock()
+	recheck := time.NewTicker(lockLineRecheck)
+	defer recheck.Stop()
 
 	for {
-		select {
-		case <-ready:
+		ask, changed := l.mayAsk(turn)
+		if ask {
 			return nil
+		}
+
+		select {
+		case <-changed:
+		case <-recheck.C:
 		case <-ctx.Done():
 			return ctx.Err()
 		case <-late:
@@ -147,29 +182,39 @@ func (l *lockLine) wait(ctx context.Context, turn *lockTurn, late <-chan time.Ti
 	}
 }
 
-// jobWaits reports whether anything but upkeep is waiting.
-func (l *lockLine) jobWaits() bool {
+// yields reports whether upkeep that has the lock lets it go early: a job's operation
+// waits, and the upkeep had not itself waited lockPatience, after which it keeps its whole
+// hold or a busy day would leave eviction behind what jobs publish.
+func (l *lockLine) yields() bool {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 
-	return slices.ContainsFunc(l.waiting, func(t *lockTurn) bool { return t.class != lockForUpkeep })
+	return l.holding != nil && !l.holding.patient &&
+		slices.ContainsFunc(l.turns, func(t *lockTurn) bool { return t.class != lockForUpkeep })
 }
 
-// doing is what this process's head is doing, "" where nothing is at it.
+// doing is what this process is doing with the lock, "" where it does not have it.
 func (l *lockLine) doing() string {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 
-	if l.head == nil {
+	if l.holding == nil {
 		return ""
 	}
 
-	return fmt.Sprintf("%s, for %s", l.head.op, time.Since(l.head.began).Round(time.Second))
+	return fmt.Sprintf("%s, for %s", l.holding.op, time.Since(l.holding.held).Round(time.Second))
 }
 
 // used records one hold, and logs every kind's since the last time once lockUseEvery has
 // passed.
 func (l *lockLine) used(log *slog.Logger, op string, waited, held time.Duration) {
+	// SAID AFTER THE LINE IS LET GO, so a slow log holds nobody up.
+	if over, uses := l.record(op, waited, held); uses != "" {
+		log.Info("what the cache index lock was held for", "over", over.Round(time.Second), "uses", uses)
+	}
+}
+
+func (l *lockLine) record(op string, waited, held time.Duration) (time.Duration, string) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 
@@ -188,7 +233,7 @@ func (l *lockLine) used(log *slog.Logger, op string, waited, held time.Duration)
 
 	over := now.Sub(l.since)
 	if over < lockUseEvery {
-		return
+		return 0, ""
 	}
 	var said []string
 	for _, op := range slices.Sorted(maps.Keys(l.stats)) {
@@ -197,7 +242,7 @@ func (l *lockLine) used(log *slog.Logger, op string, waited, held time.Duration)
 			use.held.Round(10*time.Millisecond), use.longestHeld.Round(10*time.Millisecond),
 			use.longestWaited.Round(10*time.Millisecond)))
 	}
-	log.Info("what the cache index lock was held for", "over", over.Round(time.Second),
-		"uses", strings.Join(said, "; "))
 	l.stats, l.since = nil, time.Time{}
+
+	return over, strings.Join(said, "; ")
 }

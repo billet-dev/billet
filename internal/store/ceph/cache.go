@@ -368,9 +368,9 @@ func (c *Client) withCacheLockReleased(
 		case <-timer.C:
 		}
 		waited = elapsed()
-		c.lockLine.cede(turn)
 	}
 
+	c.lockLine.took(turn)
 	waited = elapsed()
 	lockedAt := now.Add(waited)
 	taken := c.now()
@@ -401,10 +401,15 @@ type cacheLockUse struct {
 	class lockClass
 }
 
-// lockingFor names the operation that takes the cache index lock under ctx, for the log
-// and the errors alone.
+// lockingFor names the operation that takes the cache index lock under ctx, which goes
+// where cloningFor put it, if it did, and otherwise after a clone.
 func lockingFor(ctx context.Context, op string) context.Context {
-	return context.WithValue(ctx, cacheLockOpKey{}, cacheLockUse{op: op, class: lockForJob})
+	class := lockForJob
+	if _, set := cacheLockOp(ctx); set == lockForClone {
+		class = lockForClone
+	}
+
+	return context.WithValue(ctx, cacheLockOpKey{}, cacheLockUse{op: op, class: class})
 }
 
 // cloningFor is lockingFor for what a job waits on, which goes first.
@@ -1217,7 +1222,9 @@ func (c *Client) cleanupSnapshotFailure(
 	stage, candidate string,
 	primary error,
 ) error {
-	cleanupCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), c.wait)
+	// AHEAD IN THE LINE FOR THE LOCK, since its own bound is short and what it could not
+	// give back keeps a generation for hours.
+	cleanupCtx, cancel := context.WithTimeout(cloningFor(context.WithoutCancel(ctx), "a cleanup"), c.wait)
 	defer cancel()
 
 	var failures []error
@@ -1589,7 +1596,9 @@ func (c *Client) cleanupCloneFailure(
 	leaseID, handle string,
 	primary error,
 ) error {
-	cleanupCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), c.wait)
+	// AHEAD IN THE LINE FOR THE LOCK, since its own bound is short and what it could not
+	// give back keeps a generation for hours.
+	cleanupCtx, cancel := context.WithTimeout(cloningFor(context.WithoutCancel(ctx), "a cleanup"), c.wait)
 	defer cancel()
 
 	volume := storecontract.Volume{
@@ -2794,7 +2803,7 @@ const upkeepYieldAfter = time.Second
 func (c *Client) upkeepHeldEnough(started time.Time) bool {
 	held := c.now().Sub(started)
 
-	return held >= evictionHoldLimit || held >= upkeepYieldAfter && c.lockLine.jobWaits()
+	return held >= evictionHoldLimit || held >= upkeepYieldAfter && c.lockLine.yields()
 }
 
 // evictionRoundGap is how long eviction leaves the cache lock free between rounds:

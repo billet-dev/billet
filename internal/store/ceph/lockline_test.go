@@ -32,6 +32,7 @@ func TestTheLockLineOrdersItsTurns(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
 				var line lockLine
 				first := line.enter("first", lockForJob)
+				line.took(first)
 
 				var (
 					mu   sync.Mutex
@@ -44,6 +45,7 @@ func TestTheLockLineOrdersItsTurns(t *testing.T) {
 						if err := line.wait(t.Context(), turn, nil, nil); err != nil {
 							t.Errorf("%s: %v", op, err)
 						}
+						line.took(turn)
 						mu.Lock()
 						went = append(went, op)
 						mu.Unlock()
@@ -63,7 +65,7 @@ func TestTheLockLineOrdersItsTurns(t *testing.T) {
 				if !slices.Equal(went, tc.want) {
 					t.Errorf("went %v, want %v", went, tc.want)
 				}
-				if line.head != nil || len(line.waiting) != 0 {
+				if line.holding != nil || len(line.turns) != 0 {
 					t.Error("the line is not empty after everyone left it")
 				}
 			})
@@ -71,40 +73,102 @@ func TestTheLockLineOrdersItsTurns(t *testing.T) {
 	}
 }
 
-// ONE THAT GIVES UP LEAVES THE LINE, whether it was waiting or had just been called, and
-// one that finds the lock held elsewhere lets a clone go before it.
-func TestATurnGivenUpOrCededHoldsNobodyUp(t *testing.T) {
+// ONE THAT GIVES UP LEAVES THE LINE, and upkeep yields only to a job, and only where it
+// had not itself waited past the patience.
+func TestTheLockLineLetsGo(t *testing.T) {
 	t.Parallel()
 
-	var line lockLine
-	head := line.enter("head", lockForUpkeep)
-	gone := line.enter("gone", lockForClone)
-	ctx, cancel := context.WithCancel(t.Context())
-	cancel()
-	if err := line.wait(ctx, gone, nil, nil); !errors.Is(err, context.Canceled) {
-		t.Fatalf("wait = %v, want the cancellation", err)
-	}
-	line.leave(gone)
+	synctest.Test(t, func(t *testing.T) {
+		var line lockLine
+		upkeep := line.enter("upkeep", lockForUpkeep)
+		gone := line.enter("gone", lockForClone)
+		if ask, _ := line.mayAsk(upkeep); ask {
+			t.Error("upkeep asks ahead of a clone")
+		}
+		time.Sleep(lockAskAlone)
+		if ask, _ := line.mayAsk(upkeep); ask {
+			t.Error("upkeep asks beside a clone where the line does not move")
+		}
+		line.took(upkeep)
+		ctx, cancel := context.WithCancel(t.Context())
+		cancel()
+		if err := line.wait(ctx, gone, nil, nil); !errors.Is(err, context.Canceled) {
+			t.Fatalf("wait = %v, want the cancellation", err)
+		}
+		if !line.yields() {
+			t.Error("upkeep does not yield to a waiting clone")
+		}
+		line.leave(gone)
+		more := line.enter("more upkeep", lockForUpkeep)
+		if line.yields() {
+			t.Error("upkeep yields to upkeep")
+		}
+		line.leave(upkeep)
+		if ask, _ := line.mayAsk(more); !ask {
+			t.Error("the last in the line does not ask")
+		}
+		time.Sleep(lockPatience)
+		line.took(more)
+		line.enter("clone", lockForClone)
+		if line.yields() {
+			t.Error("upkeep that waited past the patience yields its hold")
+		}
+	})
+}
 
-	clone := line.enter("clone", lockForClone)
-	if !line.jobWaits() {
-		t.Error("a waiting clone is not said to wait")
-	}
-	line.cede(head)
-	if line.head != clone {
-		t.Fatalf("the head after a cede is %q, want the clone", line.head.op)
-	}
-	if line.jobWaits() {
-		t.Error("upkeep waiting alone is said to be a job")
-	}
-	// CALLED AND THEN GIVEN UP: its place passes on.
-	line.leave(clone)
-	if line.head != head {
-		t.Fatal("the ceded turn did not come back to the head")
-	}
-	line.leave(head)
-	if line.head != nil {
-		t.Error("the line has a head after everyone left it")
+// WHERE NOTHING OF THIS PROCESS HAS THE LOCK, a job's operations stop taking turns at
+// asking: a store that does not answer fails them together, as it did without a line, and
+// every one of them watches a lock whose holder died.
+func TestJobsAskTogetherWhereTheLineDoesNotMove(t *testing.T) {
+	t.Parallel()
+
+	synctest.Test(t, func(t *testing.T) {
+		f := newCacheFake()
+		inner := slowStore(f, 0, 0)
+		c := evictingClient(t, f, func(ctx context.Context, bin string, args []string) ([]byte, error) {
+			if slices.Contains(args, "lock") {
+				time.Sleep(30 * time.Second)
+
+				return nil, errors.New("rbd: couldn't connect to the cluster")
+			}
+
+			return inner(ctx, bin, args)
+		})
+
+		began := time.Now()
+		var all sync.WaitGroup
+		for i := range 8 {
+			all.Go(func() {
+				err := c.withCacheLock(cloningFor(t.Context(), "a clone"), time.Now(),
+					func(time.Time) error { return nil })
+				if err == nil || !strings.Contains(err.Error(), "couldn't connect") {
+					t.Errorf("clone %d = %v, want the store's own error", i, err)
+				}
+			})
+		}
+		all.Wait()
+		if took := time.Since(began); took > 70*time.Second {
+			t.Errorf("the last clone failed after %s, so they failed one after another", took)
+		}
+	})
+}
+
+// AN OPERATION THAT PANICS LEAVES THE LINE, or everything after it would wait for ever.
+func TestAPanicLeavesTheLockLine(t *testing.T) {
+	t.Parallel()
+
+	f := newCacheFake()
+	c := evictingClient(t, f, f.run)
+	func() {
+		defer func() {
+			if recover() == nil {
+				t.Error("the panic was swallowed")
+			}
+		}()
+		_ = c.withCacheLock(t.Context(), time.Now(), func(time.Time) error { panic("in hand") })
+	}()
+	if c.lockLine.holding != nil || len(c.lockLine.turns) != 0 {
+		t.Error("the line still holds the operation that panicked")
 	}
 }
 
@@ -310,7 +374,9 @@ func TestOperationsWaitInTheirOwnClass(t *testing.T) {
 	inner := c.run
 	c.run = func(ctx context.Context, bin string, args []string) ([]byte, error) {
 		if slices.Contains(args, "lock") && slices.Contains(args, "add") {
-			seen[c.lockLine.head.op] = c.lockLine.head.class
+			for _, turn := range c.lockLine.turns {
+				seen[turn.op] = turn.class
+			}
 		}
 
 		return inner(ctx, bin, args)
@@ -328,13 +394,26 @@ func TestOperationsWaitInTheirOwnClass(t *testing.T) {
 	if err := c.Evict(t.Context(), 7*24*time.Hour); err != nil {
 		t.Fatalf("Evict: %v", err)
 	}
+	f.metadata[c.cacheIndex()][fenceKey("gone")] = "1"
+	if n, err := c.collectFences(t.Context(), time.Minute, time.Millisecond); err != nil || n != 1 {
+		t.Fatalf("collectFences = %d, %v", n, err)
+	}
 	for op, want := range map[string]lockClass{
-		"a clone": lockForClone, "a discard": lockForJob,
+		"a clone": lockForClone, "a discard": lockForJob, "collecting fence records": lockForUpkeep,
 		"setting quota marks": lockForUpkeep, evictExpired.String(): lockForUpkeep,
 	} {
 		if got, ok := seen[op]; !ok || got != want {
 			t.Errorf("%s asked in class %d (%v), want %d; saw %v", op, got, ok, want, seen)
 		}
+	}
+
+	// A CLONE'S OWN CLEANUP keeps the clone's place, since a job waits on it too.
+	primary := errors.New("the clone failed")
+	if err := c.cleanupCloneFailure(t.Context(), "lease", volume.Handle, primary); !errors.Is(err, primary) {
+		t.Fatalf("cleanupCloneFailure = %v", err)
+	}
+	if got := seen["a discard"]; got != lockForClone {
+		t.Errorf("a clone's cleanup asked in class %d, want %d", got, lockForClone)
 	}
 }
 
@@ -406,4 +485,48 @@ func TestACloneGoesBeforeUpkeepWaitingForAnotherHost(t *testing.T) {
 			t.Errorf("went %v, want %v", went, want)
 		}
 	})
+}
+
+// EVERY KIND OF UPKEEP LETS GO EARLY for a job, not eviction alone.
+func TestIndexUpkeepLetsGoEarlyForAWaitingClone(t *testing.T) {
+	t.Parallel()
+
+	const a, b = "acme/api/sticky-ref/a/npm", "acme/api/sticky-ref/b/npm"
+
+	f := newCacheFake()
+	idle := time.Now().UTC().Add(-2 * time.Hour)
+	c, _ := quotaClock(t, f, 2*upkeepYieldAfter, 0)
+	quotaGeneration(t, f, c, a, idle, 1)
+	quotaGeneration(t, f, c, b, idle, 2)
+	index := f.metadata[c.cacheIndex()]
+	index[fenceKey("gone-1")], index[fenceKey("gone-2")], index[fenceCounterKey] = "1", "2", "9"
+	clock := c.clock()
+	c.clock = func() time.Time { return clock }
+	f.onMetaRemove = func(string) error {
+		clock = clock.Add(2 * upkeepYieldAfter)
+
+		return nil
+	}
+	inner := c.run
+	c.run = func(ctx context.Context, bin string, args []string) ([]byte, error) {
+		if slices.Contains(args, "image-meta") && slices.Contains(args, "set") {
+			clock = clock.Add(2 * upkeepYieldAfter)
+		}
+
+		return inner(ctx, bin, args)
+	}
+
+	c.lockLine.took(c.lockLine.enter("upkeep", lockForUpkeep))
+	c.lockLine.enter("clone", lockForClone)
+
+	if removed, more, err := c.collectFenceBatch(t.Context()); err != nil || removed != 1 || !more {
+		t.Errorf("collectFenceBatch = %d, %v, %v, want one removal and more left", removed, more, err)
+	}
+	pass := quotaMarkPass{wanted: map[string]time.Time{a: idle, b: idle}, inScope: func(string) bool { return true }}
+	if err := c.applyQuotaMarks(t.Context(), clock, &pass); !errors.Is(err, errQuotaHoldSpent) {
+		t.Errorf("applyQuotaMarks = %v, want its hold spent after one write", err)
+	}
+	if pass.writing != a || quotaMarked(t, f, c, generationKey(b, "g2")) {
+		t.Error("the quota's hold went on past its first writes")
+	}
 }
