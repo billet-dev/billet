@@ -152,6 +152,34 @@ func TestAStartThatCouldNotBeWrittenMovesWhenTheRecordBegan(t *testing.T) {
 	}
 }
 
+// NOR IS ONE WHOSE LAUNCH FAILED OVER A RUNNING GUEST LEFT OUT: its backend may have loaded the image.
+func TestAFailedLaunchOverARunningGuestCountsAsAStart(t *testing.T) {
+	t.Parallel()
+
+	path := filepath.Join(t.TempDir(), "starts.json")
+	host := newBrowsingHost(t, &fakeEngine{})
+	host.launchErr = errors.New("ended, restored and refused")
+
+	cmd := aBrowserLaunch(t)
+	cmd.Golden.Disk = "gold@7"
+
+	name := provider.InstanceName(cmd.Compute)
+	host.live[name] = &provider.Instance{ID: name, Name: name, Running: true}
+
+	a, node := newAllocatorWithHost(t)
+	r := New(workspaceLedger{Allocator: a}, node, &fakeJIT{setID: 7}, host, slog.New(slog.DiscardHandler),
+		WithBrowserImageStarts(path))
+
+	if res := r.WorkspaceCommand(t.Context(), nodeapi.CommandBrowserLaunch, cmd, false); res.OK {
+		t.Fatal("a launch that failed answered it started")
+	}
+
+	rec, _, err := (&imageStarts{path: path}).read(time.Now())
+	if err != nil || rec.Starts["gold@7"].Compute != cmd.Compute {
+		t.Errorf("the record names %+v, %v; want this start the image's last", rec.Starts["gold@7"], err)
+	}
+}
+
 // A GUEST FOUND RUNNING AND MADE AGAIN LOADED ITS IMAGE: its start is noted, measured from the
 // image's last, and not said to be resumed.
 func TestAGuestMadeAfreshCountsAsAStart(t *testing.T) {

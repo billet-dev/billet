@@ -39,7 +39,12 @@ func launchBrowser(t *testing.T, h *harness, spec provider.Spec, want provider.S
 	h.onJailer = func(id string) { vmm = h.serveVMM(t, id) }
 	h.mu.Unlock()
 
-	_, err := h.p.LaunchBrowser(t.Context(), spec, "gold-1", want)
+	inst, err := h.p.LaunchBrowser(t.Context(), spec, "gold-1", want)
+
+	// EVERY LAUNCH SAYS WHETHER IT MADE ITS GUEST, whatever it found.
+	if err == nil && inst.Reused != (vmm == nil) {
+		t.Errorf("a launch that restored a fork: %t, said its guest was reused: %t", vmm != nil, inst.Reused)
+	}
 
 	return vmm, err
 }

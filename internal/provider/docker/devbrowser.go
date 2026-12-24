@@ -960,7 +960,14 @@ func (d *DevBrowsers) LaunchBrowser(
 		// gate refuses (its address changed in a restart) is started afresh below.
 		err := d.admit(ctx, gate, spec.Name, c, session, hosts)
 		if err == nil {
-			return d.ready(ctx, spec.Name, session, c.id)
+			inst, err := d.ready(ctx, spec.Name, session, c.id)
+			if err != nil {
+				return nil, err
+			}
+
+			inst.Reused = true
+
+			return inst, nil
 		}
 
 		d.log.Warn("a dev session's running container was refused at its gateway, and is started afresh",

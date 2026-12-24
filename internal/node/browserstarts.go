@@ -50,8 +50,9 @@ const (
 // imageStartsRecord is when this node last started each browser image.
 type imageStartsRecord struct {
 	Schema int `json:"schema"`
-	// Since is when the record became whole: every start from then on is in it, so an image it
-	// does not name was not started by this node since, and before then nothing is known.
+	// Since is when the record became whole: every start after it is in it, so an image it
+	// does not name was not started by this node after it, and of a start at it or before nothing
+	// is known.
 	Since  time.Time             `json:"since"`
 	Starts map[string]imageStart `json:"starts"`
 }

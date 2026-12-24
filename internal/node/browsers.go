@@ -356,11 +356,11 @@ func (r *Runner) browserLaunch(ctx context.Context, cmd nodeapi.WorkspaceCommand
 	took.resumed = launched != nil && launched.Reused
 
 	// A GUEST FOUND RUNNING MAY BE ENDED AND ITS IMAGE LOADED AGAIN by its backend, which alone
-	// says it did not; one whose launch failed may have been.
+	// says it did not; one whose launch failed may have been. NOTED AS OF BEFORE THE LAUNCH, as any is.
 	if running && !took.resumed {
 		var kept error
 		if took.lastStarted, took.keptSince, kept = r.imageStarts.note(cmd.Golden.Disk, cmd.Compute, false,
-			time.Now); kept != nil {
+			func() time.Time { return began }); kept != nil {
 			r.log.Warn("could not keep when a browser image last started", "session", cmd.Browser.Session, "error", kept)
 		}
 	}
