@@ -667,6 +667,39 @@ func TestAListCutShortLeavesWhatItDoesNotName(t *testing.T) {
 	}
 }
 
+// ONE REPOSITORY'S ANSWER SERVES ITS SCOPES AND NO OTHER REPOSITORY'S (#1733): two tiers of different
+// trust share it, and another repository's pull request of the same number, open there, is kept.
+func TestAnAnswerServesItsOwnRepositoryAlone(t *testing.T) {
+	t.Parallel()
+
+	now := time.Now()
+	key := func(trust, repository string) string {
+		return quotaNamespace + ".scoped/" + trust + "/" + repository + "/amd64/actions/" + node.PullRequestDigest(7) + "/" +
+			strings.Repeat("ab", 32) + "/npm"
+	}
+	kept, trusted, untrusted := key("untrusted", "acme/web"), key("trusted", "acme/api"), key("untrusted", "acme/api")
+
+	holder := &quotaHolder{}
+	for _, k := range []string{kept, trusted, untrusted} {
+		holder.report.Keys = append(holder.report.Keys,
+			ceph.KeyGenerations{Key: k, Current: "billet-cache/cache-g-1-x", LastUsed: now.Add(-3 * time.Hour)})
+	}
+
+	plane := &closedPlane{answers: map[string]nodeapi.ClosedPullRequestsResponse{
+		"acme/api": {Numbers: []int64{7}, AsOf: now, Whole: true}, "acme/web": {Numbers: []int64{8}, AsOf: now, Whole: true},
+	}}
+
+	holdRefQuotas(t.Context(), holder, quotaNamespace, now, plane, slog.New(slog.DiscardHandler))
+
+	if want := [][]string{{trusted, untrusted}}; !slices.EqualFunc(holder.expired, want, slices.Equal) {
+		t.Errorf("took %v, want %v", holder.expired, want)
+	}
+
+	if want := []string{"acme/api", "acme/web"}; !slices.Equal(slices.Sorted(slices.Values(plane.asked)), want) {
+		t.Errorf("asked %v, want each repository once", plane.asked)
+	}
+}
+
 // silentPlane takes a question and never answers it.
 type silentPlane struct{ asked []string }
 

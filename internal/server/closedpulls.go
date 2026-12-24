@@ -95,7 +95,7 @@ func NewClosedPulls(now func() time.Time) *ClosedPulls {
 // Closed answers a repository's pull requests closed within ClosedPullsWindow, from memory while
 // it is fresh, or read through evidence, whose installation's budget headroom tells, a read at a
 // time a repository. A read that stopped at the reserve names what it read, not whole; one that
-// read nothing is ErrPullRequestsReserved, and remembered for nothing.
+// read nothing is ErrPullRequestsReserved, remembered for closedPullsFailedWait.
 //
 // THE READ IS NO ONE ASKER'S: it runs on a bounded context of its own, so a node that stops
 // waiting ends nothing another waits on, and every asker waiting when it ends is answered it.

@@ -2,7 +2,9 @@ package node
 
 import (
 	"context"
+	"crypto/sha256"
 	"encoding/base64"
+	"fmt"
 	"net/http"
 	"strings"
 	"sync"
@@ -256,6 +258,13 @@ func TestOnlyAPullRequestsOwnActionsCacheCarriesItsDigest(t *testing.T) {
 
 	own := prefixes[0]
 	branch := strings.Replace(own, PullRequestDigest(7), strings.Split(refPrefix("refs/heads/pull/7/merge"), "/actions/")[1][:64], 1)
+
+	// THE REF GITHUB GIVES A PULL REQUEST'S RUN, SPELLED OUT: a digest of anything else, such as
+	// the branch of that name, would match no pull request's cache, or a branch's.
+	if want := fmt.Sprintf("%x", sha256.Sum256([]byte("refs/pull/7/merge"))); PullRequestDigest(7) != want ||
+		!strings.Contains(own, "/actions/"+want+"/") || branch == own {
+		t.Fatalf("pull request 7's digest is %s and its job's keys begin %s, want %s in both", PullRequestDigest(7), own, want)
+	}
 
 	for prefix, want := range map[string]int64{own: 7, prefixes[1]: 0, prefixes[2]: 0, branch: 0} {
 		scope, digest, ok := CacheKeyRef(service.namespace, prefix+"jest/pull/7/"+PullRequestDigest(7))
