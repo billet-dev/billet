@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/billet-dev/billet/internal/application"
@@ -39,7 +40,8 @@ var ErrAllowedHostsNotEnforced = errors.New("alloc: no host that runs browser se
 // ErrBrowserHostStarting is a listed session where no host that takes sessions now enforces a list but
 // one will: a host whose compute is browser sessions alone (lambda-microvm, dev-docker) is live,
 // enforces a list and has not yet said it can start one, as it does once its gateway and its backend
-// answer (#2279), or one that said it runs them is not in contact, as none is until it registers
+// answer (#2279), or a host of any kind that ran them until it registered again, a moment ago (#2556), or
+// one that said it runs them is not in contact, as none is until it registers
 // with a control plane that has just started (#2256), or is held out of placement: a wait, which it wraps with ErrNoCapacity, never ErrAllowedHostsNotEnforced, since that
 // host's next registration changes the answer.
 var ErrBrowserHostStarting = errors.New("alloc: the host that would run this session has not yet said it runs " +
@@ -321,8 +323,8 @@ func fitsBackendLife(provider config.ProviderKind, req BrowserSessionRequest) bo
 
 // allowedHostsEnforcedTx says whether any live host that runs browser sessions, at a site that
 // offers them, enforces a list of allowed hosts (BrowserHostsWireVersion), whatever room it has;
-// and, where none does, whether a live one that enforces lists and whose compute is browser
-// sessions alone has not yet said it runs them, which it does once it has started (#2279), or one
+// and, where none does, whether a live one that enforces lists has not yet said it runs them and
+// will once it has started (browsersStarting), or one
 // that said so takes none now (enforcingHostAwayTx).
 func (a *Allocator) allowedHostsEnforcedTx(ctx context.Context, tx querier) (listEnforced, error) {
 	var out listEnforced
@@ -346,10 +348,7 @@ func (a *Allocator) allowedHostsEnforcedTx(ctx context.Context, tx querier) (lis
 			return listEnforced{yes: true}, nil
 		}
 
-		// A HOST THAT RUNS NOTHING ELSE says it runs browser sessions once its gateway and its
-		// backend answer, at a registration soon after its first: until then it is starting.
-		// One of a kind that runs other work may never say so, and is no reason to wait.
-		if !n.provider.RunsJobs() {
+		if a.browsersStarting(n) {
 			out.starting = true
 		}
 	}
@@ -359,6 +358,57 @@ func (a *Allocator) allowedHostsEnforcedTx(ctx context.Context, tx querier) (lis
 	}
 
 	return out, err
+}
+
+// restartWithin is how long a host that ran browser sessions is read as starting after a registration
+// that says it runs none: two of a node's sweeps, five minutes apart, the first of which reads again
+// what the host can run (#2556).
+const restartWithin = 10 * time.Minute
+
+// restartedHosts is when each host that ran browser sessions first registered saying it runs none. IN
+// MEMORY: a control plane that restarts meanwhile forgets it, and answers as it did before #2556 until
+// the host says more.
+type restartedHosts struct {
+	mu sync.Mutex
+	at map[string]time.Time
+}
+
+// registered records what name's registration changed: ran is what its last one said of running browser
+// sessions, and runs what this one does. ONE THAT SAYS NONE AGAIN MOVES NOTHING, so the wait is bounded
+// from the first.
+func (r *restartedHosts) registered(name string, ran, runs bool, now time.Time) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+
+	switch {
+	case runs:
+		delete(r.at, name)
+	case ran:
+		if r.at == nil {
+			r.at = map[string]time.Time{}
+		}
+
+		r.at[name] = now
+	}
+}
+
+// starting says name ran browser sessions until a registration less than restartWithin ago.
+func (r *restartedHosts) starting(name string, now time.Time) bool {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+
+	at, ok := r.at[name]
+
+	return ok && now.Sub(at) < restartWithin
+}
+
+// browsersStarting says whether n, a live host that says it runs no browser session, is one to wait
+// for. A HOST THAT RUNS NOTHING ELSE says it runs them once its gateway and its backend answer, at a
+// registration soon after its first: until then it is starting. ONE THAT RUNS OTHER WORK may never say
+// so, and is waited for only where it did before it registered again, for restartWithin: it reads what
+// it can run as it starts, and what it needs may not answer yet (#2556).
+func (a *Allocator) browsersStarting(n nodeRow) bool {
+	return !n.provider.RunsJobs() || a.restarted.starting(n.name, a.now())
 }
 
 // enforcingHostAwayTx says whether a host that last said it runs browser sessions, enforces a list,

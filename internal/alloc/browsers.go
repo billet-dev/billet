@@ -251,8 +251,8 @@ func (a *Allocator) createSessionTx(ctx context.Context, tx *sql.Tx, req Browser
 		enforcing := false
 
 		// starting says a host that will run this golden and enforce a list once it has started is
-		// live (#2279), at the enforcing wire, at an offered site, of the golden's provider: one whose
-		// compute is browser sessions alone that has not yet said it runs them (its store, unsaid
+		// live (#2279), at the enforcing wire, at an offered site, of the golden's provider: one that
+		// has not yet said it runs them and is starting (browsersStarting; its store, unsaid
 		// until then, may be the golden's), or one that says so, on the golden's store, not yet asked
 		// its fingerprint for the golden since it registered. A listed session's golden that no
 		// enforcing host could run waits for it, never answering ErrNoEnforcingHost, which a walk of
@@ -293,7 +293,7 @@ func (a *Allocator) createSessionTx(ctx context.Context, tx *sql.Tx, req Browser
 				enforcing = enforcing || (could && a.enforces(n.provider) && n.wire >= BrowserHostsWireVersion)
 				if !could && a.enforces(n.provider) && n.wire >= BrowserHostsWireVersion && a.browserSiteOffered(n.site) &&
 					n.provider == golden.Provider && (golden.Shared || present[n.name]) {
-					unready := !c.browsers && !n.provider.RunsJobs() && (c.store == "" || c.store == golden.StoreID)
+					unready := !c.browsers && a.browsersStarting(n) && (c.store == "" || c.store == golden.StoreID)
 					// ASKED ONLY WHERE IT WILL BE: an alias golden's fingerprint is asked of a host at
 					// GoldenFingerprintWireVersion or newer, a pinned one's of any, as the workspace
 					// controller asks them, so a host never asked is no wait.

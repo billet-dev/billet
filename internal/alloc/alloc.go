@@ -263,6 +263,9 @@ type Allocator struct {
 	// hostsUnenforced are the kinds of node no session with a list is placed on (WithHostsUnenforced).
 	hostsUnenforced []config.ProviderKind
 
+	// restarted holds the hosts that ran browser sessions until their newest registration (#2556).
+	restarted restartedHosts
+
 	// release is the build of the billet this allocator runs in (WithRelease): what a pool
 	// order's join token is minted under, and the one release such a token is spent under
 	// (#1591). Empty mints no pool token and spends none.
@@ -2759,6 +2762,9 @@ func (a *Allocator) RegisterNode(ctx context.Context, reg NodeRegistration) (int
 
 	var epoch int64
 
+	// ranBrowsers says the host's registration before this one said it runs browser sessions.
+	ranBrowsers := false
+
 	err = a.db.Tx(ctx, func(tx *sql.Tx) error {
 		now := ts(a.now().UTC())
 
@@ -2826,6 +2832,7 @@ func (a *Allocator) RegisterNode(ctx context.Context, reg NodeRegistration) (int
 		current, currentSite := existing.Provider, existing.Site
 		currentShapes, currentFleet := existing.Ec2Shapes, existing.CodebuildFleet
 		existed := true
+		ranBrowsers = existing.RunsBrowsers == 1
 
 		switch {
 		case errors.Is(err, sql.ErrNoRows):
@@ -3264,6 +3271,8 @@ func (a *Allocator) RegisterNode(ctx context.Context, reg NodeRegistration) (int
 	if err != nil {
 		return 0, err
 	}
+
+	a.restarted.registered(name, ranBrowsers, reg.RunsBrowsers, a.now())
 
 	return epoch, nil
 }

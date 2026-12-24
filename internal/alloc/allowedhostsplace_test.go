@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"slices"
 	"testing"
+	"time"
 
 	"github.com/billet-dev/billet/internal/config"
 )
@@ -311,6 +312,75 @@ func TestAListedSessionWaitsForItsHostAfterARestart(t *testing.T) {
 				t.Errorf("%s: %s answered %v, want %v", name, what, err, want)
 			}
 		}
+	}
+}
+
+// A HOST THAT RAN SESSIONS AND REGISTERS AGAIN SAYING NONE IS STARTING (#2556): a Firecracker host whose
+// store does not answer yet as it comes up says it runs none until its first sweep. A listed session waits
+// for it, for restartWithin from the first such registration however often it says so again, and is then
+// refused; one that says it runs them again is placed.
+func TestAListedSessionWaitsForAHostThatRanSessionsAndIsStartingAgain(t *testing.T) {
+	t.Parallel()
+
+	at := time.Date(2026, 12, 24, 9, 0, 0, 0, time.UTC)
+	now := at
+
+	a, epoch := newBrowserAllocator(t, nil)
+	a.now = func() time.Time { return now }
+	g := publishedBrowserGolden(t, a, epoch)
+	listed := aSessionRequest(newApp(t, a), g)
+	listed.AllowedHosts = []string{"example.com"}
+
+	answers := func(when string, waits bool) {
+		t.Helper()
+
+		_, _, created := a.CreateBrowserSession(t.Context(), listed)
+
+		for what, err := range map[string]error{
+			"the read's judgement": a.JudgeSessionAllowedHosts(t.Context(), listed), "the transaction": created,
+		} {
+			want := ErrAllowedHostsNotEnforced
+			if waits {
+				want = ErrBrowserHostStarting
+			}
+
+			if !errors.Is(err, want) || errors.Is(err, ErrNoCapacity) != waits {
+				t.Errorf("%s: %s answered %v, want %v", when, what, err, want)
+			}
+		}
+	}
+
+	registerBrowserHost(t, a, wsHost, BrowserHostsWireVersion, 8, true)
+	registerBrowserHost(t, a, wsHost, BrowserHostsWireVersion, 8, false)
+	answers("as it registers again", true)
+
+	now = at.Add(restartWithin - time.Second)
+	registerBrowserHost(t, a, wsHost, BrowserHostsWireVersion, 8, false)
+	answers("just inside the bound, having said so again", true)
+
+	now = at.Add(restartWithin)
+	answers("at the bound", false)
+
+	registerBrowserHost(t, a, wsHost, BrowserHostsWireVersion, 8, true)
+
+	if _, cmp, err := a.CreateBrowserSession(t.Context(), listed); err != nil || cmp.Node != wsHost {
+		t.Errorf("once it says it runs them the session answered %v on %q, want it placed on %s", err, cmp.Node, wsHost)
+	}
+
+	// AND WHERE ANOTHER HOST ENFORCES LISTS BUT CANNOT RUN THE GOLDEN, its own host starting is the wait.
+	registerBrowserHost(t, a, wsHost, BrowserHostsWireVersion, 8, false)
+
+	reg := testRegistration("elsewhere", config.ProviderFirecracker)
+	reg.VCPU, reg.Memory = 8, 16*config.GiB
+	reg.WireMax, reg.WireVersion = BrowserHostsWireVersion, BrowserHostsWireVersion
+	reg.RunsWorkspaces, reg.BuildsGoldens, reg.GoldenStore, reg.RunsBrowsers = true, true, "third-store", true
+
+	if _, err := a.RegisterNode(t.Context(), reg); err != nil {
+		t.Fatalf("RegisterNode: %v", err)
+	}
+
+	if _, _, err := a.CreateBrowserSession(t.Context(), listed); !errors.Is(err, ErrBrowserHostStarting) {
+		t.Errorf("beside a host of another store it answered %v, want ErrBrowserHostStarting", err)
 	}
 }
 
