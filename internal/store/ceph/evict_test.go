@@ -614,13 +614,14 @@ func TestASupersededGenerationLeavesAfterItsGraceNotItsRetention(t *testing.T) {
 // through the writer it was published from, so the history behind a compacted
 // current generation leaves a writer and a generation at a time, and the pass
 // alternates the purge and a round of eviction until a round removes nothing,
-// never deleting from the trash under the cache lock.
+// never deleting from the trash under the cache lock. The key's second chain is its longest:
+// it starts from a generation written whole, where the first starts from a writer.
 func TestOnePassUnwindsALineageACompactionCutOff(t *testing.T) {
 	t.Parallel()
 
 	f := newCacheFake()
 	c := cacheClient(t, f)
-	generations := cutOffLineage(t, f, c, "acme/api/go")
+	generations := publishLineage(t, f, c, "acme/api/go", 2*publicationsToCompact)
 	current := generations[len(generations)-1]
 
 	if err := c.Evict(t.Context(), 7*24*time.Hour); err != nil {
@@ -669,7 +670,7 @@ func TestAFailedLockReleaseEndsTheEvictionPass(t *testing.T) {
 		t.Errorf("eviction asked for the cache lock %d time(s) after a release failed, want once",
 			f.lockAdds-adds)
 	}
-	if f.images[generations[3].Handle] || !f.images[generations[2].Handle] {
+	if leaf := publicationsToCompact - 2; f.images[generations[leaf].Handle] || !f.images[generations[leaf-1].Handle] {
 		t.Error("want the one round before the failed release to have run, and no other")
 	}
 }
@@ -717,11 +718,18 @@ func TestEvictionLeavesTheCacheLockFreeBetweenRounds(t *testing.T) {
 	})
 }
 
-// cutOffLineage publishes five generations of one key, the fifth compacted, so the
-// four before it are a lineage nothing current reads, each used two hours ago:
+// cutOffLineage publishes generations of one key until one is compacted, so those
+// before it are a lineage nothing current reads, each used two hours ago:
 // past supersededGrace and far inside the retention. It returns the generations
 // oldest first.
 func cutOffLineage(t *testing.T, f *cacheFake, c *Client, key string) []storecontract.Candidate {
+	t.Helper()
+
+	return publishLineage(t, f, c, key, publicationsToCompact)
+}
+
+// publishLineage publishes n generations of one key, the last one compacted.
+func publishLineage(t *testing.T, f *cacheFake, c *Client, key string, n int) []storecontract.Candidate {
 	t.Helper()
 
 	now := time.Now().UTC()
@@ -729,7 +737,7 @@ func cutOffLineage(t *testing.T, f *cacheFake, c *Client, key string) []storecon
 	var previous string
 	var generations []storecontract.Candidate
 
-	for i := range 5 {
+	for i := range n {
 		var volume storecontract.Volume
 		var err error
 		if i == 0 {
@@ -855,14 +863,15 @@ func TestTheEvictionPassHoldsTheLockForItsBudgetInAll(t *testing.T) {
 				t.Fatalf("Evict = %v, want no failure but the budget's stop", err)
 			}
 
-			if f.images[first[3].Handle] || f.images[second[3].Handle] {
+			leaf := publicationsToCompact - 2
+			if f.images[first[leaf].Handle] || f.images[second[leaf].Handle] {
 				t.Fatal("the first round kept a lineage's leaf, inside the budget, so the test proves nothing")
 			}
-			if kept := btoi(f.images[first[2].Handle]) + btoi(f.images[second[2].Handle]); kept != 1 {
+			if kept := btoi(f.images[first[leaf-1].Handle]) + btoi(f.images[second[leaf-1].Handle]); kept != 1 {
 				t.Errorf("the second round kept %d of the two generations it could reach, want 1: the "+
 					"rounds together hold the lock for the pass's budget, not each its own", kept)
 			}
-			for _, generation := range []storecontract.Candidate{first[0], first[1], second[0], second[1]} {
+			for _, generation := range slices.Concat(first[:leaf-1], second[:leaf-1]) {
 				if !f.images[generation.Handle] {
 					t.Errorf("eviction removed %s after the pass's budget was spent", generation.Handle)
 				}
@@ -1074,13 +1083,14 @@ func TestTheSupersededSweepHoldsTheLockForItsBudget(t *testing.T) {
 		t.Fatalf("EvictSuperseded = %v, want no failure but the budget's stop", err)
 	}
 
-	if f.images[first[3].Handle] || f.images[second[3].Handle] {
+	leaf := publicationsToCompact - 2
+	if f.images[first[leaf].Handle] || f.images[second[leaf].Handle] {
 		t.Fatal("the first round kept a lineage's leaf, inside the budget, so the test proves nothing")
 	}
-	if kept := btoi(f.images[first[2].Handle]) + btoi(f.images[second[2].Handle]); kept != 1 {
+	if kept := btoi(f.images[first[leaf-1].Handle]) + btoi(f.images[second[leaf-1].Handle]); kept != 1 {
 		t.Errorf("the second round kept %d of the two generations it could reach, want 1", kept)
 	}
-	for _, generation := range []storecontract.Candidate{first[0], first[1], second[0], second[1]} {
+	for _, generation := range slices.Concat(first[:leaf-1], second[:leaf-1]) {
 		if !f.images[generation.Handle] {
 			t.Errorf("the sweep removed %s after its budget was spent", generation.Handle)
 		}

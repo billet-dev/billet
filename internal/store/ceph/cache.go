@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"math"
 	"regexp"
 	"slices"
@@ -32,7 +33,19 @@ const (
 	cacheLockWaitLimit   = CacheLockStaleAfter + HeartbeatObservation + cacheLockRecoveryGap
 	cacheVolumeTTL       = 7 * time.Hour
 	cacheMetaPrefix      = "billet.cache."
-	maxCacheCloneDepth   = 8
+	// maxCacheCloneDepth is how many ancestors a generation reaches before it is written whole
+	// instead, once every eighth publication. RBD's kernel client maps no image with more than
+	// 16 (RBD_MAX_PARENT_CHAIN_LEN, the same in Linux 5.15 and 7.0). A generation is kept at 14
+	// at most, or at 13 in a key's first chain, whose first one has one ancestor, so the volume
+	// a job maps has 15 at most.
+	maxCacheCloneDepth = 15
+	// recordedCloneDepth is the most the lineage field says, whose readers include an older
+	// billet: it refuses a cache recorded deeper than 8, and copies one recorded at 8 whole for
+	// every job that clones it, while the job waits. At 7 it clones, and writes whole only what
+	// it publishes. The depth from there on is in deepCloneField.
+	recordedCloneDepth   = 7
+	lineageField         = cacheMetaPrefix + "lineage"
+	deepCloneField       = cacheMetaPrefix + "clone_depth"
 	cacheCompactionLimit = 10 * time.Minute
 	// partialCompactionLimit bounds removing what a compaction cut short left. A
 	// flatten killed at its bound leaves its client's watcher and lock on the image
@@ -925,12 +938,11 @@ func (c *Client) snapshotNamedAt(
 	}
 	filesystem.CheckedAsPublished = true
 
-	for key, value := range map[string]string{
-		cacheMetaPrefix + "key":        cacheDigest(volume.Key),
-		cacheMetaPrefix + "generation": generation,
-		cacheMetaPrefix + "lineage":    strconv.Itoa(depth),
-		cacheMetaPrefix + "used_at":    now.UTC().Format(time.RFC3339Nano),
-	} {
+	fields := depthFields(depth)
+	fields[cacheMetaPrefix+"key"] = cacheDigest(volume.Key)
+	fields[cacheMetaPrefix+"generation"] = generation
+	fields[cacheMetaPrefix+"used_at"] = now.UTC().Format(time.RFC3339Nano)
+	for key, value := range fields {
 		if err := c.metaSet(ctx, handle, key, value); err != nil {
 			return storecontract.Candidate{}, c.cleanupSnapshotFailure(ctx, volume, stage, handle, err)
 		}
@@ -976,6 +988,57 @@ func (c *Client) snapshotNamedAt(
 	}, nil
 }
 
+// cloneDepth reads how many ancestors a cache image has, and whether that was recorded at all:
+// one made before it was is written whole rather than assigned a guessed depth.
+//
+// THE LINEAGE FIELD DECIDES BELOW ITS LIMIT, whatever the other says: a clone takes its parent's
+// metadata, so an older billet's clone carries a clone_depth nobody updated. One that is missing,
+// stale or unreadable at the limit reads as the limit or as the deepest, never as less. A lineage
+// past the limit is an older billet's clone of a cache at it, whose clone_depth is its parent's,
+// so it reads as the deepest.
+func (c *Client) cloneDepth(ctx context.Context, handle string) (int, bool, error) {
+	value, found, err := c.metaGet(ctx, handle, lineageField)
+	if err != nil || !found {
+		return 0, false, err
+	}
+
+	depth, err := strconv.Atoi(value)
+	if err != nil || depth < 0 || depth > recordedCloneDepth+1 {
+		return 0, false, fmt.Errorf("invalid lineage depth %q", bounded(value))
+	}
+	if depth < recordedCloneDepth {
+		return depth, true, nil
+	}
+	if depth > recordedCloneDepth {
+		return maxCacheCloneDepth, true, nil
+	}
+
+	value, found, err = c.metaGet(ctx, handle, deepCloneField)
+	if err != nil {
+		return 0, false, err
+	}
+	if !found {
+		return depth, true, nil
+	}
+
+	deep, err := strconv.Atoi(value)
+	if err != nil || deep > maxCacheCloneDepth {
+		return maxCacheCloneDepth, true, nil //nolint:nilerr // unreadable is the deepest, so it is written whole
+	}
+
+	return max(depth, deep), true, nil
+}
+
+// depthFields is how a cache image records its depth, for this billet and an older one.
+func depthFields(depth int) map[string]string {
+	fields := map[string]string{lineageField: strconv.Itoa(min(depth, recordedCloneDepth))}
+	if depth >= recordedCloneDepth {
+		fields[deepCloneField] = strconv.Itoa(depth)
+	}
+
+	return fields
+}
+
 func (c *Client) nextCacheCloneDepth(ctx context.Context, volume storecontract.Volume) (int, error) {
 	if volume.Generation == "" {
 		return 1, nil
@@ -983,22 +1046,13 @@ func (c *Client) nextCacheCloneDepth(ctx context.Context, volume storecontract.V
 
 	depth := maxCacheCloneDepth
 	err := c.withCacheLock(lockingFor(ctx, "reading a clone depth"), time.Now(), func(time.Time) error {
-		value, found, err := c.metaGet(ctx, volume.Handle, cacheMetaPrefix+"lineage")
+		recorded, found, err := c.cloneDepth(ctx, volume.Handle)
 		if err != nil {
-			return err
+			return fmt.Errorf("ceph: cache %q generation %q: %w", volume.Key, volume.Generation, err)
 		}
-		if !found {
-			// A writable clone made before lineage was recorded is compacted rather
-			// than assigned a guessed depth.
-			return nil
+		if found {
+			depth = recorded + 1
 		}
-
-		parsed, err := strconv.Atoi(value)
-		if err != nil || parsed < 0 || parsed > maxCacheCloneDepth {
-			return fmt.Errorf("ceph: cache %q generation %q has invalid lineage depth %q",
-				volume.Key, volume.Generation, bounded(value))
-		}
-		depth = parsed + 1
 
 		return nil
 	})
@@ -1490,23 +1544,13 @@ func (c *Client) Clone(
 			return err
 		}
 
-		value, found, err := c.metaGet(ctx, pointer.Handle, cacheMetaPrefix+"lineage")
+		depth, recorded, err := c.cloneDepth(ctx, pointer.Handle)
 		if err != nil {
-			return err
+			return fmt.Errorf("ceph: cache %q generation %q: %w", key, pointer.Generation, err)
 		}
-		if !found {
-			// A generation from before lineage tracking may already be at the
-			// depth limit. Compact it rather than make another child to keep.
-			compactSource = true
-		} else {
-			parsed, parseErr := strconv.Atoi(value)
-			if parseErr != nil || parsed < 0 || parsed > maxCacheCloneDepth {
-				return fmt.Errorf("ceph: cache %q generation %q has invalid lineage depth %q",
-					key, pointer.Generation, bounded(value))
-			}
-			compactSource = parsed >= maxCacheCloneDepth
-			cloneDepth = parsed + 1
-		}
+		// ONE THAT RECORDS NO DEPTH may already be at the limit, so it is written whole.
+		compactSource = !recorded || depth >= maxCacheCloneDepth
+		cloneDepth = depth + 1
 
 		// A USE CLEARS A QUOTA'S MARK (#1720): the key is no longer the one used least
 		// recently, and the next sweep judges it again.
@@ -1563,8 +1607,10 @@ func (c *Client) Clone(
 		return storecontract.Volume{}, c.cleanupCloneFailure(ctx, leaseID, handle,
 			fmt.Errorf("ceph: materialize cache %q: %w", key, err))
 	}
-	if err := c.metaSet(ctx, handle, cacheMetaPrefix+"lineage", strconv.Itoa(cloneDepth)); err != nil {
-		return storecontract.Volume{}, c.cleanupCloneFailure(ctx, leaseID, handle, err)
+	for field, value := range depthFields(cloneDepth) {
+		if err := c.metaSet(ctx, handle, field, value); err != nil {
+			return storecontract.Volume{}, c.cleanupCloneFailure(ctx, leaseID, handle, err)
+		}
 	}
 	if err := c.markMapper(ctx, handle); err != nil {
 		return storecontract.Volume{}, c.cleanupCloneFailure(ctx, leaseID, handle, err)
@@ -1964,8 +2010,71 @@ func (c *Client) holdTrash(handle string, hold trashHold) {
 	c.trashHeld[handle] = hold
 }
 
+// freeParentOf makes the entry a deleted generation was cloned from due, or every held entry
+// where rbd did not say which that is.
+//
+// THE ONE WRITER, NOT ALL OF THEM: eviction purges between its rounds, and on the reference
+// deployment on 2026-12-24 the trash held 3,389 writers, so asking each again after every
+// removal kept a sweep from unwinding a lineage within its time. An entry anything else held, or
+// one whose child another node deleted, is asked about within trashHeldRecheck.
+func (c *Client) freeParentOf(parent string, known bool) {
+	if !known {
+		c.cacheRemovals.Add(1)
+
+		return
+	}
+	if parent == "" {
+		return
+	}
+
+	c.trashHeldMu.Lock()
+	defer c.trashHeldMu.Unlock()
+
+	if c.trashFreed == nil {
+		c.trashFreed = map[string]bool{}
+	}
+	c.trashFreed[parent] = true
+}
+
+// trashFreedTaken reports, once, that the image cloned from a held entry was deleted.
+func (c *Client) trashFreedTaken(handle string) bool {
+	c.trashHeldMu.Lock()
+	defer c.trashHeldMu.Unlock()
+
+	freed := c.trashFreed[handle]
+	delete(c.trashFreed, handle)
+
+	return freed
+}
+
+// trashParent reads the handle of the image a trashed one was cloned from, empty for one with
+// no parent, and whether rbd said.
+func (c *Client) trashParent(ctx context.Context, handle string) (string, bool) {
+	out, err := c.rbdCmd(ctx, true, "info", "-p", c.cfg.CachePool, "--image-id",
+		strings.TrimPrefix(handle, c.cfg.CachePool+"/"))
+	if err != nil {
+		return "", false
+	}
+
+	var info struct {
+		ID     string `json:"id"`
+		Parent *struct {
+			ID string `json:"id"`
+		} `json:"parent"`
+	}
+	if err := json.Unmarshal(out, &info); err != nil || info.ID == "" {
+		return "", false
+	}
+	if info.Parent == nil {
+		return "", true
+	}
+
+	return c.cfg.CachePool + "/" + info.Parent.ID, info.Parent.ID != ""
+}
+
 // trashHeldDue reports whether a held entry is worth asking about again: a cache
-// image has been removed since, or trashHeldRecheck has passed.
+// image whose parent is not known has been removed since, or trashHeldRecheck has
+// passed. A writer whose generation was deleted is due by trashFreedTaken.
 //
 // A RECLAIMED GOLDEN IS ALSO DUE ONCE A ROOT DISK WAS PURGED SINCE: its children are
 // its forks' root disks, which count apart from the cache images, and the last
@@ -2089,6 +2198,11 @@ func (c *Client) purgeTrashEntries(ctx context.Context, budget *yieldBudget) (in
 	c.trashHeldMu.Lock()
 	held := c.trashHeld
 	c.trashHeld = map[string]trashHold{}
+	maps.DeleteFunc(c.trashFreed, func(handle string, _ bool) bool {
+		_, ok := held[handle]
+
+		return !ok
+	})
 	wasRefused := map[string]bool{}
 	for handle := range c.trashRefused {
 		if slices.ContainsFunc(images, func(i cacheTrashImage) bool { return c.cfg.CachePool+"/"+i.ID == handle }) {
@@ -2181,6 +2295,13 @@ func (c *Client) purgeTrashEntries(ctx context.Context, budget *yieldBudget) (in
 		removals, rootPurges := c.cacheRemovals.Load(), c.rootPurges.Load()
 		hold := trashHold{removals: removals, golden: goldenTrashName(d.name), rootPurges: rootPurges}
 
+		// READ BEFORE THE DELETION, after which nothing says it.
+		var parent string
+		var parentKnown bool
+		if generationTrashName(d.name) {
+			parent, parentKnown = c.trashParent(ctx, d.handle)
+		}
+
 		err := c.rbdCmdWithin(ctx, PurgeTimeout, noBlocklist("trash", "rm", d.handle)...)
 
 		// A MOVE INTO THE TRASH THAT WAS INTERRUPTED is finished, then
@@ -2264,10 +2385,8 @@ func (c *Client) purgeTrashEntries(ctx context.Context, budget *yieldBudget) (in
 			}
 			// A GENERATION'S DATA GONE FREES THE WRITER IT WAS CLONED FROM, which its move did not.
 			if generationTrashName(d.name) {
-				c.cacheRemovals.Add(1)
-				c.trashHeldMu.Lock()
-				c.generationDeleted = c.now()
-				c.trashHeldMu.Unlock()
+				c.freeParentOf(parent, parentKnown)
+				c.noteGenerationDeleted()
 			}
 		case isImageNotEmpty(err):
 			hold.at = c.now()
@@ -2327,7 +2446,7 @@ func (c *Client) purgeTrashEntries(ctx context.Context, budget *yieldBudget) (in
 				}
 				cut = cut || c.now().Sub(generationsBegun) >= generationPurgeBudget
 			}
-			if hold, ok := held[d.handle]; ok && (cut || !c.trashHeldDue(hold, now)) {
+			if hold, ok := held[d.handle]; ok && (cut || !c.trashFreedTaken(d.handle) && !c.trashHeldDue(hold, now)) {
 				c.holdTrash(d.handle, hold)
 
 				continue
@@ -2445,6 +2564,7 @@ func (c *Client) goneFromTrash(
 		}
 		if generationTrashName(d.name) {
 			c.cacheRemovals.Add(1)
+			c.noteGenerationDeleted()
 		}
 	}
 
@@ -2829,6 +2949,14 @@ func (c *Client) refusedOpen(handle string, err error) bool {
 	return refusal.open && c.now().Sub(refusal.since) < refusedLimit
 }
 
+// noteGenerationDeleted records that a trashed generation was deleted, by any client.
+func (c *Client) noteGenerationDeleted() {
+	c.trashHeldMu.Lock()
+	defer c.trashHeldMu.Unlock()
+
+	c.generationDeleted = c.now()
+}
+
 // trashUndeleted says why the pool's fill cannot decide an eviction after a purge that answered
 // purgeErr: the purge could delete nothing, or generations already removed are not deleted yet,
 // by this client or another, and are still counted in it. Evicting then would take cache after
@@ -3152,7 +3280,7 @@ func evictionRoundGap(retry time.Duration) time.Duration {
 // compacted at maxCacheCloneDepth levels, a writer and a generation per
 // publication, so a lineage a compaction cut off is at most half that many
 // generations deep, and each round unwinds one.
-const evictionRounds = maxCacheCloneDepth
+const evictionRounds = (maxCacheCloneDepth+1)/2 + 1
 
 // supersededGrace is how long a generation its key's pointer has moved past is
 // kept after its last use. What it covers is a job that read the old pointer,

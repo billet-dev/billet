@@ -380,7 +380,7 @@ func TestAPurgeStopsStartingGenerationsAtItsBudget(t *testing.T) {
 	clock := &steppedClock{at: time.Now()}
 	f := newCacheFake()
 	c := evictingClient(t, f, func(ctx context.Context, bin string, args []string) ([]byte, error) {
-		if slices.Contains(args, "billet-cache/id-0") {
+		if slices.Contains(args, "billet-cache/id-0") || slices.Contains(args, "billet-cache/id-root") {
 			clock.advance(generationPurgeBudget)
 		}
 
@@ -393,9 +393,14 @@ func TestAPurgeStopsStartingGenerationsAtItsBudget(t *testing.T) {
 		f.trash[fmt.Sprintf("id-%d", i)] = strings.TrimPrefix(expiredGeneration(clock.now(), nonce), "billet-cache/")
 	}
 	f.trash["id-writer"] = strings.TrimPrefix(orphanVolume(clock.now(), 'd'), "billet-cache/")
+	// THE BUDGET IS THE GENERATIONS' OWN: a root disk that takes as long leaves it whole.
+	f.trash["id-root"] = "billet-624131f5"
 
 	if _, err := c.PurgeTrash(t.Context()); err != nil {
 		t.Fatalf("PurgeTrash: %v", err)
+	}
+	if _, left := f.trash["id-0"]; left {
+		t.Error("the root disk's deletion spent the generations' budget")
 	}
 	if _, left := f.trash["id-2"]; !left {
 		t.Error("a generation was started past the budget")
