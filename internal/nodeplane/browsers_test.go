@@ -5,14 +5,18 @@ import (
 	"errors"
 	"io"
 	"log/slog"
+	"net"
 	"reflect"
 	"slices"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/billet-dev/billet/internal/config"
 	"github.com/billet-dev/billet/internal/nodeapi"
+	"github.com/billet-dev/billet/internal/relay/mux"
 )
 
 const (
@@ -379,7 +383,7 @@ func TestAnInputStreamIsHeldByOneSideAlone(t *testing.T) {
 		p.nodes["n1"].wireVersion = tc.registered
 		p.publishRegistration(p.nodes["n1"])
 
-		c, _ := dialled(t, "incarnation-1")
+		c, side := dialled(t, "incarnation-1")
 		c.admit = func(context.Context) error {
 			p.mu.Lock()
 			p.nodes["n1"].wireVersion = tc.answered
@@ -414,6 +418,11 @@ func TestAnInputStreamIsHeldByOneSideAlone(t *testing.T) {
 			t.Errorf("%s: the node was sent %q, %v; want %q", tc.name, got, err, want)
 		}
 
+		// AN OPEN THE PLANE HOLDS ITSELF DOES NOT ASK ITS NODE TO, nor one that asked for none.
+		if asked := strings.Contains(side.open(), `"hold":true`); asked != (tc.hold && !tc.written) {
+			t.Errorf("%s: the node was asked %s", tc.name, side.open())
+		}
+
 		short.Stop()
 
 		_ = stream.Close()
@@ -426,6 +435,101 @@ func TestAnInputStreamIsHeldByOneSideAlone(t *testing.T) {
 	if _, err := p.OpenNodeStream(t.Context(), "n1", nodeapi.StreamOpen{Kind: nodeapi.StreamBrowserView,
 		Compute: aCompute, Hold: true}); err == nil || !strings.Contains(err.Error(), "holds no input") {
 		t.Errorf("a view that takes no input was opened held: %v", err)
+	}
+}
+
+// heldConn is a connection whose writes, once armed, stop where they are until it closes.
+type heldConn struct {
+	net.Conn
+	armed          atomic.Bool
+	writing, ended chan struct{}
+	once, closing  sync.Once
+}
+
+func (c *heldConn) Write(p []byte) (int, error) {
+	if c.armed.Load() {
+		c.once.Do(func() { close(c.writing) })
+		<-c.ended
+
+		return 0, net.ErrClosed
+	}
+
+	return c.Conn.Write(p)
+}
+
+func (c *heldConn) Close() error {
+	c.closing.Do(func() { close(c.ended) })
+
+	return c.Conn.Close()
+}
+
+// THE PLANE'S HOLD WAITS NO LONGER THAN ITS OPEN (#2506): a connection held by another stream's write ends
+// it at the open's bound, as could-not-tell, with its stream gone.
+func TestAnInputStreamWhoseHoldStallsIsNotOpened(t *testing.T) {
+	t.Parallel()
+
+	p := aPlaneWithNode()
+	p.nodes["n1"].wireVersion = nodeapi.VersionBrowserInputHold - 1
+	p.publishRegistration(p.nodes["n1"])
+
+	a, b := net.Pipe()
+	conn := &heldConn{Conn: a, writing: make(chan struct{}), ended: make(chan struct{})}
+	blocker := make(chan io.Writer, 1)
+	opens := 0
+
+	far := mux.Accept(t.Context(), b, mux.Options{}, func(context.Context, []byte) (io.ReadWriteCloser, error) {
+		near, _ := net.Pipe()
+
+		// THE SECOND OPEN IS ANSWERED ONLY ONCE ANOTHER STREAM'S WRITE HOLDS THE CONNECTION.
+		opens++
+		if opens == 2 {
+			conn.armed.Store(true)
+
+			go func(w io.Writer) { _, _ = io.WriteString(w, "held") }(<-blocker) //nolint:errcheck // it ends with the connection
+
+			<-conn.writing
+		}
+
+		return near, nil
+	})
+	session := mux.Open(t.Context(), conn, mux.Options{})
+
+	t.Cleanup(func() {
+		_ = session.Close()
+		_ = far.Close()
+	})
+
+	c := &channel{incarnation: "incarnation-1", session: session, admit: func(context.Context) error { return nil },
+		dial: dials.Add(1)}
+	p.channels.install(t.Context(), channelKey{node: "n1", class: nodeapi.ChannelBulk}, c, p.registrationOf("n1"))
+
+	open := nodeapi.StreamOpen{Kind: nodeapi.StreamBrowserInput, Compute: aCompute}
+
+	other, err := p.OpenNodeStream(t.Context(), "n1", open)
+	if err != nil {
+		t.Fatalf("open the stream that holds the connection: %v", err)
+	}
+
+	blocker <- other
+
+	ctx, cancel := context.WithTimeout(t.Context(), 2*time.Second)
+	defer cancel()
+
+	began := time.Now()
+	open.Hold = true
+
+	stream, err := p.OpenNodeStream(ctx, "n1", open)
+	if stream != nil || !errors.Is(err, ErrStreamUnavailable) || !errors.Is(err, context.DeadlineExceeded) {
+		t.Errorf("an input stream whose hold stalled = %v, %v; want none, could-not-tell at the open's bound", stream, err)
+	}
+
+	// WELL UNDER THE RELAY'S OWN GIVING UP on a connection that does not move, which would end it too.
+	if took := time.Since(began); took > 20*time.Second {
+		t.Errorf("the open waited %s for a hold bound to 2s", took)
+	}
+
+	if n := session.Streams(); n != 1 {
+		t.Errorf("%d streams are open, want the other alone", n)
 	}
 }
 

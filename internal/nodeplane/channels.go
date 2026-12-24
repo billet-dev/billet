@@ -737,6 +737,18 @@ func (p *Plane) OpenNodeStream(ctx context.Context, nodeName string, open nodeap
 		}
 	}
 
+	// THE HOLD IS WRITTEN BY ONE SIDE ALONE, the node from VersionBrowserInputHold and the plane for one
+	// below it, whose open does not ask: the engine takes whatever follows the first as its view's
+	// admission.
+	planeHolds := open.Hold && !nodeHolds
+	if planeHolds {
+		open.Hold = false
+
+		if payload, err = json.Marshal(open); err != nil {
+			return nil, fmt.Errorf("nodeplane: encode a stream's open: %w", err)
+		}
+	}
+
 	stream, err := c.session.Open(ctx, payload)
 	refused, isRefusal := errors.AsType[*mux.Refusal](err)
 
@@ -754,9 +766,7 @@ func (p *Plane) OpenNodeStream(ctx context.Context, nodeName string, open nodeap
 		return nil, fmt.Errorf("node %s: %w", nodeName, err)
 	}
 
-	// THE HOLD IS WRITTEN BY ONE SIDE ALONE, the node from VersionBrowserInputHold and the plane for one
-	// below it: the engine takes whatever follows the first as its view's admission.
-	if open.Hold && !nodeHolds {
+	if planeHolds {
 		if err := holdInput(ctx, stream); err != nil {
 			return nil, fmt.Errorf("node %s: %w: hold its input: %w", nodeName, ErrStreamUnavailable, err)
 		}
@@ -765,8 +775,8 @@ func (p *Plane) OpenNodeStream(ctx context.Context, nodeName string, open nodeap
 	return stream, nil
 }
 
-// holdInput writes the hold of an input stream whose node does not, within ctx, whose end resets a
-// write the relay holds; a stream it could not write to is reset.
+// holdInput writes the hold of an input stream whose node does not. ctx's end resets the stream, which
+// ends a write waiting for the connection; a stream it could not write to is reset.
 func holdInput(ctx context.Context, stream *mux.Stream) error {
 	stop := context.AfterFunc(ctx, func() { stream.Reset(mux.ResetLost) })
 	_, err := stream.Write([]byte(nodeapi.BrowserInputHold))
