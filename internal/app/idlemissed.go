@@ -163,7 +163,9 @@ func (m *idleMissed) run(ctx context.Context) {
 // served records that this control plane runs: NEVER BEFORE THE LATE SLOTS ARE COUNTED, which it
 // would hide.
 func (m *idleMissed) served(ctx context.Context) {
-	if err := m.ledger.KeepAlivesServed(ctx); err != nil && ctx.Err() == nil {
+	// A STOP BEGUN SINCE run looked says so itself (alloc.BeginIdleStop).
+	if err := m.ledger.KeepAlivesServed(ctx); err != nil && ctx.Err() == nil &&
+		!errors.Is(err, alloc.ErrIdleStopUnderWay) {
 		m.log.Warn("could not record that keep-alives are served; trying again", "error", err)
 	}
 }
@@ -175,7 +177,7 @@ func (m *idleMissed) countLate(ctx context.Context) bool {
 			return m.notices(alerts.NewKeepAlivesLateNotice(late.Missed, late.DueAt, m.now()))
 		})
 	if err != nil {
-		if ctx.Err() == nil {
+		if ctx.Err() == nil && !errors.Is(err, alloc.ErrIdleStopUnderWay) {
 			m.log.Warn("could not count the keep-alive slots overdue as the control plane began; trying again",
 				"error", err)
 		}

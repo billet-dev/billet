@@ -161,7 +161,10 @@ func (c *Controller) waitsItsTurn(k browser.KeepAlive, reason browser.RunReason,
 
 	// FROM ITS FIRST REFUSAL, which is recorded: a control plane begun since, or the same keep-alive set
 	// again, starts no other hour, and one the deployment's cap or a stopped host held first loses none.
-	return k.RefusedAt.IsZero() || c.now().Before(k.RefusedAt.Add(turnWait))
+	// ONE THE CLOCK HAS SINCE BEEN SET BACK FROM has had it, rather than wait for the clock to catch up.
+	waited := c.now().Sub(k.RefusedAt)
+
+	return k.RefusedAt.IsZero() || (waited >= 0 && waited < turnWait)
 }
 
 // fireKeepAlives fires the keep-alives that are due, at most a pass's bound of them, and

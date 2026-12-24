@@ -78,7 +78,7 @@ func (a *Allocator) RecordFailedWake(ctx context.Context, schedule string, due t
 // them: a control plane was up for it. A slot the deployment's cap held as a stop began is counted from
 // when the cap had room (IdleStopPlan.HeldRoom), not from when it was due. It records them with the
 // notices they are told in and moves the count on, in one transaction, so a slot is counted once however
-// many starts find it waiting. A deployment that never served any while this was kept counts none: what
+// many starts find it waiting, and again only where a later stop left it held past its room. A deployment that never served any while this was kept counts none: what
 // came due before is not known to have been missed. It refuses with ErrIdleStopUnderWay as
 // RecordFailedWake does.
 func (a *Allocator) RecordLateKeepAlives(ctx context.Context, upto time.Time, lateAfter time.Duration,
@@ -89,6 +89,10 @@ func (a *Allocator) RecordLateKeepAlives(ctx context.Context, upto time.Time, la
 	err := a.db.Tx(ctx, func(tx *sql.Tx) error {
 		late = IdleMissed{Kind: IdleMissedKeepAlive, Ref: ts(upto)}
 		q := state.WriteQueries(tx)
+
+		if err := noIdleStopTx(ctx, q); err != nil {
+			return err
+		}
 
 		reads, err := q.ReadIdleMissedReads(ctx)
 		if err != nil && !errors.Is(err, sql.ErrNoRows) {
@@ -197,10 +201,17 @@ func (a *Allocator) RecordLateKeepAlives(ctx context.Context, upto time.Time, la
 
 // KeepAlivesServed records that this control plane runs, so a slot due by now is its to fire and
 // is not counted as overdue at a later start, whatever it then waits for (the deployment's window,
-// room).
+// room). It refuses with ErrIdleStopUnderWay while a stop is recorded, whose own word on the slots it
+// leaves held (servedToStopTx) this would clear.
 func (a *Allocator) KeepAlivesServed(ctx context.Context) error {
 	return a.db.Tx(ctx, func(tx *sql.Tx) error {
-		return slotsThroughTx(ctx, state.WriteQueries(tx), a.now())
+		q := state.WriteQueries(tx)
+
+		if err := noIdleStopTx(ctx, q); err != nil {
+			return err
+		}
+
+		return slotsThroughTx(ctx, q, a.now())
 	})
 }
 
@@ -242,15 +253,24 @@ func slotsThroughTx(ctx context.Context, q state.WriteOps, through time.Time) er
 	return nil
 }
 
+// noIdleStopTx refuses with ErrIdleStopUnderWay while an idle stop is recorded.
+func noIdleStopTx(ctx context.Context, q state.WriteOps) error {
+	switch _, err := q.ReadIdleStop(ctx); {
+	case err == nil:
+		return ErrIdleStopUnderWay
+	case !errors.Is(err, sql.ErrNoRows):
+		return fmt.Errorf("alloc: read the idle stop: %w", err)
+	}
+
+	return nil
+}
+
 // recordMissedTx records m, owes notices of it, and forgets what was found long ago. It answers
 // false, owing nothing, for one already recorded.
 func (a *Allocator) recordMissedTx(ctx context.Context, q state.WriteOps, m IdleMissed, notices []AlertNotice,
 ) (bool, error) {
-	switch _, err := q.ReadIdleStop(ctx); {
-	case err == nil:
-		return false, ErrIdleStopUnderWay
-	case !errors.Is(err, sql.ErrNoRows):
-		return false, fmt.Errorf("alloc: read the idle stop: %w", err)
+	if err := noIdleStopTx(ctx, q); err != nil {
+		return false, err
 	}
 
 	now := a.now()

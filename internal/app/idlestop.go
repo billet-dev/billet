@@ -113,6 +113,12 @@ func (j *idleJudge) facts(ctx context.Context, own *alloc.IdleStop) idlestop.Fac
 	began := j.now()
 	j.node, j.nodeEpoch, j.heldRoom = "", 0, time.Time{}
 
+	// THE CAP BEFORE THE LEDGER: a session that fills it between the two is then one the ledger sees open.
+	var hold keepAliveHold
+	if j.keepAlives {
+		hold.room, hold.owed, hold.err = j.ledger.KeepAliveHold(ctx, j.window, j.perWindow)
+	}
+
 	l, err := j.ledger.IdleLedger(ctx)
 	if err != nil {
 		j.log.Warn("the idle stop could not read the ledger; the host stays up", "error", err)
@@ -123,7 +129,7 @@ func (j *idleJudge) facts(ctx context.Context, own *alloc.IdleStop) idlestop.Fac
 		f.Operator = l.BarrierOpen || !l.AdmissionOpen || othersCordon(l.Cordons, own)
 		f.NextWebhook, f.NextAlert = l.NextWebhook, l.NextAlert
 		if j.keepAlives {
-			f.NextKeepAlive = j.nextKeepAlive(ctx, l.NextKeepAlive)
+			f.NextKeepAlive = j.nextKeepAlive(l.NextKeepAlive, hold)
 		}
 		f.Nodes = len(l.Nodes)
 
@@ -169,33 +175,38 @@ func (j *idleJudge) facts(ctx context.Context, own *alloc.IdleStop) idlestop.Fac
 	return f
 }
 
+// keepAliveHold is what KeepAliveHold answered.
+type keepAliveHold struct {
+	room, owed time.Time
+	err        error
+}
+
 // nextKeepAlive is when the host must be up for a keep-alive, next being the earliest slot the ledger
 // holds: a slot due already that the deployment's cap starts nothing for is owed only once the cap has room
-// (#2535), and where that cannot be read it is owed now.
-func (j *idleJudge) nextKeepAlive(ctx context.Context, next time.Time) time.Time {
+// (#2535), and where that could not be read it is owed now.
+func (j *idleJudge) nextKeepAlive(next time.Time, hold keepAliveHold) time.Time {
 	if next.IsZero() || next.After(j.now()) {
 		return next
 	}
 
-	room, owed, err := j.ledger.KeepAliveHold(ctx, j.window, j.perWindow)
-
 	switch {
-	case err != nil:
+	case hold.err != nil:
 		j.log.Warn("could not read whether the keep-alive window has room; the host stays up for the slot due",
-			"error", err)
+			"error", hold.err)
 
 		return next
-	case room.IsZero():
+	case hold.room.IsZero():
 		return next
 	default:
-		j.heldRoom = room
+		j.heldRoom = hold.room
 
-		return owed
+		return hold.owed
 	}
 }
 
-// keepAliveCap says whether cfg's control plane fires keep-alives, and the cap it starts them under.
-func keepAliveCap(cfg *config.Config) (fires bool, window time.Duration, perWindow int) {
+// keepAliveCap says whether cfg's control plane fires keep-alives, and the cap it starts them under: a window
+// and how many may start within it.
+func keepAliveCap(cfg *config.Config) (bool, time.Duration, int) {
 	if cfg.Server.Browsers.Contexts == nil || cfg.Server.Browsers.Contexts.KeepAlive == nil {
 		return false, 0, 0
 	}

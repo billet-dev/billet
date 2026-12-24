@@ -446,27 +446,33 @@ func TestASlotRefusedOnTimeIsNotMissed(t *testing.T) {
 	noNotices := func(IdleMissed) ([]AlertNotice, error) { return nil, nil }
 	slots := map[string]browser.KeepAlive{}
 
-	for _, name := range []string{"on-time", "late", "retry", "unreadable"} {
+	for _, name := range []string{"on-time", "another slot's", "late", "retry", "unreadable"} {
 		slots[name] = f.set(t, f.readyContext(t, name))
+		f.clock.advance(time.Second)
 	}
 
-	due := slots["on-time"].NextAt
-	refusedAt := func(name string, at time.Time) {
+	refusedAt := func(name string, after time.Duration) {
 		t.Helper()
+
+		at := slots[name].NextAt.Add(after)
 		execRaw(t, f.a, `UPDATE browser_keepalive_schedules SET refused_slot = next_at, refused_at = $1 WHERE context_id = $2`,
 			ts(at), slots[name].ContextID)
 	}
 
-	refusedAt("on-time", due.Add(bound-time.Second))
-	refusedAt("late", due.Add(bound))
-	refusedAt("retry", due.Add(-time.Second))
-	refusedAt("unreadable", due)
+	refusedAt("on-time", bound-time.Second)
+	refusedAt("another slot's", 0)
+	refusedAt("late", bound)
+	refusedAt("retry", -time.Second)
+	refusedAt("unreadable", 0)
+	execRaw(t, f.a, `UPDATE browser_keepalive_schedules SET refused_slot = $1 WHERE context_id = $2`,
+		ts(slots["on-time"].NextAt), slots["another slot's"].ContextID)
 	execRaw(t, f.a, `UPDATE browser_keepalive_schedules SET refused_at = 'soon' WHERE context_id = $1`,
 		slots["unreadable"].ContextID)
 	f.clock.advance(time.Hour)
 
-	if late, err := f.a.RecordLateKeepAlives(ctx, f.clock.Now(), bound, noNotices); err != nil || late.Missed != 3 {
-		t.Errorf("counted %+v, %v; want all but the slot refused on time", late, err)
+	if late, err := f.a.RecordLateKeepAlives(ctx, f.clock.Now(), bound, noNotices); err != nil || late.Missed != 4 ||
+		!late.DueAt.Equal(slots["another slot's"].NextAt) {
+		t.Errorf("counted %+v, %v; want all but the slot refused on time, the earliest first", late, err)
 	}
 }
 
@@ -496,6 +502,15 @@ func TestAStopAccountsForTheSlotsDueBeforeIt(t *testing.T) {
 
 		if _, err := a.BeginIdleStop(t.Context(), plan); err != nil {
 			t.Fatalf("BeginIdleStop: %v", err)
+		}
+
+		// WHAT READ NO STOP JUST BEFORE IT CLEARS NOTHING OF IT.
+		if err := a.KeepAlivesServed(t.Context()); !errors.Is(err, ErrIdleStopUnderWay) {
+			t.Errorf("%s: served during a stop answered %v", name, err)
+		}
+
+		if _, err := a.RecordLateKeepAlives(t.Context(), clock.Now(), time.Minute, nil); !errors.Is(err, ErrIdleStopUnderWay) {
+			t.Errorf("%s: a count during a stop answered %v", name, err)
 		}
 
 		want, wantRoom := idleWriteNow, ""

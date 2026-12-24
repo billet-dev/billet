@@ -451,16 +451,18 @@ func (a *Allocator) RefuseKeepAliveSlot(ctx context.Context, contextID string, s
 	})
 }
 
-// KeepAliveHold says when a keep-alive slot due by now can start, where the deployment has started limit
-// keep-alive sessions within window: room is when the oldest of them is that long ago, and owed when the
-// host must be up, which is sooner where another slot comes due first, since a host asleep then would be
-// told it missed one. Both are zero for a window with room.
-func (a *Allocator) KeepAliveHold(ctx context.Context, window time.Duration, limit int) (room, owed time.Time, err error) {
+// KeepAliveHold answers room and owed, in that order, which say when a keep-alive slot due by now can
+// start, where the deployment has started limit keep-alive sessions or more within window: room is when
+// fewer than limit are, and owed when the host must be up, which is sooner where another slot comes due
+// first, since a host asleep then would be told it missed one. Both are zero for a window with room.
+func (a *Allocator) KeepAliveHold(ctx context.Context, window time.Duration, limit int) (time.Time, time.Time, error) {
 	if window <= 0 || limit <= 0 {
 		return time.Time{}, time.Time{}, fmt.Errorf("%w: a window and its cap are positive", ErrKeepAliveRefused)
 	}
 
-	err = a.db.View(ctx, func(tx querier) error {
+	var room, owed time.Time
+
+	err := a.db.View(ctx, func(tx querier) error {
 		q, now := state.ReadQueries(tx), a.now()
 		room, owed = time.Time{}, time.Time{}
 

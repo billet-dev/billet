@@ -830,6 +830,12 @@ func TestASlotWaitsItsTurnForAnHourAtMost(t *testing.T) {
 	if c.waitsItsTurn(old, browser.RunNoCapacity, fmt.Errorf("%w: %w", ErrNoGolden, alloc.ErrNoCapacity)) {
 		t.Error("a slot with no golden to run waits its turn")
 	}
+
+	// REFUSED BY A CLOCK SET BACK SINCE.
+	old.RefusedAt = h.clock().Add(time.Second)
+	if c.waitsItsTurn(old, browser.RunNoCapacity, alloc.ErrNoCapacity) {
+		t.Error("a slot refused at a time still to come waits for it")
+	}
 }
 
 // A SLOT'S HOUR IS COUNTED ONCE (#2535): a control plane begun again within it gives it no other, nor does
@@ -855,8 +861,9 @@ func TestASlotsHourIsCountedOnce(t *testing.T) {
 		t.Fatalf("the slot with no room is %+v, want it due still and refused at %s", waiting, refused)
 	}
 
-	// NOTHING OF IT IS THIS CONTROLLER'S to forget: the ledger holds when it was refused.
+	// BEGUN AGAIN HALF AN HOUR IN: the ledger holds when it was refused.
 	h.advance(30 * time.Minute)
+	outlastSlots(t, h, WithSharedSlots(10*time.Minute))
 	h.pass(t)
 
 	if waiting, _ := h.keepAlive(t); !waiting.NextAt.Equal(k.NextAt) || !waiting.RefusedAt.Equal(refused) {
