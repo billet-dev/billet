@@ -279,7 +279,7 @@ func slowStore(f *cacheFake, removal, command time.Duration) runner {
 		switch {
 		case slices.Contains(args, "lock"):
 			time.Sleep(command)
-		case slices.Contains(args, "rm") && !slices.Contains(args, "trash"):
+		case removesGeneration(args):
 			time.Sleep(removal)
 		}
 		mu.Lock()

@@ -37,10 +37,13 @@ func TestAHeldTrashEntryIsAskedAboutAgainOnlyWhenItCanHaveChanged(t *testing.T) 
 	clock := time.Now()
 	c.clock = func() time.Time { return clock }
 
-	f.trash["id-held"] = "billet-held"
-	f.parents["billet-cache/child"] = "billet-cache/billet-held@g1"
-	f.trash["id-timed"] = "billet-timed"
-	f.parents["billet-cache/other-child"] = "billet-cache/billet-timed@g1"
+	held, timed := orphanVolume(clock, 'b'), orphanVolume(clock, 'c')
+	f.trash["id-held"] = strings.TrimPrefix(held, "billet-cache/")
+	child := expiredGeneration(clock, 'a')
+	f.addVolume(child)
+	f.parents[child] = held + "@g1"
+	f.trash["id-timed"] = strings.TrimPrefix(timed, "billet-cache/")
+	f.parents["billet-cache/other-child"] = timed + "@g1"
 
 	asks := func(id string) int { return f.countCalls("trash", "rm", "billet-cache/"+id) }
 
@@ -64,12 +67,12 @@ func TestAHeldTrashEntryIsAskedAboutAgainOnlyWhenItCanHaveChanged(t *testing.T) 
 	}
 
 	// THE CHILD LEAVES, so the entry it held is due at once, and so is every other.
-	if err := c.removeCacheImage(t.Context(), "billet-cache/child"); err != nil {
+	if err := c.removeCacheImage(t.Context(), child); err != nil {
 		t.Fatalf("removeCacheImage: %v", err)
 	}
 
-	if n, err := c.PurgeTrash(t.Context()); n != 1 || err != nil {
-		t.Fatalf("after the child left: PurgeTrash = %d, %v, want the freed entry purged", n, err)
+	if n, err := c.PurgeTrash(t.Context()); n != 2 || err != nil {
+		t.Fatalf("after the child left: PurgeTrash = %d, %v, want it and the entry it freed purged in one pass", n, err)
 	}
 
 	if _, ok := f.trash["id-held"]; ok {

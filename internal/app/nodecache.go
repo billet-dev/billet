@@ -616,7 +616,16 @@ func sweepSuperseded(ctx context.Context, storage cacheEvictor, log *slog.Logger
 			"evicted from there", "target", report.Target, "ceiling", report.Ceiling)
 	}
 
-	if report.Pressed() {
+	if report.PurgeErr != nil && ctx.Err() == nil {
+		log.Warn("could not purge all of the site's cache pool's trash; will retry", "error", report.PurgeErr)
+	}
+
+	switch {
+	case report.Pressed() && report.Deferred != nil:
+		log.Warn("the site's cache pool is past its fill threshold, and what was evicted before is not deleted "+
+			"yet, so nothing more is evicted until it is", "fill", report.Fill, "threshold", report.Threshold,
+			"reason", report.Deferred)
+	case report.Pressed():
 		log.Warn("the site's cache pool is past its fill threshold, so the least recently used cache "+
 			"generations are evicted ahead of their retention", "fill", report.Fill,
 			"threshold", report.Threshold, "evicted", report.Evicted)
