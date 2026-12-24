@@ -208,6 +208,31 @@ type NodeContact struct {
 	Since time.Time
 }
 
+// MaxSaveHold is how long after its release a persisting session's save may still be waited
+// for, whatever its node does, unless save_timeout is itself longer.
+const MaxSaveHold = time.Hour
+
+// SaveBy is when a save must be kept by: timeout from its release, or from its node's return
+// since, so that a save its node was not there to make is not lost to the clock (#2557), and
+// never past MaxSaveHold from the release. A NODE OUT OF CONTACT HOLDS IT TO THAT LAST BOUND.
+func SaveBy(requested time.Time, timeout time.Duration, node NodeContact) time.Time {
+	latest := requested.Add(max(timeout, MaxSaveHold))
+	if !node.Live {
+		return latest
+	}
+
+	from := requested
+	if node.Since.After(from) {
+		from = node.Since
+	}
+
+	if by := from.Add(timeout); by.Before(latest) {
+		return by
+	}
+
+	return latest
+}
+
 // Due says which timeout, if any, asks for its release at now: its start not proved by
 // StartBy, its deadline passed, or no activity for its idle timeout. A session already
 // asked to release, or ended, is due none.

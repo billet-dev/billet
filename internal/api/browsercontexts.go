@@ -93,7 +93,11 @@ func (e *ContextExists) Error() string {
 
 // ContextNotReady is a start of a context whose save is in flight, answered with how long
 // to wait before asking again.
-type ContextNotReady struct{ RetryAfter time.Duration }
+type ContextNotReady struct {
+	RetryAfter time.Duration
+	// HostAway says the save waits for a host the control plane cannot reach now (#2557).
+	HostAway bool
+}
 
 func (e *ContextNotReady) Error() string { return "api: the browser context's save is in flight" }
 
@@ -454,8 +458,13 @@ func writeContextNotReady(w http.ResponseWriter, e *ContextNotReady) {
 		w.Header().Set("Retry-After", strconv.Itoa(int((e.RetryAfter+time.Second-1)/time.Second)))
 	}
 
-	WriteError(w, http.StatusConflict, CodeContextNotReady,
-		"the browser context's save is in flight; ask again once it settles")
+	why := "the browser context's save is in flight; ask again once it settles"
+	if e.HostAway {
+		why = "the browser context's last session is waiting for its host, which is away, to finish its save; " +
+			"no session is using the context; ask again once its host is back"
+	}
+
+	WriteError(w, http.StatusConflict, CodeContextNotReady, why)
 }
 
 // contextResponse is v as the API answers it.

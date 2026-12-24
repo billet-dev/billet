@@ -967,11 +967,11 @@ func (h *harness) newController(t *testing.T) {
 }
 
 // registerAgain is the harness's host registering under another process, as it does once it is back.
-func (h *harness) registerAgain(t *testing.T, process string) int64 {
+func (h *harness) registerAgain(t *testing.T) int64 {
 	t.Helper()
 
 	epoch, err := h.a.RegisterNode(t.Context(), alloc.NodeRegistration{
-		Name: host, Provider: h.provider, VCPU: 8, Memory: 16 * config.GiB, WireMin: 12, Incarnation: process,
+		Name: host, Provider: h.provider, VCPU: 8, Memory: 16 * config.GiB, WireMin: 12, Incarnation: "first",
 		WireMax: nodeapi.Version, WireVersion: nodeapi.Version, RunsBrowsers: true, BuildsGoldens: true,
 		GoldenStore: store,
 	})
@@ -991,18 +991,6 @@ func TestANodesRestartGivesASessionItsIdleTimeoutAgain(t *testing.T) {
 	t.Parallel()
 
 	const idle = config.DefaultBrowserIdleTimeout
-
-	aways := map[string]func(context.Context, *harness, int64) error{
-		"its node stopped": func(ctx context.Context, h *harness, epoch int64) error {
-			return h.a.NodeWithdrawn(ctx, host, epoch, "first")
-		},
-		"its node went silent": func(ctx context.Context, h *harness, epoch int64) error {
-			return h.a.NodeGone(ctx, host, epoch)
-		},
-		"its control plane restarted": func(ctx context.Context, h *harness, _ int64) error {
-			return h.a.ForgetEveryNode(ctx)
-		},
-	}
 
 	for name, away := range aways {
 		t.Run(name, func(t *testing.T) {
@@ -1032,7 +1020,7 @@ func TestANodesRestartGivesASessionItsIdleTimeoutAgain(t *testing.T) {
 				}
 			}
 
-			epoch := h.registerAgain(t, "first")
+			epoch := h.registerAgain(t)
 
 			for _, restart := range []string{"the first restart", "a second right after"} {
 				if err := away(t.Context(), h, epoch); err != nil {
@@ -1042,7 +1030,7 @@ func TestANodesRestartGivesASessionItsIdleTimeoutAgain(t *testing.T) {
 				h.advance(idle + time.Minute)
 				held("away in " + restart)
 
-				epoch = h.registerAgain(t, "first")
+				epoch = h.registerAgain(t)
 				h.newController(t)
 				held("just back from " + restart)
 

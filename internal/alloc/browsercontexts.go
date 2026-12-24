@@ -52,9 +52,17 @@ var errReadyNotItsOwn = errors.New("alloc: a ready pointer that is not its conte
 
 // ContextNotReady is ErrContextNotReady with how long its save may still take, at
 // least a second and at most thirty, which the API answers as Retry-After.
-type ContextNotReady struct{ RetryAfter time.Duration }
+type ContextNotReady struct {
+	RetryAfter time.Duration
+	// HostAway says the save, or its session's end, waits for a host out of contact (#2557).
+	HostAway bool
+}
 
 func (e *ContextNotReady) Error() string {
+	if e.HostAway {
+		return ErrContextNotReady.Error() + ", waiting for its host, which is away; ask again in " + e.RetryAfter.String()
+	}
+
 	return ErrContextNotReady.Error() + "; ask again in " + e.RetryAfter.String()
 }
 
@@ -710,9 +718,23 @@ func writerAdmitsTx(ctx context.Context, q state.ReadOps, contextID string, save
 		return ErrContextLocked
 	}
 
+	session, err := readSessionTx(ctx, q, writer.SessionID)
+	if err != nil {
+		return err
+	}
+
+	node, err := nodeContactTx(ctx, q, session.ComputeID)
+	if err != nil {
+		return err
+	}
+
+	if !node.Live {
+		return &ContextNotReady{RetryAfter: maxRetryAfter, HostAway: true}
+	}
+
 	// A SAVE IN FLIGHT: how long it may still take, from its own bound when it has begun
 	// and from its release otherwise.
-	saveBy := writer.RequestedAt.Add(saveTimeout)
+	saveBy := browser.SaveBy(writer.RequestedAt, saveTimeout, node)
 
 	version, err := q.ReadBrowserContextVersionOfSession(ctx, writer.SessionID)
 
@@ -887,6 +909,20 @@ func (a *Allocator) BeginContextSave(ctx context.Context, save ContextSave) (bro
 	})
 
 	return out, err
+}
+
+// ExtendContextSave moves a saving version's bound to by, later and never sooner: its node
+// returned, and the save has its timeout again (browser.SaveBy). A settled version keeps its own.
+func (a *Allocator) ExtendContextSave(ctx context.Context, versionID string, by time.Time) error {
+	return a.db.Tx(ctx, func(tx *sql.Tx) error {
+		if _, err := state.WriteQueries(tx).ExtendBrowserContextSave(ctx, ledgerdb.ExtendBrowserContextSaveParams{
+			SaveBy: ts(by), ID: versionID,
+		}); err != nil {
+			return fmt.Errorf("alloc: extend the save of browser context version %s: %w", versionID, err)
+		}
+
+		return nil
+	})
 }
 
 // RecordContextSaved records what a saving version's writer's node said of the profile

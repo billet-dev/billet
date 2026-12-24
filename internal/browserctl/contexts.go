@@ -436,16 +436,29 @@ func (c *Controller) forgetPushed(session string) {
 // transferTimeout bounds one push of a profile.
 const transferTimeout = 10 * time.Minute
 
-// saveBound is when a persisting session's save must be kept by: save_timeout from when
-// its release was asked, read from the ledger, so every pass, and every controller, holds
-// it to the same instant.
-func (c *Controller) saveBound(s browser.Session) time.Time {
-	requested := s.RequestedAt
-	if requested.IsZero() {
-		requested = s.StartedAt
+// saveFrom is when a persisting session's save was asked for: its release's request.
+func saveFrom(s browser.Session) time.Time {
+	if s.RequestedAt.IsZero() {
+		return s.StartedAt
 	}
 
-	return requested.Add(c.saveTimeout())
+	return s.RequestedAt
+}
+
+// saveBound is when a persisting session's save must be kept by (browser.SaveBy), from what the
+// ledger holds of its release and its node, so every pass, and every controller, holds it to the
+// same instant.
+func (c *Controller) saveBound(s browser.Session, node browser.NodeContact) time.Time {
+	return browser.SaveBy(saveFrom(s), c.saveTimeout(), node)
+}
+
+// saveLate is why a save past its bound was not kept.
+func saveLate(node browser.NodeContact, otherwise string) string {
+	if node.Live {
+		return otherwise
+	}
+
+	return "its host was away until its save could wait no longer"
 }
 
 // saved carries a persisting session's save one step, and answers whether it is settled:
@@ -458,7 +471,18 @@ func (c *Controller) saved(ctx context.Context, s browser.Session, cmp workspace
 		return true, nil
 	}
 
-	bound := c.saveBound(s)
+	node, err := c.alloc.SessionNodeContact(ctx, s)
+	if err != nil {
+		return false, err
+	}
+
+	bound := c.saveBound(s, node)
+
+	// ITS NODE AWAY, NOTHING IS ASKED AND NOTHING IS LOST YET (#2557): only that node can save it,
+	// and its profile stays with its VMM or in the node's spool until it is back.
+	if !node.Live && c.now().Before(bound) {
+		return false, nil
+	}
 
 	v, err := c.alloc.BrowserContextVersionOfSession(ctx, s.ID)
 
@@ -479,7 +503,7 @@ func (c *Controller) saved(ctx context.Context, s browser.Session, cmp workspace
 
 		var why string
 
-		if v, why, err = c.beginSave(ctx, s, bound); why != "" {
+		if v, why, err = c.beginSave(ctx, s, node, bound); why != "" {
 			return true, c.alloc.ReleasedWithoutSave(ctx, s.ID, why)
 		}
 
@@ -494,9 +518,18 @@ func (c *Controller) saved(ctx context.Context, s browser.Session, cmp workspace
 		return true, nil
 	}
 
+	if node.Live && v.SaveBy.Before(bound) {
+		if err := c.alloc.ExtendContextSave(ctx, v.ID, bound); err != nil {
+			return false, err
+		}
+
+		v.SaveBy = bound
+	}
+
 	// A SAVE PAST ITS BOUND IS FAILED, and the session released without it.
 	if !c.now().Before(v.SaveBy) {
-		return true, c.failSave(ctx, s, v, "its save was not kept within server.browsers.contexts.save_timeout")
+		return true, c.failSave(ctx, s, v,
+			saveLate(node, "its save was not kept within server.browsers.contexts.save_timeout"))
 	}
 
 	if c.profiles == nil {
@@ -552,15 +585,15 @@ func (c *Controller) saved(ctx context.Context, s browser.Session, cmp workspace
 // and the data key it is sealed under. It answers why no save can begin, when none ever
 // can (contexts no longer kept, its context deleted, its bound passed before a data key
 // could be had), which releases the session without one.
-func (c *Controller) beginSave(ctx context.Context, s browser.Session, bound time.Time) (browser.Version, string,
-	error,
-) {
+func (c *Controller) beginSave(ctx context.Context, s browser.Session, node browser.NodeContact, bound time.Time,
+) (browser.Version, string, error) {
 	if c.profiles == nil {
 		return browser.Version{}, "this control plane keeps no browser contexts now", nil
 	}
 
 	if !c.now().Before(bound) {
-		return browser.Version{}, "its save could not begin within server.browsers.contexts.save_timeout", nil
+		return browser.Version{},
+			saveLate(node, "its save could not begin within server.browsers.contexts.save_timeout"), nil
 	}
 
 	keyCtx, cancel := context.WithTimeout(ctx, bound.Sub(c.now()))

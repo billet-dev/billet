@@ -388,8 +388,24 @@ func TestAStartMidSaveIsToldWhenToAskAgain(t *testing.T) {
 			rec.Body)
 	}
 
+	if strings.Contains(rec.Body.String(), "host") {
+		t.Errorf("a save whose host is there says %s", rec.Body)
+	}
+
 	if len(b.started) != 1 || b.started[0].ContextID != wsID(30) || !b.started[0].Persist {
 		t.Errorf("the start asked %+v, want its context and persist carried", b.started)
+	}
+
+	// ITS HOST AWAY, IT SAYS SO (#2557), under the same code: not another session's use.
+	b.err = &api.ContextNotReady{RetryAfter: 30 * time.Second, HostAway: true}
+	away := httptest.NewRecorder()
+	a.ServeHTTP(away, httptest.NewRequestWithContext(req.Context(), http.MethodPost, "/api/v1/browser/sessions",
+		strings.NewReader(`{"context_id": "`+wsID(30)+`", "persist": true}`)))
+
+	if away.Code != http.StatusConflict || codeOf(t, away.Body.Bytes()) != api.CodeContextNotReady ||
+		!strings.Contains(away.Body.String(), "waiting for its host") ||
+		!strings.Contains(away.Body.String(), "no session is using the context") {
+		t.Errorf("a start mid-save with its host away answered %d, %s", away.Code, away.Body)
 	}
 }
 
