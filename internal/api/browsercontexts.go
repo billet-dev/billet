@@ -95,7 +95,8 @@ func (e *ContextExists) Error() string {
 // to wait before asking again.
 type ContextNotReady struct {
 	RetryAfter time.Duration
-	// HostAway says the save waits for a host the control plane cannot reach now (#2557).
+	// HostAway says the context's last session waits for a host the control plane cannot reach
+	// now (#2557).
 	HostAway bool
 }
 
@@ -460,8 +461,8 @@ func writeContextNotReady(w http.ResponseWriter, e *ContextNotReady) {
 
 	why := "the browser context's save is in flight; ask again once it settles"
 	if e.HostAway {
-		why = "the browser context's last session is waiting for its host, which is away, to finish its save; " +
-			"no session is using the context; ask again once its host is back"
+		why = "the browser context's last session was released, and it is waiting for its host, which is away, to " +
+			"save it, if it has not yet, and stop; no session is using the context; ask again once its host is back"
 	}
 
 	WriteError(w, http.StatusConflict, CodeContextNotReady, why)

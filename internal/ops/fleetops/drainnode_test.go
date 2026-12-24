@@ -2,6 +2,7 @@ package fleetops
 
 import (
 	"bytes"
+	"context"
 	"database/sql"
 	"errors"
 	"io"
@@ -411,13 +412,38 @@ func aSessionOn(t *testing.T, db *state.DB, id, requested string) {
 	}
 }
 
-// endSession settles what aSessionOn recorded, with detail.
-func endSession(t *testing.T, db *state.DB, id, detail string) {
+// settleSave records what became of the save aSessionOn's session was to make: kept, or lost for a
+// reason, which ends its persisting in the same write, as the controller does. Its VMM runs on.
+func settleSave(t *testing.T, db *state.DB, id, lost string) {
 	t.Helper()
 
 	if err := db.Tx(t.Context(), func(tx *sql.Tx) error {
-		if _, err := tx.ExecContext(t.Context(), `UPDATE browser_sessions SET state = 'released', detail = $1,
-			ended_at = '2026-12-24T09:00:00Z' WHERE id = $2`, detail, id); err != nil {
+		if lost != "" {
+			_, err := tx.ExecContext(t.Context(), `UPDATE browser_sessions SET persist = 0, detail = $1 WHERE id = $2`,
+				browser.SaveLostDetail+lost, id)
+
+			return err
+		}
+
+		_, err := tx.ExecContext(t.Context(), `INSERT INTO browser_context_versions
+			(id, context_id, session_id, state, golden_id, chrome, identity, object_key, store, data_key_id, save_by,
+			 created_at)
+			VALUES ('v-' || $1, 'ctx-' || $1, $1, 'ready', 'g', '1', '{}', 'o', 's', 'k', '2026-12-24T09:00:00Z',
+			 '2026-12-24T09:00:00Z')`, id)
+
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// stopSession records the session's VMM proved gone, and it released.
+func stopSession(t *testing.T, db *state.DB, id string) {
+	t.Helper()
+
+	if err := db.Tx(t.Context(), func(tx *sql.Tx) error {
+		if _, err := tx.ExecContext(t.Context(), `UPDATE browser_sessions SET state = 'released',
+			ended_at = '2026-12-24T09:00:00Z' WHERE id = $1`, id); err != nil {
 			return err
 		}
 
@@ -429,10 +455,10 @@ func endSession(t *testing.T, db *state.DB, id, detail string) {
 	}
 }
 
-// A HOST'S --wait WAITS FOR THE SAVES ALREADY ASKED FOR, AND RELEASES NOTHING IN USE (#2557): it says
-// which it waits for, ends at 3 once they settled with the session in use named, and names each that
-// was not saved and no other.
-func TestADrainOfOneHostWaitsForItsSaves(t *testing.T) {
+// browserHost registers browser-host on a throwaway ledger.
+func browserHost(t *testing.T) (*state.DB, string, *alloc.Allocator) {
+	t.Helper()
+
 	db, cfgPath := drainFixture(t)
 	a := cordonFixtureAllocator(t, db, loadFixtureConfig(t, cfgPath))
 
@@ -443,24 +469,40 @@ func TestADrainOfOneHostWaitsForItsSaves(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	now := time.Now().UTC().Format("2006-01-02T15:04:05.000000000Z")
-	aSessionOn(t, db, "saved", now)
+	return db, cfgPath, a
+}
+
+func ledgerTime(at time.Time) string { return at.UTC().Format("2006-01-02T15:04:05.000000000Z") }
+
+// A HOST'S --wait WAITS FOR THE SAVES ALREADY ASKED FOR, AND RELEASES NOTHING IN USE (#2557): it says
+// which it waits for and what became of each as it settles, waits on for a VMM whose save was lost and
+// whose stop is not proved, and ends at 3 naming the session in use.
+func TestADrainOfOneHostWaitsForItsSaves(t *testing.T) {
+	db, cfgPath, a := browserHost(t)
+
+	now := ledgerTime(time.Now())
+	aSessionOn(t, db, "kept", now)
 	aSessionOn(t, db, "lost", now)
 	aSessionOn(t, db, "in-use", "")
 
 	out, done := waitingDrain(t, cfgPath, "browser-host")
-	untilSaid(t, out, done, "is saving browser session saved to context ctx-saved")
+	untilSaid(t, out, done, "is saving browser session kept to context ctx-kept")
 	untilSaid(t, out, done, "is saving browser session lost to context ctx-lost")
 
-	endSession(t, db, "saved", "")
+	settleSave(t, db, "kept", "")
+	untilSaid(t, out, done, "browser session kept was saved to context ctx-kept")
+	stopSession(t, db, "kept")
+
+	settleSave(t, db, "lost", "the store refused it")
+	untilSaid(t, out, done, "browser session lost was NOT saved to context ctx-lost")
 
 	select {
 	case err := <-done:
-		t.Fatalf("the wait ended (%v) with a save still under way", err)
+		t.Fatalf("the wait ended (%v) with a session it waited for not stopped yet", err)
 	case <-time.After(drainPollInterval + time.Second):
 	}
 
-	endSession(t, db, "lost", browser.SaveLostDetail+"the store refused it")
+	stopSession(t, db, "lost")
 
 	select {
 	case err := <-done:
@@ -473,16 +515,18 @@ func TestADrainOfOneHostWaitsForItsSaves(t *testing.T) {
 	}
 
 	said := out.String()
-	for want, is := range map[string]bool{
-		"browser session lost was NOT saved to context ctx-lost": true,
-		"the store refused it":                             true,
-		"browser-host still runs browser_session c-in-use": true,
-		"is saving browser session in-use":                 false,
-		"browser session saved was NOT saved":              false,
-		"browser session saved has not ended":              false,
+	for want, times := range map[string]int{
+		"browser session kept was saved to context":        1,
+		"browser session lost was NOT saved to context":    1,
+		"the store refused it":                             1,
+		"browser-host still runs browser_session c-in-use": 1,
+		"browser session in-use":                           0,
+		"is saving browser session kept":                   1,
+		"yet, and may not be":                              0,
+		"could not tell":                                   0,
 	} {
-		if strings.Contains(said, want) != is {
-			t.Errorf("the drain said %q; want it to say %q: %t", said, want, is)
+		if n := strings.Count(said, want); n != times {
+			t.Errorf("the drain said %q %d times, want %d: %q", want, n, times, said)
 		}
 	}
 
@@ -491,33 +535,105 @@ func TestADrainOfOneHostWaitsForItsSaves(t *testing.T) {
 	}
 }
 
-// A SAVE PAST ITS BOUND IS NOT WAITED FOR (#2557): the wait ends at 3 and names it as one whose save
-// may not be kept, never as saved.
-func TestADrainOfOneHostStopsWaitingForASavePastItsBound(t *testing.T) {
-	db, cfgPath := drainFixture(t)
-	a := cordonFixtureAllocator(t, db, loadFixtureConfig(t, cfgPath))
+// A SAVE IS WAITED FOR AS LONG AS IT MAY TAKE AND NO LONGER (#2557): its timeout from its release or its
+// host's return, its own recorded bound where that is later, and up to an hour while its host is away.
+// A wait still on it ends at 2 with --timeout, one past it at 3, and each says the save is not kept.
+func TestADrainOfOneHostWaitsForASaveAsLongAsItMayTake(t *testing.T) {
+	const (
+		waits = 2
+		gone  = exitHostHoldsWork
+	)
 
-	if _, err := a.RegisterNode(t.Context(), alloc.NodeRegistration{
-		Name: "browser-host", Provider: config.ProviderDocker, VCPU: 8, Memory: 16 * config.GiB,
-		WireMin: 12, WireMax: alloc.BarrierWireVersion, WireVersion: alloc.BarrierWireVersion,
-	}); err != nil {
-		t.Fatal(err)
+	for name, tc := range map[string]struct {
+		released, registered, recorded time.Duration
+		away                           bool
+		want                           int
+	}{
+		"within its timeout":                   {released: 8 * time.Minute, registered: time.Hour, want: waits},
+		"past its timeout":                     {released: 20 * time.Minute, registered: time.Hour, want: gone},
+		"its host back since":                  {released: 20 * time.Minute, registered: 5 * time.Minute, want: waits},
+		"its host away":                        {released: 20 * time.Minute, registered: time.Hour, away: true, want: waits},
+		"its host away past the hour":          {released: 2 * time.Hour, registered: 3 * time.Hour, away: true, want: gone},
+		"the running server's bound is longer": {released: 20 * time.Minute, registered: time.Hour, recorded: time.Minute, want: waits},
+	} {
+		t.Run(name, func(t *testing.T) {
+			db, cfgPath, _ := browserHost(t)
+			now := time.Now()
+
+			aSessionOn(t, db, "s1", ledgerTime(now.Add(-tc.released)))
+
+			if err := db.Tx(t.Context(), func(tx *sql.Tx) error {
+				live := 1
+				if tc.away {
+					live = 0
+				}
+
+				if _, err := tx.ExecContext(t.Context(), `UPDATE nodes SET live = $1, last_seen_at = $2`, live,
+					ledgerTime(now.Add(-tc.registered))); err != nil || tc.recorded == 0 {
+					return err
+				}
+
+				_, err := tx.ExecContext(t.Context(), `INSERT INTO browser_context_versions
+					(id, context_id, session_id, state, golden_id, chrome, identity, object_key, store, data_key_id,
+					 save_by, created_at)
+					VALUES ('v1', 'ctx-s1', 's1', 'saving', 'g', '1', '{}', 'o', 's', 'k', $1, '2026-12-24T08:00:00Z')`,
+					ledgerTime(now.Add(tc.recorded)))
+
+				return err
+			}); err != nil {
+				t.Fatal(err)
+			}
+
+			env, out := captureEnv()
+			err := Drain(t.Context(), env, []string{"--config", cfgPath, "--node", "browser-host", "--wait", "--timeout", "2s"})
+
+			if coded, ok := errors.AsType[*cli.ExitError](err); !ok || coded.Code != tc.want {
+				t.Errorf("the drain answered %v, want exit %d", err, tc.want)
+			}
+
+			if said := strings.Contains(out.String(), "is saving browser session s1"); said != (tc.want == waits) {
+				t.Errorf("the drain said it waits for the save: %t; it said %q", said, out.String())
+			}
+
+			if !strings.Contains(out.String(), "browser session s1 is not saved to context ctx-s1 yet, and may not be") {
+				t.Errorf("the drain said %q, want the save named as not kept", out.String())
+			}
+		})
 	}
+}
 
-	aSessionOn(t, db, "stuck", time.Now().Add(-2*time.Hour).UTC().Format("2006-01-02T15:04:05.000000000Z"))
+// AN INTERRUPT STILL SAYS WHAT BECAME OF THE SAVES (#2557): one kept as kept, never as could-not-tell.
+func TestAnInterruptedDrainOfOneHostSaysWhatBecameOfItsSaves(t *testing.T) {
+	db, cfgPath, _ := browserHost(t)
+	aSessionOn(t, db, "kept", ledgerTime(time.Now()))
+	aSessionOn(t, db, "open", ledgerTime(time.Now()))
 
-	out, done := waitingDrain(t, cfgPath, "browser-host")
+	ctx, interrupt := context.WithCancel(t.Context())
+	defer interrupt()
+
+	out := &syncBuffer{}
+	env := cli.Env{Stdout: out, Stderr: io.Discard, Stdin: strings.NewReader(""), Getenv: os.Getenv}
+	done := make(chan error, 1)
+
+	go func() { done <- Drain(ctx, env, []string{"--config", cfgPath, "--node", "browser-host", "--wait"}) }()
+
+	untilSaid(t, out, done, "is saving browser session open")
+	settleSave(t, db, "kept", "")
+	interrupt()
 
 	select {
 	case err := <-done:
-		if coded, ok := errors.AsType[*cli.ExitError](err); !ok || coded.Code != exitHostHoldsWork {
-			t.Fatalf("a host whose save is past its bound answered %v, want exit %d", err, exitHostHoldsWork)
+		if coded, ok := errors.AsType[*cli.ExitError](err); !ok || coded.Code != 2 {
+			t.Errorf("an interrupted wait answered %v, want exit 2", err)
 		}
 	case <-time.After(time.Minute):
-		t.Fatal("the wait did not end with its one save past its bound")
+		t.Fatal("the interrupted wait did not end")
 	}
 
-	if !strings.Contains(out.String(), "browser session stuck has not ended, so its save to context ctx-stuck may not be kept") {
-		t.Errorf("the drain said %q, want the save named as not kept", out.String())
+	said := out.String()
+	if !strings.Contains(said, "browser session kept was saved to context ctx-kept") ||
+		!strings.Contains(said, "browser session open is not saved to context ctx-open yet") ||
+		strings.Contains(said, "could not tell") {
+		t.Errorf("the interrupted drain said %q, want one save kept and one not yet", said)
 	}
 }

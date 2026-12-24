@@ -223,6 +223,39 @@ func TestAKeepAliveNeverSavesASignOutAndSaysItOnce(t *testing.T) {
 	}
 }
 
+// A KEEP-ALIVE WITH NOTHING TO SAVE HOLDS ITS CONTEXT FOR NO HOST (#2557): its host away as it is
+// released, its save is declined all the same, and its end user can sign in again.
+func TestAKeepAliveWithNothingToSaveWaitsForNoHost(t *testing.T) {
+	t.Parallel()
+
+	h := newKeepAliveHarness(t)
+	h.wire.answer[nodeapi.CommandBrowserProbe] = probedAs(browser.SignInSignedOut, "")
+
+	k, _ := h.keepAlive(t)
+	h.advance(k.NextAt.Sub(h.clock()))
+	h.pass(t)
+
+	_, run := h.keepAlive(t)
+	if run.SessionID == "" {
+		t.Fatalf("the slot started no session: %+v", run)
+	}
+
+	if err := h.a.ForgetEveryNode(t.Context()); err != nil {
+		t.Fatalf("ForgetEveryNode: %v", err)
+	}
+
+	if err := h.c.Release(t.Context(), run.SessionID, browser.ReleaseExplicit, "a test"); err != nil {
+		t.Fatalf("Release: %v", err)
+	}
+
+	h.pass(t)
+
+	if s := h.session(t, run.SessionID); s.Persist || s.SaveLost() {
+		t.Fatalf("a keep-alive with nothing to save, its host away, still holds its context: persist %t, %q", s.Persist,
+			s.Detail)
+	}
+}
+
 // AN UNKNOWN NEITHER SAVES NOR ASKS THE END USER: it backs off and tries again; a reason
 // no asking again changes (an engine that does not probe) pauses the keep-alive.
 func TestAKeepAlivesUnknownBacksOffAndNotOfferedPauses(t *testing.T) {

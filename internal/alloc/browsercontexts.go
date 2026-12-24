@@ -54,7 +54,8 @@ var errReadyNotItsOwn = errors.New("alloc: a ready pointer that is not its conte
 // least a second and at most thirty, which the API answers as Retry-After.
 type ContextNotReady struct {
 	RetryAfter time.Duration
-	// HostAway says the save, or its session's end, waits for a host out of contact (#2557).
+	// HostAway says the context's last session, its save or its end, waits for a host out of
+	// contact (#2557).
 	HostAway bool
 }
 
@@ -740,7 +741,10 @@ func writerAdmitsTx(ctx context.Context, q state.ReadOps, contextID string, save
 
 	switch {
 	case err == nil:
-		saveBy = parseStamp(version.SaveBy)
+		// THE LATER OF THE TWO: just after its node's return, the version's own is not moved yet.
+		if by := parseStamp(version.SaveBy); by.After(saveBy) || !node.Since.After(writer.RequestedAt) {
+			saveBy = by
+		}
 	case !errors.Is(err, sql.ErrNoRows):
 		return fmt.Errorf("alloc: read session %s's version: %w", writer.SessionID, err)
 	}
