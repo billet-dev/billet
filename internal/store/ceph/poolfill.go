@@ -523,6 +523,14 @@ func (c *Client) EvictTo(ctx context.Context, goal EvictGoal) (EvictToReport, er
 	}
 	failed := failures.err
 
+	// WHAT IS IN THE TRASH ALREADY IS NOT THIS EVICTION'S TO WAIT FOR.
+	known, err := c.trashedGenerations(ctx)
+	if err != nil {
+		report.Stopped = "the trash could not be read"
+
+		return report, err
+	}
+
 	for range evictToSteps {
 		if goal.Met(reading) {
 			report.Met = true
@@ -551,13 +559,10 @@ func (c *Client) EvictTo(ctx context.Context, goal EvictGoal) (EvictToReport, er
 		// round purges only before itself, so a step that reached its limit is purged here,
 		// or the next reading would not count it and the goal would be passed by two.
 		// AND AGAIN WHILE ANY GENERATION IS NOT DELETED YET, by this purge or the node's own.
-		var undeleted error
+		var undeleted, purgeErr error
 		for started := c.now(); ; {
-			var purgeErr error
 			if ctx.Err() == nil {
-				if _, purgeErr = c.PurgeTrash(ctx); purgeErr != nil {
-					keep(fmt.Errorf("ceph: purge the trash after an eviction step: %w", purgeErr))
-				}
+				_, purgeErr = c.PurgeTrash(ctx)
 			}
 
 			if ctx.Err() != nil || !sleepFor(ctx, c.fillSettle()) {
@@ -566,10 +571,15 @@ func (c *Client) EvictTo(ctx context.Context, goal EvictGoal) (EvictToReport, er
 				return report, errors.Join(ctx.Err(), failed())
 			}
 
-			undeleted = c.trashUndeleted(ctx, purgeErr)
+			undeleted = c.trashUndeleted(ctx, purgeErr, known)
 			if undeleted == nil || errors.Is(undeleted, errNothingPurged) || c.now().Sub(started) >= PurgeTimeout {
 				break
 			}
+		}
+
+		// THE LAST PURGE'S FAILURE ALONE: what an earlier one was refused, a later one deleted.
+		if purgeErr != nil {
+			keep(fmt.Errorf("ceph: purge the trash after an eviction step: %w", purgeErr))
 		}
 
 		if reading, err = c.PoolFill(ctx); err != nil {
@@ -581,10 +591,10 @@ func (c *Client) EvictTo(ctx context.Context, goal EvictGoal) (EvictToReport, er
 		report.After = reading
 
 		if undeleted != nil {
-			report.Met = goal.Met(reading)
-			if !report.Met {
-				report.Stopped = "what it removed is not deleted yet, so the pool cannot say what more has to go"
+			if report.Met = goal.Met(reading); report.Met {
+				return report, failed()
 			}
+			report.Stopped = "what it removed is not deleted yet, so the pool cannot say what more has to go"
 
 			return report, errors.Join(failed(), undeleted)
 		}
