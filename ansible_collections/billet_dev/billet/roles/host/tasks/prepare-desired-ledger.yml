@@ -203,19 +203,29 @@
     - (billet_config.server.state.postgres | default({}, true)).dsn_ssm_parameter | default(none, true) is none
 
 # AND A MOVE TO A PARAMETER KEEPS THE OLD VARIABLE FOR ONE CONVERGE (#2382): a rollback
-# puts back the configuration that reads it, and never the file it was in.
-- name: Refuse to drop the DSN a rollback to the installed configuration would read
+# puts back the configuration that reads it, and never the file it was in. The values are
+# read by a task that logs nothing, and the refusal reads only its answer, as above.
+- name: Note whether the DSN a rollback would read is still supplied
   vars:
     billet_preparation_installed_dsn_env: >-
       {{ (((billet_preparation_installed_config_file.content | b64decode | from_yaml).server.state.postgres
            | default({}, true)).dsn_env | default('', true)) | string }}
+  ansible.builtin.set_fact:
+    billet_preparation_rollback_dsn_supplied: >-
+      {{ billet_preparation_installed_dsn_env | length == 0
+         or (billet_preparation_installed_dsn_env in (billet_server_environment | default({}))
+             and (billet_server_environment[billet_preparation_installed_dsn_env] | default('') | string | length > 0)) }}
+  no_log: true
+  when:
+    - billet_preparation_single_controller | bool
+    - billet_binary_upgrade | default(false) | bool
+    - billet_preparation_installed_ledger == 'postgres-single'
+    - (billet_config.server.state.postgres | default({}, true)).dsn_ssm_parameter | default(none, true) is not none
+
+- name: Refuse to drop the DSN a rollback to the installed configuration would read
   ansible.builtin.assert:
     that:
-      - >-
-        billet_preparation_installed_dsn_env | length == 0
-        or billet_server_environment | default({}) | dict2items
-           | selectattr('key', 'equalto', billet_preparation_installed_dsn_env)
-           | map(attribute='value') | map('string') | select | list | length > 0
+      - billet_preparation_rollback_dsn_supplied | bool
     quiet: true
     fail_msg: >-
       The new configuration reads the ledger's DSN from a parameter, and the one it
