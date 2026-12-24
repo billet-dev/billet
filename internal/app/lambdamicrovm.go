@@ -14,6 +14,7 @@ import (
 
 	"github.com/billet-dev/billet/internal/archivestore"
 	"github.com/billet-dev/billet/internal/awscreds"
+	"github.com/billet-dev/billet/internal/awslogs"
 	"github.com/billet-dev/billet/internal/awsmicrovm"
 	"github.com/billet-dev/billet/internal/awssts"
 	"github.com/billet-dev/billet/internal/browsergateway"
@@ -85,6 +86,7 @@ func newLambdaMicroVM(cfg *config.Config, deployment string, account func(contex
 			Creator: awsmicrovm.New(b.Region, "", builder, nil),
 			Put:     artifactPut(artifacts.Put),
 			Get:     artifacts.Get,
+			Logs:    awslogs.New(b.Region, awscreds.Default()),
 			// READ AT EACH BUILD, so a billet the operator replaced is the one the next image runs:
 			// a regular file, bounded, never a FIFO or a device.
 			Billet: func() ([]byte, error) {
