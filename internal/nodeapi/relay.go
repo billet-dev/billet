@@ -175,7 +175,17 @@ type StreamOpen struct {
 	// (StreamWorkspaceAgentStart, StreamWorkspaceAgentRestart, VersionAgentConversation, #1526): the
 	// id the plane chose and recorded, a lower-case UUID.
 	Conversation string `json:"conversation,omitempty"`
+	// Hold asks that the engine be told to give the input to nobody before the edge's word
+	// (StreamBrowserInput, VersionBrowserInputHold, #2506): BrowserInputHold is the stream's first
+	// bytes at the engine, written before the open is answered.
+	Hold bool `json:"hold,omitempty"`
 }
+
+// BrowserInputHold is what a session's engine is sent first on an input stream whose view is not
+// admitted yet (#2500), in the engine's own framing (guestbrowser's live.go): the edge's word will
+// come, and nobody is given the input before it. SENT ONCE: the engine takes the next byte after it
+// as that word. An engine from before it reads it and drops it.
+const BrowserInputHold = "h\x00\x00\x00\x00"
 
 // AgentTask is a task its owner gives a running workspace's agent (#1623): its prompt, at most
 // 8 KiB of printable text, the permission mode it runs in, and whether it ends a session whose

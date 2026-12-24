@@ -690,6 +690,10 @@ func (p *Plane) OpenNodeStream(ctx context.Context, nodeName string, open nodeap
 		return nil, fmt.Errorf("nodeplane: a %s stream names no new conversation", open.Kind)
 	}
 
+	if open.Hold && open.Kind != nodeapi.StreamBrowserInput {
+		return nil, fmt.Errorf("nodeplane: a %s stream holds no input", open.Kind)
+	}
+
 	payload, err := json.Marshal(open)
 	if err != nil {
 		return nil, fmt.Errorf("nodeplane: encode a stream's open: %w", err)
@@ -715,8 +719,12 @@ func (p *Plane) OpenNodeStream(ctx context.Context, nodeName string, open nodeap
 	// A WORKSPACE'S STREAM ONLY TO A PROCESS THAT PROVES ITS FORKS (VersionRestoreBarrier),
 	// asked of the process whose channel was chosen, which may have registered since the
 	// version above was read: an older one reaches a fork whether or not it was proved.
+	nodeHolds := false
+
 	if workspaceStream(open.Kind) {
 		incarnation, now, known := p.registeredFor(nodeName)
+		nodeHolds = now >= nodeapi.VersionBrowserInputHold
+
 		switch {
 		case !known || incarnation != c.incarnation:
 			// COULD-NOT-TELL, never a no: the process registered again since its channel
@@ -746,7 +754,30 @@ func (p *Plane) OpenNodeStream(ctx context.Context, nodeName string, open nodeap
 		return nil, fmt.Errorf("node %s: %w", nodeName, err)
 	}
 
+	// THE HOLD IS WRITTEN BY ONE SIDE ALONE, the node from VersionBrowserInputHold and the plane for one
+	// below it: the engine takes whatever follows the first as its view's admission.
+	if open.Hold && !nodeHolds {
+		if err := holdInput(ctx, stream); err != nil {
+			return nil, fmt.Errorf("node %s: %w: hold its input: %w", nodeName, ErrStreamUnavailable, err)
+		}
+	}
+
 	return stream, nil
+}
+
+// holdInput writes the hold of an input stream whose node does not, within ctx, whose end resets a
+// write the relay holds; a stream it could not write to is reset.
+func holdInput(ctx context.Context, stream *mux.Stream) error {
+	stop := context.AfterFunc(ctx, func() { stream.Reset(mux.ResetLost) })
+	_, err := stream.Write([]byte(nodeapi.BrowserInputHold))
+
+	if stop() && err == nil {
+		return nil
+	}
+
+	stream.Reset(mux.ResetLost)
+
+	return errors.Join(err, ctx.Err())
 }
 
 // workspaceStream says kind reaches a restored fork's guest, a workspace's or a browser

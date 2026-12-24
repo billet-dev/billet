@@ -304,6 +304,23 @@ var browserPorts = map[nodeapi.StreamKind]int{
 	nodeapi.StreamBrowserInput: guestbrowser.InputPort,
 }
 
+// holdInput tells the engine behind stream to give the input to nobody before the edge's word (#2506).
+// BEFORE THE OPEN IS ANSWERED, so no relay's delay comes between the engine and it: an engine told
+// nothing for five seconds gives the input as one from before the hold did. ctx's end closes a stream
+// the engine is not reading, and one that could not be told is closed.
+func holdInput(ctx context.Context, stream io.ReadWriteCloser) error {
+	stop := context.AfterFunc(ctx, func() { _ = stream.Close() })
+	_, err := stream.Write([]byte(nodeapi.BrowserInputHold))
+
+	if stop() && err == nil {
+		return nil
+	}
+
+	_ = stream.Close()
+
+	return fmt.Errorf("hold the browser session's input: %w", errors.Join(err, ctx.Err()))
+}
+
 // openBrowserStream reaches a browser session's engine on the port its kind names (#1022),
 // only for a compute the ledger charges to this node as a browser session: a workspace's
 // guest serves no engine a stream may reach, and a job's never does. The provider refuses
@@ -344,6 +361,10 @@ func (r *Runner) openBrowserStream(ctx context.Context, open nodeapi.StreamOpen)
 	}
 
 	stream, err := host.DialBrowser(ctx, instance, open.Session, port)
+	if err == nil && open.Hold && open.Kind == nodeapi.StreamBrowserInput {
+		err = holdInput(ctx, stream)
+	}
+
 	if err == nil {
 		return stream, nil
 	}

@@ -128,6 +128,74 @@ func TestABrowserSessionsStreamsReachItsEnginesPortsAndNothingElse(t *testing.T)
 	}
 }
 
+// heldEngine is a provider whose browser dials reach engine.
+type heldEngine struct {
+	browserReaching
+	engine io.ReadWriteCloser
+}
+
+func (h heldEngine) DialBrowser(context.Context, string, string, int) (io.ReadWriteCloser, error) {
+	return h.engine, nil
+}
+
+// AN INPUT STREAM'S HOLD IS AT THE ENGINE BEFORE ITS OPEN IS ANSWERED (#2506), only where the open asks for
+// it and only on the input; an engine that does not take it within the open's time is not reached, and its
+// connection is closed.
+func TestAnInputStreamsHoldIsWrittenBeforeItsOpenIsAnswered(t *testing.T) {
+	t.Parallel()
+
+	session := strings.Repeat("a", workspace.IDLength)
+	a, host := newAllocatorWithHost(t)
+	runner := func(engine io.ReadWriteCloser) *Runner {
+		p := &reachingProvider{fakeProvider: &fakeProvider{kind: config.ProviderFirecracker}}
+
+		return New(workspaceLedger{Allocator: a, open: map[string]workspace.Kind{session: workspace.KindBrowserSession}},
+			host, &fakeJIT{setID: 7}, heldEngine{browserReaching{p}, engine}, nil)
+	}
+
+	for _, tc := range []struct {
+		kind nodeapi.StreamKind
+		hold bool
+		want string
+	}{
+		{nodeapi.StreamBrowserInput, true, nodeapi.BrowserInputHold},
+		{nodeapi.StreamBrowserInput, false, ""},
+		{nodeapi.StreamBrowserView, true, ""},
+	} {
+		engine := &writtenTo{}
+
+		if _, err := runner(engine).OpenStream(t.Context(), nodeapi.StreamOpen{Kind: tc.kind, Compute: session,
+			Session: aSession, Hold: tc.hold}); err != nil {
+			t.Fatalf("%s, held %t: %v", tc.kind, tc.hold, err)
+		}
+
+		if got := engine.String(); got != tc.want {
+			t.Errorf("%s, held %t: as its open was answered the engine held %q, want %q", tc.kind, tc.hold, got, tc.want)
+		}
+	}
+
+	near, far := net.Pipe()
+	defer far.Close()
+
+	ctx, cancel := context.WithTimeout(t.Context(), 50*time.Millisecond)
+	defer cancel()
+
+	_, err := runner(near).OpenStream(ctx, nodeapi.StreamOpen{Kind: nodeapi.StreamBrowserInput, Compute: session,
+		Session: aSession, Hold: true})
+	if got := refusalCode(t, err); got != nodeapi.StreamUnavailable {
+		t.Errorf("an engine that reads nothing answered %s, want %s", got, nodeapi.StreamUnavailable)
+	}
+
+	if _, err := far.Read(make([]byte, 1)); !errors.Is(err, io.EOF) {
+		t.Errorf("the connection to an engine that was not told is still open: %v", err)
+	}
+}
+
+// writtenTo is a connection that keeps what it is sent.
+type writtenTo struct{ bytes.Buffer }
+
+func (*writtenTo) Close() error { return nil }
+
 // A BROWSER SESSION'S STREAM BEFORE ITS FORK IS PROVED IS NOT A NO (#938): the provider's
 // refusal of every port but the hold's until the fork is released is answered as not running
 // yet, asked again later, and nothing it said crosses.

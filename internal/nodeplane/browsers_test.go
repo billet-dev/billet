@@ -3,6 +3,7 @@ package nodeplane
 import (
 	"context"
 	"errors"
+	"io"
 	"log/slog"
 	"reflect"
 	"slices"
@@ -352,6 +353,79 @@ func TestABrowserStreamIsOpenedOnTheChannelOfItsClass(t *testing.T) {
 		if got, want := [2]int64{fastSide.opens.Load(), slowSide.opens.Load()}, [2]int64{tc.interactive, tc.bulk}; got != want {
 			t.Errorf("after a %s stream the interactive and bulk channels were asked %v, want %v", tc.kind, got, want)
 		}
+	}
+}
+
+// AN INPUT STREAM'S HOLD IS WRITTEN ONCE, BY THE NODE THAT WRITES IT OR BY THE PLANE FOR ONE THAT DOES NOT
+// (#2506): the engine takes whatever follows the first as its view's admission. The version is the one of
+// the process whose channel was chosen, read after it was.
+func TestAnInputStreamIsHeldByOneSideAlone(t *testing.T) {
+	t.Parallel()
+
+	const below, at = nodeapi.VersionBrowserInputHold - 1, nodeapi.VersionBrowserInputHold
+
+	for _, tc := range []struct {
+		name                 string
+		registered, answered int
+		hold, written        bool
+	}{
+		{"a node that writes it", at, at, true, false},
+		{"a node below", below, below, true, true},
+		{"one that fell below as its channel was chosen", at, below, true, true},
+		{"one that rose as its channel was chosen", below, at, true, false},
+		{"no hold asked", below, below, false, false},
+	} {
+		p := aPlaneWithNode()
+		p.nodes["n1"].wireVersion = tc.registered
+		p.publishRegistration(p.nodes["n1"])
+
+		c, _ := dialled(t, "incarnation-1")
+		c.admit = func(context.Context) error {
+			p.mu.Lock()
+			p.nodes["n1"].wireVersion = tc.answered
+			p.mu.Unlock()
+			p.publishRegistration(p.nodes["n1"])
+
+			return nil
+		}
+		p.channels.install(t.Context(), channelKey{node: "n1", class: nodeapi.ChannelBulk}, c, p.registrationOf("n1"))
+
+		stream, err := p.OpenNodeStream(t.Context(), "n1", nodeapi.StreamOpen{Kind: nodeapi.StreamBrowserInput,
+			Compute: aCompute, Hold: tc.hold})
+		if err != nil {
+			t.Fatalf("%s: %v", tc.name, err)
+		}
+
+		// THE FAR END ECHOES, so what the plane wrote comes back before what is written here.
+		if _, err := stream.Write([]byte("j")); err != nil {
+			t.Fatalf("%s: %v", tc.name, err)
+		}
+
+		want := "j"
+		if tc.written {
+			want = nodeapi.BrowserInputHold + "j"
+		}
+
+		// A STREAM SENT LESS THAN THAT ends here, never as the test's own timeout.
+		short := time.AfterFunc(10*time.Second, func() { _ = stream.Close() })
+
+		got := make([]byte, len(want))
+		if _, err := io.ReadFull(stream, got); err != nil || string(got) != want {
+			t.Errorf("%s: the node was sent %q, %v; want %q", tc.name, got, err, want)
+		}
+
+		short.Stop()
+
+		_ = stream.Close()
+	}
+
+	p := aPlaneWithNode()
+	p.nodes["n1"].wireVersion = at
+	p.publishRegistration(p.nodes["n1"])
+
+	if _, err := p.OpenNodeStream(t.Context(), "n1", nodeapi.StreamOpen{Kind: nodeapi.StreamBrowserView,
+		Compute: aCompute, Hold: true}); err == nil || !strings.Contains(err.Error(), "holds no input") {
+		t.Errorf("a view that takes no input was opened held: %v", err)
 	}
 }
 
