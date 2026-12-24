@@ -1318,7 +1318,7 @@ func workspaceSpec(name string, cmd nodeapi.WorkspaceCommand, deliveries provide
 	if home.Guest.Kind != "" {
 		guest := home.Guest
 		deliveries.Home = &guest
-		deliveries.HomeTunnel = home.Tunnel
+		deliveries.HomeTunnel, deliveries.HomeServed = home.Tunnel, home.Commit
 
 		// AN NFS HOME IS REACHED ON THE GUEST'S OWN GATEWAY, which its namespace admits, and
 		// its egress is given no storage network.
@@ -1634,6 +1634,15 @@ func (r *Runner) workspaceResume(ctx context.Context, cmd nodeapi.WorkspaceComma
 	// them, or the resume says it could not tell, rather than acknowledge what the guest
 	// never got.
 	if started {
+		// ITS EFS HOME TOO (#1275): a node restarted since the resume holds no tunnel for the
+		// guest's mount, which would otherwise wait for the next renewal. A CephFS home needs
+		// nothing here, its guest reaching the cluster itself.
+		if home != nil && home.EFS != nil {
+			if err := r.renewHome(ctx, cmd.Compute, name, cmd.Workspace, *home); err != nil {
+				return err
+			}
+		}
+
 		if deliveries.RepositoryToken == nil && deliveries.Secrets == nil {
 			return nil
 		}

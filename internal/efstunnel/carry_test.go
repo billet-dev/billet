@@ -276,3 +276,76 @@ func TestAListenerClosedByAnotherLeavesTheTunnelFree(t *testing.T) {
 		t.Error("the next listener carries nothing")
 	}
 }
+
+// A LISTENER DROPPED IS CLOSED AND WHAT IT ADMITTED ENDED BEFORE Drop RETURNS (#1275), the
+// connection to the mount target with it; the tunnel stays open for the next, and dropping
+// one that was replaced leaves its successor carried.
+func TestADroppedListenerCarriesNothingOnceDropReturns(t *testing.T) {
+	t.Parallel()
+
+	m := newMountTarget(t, identity().ServerName())
+	tun := testTunnel(t, m, false)
+	first := listenTest(t)
+
+	if err := tun.Carry(t.Context(), first); err != nil {
+		t.Fatalf("Carry: %v", err)
+	}
+
+	held, err := dialTest(t, first.Addr().String())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = held.Close() }()
+
+	reader := bufio.NewReader(held)
+
+	if _, err := held.Write([]byte("hello\n")); err != nil {
+		t.Fatal(err)
+	}
+
+	if _, err := reader.ReadString('\n'); err != nil {
+		t.Fatalf("the listener carried nothing: %v", err)
+	}
+
+	tun.mu.Lock()
+	carried := make([]net.Conn, 0, len(tun.conns))
+
+	for c := range tun.conns {
+		carried = append(carried, c)
+	}
+	tun.mu.Unlock()
+
+	if len(carried) != 2 {
+		t.Fatalf("the tunnel holds %d connections for one guest's, want its own and the mount target's", len(carried))
+	}
+
+	tun.Drop(first)
+
+	// EACH END CLOSED NOW, by its own state: a closed connection refuses a deadline.
+	for _, c := range carried {
+		if err := c.SetDeadline(time.Time{}); !errors.Is(err, net.ErrClosed) {
+			t.Errorf("a connection the dropped listener admitted is open once Drop returned: %v", err)
+		}
+	}
+
+	if tun.Carrying(first) {
+		t.Error("the tunnel says it carries the listener it dropped")
+	}
+
+	if tcp, ok := first.(*net.TCPListener); !ok || !errors.Is(tcp.SetDeadline(time.Time{}), net.ErrClosed) {
+		t.Error("the dropped listener is open once Drop returned")
+	}
+
+	second := listenTest(t)
+
+	if err := tun.Carry(t.Context(), second); err != nil {
+		t.Fatalf("Carry after a drop: %v", err)
+	}
+
+	tun.Drop(first)
+	tun.Drop(nil)
+
+	if got := roundTrip(t, second.Addr().String()); got == "" || !tun.Carrying(second) {
+		t.Error("dropping a listener already replaced took its successor's place")
+	}
+}
