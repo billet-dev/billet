@@ -9,8 +9,8 @@ import (
 )
 
 // A REPOSITORY'S CLOSED PULL REQUESTS, FOR ITS NODES (#1733). A node asks which of a
-// repository's pull requests closed, where a tier caches for it by proof, and retires the caches their merge refs published;
-// the plane answers from GitHub's list, read at most once a repository every closedPullsFresh,
+// repository's pull requests closed, where a tier caches for it by proof, and retires the
+// caches their merge refs published; the plane answers from GitHub's list, read at most once a repository every closedPullsFresh,
 // one read at a time, a page at a time only while the installation's budget is above its
 // reserve, and back off an installation that refused it.
 const (
@@ -159,7 +159,8 @@ func (c *ClosedPulls) readInto(ctx context.Context, e *closedPullsEntry, evidenc
 		defer c.mu.Unlock()
 
 		e.read, e.readErr = answer, err
-		e.answer, e.err, e.until = answer, err, now.Add(wait)
+		// FROM THE READ'S END, or one that took two minutes to fail is forgotten as it is written.
+		e.answer, e.err, e.until = answer, err, c.now().Add(wait)
 		close(e.reading)
 		e.reading = nil
 	}()

@@ -10,6 +10,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/billet-dev/billet/internal/node"
@@ -664,6 +665,55 @@ func TestAListCutShortLeavesWhatItDoesNotName(t *testing.T) {
 			}
 		})
 	}
+}
+
+// silentPlane takes a question and never answers it.
+type silentPlane struct{ asked []string }
+
+func (*silentPlane) WireVersion() int { return nodeapi.VersionClosedPullRequests }
+
+func (p *silentPlane) ClosedPullRequests(ctx context.Context, owner, repository string,
+) (nodeapi.ClosedPullRequestsResponse, error) {
+	p.asked = append(p.asked, owner+"/"+repository)
+	<-ctx.Done()
+
+	return nodeapi.ClosedPullRequestsResponse{}, ctx.Err()
+}
+
+// A PLANE THAT NEVER ANSWERS HOLDS A PASS FIVE MINUTES, NOT AS LONG AS THERE ARE REPOSITORIES (#1733):
+// the pool's sweeps wait for the pass. Every key is left as it was marked, and a repository two
+// tiers of different trust serve is asked about once.
+func TestAPlaneThatNeverAnswersHoldsAPassBriefly(t *testing.T) {
+	t.Parallel()
+
+	synctest.Test(t, func(t *testing.T) {
+		now, plane, holder := time.Now(), &silentPlane{}, &quotaHolder{}
+		digest := node.PullRequestDigest(7) + "/" + strings.Repeat("ab", 32) + "/npm"
+
+		for _, repository := range []string{"trusted/acme/a", "untrusted/acme/a", "untrusted/acme/b",
+			"untrusted/acme/c", "untrusted/acme/d", "untrusted/acme/e"} {
+			holder.report.Keys = append(holder.report.Keys, ceph.KeyGenerations{Current: "billet-cache/cache-g-1-x",
+				Key: quotaNamespace + ".scoped/" + repository + "/amd64/actions/" + digest, LastUsed: now.Add(-3 * time.Hour)})
+		}
+
+		plan, err := planRefQuotas(t.Context(), holder, quotaNamespace, now, plane)
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		if took := time.Since(now); took != closedPullsPassTimeout {
+			t.Errorf("the questions took %s, want %s", took, closedPullsPassTimeout)
+		}
+
+		if !slices.Equal(plane.asked, []string{"acme/a", "acme/b"}) {
+			t.Errorf("asked %v, want each repository once until the time was up", plane.asked)
+		}
+
+		if len(plan.leave) != 6 || len(plan.scopes) != 0 || len(plan.retirings) != 6 {
+			t.Errorf("left %d keys, set %v and answered %d scopes; want all six left and answered, none set",
+				len(plan.leave), plan.scopes, len(plan.retirings))
+		}
+	})
 }
 
 // THE NODE'S CLIENT IS WHAT ASKS: startNodeCache finds the asker on the client it is handed.

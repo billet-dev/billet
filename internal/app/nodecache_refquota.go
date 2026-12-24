@@ -70,6 +70,9 @@ const (
 	// closedPullsAskTimeout bounds one repository's question to the plane, which may read GitHub,
 	// up to twelve pages one after another, within two minutes.
 	closedPullsAskTimeout = 150 * time.Second
+	// closedPullsPassTimeout bounds every such question of a pass together: the pool's sweeps, the
+	// one a full pool needs among them, wait for the pass to end.
+	closedPullsPassTimeout = 5 * time.Minute
 	// closedPullsRegisterWait is how long a pass waits for its node to register before it asks:
 	// a node's first pass begins as it starts, and the next is hours away.
 	closedPullsRegisterWait = 2 * time.Minute
@@ -384,6 +387,9 @@ func planRefQuotas(ctx context.Context, holder refQuotaHolder, namespace string,
 // its caches. One reopened while the plane remembers its list (a quarter-hour), whose first job has
 // not yet used its caches, may lose them, which costs that job a cold start and nothing else: a
 // use clears a mark, and the removal asks again that nothing used the key since.
+//
+// A repository is asked about once, whatever scopes its tiers' trust gives it, and those a pass
+// has no time left to ask about within closedPullsPassTimeout are could-not-tell.
 func retireClosedPulls(ctx context.Context, closed closedPullsAsker, namespace string, keys []ceph.KeyGenerations,
 	now time.Time,
 ) []refRetiring {
@@ -406,17 +412,35 @@ func retireClosedPulls(ctx context.Context, closed closedPullsAsker, namespace s
 		repositories[scope] = repository
 	}
 
+	type answered struct {
+		answer nodeapi.ClosedPullRequestsResponse
+		err    error
+	}
+
 	var out []refRetiring
+
+	answers := map[string]answered{}
+
+	passing, done := context.WithTimeout(ctx, closedPullsPassTimeout)
+	defer done()
 
 	for _, scope := range slices.Sorted(maps.Keys(byScope)) {
 		r := refRetiring{scope: scope, repository: repositories[scope]}
 		owner, name, _ := strings.Cut(r.repository, "/")
 
-		asking, cancel := context.WithTimeout(ctx, closedPullsAskTimeout)
-		answer, err := closed.ClosedPullRequests(asking, owner, name)
+		a, asked := answers[r.repository]
+		if !asked {
+			if a.err = passing.Err(); a.err == nil {
+				asking, cancel := context.WithTimeout(passing, closedPullsAskTimeout)
+				a.answer, a.err = closed.ClosedPullRequests(asking, owner, name)
 
-		cancel()
+				cancel()
+			}
 
+			answers[r.repository] = a
+		}
+
+		answer, err := a.answer, a.err
 		if err != nil {
 			r.couldNotTell = err
 			out = append(out, r)

@@ -3295,7 +3295,8 @@ func (c *Client) evictGenerations(
 		order = slices.Concat(generations[first:], generations[:first])
 
 		// WHAT IS SUPERSEDED BEFORE WHAT ONLY A MARK TOOK: closed pull requests can leave
-		// hundreds marked (#1733), and the sweep is what keeps up with a key every job publishes.
+		// hundreds marked (#1733), and the sweep is what keeps up with a key every job publishes. What
+		// it never reaches of the marked, the full pass does.
 		if mode == evictSuperseded {
 			marked := func(name string) int {
 				if handle := c.cfg.CachePool + "/" + name; expired[handle] && !superseded(handle) {

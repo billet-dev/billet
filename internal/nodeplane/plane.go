@@ -91,7 +91,7 @@ type Plane struct {
 	// claims is what the plane last wrote of each node's upgrade claim (#1256).
 	claims upgradeClaims
 
-	// closedPulls is each ref-scoped repository's closed pull requests as GitHub last listed
+	// closedPulls is each repository's closed pull requests as GitHub last listed
 	// them (#1733).
 	closedPulls *server.ClosedPulls
 	// owners records which incarnation was given the launch for each lease.

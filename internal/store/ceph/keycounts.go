@@ -696,13 +696,13 @@ type QuotaMark struct {
 	Key      string
 	LastUsed time.Time
 	// Leave says the plan could not judge the key, so a mark it has stands and one it lacks
-	// is not made: could-not-tell withdraws nothing (#1733).
+	// is not made: could-not-tell withdraws nothing (#1733). A key already going, a mark of
+	// which stands and whose pointer is gone, is still marked whole.
 	Leave bool
 }
 
-// SetQuotaMarks makes the quota marks of the keys under scopes exactly take (#1720), but for the keys
-// take leaves as they are, under the
-// cache lock: a key of take is marked, its pointer and every generation record of it, so the
+// SetQuotaMarks makes the quota marks of the keys under scopes exactly take (#1720), but for
+// the keys it leaves as they are (QuotaMark.Leave), which it does not answer, under the cache lock: a key of take is marked, its pointer and every generation record of it, so the
 // lineage its pointer kept goes with it, only where neither its pointer nor its current
 // generation was used since the plan read it nor within supersededGrace, and no job's live
 // active record holds the key; every other mark under scopes is withdrawn,

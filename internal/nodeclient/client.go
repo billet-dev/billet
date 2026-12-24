@@ -1517,8 +1517,8 @@ var ErrPlaneTooOld = errors.New("nodeclient: the control plane is too old to be 
 // slow read is answered, not asked for again at the node's next pass, hours later.
 const closedPullRequestsTimeout = 150 * time.Second
 
-// ClosedPullRequests asks the plane which of a ref-scoped tier's repository's pull requests
-// GitHub lists as closed (#1733). A plane below VersionClosedPullRequests is never asked:
+// ClosedPullRequests asks the plane which of a repository's pull requests GitHub lists as
+// closed (#1733), where a tier publishes its caches by proof. A plane below VersionClosedPullRequests is never asked:
 // ErrPlaneTooOld, which retires nothing.
 //
 // It waits as long as the plane may take to read GitHub's list, closedPullRequestsTimeout.

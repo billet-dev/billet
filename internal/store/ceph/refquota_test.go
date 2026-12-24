@@ -730,10 +730,23 @@ func TestAKeyLeftUnjudgedKeepsItsMark(t *testing.T) {
 		setIndexRecord(t, f, c, generationKey(key, handle), record)
 	}
 
-	if _, err := c.SetQuotaMarks(t.Context(), []string{"acme/api/"}, []QuotaMark{
-		{Key: marked, Leave: true}, {Key: unmarked, LastUsed: idle, Leave: true},
-	}); err != nil {
-		t.Fatalf("SetQuotaMarks: %v", err)
+	// AN EARLIER PASS CUT SHORT between a generation's mark and its pointer's.
+	half := "acme/api/half"
+	handle := expiredGeneration(idle, 'd')
+	f.addVolume(handle)
+	setIndexRecord(t, f, c, pointerKey(half), cachePointer{Key: half, Generation: handle, Handle: handle, UsedAt: idle})
+	setIndexRecord(t, f, c, generationKey(half, handle),
+		cachePointer{Key: half, Generation: handle, Handle: handle, UsedAt: idle, Expired: true})
+
+	answered, err := c.SetQuotaMarks(t.Context(), []string{"acme/api/"}, []QuotaMark{
+		{Key: marked, Leave: true}, {Key: unmarked, LastUsed: idle, Leave: true}, {Key: half, Leave: true},
+	})
+	if err != nil || len(answered) != 0 {
+		t.Fatalf("SetQuotaMarks = %v, %v; want no key answered as marked", answered, err)
+	}
+
+	if quotaMarked(t, f, c, pointerKey(half)) || !quotaMarked(t, f, c, generationKey(half, handle)) {
+		t.Error("a half-marked key left unjudged was changed")
 	}
 
 	for key, want := range map[string]bool{marked: true, unmarked: false, withdrawn: false} {
