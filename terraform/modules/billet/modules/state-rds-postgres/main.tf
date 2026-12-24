@@ -212,15 +212,16 @@ resource "aws_db_parameter_group" "ledger" {
   description = "billet control-plane ledger"
 
   parameter {
-    # BILLET CHECKS THIS AT STARTUP AND REFUSES `off`. Pinning it here means a
-    # created database can never be the thing that refusal is about.
+    # BILLET CHECKS THIS AT STARTUP AND REFUSES `off`. Pinning it here means
+    # no database is created in the state that refusal is about.
     name  = "synchronous_commit"
     value = "on"
 
     # AS RDS REPORTS IT, or every plan shows a change that no apply can make. `on` is the
     # server's own default, RDS lists a default as pending-reboot, and it does not change
     # a method whose value stays the same; the provider sends `immediate` when this is
-    # left out (measured 2026-12-20 on PostgreSQL 18.3, #2381). No reboot is owed for it.
+    # left out (measured 2026-12-24 with provider 6.61.0, #2381). No reboot is owed for
+    # it; putting back a value somebody turned off is owed one (README.md).
     apply_method = "pending-reboot"
   }
 
