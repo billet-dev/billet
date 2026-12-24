@@ -165,6 +165,11 @@ func (l *lockLine) wait(ctx context.Context, turn *lockTurn, late <-chan time.Ti
 	defer recheck.Stop()
 
 	for {
+		// ONE WHOSE TIME IS UP ASKS NOTHING: a lock command it cannot finish has to be undone.
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+
 		ask, changed := l.mayAsk(turn)
 		if ask {
 			return nil
@@ -195,12 +200,14 @@ func (l *lockLine) yields() bool {
 	})
 }
 
-// jobWaits reports whether a job's operation is in the line.
+// jobWaits reports whether a job's operation is in the line, or took the lock from it: one
+// that waited out a sweep's hold has it by the time the sweep asks.
 func (l *lockLine) jobWaits() bool {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 
-	return slices.ContainsFunc(l.turns, func(t *lockTurn) bool { return t.class != lockForUpkeep })
+	return l.holding != nil && l.holding.class != lockForUpkeep ||
+		slices.ContainsFunc(l.turns, func(t *lockTurn) bool { return t.class != lockForUpkeep })
 }
 
 // doing is what this process is doing with the lock, "" where it does not have it.

@@ -214,7 +214,12 @@ func TestCandidateRefusalsSayWhy(t *testing.T) {
 func TestACandidatesJudgementIsBoundByTheRoundsBudget(t *testing.T) {
 	t.Parallel()
 
-	for name, tc := range map[string]struct{ onward, spent, most time.Duration }{
+	for name, tc := range map[string]struct {
+		onward, spent, most time.Duration
+		waits               bool
+	}{
+		"inside its budget, a job waiting": {spent: supersededSweepBudget - 2*time.Second, most: 2 * time.Second,
+			waits: true},
 		"inside its budget": {onward: supersededSweepBudget, spent: supersededSweepBudget - 2*time.Second,
 			most: 2 * time.Second},
 		"past it": {spent: supersededSweepBudget + time.Second, most: evictionHoldLimit},
@@ -239,6 +244,9 @@ func TestACandidatesJudgementIsBoundByTheRoundsBudget(t *testing.T) {
 				if !spent && slices.Contains(args, "--format") && slices.Contains(args, "image-meta") &&
 					slices.Contains(args, c.cacheIndex()) {
 					spent, offset = true, tc.spent
+					if tc.waits {
+						c.lockLine.enter("a clone", lockForClone)
+					}
 				}
 				if slices.Contains(args, candidate) && slices.Contains(args, "image-meta") {
 					left := time.Duration(-1)

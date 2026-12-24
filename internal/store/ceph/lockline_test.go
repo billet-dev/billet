@@ -108,6 +108,9 @@ func TestTheLockLineLetsGo(t *testing.T) {
 		if ask, _ := line.mayAsk(more); !ask {
 			t.Error("the last in the line does not ask")
 		}
+		if err := line.wait(ctx, more, nil, nil); !errors.Is(err, context.Canceled) {
+			t.Errorf("wait = %v for one whose turn it is and whose time is up, want the cancellation", err)
+		}
 		time.Sleep(lockPatience)
 		line.took(more)
 		line.enter("clone", lockForClone)
@@ -222,6 +225,49 @@ func TestAPanicLeavesTheLockLine(t *testing.T) {
 	}()
 	if c.lockLine.holding != nil || len(c.lockLine.turns) != 0 {
 		t.Error("the line still holds the operation that panicked")
+	}
+	if f.lockCookie != "" {
+		t.Error("the lock is still held by the operation that panicked")
+	}
+	if err := c.withCacheLock(t.Context(), time.Now(), func(time.Time) error { return nil }); err != nil {
+		t.Errorf("the next operation = %v, want the lock", err)
+	}
+}
+
+// A JOB THAT TOOK THE LOCK FROM A SWEEP STILL COUNTS AS WAITING FOR IT, though it has left the
+// line by the time the sweep asks; upkeep that has it does not.
+func TestAJobThatHasTheLockStopsASweep(t *testing.T) {
+	t.Parallel()
+
+	for class, want := range map[lockClass]bool{lockForClone: true, lockForJob: true, lockForUpkeep: false} {
+		var c Client
+		turn := c.lockLine.enter("one", class)
+		c.lockLine.took(turn)
+		if got := c.evictionSpent(supersededSweepBudget, supersededSweepBudget, supersededSweepOnward); got != want {
+			t.Errorf("a sweep past its budget beside a holder of class %d is spent %t, want %t", class, got, want)
+		}
+	}
+}
+
+// AN OPERATION WHOSE TIME RUNS OUT IN ITS ONLY ATTEMPT SAYS SO, whatever rbd answered: the store's
+// breaker counts a caller's cancellation as no failure of the store.
+func TestAnAttemptCutShortNamesTheCallersEnd(t *testing.T) {
+	t.Parallel()
+
+	f := newCacheFake()
+	ctx, cancel := context.WithCancel(t.Context())
+	c := evictingClient(t, f, func(asked context.Context, bin string, args []string) ([]byte, error) {
+		if slices.Contains(args, "lock") {
+			cancel()
+
+			return nil, cacheExitError{code: 1, message: "exit status 1"}
+		}
+
+		return f.run(asked, bin, args)
+	})
+	err := c.withCacheLock(ctx, time.Now(), func(time.Time) error { return nil })
+	if !errors.Is(err, context.Canceled) || !strings.Contains(err.Error(), "exit status 1") {
+		t.Errorf("withCacheLock = %v, want the cancellation and rbd's answer", err)
 	}
 }
 

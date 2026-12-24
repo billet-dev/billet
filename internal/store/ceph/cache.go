@@ -347,9 +347,16 @@ func (c *Client) withCacheLockReleased(
 				return gaveUp(err), nil
 			}
 
+			// THE CALLER'S OWN END IS NAMED, which rbd's answer to it may not say: whoever
+			// counts a store's failures counts a cancellation and a timeout apart.
+			if lockCtx.Err() != nil {
+				return fmt.Errorf("ceph: take the cache index lock, after %s: %w (last answer: %w)",
+					elapsed().Round(time.Second), lockCtx.Err(), err), nil
+			}
+
 			return fmt.Errorf("ceph: take the cache index lock: %w", err), nil
 		}
-		contended = err
+		contended, waited = err, elapsed()
 		if waited >= cacheLockSlow {
 			tell()
 		}
@@ -366,14 +373,27 @@ func (c *Client) withCacheLockReleased(
 			return gaveUp(err), nil
 		case <-timer.C:
 		}
-		waited = elapsed()
 	}
 
 	c.lockLine.took(turn)
 	waited = elapsed()
 	lockedAt := now.Add(waited)
 	taken := c.now()
+	// A PANIC LETS THE LOCK GO TOO, before its turn leaves: its heartbeat would otherwise keep
+	// it from every node for as long as the process lives.
+	returned := false
+	defer func() {
+		if returned {
+			return
+		}
+		releaseCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), c.wait)
+		defer cancel()
+		if err := lock.Release(releaseCtx); err != nil {
+			c.lockLog().Warn("could not release the cache index lock after a panic", "op", op, "error", err)
+		}
+	}()
 	workErr := fn(lockedAt)
+	returned = true
 	releaseCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), c.wait)
 	defer cancel()
 
@@ -3455,8 +3475,11 @@ func (c *Client) evictGenerations(
 			// cannot hold the lock past it, each under its own bound.
 			// Past the budget, where only no job's waiting lets it go on, it has one hold's.
 			spent := lap.spent + c.now().Sub(started)
-			judgeCtx, endJudgement := context.WithTimeout(ctx,
-				max(lap.budget-spent, min(lap.onward-spent, evictionHoldLimit), 0))
+			left := lap.budget - spent
+			if !c.lockLine.jobWaits() {
+				left = max(left, min(lap.onward-spent, evictionHoldLimit))
+			}
+			judgeCtx, endJudgement := context.WithTimeout(ctx, max(left, 0))
 			abandoned, err := candidates.abandoned(judgeCtx, name, now)
 			endJudgement()
 			if err != nil {
