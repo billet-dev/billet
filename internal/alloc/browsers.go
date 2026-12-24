@@ -1,6 +1,7 @@
 package alloc
 
 import (
+	"cmp"
 	"context"
 	"database/sql"
 	"errors"
@@ -260,8 +261,10 @@ func (a *Allocator) createSessionTx(ctx context.Context, tx *sql.Tx, req Browser
 		// golden's answer, never a wait.
 		starting := false
 
-		// comingBack says one of those has not yet said it runs them and did not last answer another
-		// fingerprint: the golden may be its own, so it is not stale while that host starts.
+		// comingBack says a host that ran sessions from the golden's store until it registered again, and did
+		// not answer another fingerprint, is starting: the golden may be its own, so it is not stale for that
+		// long (restartWithin), whether or not the session has a list. A host that has yet to run its first
+		// session keeps no golden from stale, since nothing bounds how long it may take.
 		comingBack := false
 
 		// couldOn says a host of fingerprints could run this golden, room, its own address and its
@@ -295,11 +298,17 @@ func (a *Allocator) createSessionTx(ctx context.Context, tx *sql.Tx, req Browser
 			func(n nodeRow, c workspaceCaps) bool {
 				could := couldOn(func(node string) bool { return matching[node] }, n, c)
 				enforcing = enforcing || (could && a.enforces(n.provider) && n.wire >= BrowserHostsWireVersion)
+
+				if store, before := a.restarted.before(n.name, a.now()); before && !c.browsers && !other[n.name] {
+					// ON WHAT IT RAN BEFORE, but for the store where it names one now.
+					c := workspaceCaps{browsers: true, store: cmp.Or(c.store, store)}
+					comingBack = comingBack || couldOn(func(string) bool { return true }, n, c)
+				}
+
 				if !could && a.enforces(n.provider) && n.wire >= BrowserHostsWireVersion && a.browserSiteOffered(n.site) &&
 					n.provider == golden.Provider && (golden.Shared || present[n.name]) {
 					store, coming := a.browsersStarting(n, c.store)
 					unready := !c.browsers && coming && (store == "" || store == golden.StoreID)
-					comingBack = comingBack || (unready && !other[n.name])
 					// ASKED ONLY WHERE IT WILL BE: an alias golden's fingerprint is asked of a host at
 					// GoldenFingerprintWireVersion or newer, a pinned one's of any, as the workspace
 					// controller asks them, so a host never asked is no wait.

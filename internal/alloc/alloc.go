@@ -2762,8 +2762,9 @@ func (a *Allocator) RegisterNode(ctx context.Context, reg NodeRegistration) (int
 
 	var epoch int64
 
-	// ran is what the host's registration before this one said of running browser sessions.
-	var ran ranBrowsers
+	// notStarting says nothing the host ran before is waited for: it runs browser sessions now, or what ran
+	// them was not this host, its name taken out of the fleet since or moved to another backend or site.
+	notStarting := reg.RunsBrowsers
 
 	err = a.db.Tx(ctx, func(tx *sql.Tx) error {
 		now := ts(a.now().UTC())
@@ -2832,10 +2833,8 @@ func (a *Allocator) RegisterNode(ctx context.Context, reg NodeRegistration) (int
 		current, currentSite := existing.Provider, existing.Site
 		currentShapes, currentFleet := existing.Ec2Shapes, existing.CodebuildFleet
 		existed := true
-		// NOT ANOTHER MACHINE'S: a name taken out of the fleet, or moved to another backend or site, says
-		// nothing of what it is now.
-		ran = ranBrowsers{store: existing.GoldenStore, said: existing.RunsBrowsers == 1 &&
-			existing.DecommissionedAt == "" && existing.Provider == string(kind) && existing.Site == reg.Site}
+		notStarting = notStarting || existing.DecommissionedAt != "" || existing.Provider != string(kind) ||
+			existing.Site != reg.Site
 
 		switch {
 		case errors.Is(err, sql.ErrNoRows):
@@ -3269,18 +3268,21 @@ func (a *Allocator) RegisterNode(ctx context.Context, reg NodeRegistration) (int
 
 		epoch = registered
 
+		// REMEMBERED BEFORE THE WRITE COMMITS, so no session reads the write without it, a write whose answer
+		// was lost included. One that rolls back leaves a memory nothing reads: the ledger still says the
+		// host runs them.
+		if existing.RunsBrowsers == 1 && !notStarting {
+			a.restarted.remember(name, existing.GoldenStore, a.now())
+		}
+
 		return nil
 	})
-
-	// BEFORE THE ERROR IS ANSWERED: a write whose answer was lost may be in the ledger, where the node's
-	// next try reads that it ran none. A host remembered here that still says it runs them is one it changes
-	// nothing for, so only what a write that failed would forget is not taken.
-	if err == nil || !reg.RunsBrowsers {
-		a.restarted.registered(name, ran, reg.RunsBrowsers, a.now())
-	}
-
 	if err != nil {
 		return 0, err
+	}
+
+	if notStarting {
+		a.restarted.forget(name)
 	}
 
 	return epoch, nil

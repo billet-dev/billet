@@ -366,12 +366,6 @@ func (a *Allocator) allowedHostsEnforcedTx(ctx context.Context, tx querier) (lis
 // last is done, after which it reads again what the host can run (#2556).
 const restartWithin = 15 * time.Minute
 
-// ranBrowsers is what a host's registration said of running browser sessions, and its golden store.
-type ranBrowsers struct {
-	said  bool
-	store string
-}
-
 // restartedHosts is each host that ran browser sessions and registered again saying it runs none, and
 // when it first did. IN MEMORY: a control plane that restarts meanwhile forgets it, and answers as it did
 // before #2556 until the host says more.
@@ -385,25 +379,27 @@ type restartedHost struct {
 	store string
 }
 
-// registered records what name's registration changed: ran is what its last one said, and runs whether
-// this one says it runs browser sessions. ONE THAT SAYS NONE AGAIN MOVES NOTHING, so the wait is bounded
-// from the first.
-func (r *restartedHosts) registered(name string, ran ranBrowsers, runs bool, now time.Time) {
+// remember records that name ran its sessions from store until a registration, now, that says it runs none.
+// ONE THAT SAYS NONE AGAIN IS NOT RECORDED, so the wait is bounded from the first.
+func (r *restartedHosts) remember(name, store string, now time.Time) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 
 	maps.DeleteFunc(r.hosts, func(_ string, h restartedHost) bool { return now.Sub(h.at) >= restartWithin })
 
-	switch {
-	case runs:
-		delete(r.hosts, name)
-	case ran.said:
-		if r.hosts == nil {
-			r.hosts = map[string]restartedHost{}
-		}
-
-		r.hosts[name] = restartedHost{at: now, store: ran.store}
+	if r.hosts == nil {
+		r.hosts = map[string]restartedHost{}
 	}
+
+	r.hosts[name] = restartedHost{at: now, store: store}
+}
+
+// forget drops what is remembered of name.
+func (r *restartedHosts) forget(name string) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+
+	delete(r.hosts, name)
 }
 
 // before is the golden store name's sessions ran from, where it ran them until a registration less than
