@@ -13,6 +13,7 @@ import (
 
 	"github.com/billet-dev/billet/internal/alloc"
 	"github.com/billet-dev/billet/internal/app"
+	"github.com/billet-dev/billet/internal/browser"
 	"github.com/billet-dev/billet/internal/cli"
 	"github.com/billet-dev/billet/internal/config"
 	"github.com/billet-dev/billet/internal/state"
@@ -376,5 +377,147 @@ func TestADrainOfOneHostHoldingAComputeExits3AndNamesIt(t *testing.T) {
 	}
 	if !strings.Contains(out.String(), "ws-host still runs workspace c1 (ws1, running)") {
 		t.Fatalf("the drain said %q, want the compute named", out.String())
+	}
+}
+
+// aSessionOn records a persisting browser session running on browser-host, its release asked at requested, or
+// not at all when that is empty.
+func aSessionOn(t *testing.T, db *state.DB, id, requested string) {
+	t.Helper()
+
+	request := ""
+	if requested != "" {
+		request = "release"
+	}
+
+	if err := db.Tx(t.Context(), func(tx *sql.Tx) error {
+		if _, err := tx.ExecContext(t.Context(), `INSERT INTO workspace_computes
+			(id, kind, workspace_id, node, provider, vcpu, memory, phase, created_at)
+			VALUES ('c-' || $1, 'browser_session', $1, 'browser-host', 'docker', 1, 1073741824, 'running', '2026-12-24T08:00:00Z')`,
+			id); err != nil {
+			return err
+		}
+
+		_, err := tx.ExecContext(t.Context(), `INSERT INTO browser_sessions
+			(id, application_id, context_id, persist, golden_id, state, compute_id, asked, idle_timeout_s, deadline,
+			 start_by, last_activity_at, request, requested_at, created_at, started_at)
+			VALUES ($1, 'app', 'ctx-' || $1, 1, 'g', 'running', 'c-' || $1, '{}', 600, '2036-12-24T08:00:00Z',
+			 '2036-12-24T08:00:00Z', '2026-12-24T08:00:00Z', $2, $3, '2026-12-24T08:00:00Z', '2026-12-24T08:00:00Z')`,
+			id, request, requested)
+
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// endSession settles what aSessionOn recorded, with detail.
+func endSession(t *testing.T, db *state.DB, id, detail string) {
+	t.Helper()
+
+	if err := db.Tx(t.Context(), func(tx *sql.Tx) error {
+		if _, err := tx.ExecContext(t.Context(), `UPDATE browser_sessions SET state = 'released', detail = $1,
+			ended_at = '2026-12-24T09:00:00Z' WHERE id = $2`, detail, id); err != nil {
+			return err
+		}
+
+		_, err := tx.ExecContext(t.Context(), `UPDATE workspace_computes SET phase = 'gone' WHERE id = 'c-' || $1`, id)
+
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// A HOST'S --wait WAITS FOR THE SAVES ALREADY ASKED FOR, AND RELEASES NOTHING IN USE (#2557): it says
+// which it waits for, ends at 3 once they settled with the session in use named, and names each that
+// was not saved and no other.
+func TestADrainOfOneHostWaitsForItsSaves(t *testing.T) {
+	db, cfgPath := drainFixture(t)
+	a := cordonFixtureAllocator(t, db, loadFixtureConfig(t, cfgPath))
+
+	if _, err := a.RegisterNode(t.Context(), alloc.NodeRegistration{
+		Name: "browser-host", Provider: config.ProviderDocker, VCPU: 8, Memory: 16 * config.GiB,
+		WireMin: 12, WireMax: alloc.BarrierWireVersion, WireVersion: alloc.BarrierWireVersion,
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	now := time.Now().UTC().Format("2006-01-02T15:04:05.000000000Z")
+	aSessionOn(t, db, "saved", now)
+	aSessionOn(t, db, "lost", now)
+	aSessionOn(t, db, "in-use", "")
+
+	out, done := waitingDrain(t, cfgPath, "browser-host")
+	untilSaid(t, out, done, "is saving browser session saved to context ctx-saved")
+	untilSaid(t, out, done, "is saving browser session lost to context ctx-lost")
+
+	endSession(t, db, "saved", "")
+
+	select {
+	case err := <-done:
+		t.Fatalf("the wait ended (%v) with a save still under way", err)
+	case <-time.After(drainPollInterval + time.Second):
+	}
+
+	endSession(t, db, "lost", browser.SaveLostDetail+"the store refused it")
+
+	select {
+	case err := <-done:
+		if coded, ok := errors.AsType[*cli.ExitError](err); !ok || coded.Code != exitHostHoldsWork {
+			t.Fatalf("a host whose saves settled, one session still in use, answered %v, want exit %d", err,
+				exitHostHoldsWork)
+		}
+	case <-time.After(time.Minute):
+		t.Fatal("the wait did not end once its saves settled")
+	}
+
+	said := out.String()
+	for want, is := range map[string]bool{
+		"browser session lost was NOT saved to context ctx-lost": true,
+		"the store refused it":                             true,
+		"browser-host still runs browser_session c-in-use": true,
+		"is saving browser session in-use":                 false,
+		"browser session saved was NOT saved":              false,
+		"browser session saved has not ended":              false,
+	} {
+		if strings.Contains(said, want) != is {
+			t.Errorf("the drain said %q; want it to say %q: %t", said, want, is)
+		}
+	}
+
+	if s, err := a.BrowserSession(t.Context(), "in-use"); err != nil || s.Request != browser.RequestNone {
+		t.Errorf("the session in use reads a request %q, %v; want none", s.Request, err)
+	}
+}
+
+// A SAVE PAST ITS BOUND IS NOT WAITED FOR (#2557): the wait ends at 3 and names it as one whose save
+// may not be kept, never as saved.
+func TestADrainOfOneHostStopsWaitingForASavePastItsBound(t *testing.T) {
+	db, cfgPath := drainFixture(t)
+	a := cordonFixtureAllocator(t, db, loadFixtureConfig(t, cfgPath))
+
+	if _, err := a.RegisterNode(t.Context(), alloc.NodeRegistration{
+		Name: "browser-host", Provider: config.ProviderDocker, VCPU: 8, Memory: 16 * config.GiB,
+		WireMin: 12, WireMax: alloc.BarrierWireVersion, WireVersion: alloc.BarrierWireVersion,
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	aSessionOn(t, db, "stuck", time.Now().Add(-2*time.Hour).UTC().Format("2006-01-02T15:04:05.000000000Z"))
+
+	out, done := waitingDrain(t, cfgPath, "browser-host")
+
+	select {
+	case err := <-done:
+		if coded, ok := errors.AsType[*cli.ExitError](err); !ok || coded.Code != exitHostHoldsWork {
+			t.Fatalf("a host whose save is past its bound answered %v, want exit %d", err, exitHostHoldsWork)
+		}
+	case <-time.After(time.Minute):
+		t.Fatal("the wait did not end with its one save past its bound")
+	}
+
+	if !strings.Contains(out.String(), "browser session stuck has not ended, so its save to context ctx-stuck may not be kept") {
+		t.Errorf("the drain said %q, want the save named as not kept", out.String())
 	}
 }

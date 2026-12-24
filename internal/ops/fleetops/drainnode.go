@@ -5,12 +5,16 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
+	"slices"
 	"strings"
 	"time"
 
 	"github.com/billet-dev/billet/internal/alloc"
 	"github.com/billet-dev/billet/internal/app"
+	"github.com/billet-dev/billet/internal/browser"
 	"github.com/billet-dev/billet/internal/cli"
+	"github.com/billet-dev/billet/internal/config"
 )
 
 // exitHostHoldsWork is `billet drain --node --wait`'s answer for a host cordoned, its leases
@@ -23,7 +27,9 @@ const exitHostHoldsWork = 3
 // the plane's inventory spanning the absence grace (alloc.RecordCordonClearance). The
 // ledger's word alone is never drained, and could-not-tell (a host not in contact, too old
 // to be asked, or not yet proved) is never 0. It stops nothing and ends nothing running. A
-// host still holding a workspace compute is named and never called drained.
+// host still holding a workspace compute is named and never called drained. A session whose
+// save was already asked for is waited for (#2557), no longer than its save may take: it ends
+// by itself, and a host taken down before it does loses its sign-in.
 func drainNode(ctx context.Context, env cli.Env, cfgPath, node string, wait bool, timeout time.Duration) error {
 	db, cfg, err := OpenLedgerForAdmission(ctx, cfgPath)
 	if err != nil {
@@ -69,6 +75,8 @@ func drainNode(ctx context.Context, env cli.Env, cfgPath, node string, wait bool
 		read           bool
 		waitingOnProof bool
 	)
+
+	saves := saveWait{a: a, within: saveTimeout(cfg), seen: map[string]string{}}
 
 	// stopped is the answer of a wait that ended before the host was drained: why it is
 	// not, from the last read, and whether the timeout or an interrupt ended it.
@@ -120,7 +128,22 @@ func drainNode(ctx context.Context, env cli.Env, cfgPath, node string, wait bool
 				"resume --node`, or a proved decommission); it is not drained", node)}
 		}
 
+		saves.watch(env.Stdout, node, held.Saving)
+
+		if held.Leases == 0 && saves.waits(held.Saving) {
+			select {
+			case <-waitCtx.Done():
+				saves.printLost(ctx, env.Stdout, held.Saving)
+
+				return stopped()
+			case <-poll.C:
+			}
+
+			continue
+		}
+
 		if held.Leases == 0 && len(held.Computes) > 0 {
+			saves.printLost(ctx, env.Stdout, held.Saving)
 			printNodeComputes(env.Stdout, node, held.Computes)
 			printNodeSuspended(env.Stdout, node, held.Suspended)
 
@@ -130,6 +153,7 @@ func drainNode(ctx context.Context, env cli.Env, cfgPath, node string, wait bool
 		}
 
 		if held.Drained() {
+			saves.printLost(ctx, env.Stdout, held.Saving)
 			fmt.Fprintf(env.Stdout, "Drained: %s holds no lease and no workspace compute, and has said it runs "+
 				"nothing for %s without a break.\n", node, alloc.CordonProofSpan)
 			printNodeSuspended(env.Stdout, node, held.Suspended)
@@ -160,6 +184,8 @@ func notDrainedWhy(node string, held alloc.NodeDrain) string {
 	case !held.Live:
 		return fmt.Sprintf("%s holds no lease, but it is not in contact, so it cannot be asked what it runs; "+
 			"could not tell whether it is drained", node)
+	case len(held.Saving) > 0:
+		return fmt.Sprintf("%s is still saving %d browser session(s)", node, len(held.Saving))
 	case held.WireVersion > 0 && held.WireVersion < alloc.BarrierWireVersion:
 		return fmt.Sprintf("%s holds no lease, but it speaks wire %d, below the %d that answers what it runs; "+
 			"could not tell whether it is drained", node, held.WireVersion, alloc.BarrierWireVersion)
@@ -301,5 +327,78 @@ func PrintCordoned(ctx context.Context, env cli.Env, a *alloc.Allocator) {
 
 		fmt.Fprintf(env.Stdout, "cordoned: %s since %s by %s%s; nothing new is placed on it until `billet resume "+
 			"--node %s`\n", c.Name, c.CordonedAt, c.CordonActor, contact, c.Name)
+	}
+}
+
+// saveStopGrace is how long past its save's bound a session's VMM may take to be proved gone
+// before the drain stops waiting for it.
+const saveStopGrace = time.Minute
+
+// saveWait is a drain's wait for the browser sessions whose save was asked for.
+type saveWait struct {
+	a      *alloc.Allocator
+	within time.Duration
+	// seen is every session the wait met saving, by its context.
+	seen map[string]string
+}
+
+// saveTimeout is the save timeout the control plane holds a save to.
+func saveTimeout(cfg *config.Config) time.Duration {
+	var contexts *config.BrowserContextsConfig
+	if cfg.Server != nil && cfg.Server.Browsers != nil {
+		contexts = cfg.Server.Browsers.Contexts
+	}
+
+	return contexts.SaveTimeoutDuration()
+}
+
+// watch names each session met saving for the first time.
+func (w *saveWait) watch(out io.Writer, node string, saving []alloc.NodeSave) {
+	for _, s := range saving {
+		if _, ok := w.seen[s.Session]; ok {
+			continue
+		}
+
+		w.seen[s.Session] = s.Context
+		fmt.Fprintf(out, "%s is saving browser session %s to context %s; waiting for it, until %s at the latest.\n", node,
+			s.Session, s.Context, w.until(s).UTC().Format(time.RFC3339))
+	}
+}
+
+// until is when a drain stops waiting for s: its save's own bound, and its VMM's stop after it.
+func (w *saveWait) until(s alloc.NodeSave) time.Time {
+	return browser.SaveBy(s.RequestedAt, w.within, s.Node).Add(saveStopGrace)
+}
+
+// waits reports whether any save may still settle.
+func (w *saveWait) waits(saving []alloc.NodeSave) bool {
+	for _, s := range saving {
+		if w.a.Now().Before(w.until(s)) {
+			return true
+		}
+	}
+
+	return false
+}
+
+// printLost names each session met saving whose save is not kept, or could not be told.
+func (w *saveWait) printLost(ctx context.Context, out io.Writer, saving []alloc.NodeSave) {
+	unsettled := map[string]bool{}
+	for _, s := range saving {
+		unsettled[s.Session] = true
+	}
+
+	for _, id := range slices.Sorted(maps.Keys(w.seen)) {
+		s, err := w.a.BrowserSession(ctx, id)
+
+		switch {
+		case err != nil:
+			fmt.Fprintf(out, "  could not tell whether browser session %s was saved to context %s: %v\n", id, w.seen[id], err)
+		case s.SaveLost():
+			fmt.Fprintf(out, "  browser session %s was NOT saved to context %s, which keeps the sign-in it had: %s\n", id,
+				w.seen[id], s.Detail)
+		case unsettled[id]:
+			fmt.Fprintf(out, "  browser session %s has not ended, so its save to context %s may not be kept\n", id, w.seen[id])
+		}
 	}
 }

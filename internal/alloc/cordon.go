@@ -8,8 +8,10 @@ import (
 	"strings"
 	"time"
 
+	"github.com/billet-dev/billet/internal/browser"
 	"github.com/billet-dev/billet/internal/state"
 	"github.com/billet-dev/billet/internal/state/ledgerdb"
+	"github.com/billet-dev/billet/internal/workspace"
 )
 
 // ErrNodeNotCordonable means a host cannot be cordoned: never registered, or decommissioned.
@@ -150,6 +152,16 @@ type NodeCompute struct {
 	Phase       string
 }
 
+// NodeSave is a persisting browser session on a host whose release was asked and whose compute is
+// not yet proved gone: its profile is being saved, or its VMM stopped after it (#2557).
+type NodeSave struct {
+	Session     string
+	Context     string
+	RequestedAt time.Time
+	// Node is the host's contact, which the save's bound is read from (browser.SaveBy).
+	Node browser.NodeContact
+}
+
 // NodeDrain is what one host still holds, read for `billet drain --node`.
 type NodeDrain struct {
 	Live        bool
@@ -162,6 +174,9 @@ type NodeDrain struct {
 	// Computes is every workspace compute still charged to the host, which the drain names
 	// rather than waits on.
 	Computes []NodeCompute
+	// Saving is every session among them that ends by itself once its save settles, which a
+	// drain waits for within the save's own bound.
+	Saving []NodeSave
 	// Proved is the host's own proof that it runs nothing, under its cordon: a continuous
 	// run of empty answers spanning the absence grace under its current epoch and
 	// launch-dispatch generation (RecordCordonClearance). The ledger's word is never it.
@@ -222,10 +237,50 @@ func (a *Allocator) NodeDrainState(ctx context.Context, name string) (NodeDrain,
 				GoldenID: c.GoldenID, Phase: c.Phase})
 		}
 
-		return nil
+		out.Saving, err = savingOn(ctx, q, computes)
+
+		return err
 	})
 
 	return out, err
+}
+
+// savingOn is the sessions of computes whose save was asked for: persisting ones that ran and whose
+// release was asked.
+func savingOn(ctx context.Context, q state.ReadOps, computes []ledgerdb.ListNodeOpenComputesRow) ([]NodeSave, error) {
+	held := map[string]bool{}
+
+	for _, c := range computes {
+		if workspace.Kind(c.Kind) == workspace.KindBrowserSession {
+			held[c.ID] = true
+		}
+	}
+
+	if len(held) == 0 {
+		return nil, nil
+	}
+
+	rows, err := q.ListOpenBrowserSessions(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("alloc: list the browser sessions a host still saves: %w", err)
+	}
+
+	var out []NodeSave
+
+	sessions := sessionsFrom(rows)
+	for i := range sessions {
+		s := &sessions[i]
+		if held[s.ComputeID] && s.Persist && s.Request == browser.RequestRelease && !s.StartedAt.IsZero() {
+			node, err := nodeContactTx(ctx, q, s.ComputeID)
+			if err != nil {
+				return nil, err
+			}
+
+			out = append(out, NodeSave{Session: s.ID, Context: s.ContextID, RequestedAt: s.RequestedAt, Node: node})
+		}
+	}
+
+	return out, nil
 }
 
 // CordonedNode is one host an operator cordoned, for `billet status`.
