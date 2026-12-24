@@ -157,6 +157,11 @@ func (ts *taskStack) golden(t *testing.T, image string) workspace.Golden {
 
 		g = got
 
+		// ONE THAT FAILED is never published, so its reason is said now and not a timeout.
+		if got.State == workspace.GoldenFailed {
+			t.Fatalf("golden %s of %s failed: %s", g.ID, image, got.Detail)
+		}
+
 		return got.State == workspace.GoldenPublished
 	})
 
@@ -195,13 +200,23 @@ func (ts *taskStack) workspace(t *testing.T, env cli.Env, name string, golden wo
 	ts.owners[ws.CurrentCompute] = agentauth.Owner{Org: ws.OrganisationID, User: ws.OwnerID}
 
 	waitUntilWithin(t, 6*time.Minute, "workspace "+name+" to run", func() bool {
-		return workspaceIn(t, ts.stack, ws.ID).State == workspace.StateRunning
+		got := workspaceIn(t, ts.stack, ws.ID)
+		if got.State == workspace.StateFailed {
+			compute, err := ts.alloc.WorkspaceCompute(t.Context(), ws.CurrentCompute)
+			t.Fatalf("workspace %s failed: %s (%v)", name, compute.Detail, err)
+		}
+
+		return got.State == workspace.StateRunning
 	})
 
 	sh := openHomeShell(t, ts.provider, provider.InstanceName(workspaceIn(t, ts.stack, ws.ID).CurrentCompute))
 
 	waitUntilWithin(t, 2*time.Minute, "workspace "+name+"'s agent to run", func() bool {
 		out, _ := sh.run(t, "systemctl is-active billet-guest-coding-agent.service")
+		if out == "failed" {
+			said, _ := sh.run(t, "systemctl status --no-pager -n 15 billet-guest-coding-agent.service | cut -c1-200")
+			t.Fatalf("workspace %s's agent failed: %s", name, said)
+		}
 
 		return out == "active"
 	})
