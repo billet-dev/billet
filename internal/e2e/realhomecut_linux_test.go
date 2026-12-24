@@ -473,7 +473,8 @@ func goThroughACut(t *testing.T, env cli.Env, g cutGuest, lasts time.Duration, d
 // a 90 second cut while the owner's other workspace wants what the lost one held, and a 6 minute
 // one alone. Each time the owner is told the home isn't answering and then what became of it, every
 // line saved 15 seconds before the cut is there, the writer saves again, and restarting the
-// agent as the message says clears it. The image must carry this billet and Claude Code.
+// agent as the message says clears it. Then a removal is refused and a discard carried out while the
+// home is away (#1182). The image must carry this billet and Claude Code.
 func TestRealFirecrackerAHomeCutIsSaidAndSurvived(t *testing.T) {
 	env, ok := requireRealWorkspaceHost(t)
 	if !ok {
@@ -541,4 +542,78 @@ func TestRealFirecrackerAHomeCutIsSaidAndSurvived(t *testing.T) {
 
 	judgeLines(t, c, c, at, long)
 	restartClears(t, signed, c, told)
+	removalsDuringACut(t, ts, signed, c)
+}
+
+// removalsDuringACut cuts g off again and asks its removal: without discard it is refused for the
+// home, saying why and the way past it, nothing of the workspace ended (#1182), and with discard it
+// is carried out while the home is still away.
+func removalsDuringACut(t *testing.T, ts *taskStack, env cli.Env, g cutGuest) {
+	t.Helper()
+
+	const lasts = 6 * time.Minute
+
+	g.background(t, "write "+g.ws.Name+"-removed")
+	time.Sleep(10 * time.Second)
+
+	agent, attempt := g.agentProcess(t), attemptIn(t, g.sh)
+	if agent == "" || attempt == "" {
+		t.Fatalf("%s's agent is process %q under attempt %q, so nothing is said of what a removal leaves", g.ws.Name,
+			agent, attempt)
+	}
+
+	began := time.Now()
+	cutHome(t, g.link, lasts)
+
+	if waitHomeSaid(t, env, g.ws.ID, began, 3*time.Minute,
+		[]apiwire.HomeStorageStatus{apiwire.HomeStorageNotAnswering}) == nil {
+		t.Fatalf("%s was cut off and its home was never said not to answer", g.ws.Name)
+	}
+
+	asked := time.Now()
+	if err := ts.alloc.RequestRemoval(t.Context(), g.ws.ID, "octocat", true); err != nil {
+		t.Fatalf("request %s's removal without discard: %v", g.ws.Name, err)
+	}
+
+	waitUntilWithin(t, 2*time.Minute, "the removal of "+g.ws.Name+" to be answered", func() bool {
+		now := workspaceIn(t, ts.stack, g.ws.ID)
+
+		return !now.GuardedRemoval()
+	})
+
+	got := workspaceIn(t, ts.stack, g.ws.ID)
+	t.Logf("MEASURED: %s after it was asked, a removal without discard left the workspace %s, refused %q",
+		time.Since(asked).Round(time.Second), got.State, got.RemovalRefusal)
+
+	if got.State != workspace.StateRunning || got.CurrentCompute != g.ws.CurrentCompute ||
+		got.RemovalRefusal != workspace.RemovalHomeUnreachable {
+		t.Fatalf("a removal with its home cut off left %s on %s, refused %q, want it running on %s, refused %q", got.State,
+			got.CurrentCompute, got.RemovalRefusal, g.ws.CurrentCompute, workspace.RemovalHomeUnreachable)
+	}
+
+	if now, under := g.agentProcess(t), attemptIn(t, g.sh); now != agent || under != attempt {
+		t.Errorf("the refused removal left %s's agent process %q under %q, want %q under %q", g.ws.Name, now, under, agent,
+			attempt)
+	}
+
+	if shown, err := wsRun(t, env, "show", g.ws.ID); err != nil ||
+		!strings.Contains(shown, workspace.RemovalHomeUnreachable.Describe()) {
+		t.Errorf("ws show does not say why the removal was refused (%v):\n%s", err, shown)
+	}
+
+	discarded := time.Now()
+	if err := ts.scheduler.Workspaces().Request(t.Context(), g.ws.ID, workspace.RequestDestroy, "octocat"); err != nil {
+		t.Fatalf("request %s's removal with discard: %v", g.ws.Name, err)
+	}
+
+	waitUntilWithin(t, 4*time.Minute, "workspace "+g.ws.Name+" to be destroyed", func() bool {
+		return workspaceIn(t, ts.stack, g.ws.ID).State == workspace.StateDestroyed
+	})
+
+	// WHILE ITS HOME WAS STILL AWAY, or it says nothing of a discard through an outage.
+	if away := time.Since(began); away >= lasts {
+		t.Errorf("%s was destroyed %s after its cut of %s began, so not during it", g.ws.Name, away.Round(time.Second), lasts)
+	}
+
+	t.Logf("MEASURED: with discard it was destroyed in %s, its home still cut off", time.Since(discarded).Round(time.Second))
 }
