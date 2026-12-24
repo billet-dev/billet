@@ -195,6 +195,14 @@ func (l *lockLine) yields() bool {
 	})
 }
 
+// jobWaits reports whether a job's operation is in the line.
+func (l *lockLine) jobWaits() bool {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+
+	return slices.ContainsFunc(l.turns, func(t *lockTurn) bool { return t.class != lockForUpkeep })
+}
+
 // doing is what this process is doing with the lock, "" where it does not have it.
 func (l *lockLine) doing() string {
 	l.mu.Lock()

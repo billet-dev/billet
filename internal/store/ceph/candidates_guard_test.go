@@ -21,6 +21,7 @@ func TestAnAbandonedCandidateWhoseJudgementSpentTheBudgetIsKept(t *testing.T) {
 	candidate := expiredGeneration(twoHours, 'a')
 
 	c := candidateClient(t, f)
+	c.sweepOnward = supersededSweepBudget
 	c.clock = func() time.Time { return base.Add(offset) }
 	c.run = func(ctx context.Context, bin string, args []string) ([]byte, error) {
 		if slices.Contains(args, "info") && slices.Contains(args, candidate) {
@@ -208,51 +209,63 @@ func TestCandidateRefusalsSayWhy(t *testing.T) {
 }
 
 // A JUDGEMENT RUNS WITHIN WHAT THE ROUND HAS LEFT OF ITS BUDGET: each command it asks of rbd
-// carries a deadline no later than the budget's end.
+// carries a deadline no later than the budget's end, or, where the sweep goes on past its
+// budget because no job waits, no more than one hold's length on.
 func TestACandidatesJudgementIsBoundByTheRoundsBudget(t *testing.T) {
 	t.Parallel()
 
-	now := time.Now().UTC()
-	twoHours := now.Add(-2 * time.Hour)
+	for name, tc := range map[string]struct{ onward, spent, most time.Duration }{
+		"inside its budget": {onward: supersededSweepBudget, spent: supersededSweepBudget - 2*time.Second,
+			most: 2 * time.Second},
+		"past it": {spent: supersededSweepBudget + time.Second, most: evictionHoldLimit},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
 
-	f := newCacheFake()
-	candidate := expiredGeneration(twoHours, 'a')
+			now := time.Now().UTC()
+			twoHours := now.Add(-2 * time.Hour)
 
-	// THE ROUND'S WHOLE READ OF THE INDEX, ASKED BEFORE A CANDIDATE IS JUDGED, SPENDS ALL BUT
-	// TWO SECONDS OF ITS BUDGET.
-	var deadlines []time.Duration
-	offset, spent := time.Duration(0), false
-	c := candidateClient(t, f)
-	c.clock = func() time.Time { return now.Add(offset) }
-	c.run = func(ctx context.Context, bin string, args []string) ([]byte, error) {
-		if !spent && slices.Contains(args, "--format") && slices.Contains(args, "image-meta") &&
-			slices.Contains(args, c.cacheIndex()) {
-			spent, offset = true, supersededSweepBudget-2*time.Second
-		}
-		if slices.Contains(args, candidate) && slices.Contains(args, "image-meta") {
-			left := time.Duration(-1)
-			if deadline, ok := ctx.Deadline(); ok {
-				left = time.Until(deadline)
+			f := newCacheFake()
+			candidate := expiredGeneration(twoHours, 'a')
+
+			// THE ROUND'S WHOLE READ OF THE INDEX, ASKED BEFORE A CANDIDATE IS JUDGED, SPENDS
+			// tc.spent OF ITS BUDGET.
+			var deadlines []time.Duration
+			offset, spent := time.Duration(0), false
+			c := candidateClient(t, f)
+			c.sweepOnward = tc.onward
+			c.clock = func() time.Time { return now.Add(offset) }
+			c.run = func(ctx context.Context, bin string, args []string) ([]byte, error) {
+				if !spent && slices.Contains(args, "--format") && slices.Contains(args, "image-meta") &&
+					slices.Contains(args, c.cacheIndex()) {
+					spent, offset = true, tc.spent
+				}
+				if slices.Contains(args, candidate) && slices.Contains(args, "image-meta") {
+					left := time.Duration(-1)
+					if deadline, ok := ctx.Deadline(); ok {
+						left = time.Until(deadline)
+					}
+					deadlines = append(deadlines, left)
+				}
+
+				return f.run(ctx, bin, args)
 			}
-			deadlines = append(deadlines, left)
-		}
+			f.freshVolume(now)
+			addCandidate(f, candidate, candidateOwner, twoHours, twoHours)
 
-		return f.run(ctx, bin, args)
-	}
-	f.freshVolume(now)
-	addCandidate(f, candidate, candidateOwner, twoHours, twoHours)
+			if err := c.EvictSuperseded(t.Context()); err != nil {
+				t.Fatalf("EvictSuperseded: %v", err)
+			}
 
-	if err := c.EvictSuperseded(t.Context()); err != nil {
-		t.Fatalf("EvictSuperseded: %v", err)
-	}
+			if len(deadlines) == 0 {
+				t.Fatal("the candidate was never judged")
+			}
 
-	if len(deadlines) == 0 {
-		t.Fatal("the candidate was never judged")
-	}
-
-	// ITS JUDGEMENT'S FIRST READ, OF THE MAKER IT RECORDS.
-	if left := deadlines[0]; left < 0 || left > 2*time.Second {
-		t.Errorf("the judgement's first read had %v left, want at most the two seconds the round had", left)
+			// ITS JUDGEMENT'S FIRST READ, OF THE MAKER IT RECORDS.
+			if left := deadlines[0]; left < 0 || left > tc.most {
+				t.Errorf("the judgement's first read had %v left, want at most %v", left, tc.most)
+			}
+		})
 	}
 }
 

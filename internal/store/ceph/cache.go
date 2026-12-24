@@ -2621,6 +2621,13 @@ func (c *Client) EvictUnderPressure(ctx context.Context) (PressureReport, error)
 // few seconds, so this is several a sweep.
 const supersededSweepBudget = 30 * time.Second
 
+// supersededSweepOnward is how long a superseded sweep holds the cache lock in all while no
+// job's operation waits for it. ITS BUDGET ALONE LEFT NO ROOM: at about 2 s a removal it
+// took some 15 generations a sweep, no more than were superseded meanwhile, so the
+// reference deployment ran an hour or two behind (2026-12-24). Well under
+// supersededSweepEvery, so the pressure sweep after it is not late.
+const supersededSweepOnward = 3 * time.Minute
+
 // evictInRounds alternates the trash purge, outside the cache lock, with rounds of
 // evictGenerations under it, while a round removes a generation, the rounds holding
 // the lock for at most budget together, evictionHoldLimit at a time; mode says which
@@ -2645,6 +2652,12 @@ func (c *Client) evictInRounds(
 	removed := 0
 	ctx = upkeepFor(ctx, mode.String())
 
+	// onward is what the pass may hold the lock for while no job waits.
+	onward := budget
+	if mode == evictSuperseded {
+		onward = max(budget, cmp.Or(c.sweepOnward, supersededSweepOnward))
+	}
+
 rounds:
 	for round := range evictionRounds {
 		// A WRITER WAITING ON THE LOCK USUALLY TAKES IT BETWEEN ROUNDS: a purge that
@@ -2663,7 +2676,7 @@ rounds:
 		// ONE ROUND, IN HOLDS OF evictionHoldLimit: a job waiting to clone gives up
 		// after a minute, so the lock is let go every few seconds and the round taken up
 		// again where it stopped, with everything it judges by read again.
-		lap := evictionLap{budget: budget, tried: map[string]bool{}}
+		lap := evictionLap{budget: budget, onward: onward, tried: map[string]bool{}}
 		roundRemoved := 0
 
 		for {
@@ -2709,7 +2722,7 @@ rounds:
 			}
 			// THE RELEASE CAN SPEND WHAT WAS LEFT, and the lock is not taken again to find
 			// that out.
-			if remaining <= 0 {
+			if c.evictionSpent(budget-remaining, budget, onward) {
 				c.resumeEvictionAfter(mode, lap.last)
 				stopped = errors.Join(ctx.Err(), fmt.Errorf("ceph: the cache lock was held %s in all, so what is "+
 					"left of the round waits for the next eviction pass", (budget-remaining).Round(time.Second)))
@@ -2723,7 +2736,7 @@ rounds:
 			}
 		}
 
-		if roundRemoved == 0 || remaining <= 0 {
+		if roundRemoved == 0 || c.evictionSpent(budget-remaining, budget, onward) {
 			break
 		}
 	}
@@ -2752,6 +2765,8 @@ type evictionLap struct {
 	// budget is what the pass may hold the lock for in all, and spent what its earlier
 	// holds took.
 	budget, spent time.Duration
+	// onward is what it may hold it for in all while no job waits (evictionSpent).
+	onward time.Duration
 	// tried are the generations and the pointers to removed ones this round has judged,
 	// which its later holds pass over.
 	tried map[string]bool
@@ -2793,6 +2808,12 @@ func (c *Client) resumeEvictionAfter(mode evictMode, name string) {
 // store's breaker (the reference deployment, December 2026). Reading the index and the
 // image list again at each hold took 0.3 s there, with 2,400 images and a 4 MB index.
 const evictionHoldLimit = 5 * time.Second
+
+// evictionSpent reports whether a pass that has held the cache lock for held stops: at its
+// budget, or, while no job's operation waits for the lock, at onward.
+func (c *Client) evictionSpent(held, budget, onward time.Duration) bool {
+	return held >= max(budget, onward) || held >= budget && c.lockLine.jobWaits()
+}
 
 // upkeepYieldAfter is how long background work holds the cache lock before it lets go to
 // an operation of this process that waits for it: long enough to be worth the reading of
@@ -3048,7 +3069,7 @@ func (c *Client) evictGenerations(
 	started := c.now()
 	overBudget := func(what string) error {
 		held := lap.spent + c.now().Sub(started)
-		if held < lap.budget {
+		if !c.evictionSpent(held, lap.budget, lap.onward) {
 			return nil
 		}
 
@@ -3405,7 +3426,10 @@ func (c *Client) evictGenerations(
 			// leaves it, and the full pass by the retention every unrecorded image had.
 			// WITHIN WHAT THE ROUND HAS LEFT OF ITS BUDGET, so the cluster's clock's probes
 			// cannot hold the lock past it, each under its own bound.
-			judgeCtx, endJudgement := context.WithTimeout(ctx, max(lap.budget-lap.spent-c.now().Sub(started), 0))
+			// Past the budget, where only no job's waiting lets it go on, it has one hold's.
+			spent := lap.spent + c.now().Sub(started)
+			judgeCtx, endJudgement := context.WithTimeout(ctx,
+				max(lap.budget-spent, min(lap.onward-spent, evictionHoldLimit), 0))
 			abandoned, err := candidates.abandoned(judgeCtx, name, now)
 			endJudgement()
 			if err != nil {

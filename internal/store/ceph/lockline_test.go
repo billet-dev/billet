@@ -590,3 +590,77 @@ func TestIndexUpkeepLetsGoEarlyForAWaitingClone(t *testing.T) {
 		t.Error("the quota's hold went on past its first writes")
 	}
 }
+
+// A SWEEP GOES ON PAST ITS BUDGET WHILE NO JOB WAITS, to its own bound, and ends at the
+// budget where one does.
+func TestASweepGoesOnWhileNoJobWaits(t *testing.T) {
+	t.Parallel()
+
+	for name, tc := range map[string]struct {
+		busy bool
+		want time.Duration
+	}{"idle": {want: supersededSweepOnward}, "busy": {busy: true, want: supersededSweepBudget}} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			synctest.Test(t, func(t *testing.T) {
+				const removal = 2 * time.Second
+
+				now := time.Now().UTC()
+				f := newCacheFake()
+				c := evictingClient(t, f, slowStore(f, removal, 0))
+				record := func(generation string, used time.Time) cachePointer {
+					return cachePointer{Key: "acme/api/go", Generation: generation, Handle: generation,
+						UsedAt: used, RetentionHours: 7 * 24}
+				}
+				current := expiredGeneration(now, 'a')
+				f.addVolume(current)
+				setIndexRecord(t, f, c, pointerKey("acme/api/go"), record(current, now))
+				const superseded = 200
+				for i := range superseded {
+					used := now.Add(-3*time.Hour + time.Duration(i)*time.Second)
+					handle := expiredGeneration(used, 'b')
+					f.addVolume(handle)
+					f.metadata[handle] = map[string]string{cacheMetaPrefix + "used_at": used.Format(time.RFC3339Nano)}
+					setIndexRecord(t, f, c, generationKey("acme/api/go", handle), record(handle, used))
+				}
+
+				ctx, stop := context.WithCancel(t.Context())
+				var all sync.WaitGroup
+				if tc.busy {
+					for range 3 {
+						all.Go(func() {
+							for ctx.Err() == nil {
+								err := c.withCacheLock(cloningFor(ctx, "a clone"), time.Now(), func(time.Time) error {
+									time.Sleep(time.Second)
+
+									return nil
+								})
+								if err != nil && ctx.Err() == nil {
+									t.Errorf("clone: %v", err)
+								}
+							}
+						})
+					}
+				}
+				err := c.EvictSuperseded(t.Context())
+				stop()
+				all.Wait()
+				if err == nil || !strings.Contains(err.Error(), "wait for the next eviction pass") {
+					t.Fatalf("EvictSuperseded = %v, want what is left said", err)
+				}
+
+				left := 0
+				for name := range f.images {
+					if strings.Contains(name, "cache-g-") {
+						left++
+					}
+				}
+				held := time.Duration(superseded+1-left) * removal
+				if held < tc.want-evictionHoldLimit || held > tc.want+evictionHoldLimit {
+					t.Errorf("the sweep's removals took %s, want about %s", held, tc.want)
+				}
+			})
+		})
+	}
+}
