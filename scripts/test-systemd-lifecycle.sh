@@ -73,7 +73,7 @@ name=billet-systemd-lifecycle
 storage=$(mktemp -d)
 
 cleanup() {
-    docker rm -f "${name}" >/dev/null 2>&1 || true
+    docker rm -f -v "${name}" >/dev/null 2>&1 || true
     rm -rf "${storage}" || true
 }
 trap cleanup EXIT INT TERM

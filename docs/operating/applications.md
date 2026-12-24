@@ -172,7 +172,7 @@ export async function startSession(body, seconds = 180) {
 
 - **How long it takes.** A stopped host had a running session 37 and 38 seconds after the first call when it was measured ([the record](../reference/records/managed-browser-backends.md)); while the host is up, the waker is not called. Tell a person waiting that the browser is starting, and give it the client's three minutes before you call it failed.
 - **The waker's `200` is EC2's word that the host is running**, not that the edge answers yet, so the client goes by the edge alone. Asking the waker more than once starts nothing twice.
-- **A refusal of billet's with `Retry-After`** made no session, so wait that long and ask again: the host is starting or away, nothing has room, a context's save is in flight, or this minute's quota is used. One without it is not mended by asking again.
+- **A refusal of billet's with `Retry-After`** made no session, so wait that long and ask again: the host is starting or away, the deployment is admitting nothing for now, nothing has room, a context's save is in flight, or this minute's quota is used. One without it is not mended by asking again.
 - **An answer to the `POST` that is not billet's, or none**, may have made a session: list the application's sessions before asking again.
 - **What keeps the host up** is work: an open session, a request to the edge (`/healthz` is not counted), a keep-alive about to run. A context's saved profile outlives a stop, though a site may end its sign-in meanwhile. The host is woken for a webhook's retry that falls due.
 - **A CDP connection that breaks** may be the session, the host or only the network. Read the session by its id; if the edge does not answer, start again from the waker.
