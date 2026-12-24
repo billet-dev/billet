@@ -2195,6 +2195,14 @@ func (c *Client) purgeTrashEntries(ctx context.Context, budget *yieldBudget) (in
 
 		return !ok
 	})
+	wasRefused := map[string]bool{}
+	for handle := range c.trashRefused {
+		if slices.ContainsFunc(images, func(i cacheTrashImage) bool { return c.cfg.CachePool+"/"+i.ID == handle }) {
+			wasRefused[handle] = true
+		} else {
+			delete(c.trashRefused, handle)
+		}
+	}
 	c.trashHeldMu.Unlock()
 
 	now := c.now()
@@ -2370,6 +2378,7 @@ func (c *Client) purgeTrashEntries(ctx context.Context, budget *yieldBudget) (in
 			// A GENERATION'S DATA GONE FREES THE WRITER IT WAS CLONED FROM, which its move did not.
 			if generationTrashName(d.name) {
 				c.freeParentOf(parent, parentKnown)
+				c.noteGenerationDeleted()
 			}
 		case isImageNotEmpty(err):
 			hold.at = c.now()
@@ -2380,6 +2389,9 @@ func (c *Client) purgeTrashEntries(ctx context.Context, budget *yieldBudget) (in
 			vanished = append(vanished, d)
 			absent = append(absent, fmt.Errorf("ceph: delete %s (%s) from the trash: %w",
 				d.name, d.handle, err))
+		// ONE ANOTHER CLIENT IS DELETING answers as one held open does, so it is said only once
+		// that has lasted longer than a deletion can.
+		case generationTrashName(d.name) && c.refusedOpen(d.handle, err):
 		default:
 			failures = append(failures, fmt.Errorf("ceph: delete %s (%s) from the trash: %w",
 				d.name, d.handle, err))
@@ -2391,6 +2403,21 @@ func (c *Client) purgeTrashEntries(ctx context.Context, budget *yieldBudget) (in
 	// this same trash, which its deletion frees, and a writer asked before it would wait for
 	// the next pass. Whether a held entry is due is judged then too. AND THE FINISHED JOBS'
 	// ROOT DISKS GO BEFORE THE GENERATIONS, one of which can take minutes to delete.
+	//
+	// ONE REFUSED BEFORE GOES AFTER THE REST, so the few that take a pass's time for nothing do
+	// not keep every pass from the ones behind them.
+	slices.SortStableFunc(generations, func(a, b deletion) int {
+		switch {
+		case wasRefused[a.handle] == wasRefused[b.handle]:
+			return 0
+		case wasRefused[a.handle]:
+			return 1
+		default:
+			return -1
+		}
+	})
+	var generationsBegun time.Time
+
 	for _, batch := range [][]deletion{slices.Concat(roots, generations), deletions} {
 		next := make(chan deletion)
 
@@ -2404,8 +2431,13 @@ func (c *Client) purgeTrashEntries(ctx context.Context, budget *yieldBudget) (in
 
 		for _, d := range batch {
 			// A PASS CUT SHORT keeps what it knew of an entry it did not reach.
-			cut := ctx.Err() != nil ||
-				generationTrashName(d.name) && c.now().Sub(now) >= generationPurgeBudget
+			cut := ctx.Err() != nil
+			if generationTrashName(d.name) {
+				if generationsBegun.IsZero() {
+					generationsBegun = c.now()
+				}
+				cut = cut || c.now().Sub(generationsBegun) >= generationPurgeBudget
+			}
 			if hold, ok := held[d.handle]; ok && (cut || !c.trashFreedTaken(d.handle) && !c.trashHeldDue(hold, now)) {
 				c.holdTrash(d.handle, hold)
 
@@ -2452,6 +2484,9 @@ func generationTrashName(name string) bool {
 
 // enoent is the exit status rbd answers ENOENT with.
 const enoent = 2
+
+// ebusy is the exit status rbd refuses to delete an image with while a client has it open.
+const ebusy = 16
 
 // trashDeletion is one trash entry a purge deletes: its name and its handle.
 type trashDeletion struct{ name, handle string }
@@ -2521,6 +2556,7 @@ func (c *Client) goneFromTrash(
 		}
 		if generationTrashName(d.name) {
 			c.cacheRemovals.Add(1)
+			c.noteGenerationDeleted()
 		}
 	}
 
@@ -2849,7 +2885,7 @@ func (c *Client) EvictUnderPressure(ctx context.Context) (PressureReport, error)
 	if purged > 0 && !sleepFor(ctx, c.fillSettle()) {
 		return report, ctx.Err()
 	}
-	report.Deferred = c.trashUndeleted(ctx, report.PurgeErr)
+	report.Deferred = c.trashUndeleted(ctx, report.PurgeErr, nil)
 
 	reading, err := c.PoolFill(ctx)
 	if err != nil {
@@ -2873,21 +2909,60 @@ func (c *Client) EvictUnderPressure(ctx context.Context) (PressureReport, error)
 	return report, err
 }
 
-// undeletedLimit is how long a trashed generation the purge has not deleted holds eviction
-// under pressure back, from when this client first found it so: past it, something holds it
-// that its deletion does not end, and the pool's room cannot wait for it.
-const undeletedLimit = time.Hour
+// refusedLimit is how long a trashed generation the purge is refused may be taken for one that is
+// being deleted: past it, something holds it open or it cannot be deleted. Longer than
+// PurgeTimeout, which bounds a deletion another client has begun.
+const refusedLimit = time.Hour
+
+// trashRefusal is when a purge was first refused a generation's deletion, and whether the last
+// refusal was that a client has the image open, which one deleting it has too.
+type trashRefusal struct {
+	since time.Time
+	open  bool
+}
+
+// refusedOpen records that a purge could not delete a generation, and reports whether it is only
+// that another client has had it open for less than refusedLimit, which is no failure yet.
+func (c *Client) refusedOpen(handle string, err error) bool {
+	c.trashHeldMu.Lock()
+	defer c.trashHeldMu.Unlock()
+
+	if c.trashRefused == nil {
+		c.trashRefused = map[string]trashRefusal{}
+	}
+
+	refusal, ok := c.trashRefused[handle]
+	if !ok {
+		refusal.since = c.now()
+	}
+	refusal.open = exitedWith(err, ebusy)
+	c.trashRefused[handle] = refusal
+
+	return refusal.open && c.now().Sub(refusal.since) < refusedLimit
+}
+
+// noteGenerationDeleted records that a trashed generation was deleted, by any client.
+func (c *Client) noteGenerationDeleted() {
+	c.trashHeldMu.Lock()
+	defer c.trashHeldMu.Unlock()
+
+	c.generationDeleted = c.now()
+}
 
 // trashUndeleted says why the pool's fill cannot decide an eviction after a purge that answered
 // purgeErr: the purge could delete nothing, or generations already removed are not deleted yet,
 // by this client or another, and are still counted in it. Evicting then would take cache after
-// cache and free nothing.
-func (c *Client) trashUndeleted(ctx context.Context, purgeErr error) error {
+// cache and free nothing. A generation in known is not waited for.
+//
+// NOR IS ONE NOTHING WILL DELETE SOON, or it would hold the pool full: one a clone reads, and one
+// refused for refusedLimit because it is held open, or while others were deleted. One refused for
+// another reason while nothing is deleted at all is waited for, since the next would be too.
+func (c *Client) trashUndeleted(ctx context.Context, purgeErr error, known map[string]bool) error {
 	if errors.Is(purgeErr, errNothingPurged) {
 		return purgeErr
 	}
 
-	entries, err := c.trashEntries(ctx)
+	generations, err := c.trashedGenerations(ctx)
 	if err != nil {
 		return err
 	}
@@ -2895,27 +2970,39 @@ func (c *Client) trashUndeleted(ctx context.Context, purgeErr error) error {
 	c.trashHeldMu.Lock()
 	defer c.trashHeldMu.Unlock()
 
-	now, waiting, seen := c.now(), 0, map[string]time.Time{}
-	for _, entry := range entries {
-		if !generationTrashName(entry.Name) {
-			continue
-		}
-		first, ok := c.trashUndeletedSince[entry.ID]
-		if !ok {
-			first = now
-		}
-		seen[entry.ID] = first
-		if now.Sub(first) < undeletedLimit {
+	waiting := 0
+	for handle := range generations {
+		_, cloned := c.trashHeld[handle]
+		refusal, refused := c.trashRefused[handle]
+		stuck := refused && c.now().Sub(refusal.since) >= refusedLimit &&
+			(refusal.open || c.generationDeleted.After(refusal.since))
+		if !known[handle] && !cloned && !stuck {
 			waiting++
 		}
 	}
-	c.trashUndeletedSince = seen
 
 	if waiting > 0 {
 		return fmt.Errorf("ceph: %d cache generation(s) already removed are not deleted yet", waiting)
 	}
 
 	return nil
+}
+
+// trashedGenerations lists the generations in the trash by handle.
+func (c *Client) trashedGenerations(ctx context.Context) (map[string]bool, error) {
+	entries, err := c.trashEntries(ctx)
+	if err != nil {
+		return nil, err
+	}
+
+	generations := map[string]bool{}
+	for _, entry := range entries {
+		if generationTrashName(entry.Name) {
+			generations[c.cfg.CachePool+"/"+entry.ID] = true
+		}
+	}
+
+	return generations, nil
 }
 
 // fillSettle is how long to wait after a deletion before the pool's fill shows it.

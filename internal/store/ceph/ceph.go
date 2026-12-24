@@ -148,12 +148,13 @@ type Client struct {
 	// copy-on-write child, so PurgeTrash asks again only when trashHeldDue says.
 	trashHeldMu sync.Mutex
 	trashHeld   map[string]trashHold
-	// trashUndeletedSince is when trashUndeleted first found each generation in the trash that
-	// a purge had not deleted, under trashHeldMu too.
-	trashUndeletedSince map[string]time.Time
 	// trashFreed names the held entries whose child this client deleted since they were asked
 	// about (freeParentOf), under trashHeldMu too.
 	trashFreed map[string]bool
+	// trashRefused is each trashed generation a purge was refused the deletion of (refusedOpen),
+	// and generationDeleted when one was last deleted, both under trashHeldMu too.
+	trashRefused      map[string]trashRefusal
+	generationDeleted time.Time
 	// cacheRemovals counts the cache images this client deleted without knowing which trash
 	// entry that freed.
 	cacheRemovals  atomic.Uint64
