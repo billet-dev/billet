@@ -3528,7 +3528,10 @@ func (c *Client) evictGenerations(
 	// ONE THING DONE IN EVERY HOLD, whatever reading the index took, or a store slow to
 	// answer would have eviction yield for ever and remove nothing.
 	progressed := false
-	holdSpent := func() bool { return progressed && c.upkeepHeldEnough(started) }
+	unseen := ctx.Value(besideNodeKey{}) != nil
+	holdSpent := func() bool {
+		return progressed && (c.upkeepHeldEnough(started) || unseen && c.now().Sub(started) >= upkeepYieldAfter)
+	}
 
 	var failures []error
 
