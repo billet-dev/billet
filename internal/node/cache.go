@@ -26,6 +26,8 @@ import (
 	"github.com/billet-dev/billet/internal/node/reapi"
 	"github.com/billet-dev/billet/internal/provider"
 	storecontract "github.com/billet-dev/billet/internal/store"
+
+	"golang.org/x/sys/unix"
 )
 
 const (
@@ -118,6 +120,8 @@ type CacheService struct {
 	// casFill is casFillDefault, a field so a test is not decided by the fill
 	// of the disk it runs on.
 	casFill float64
+	// statfs reads how full a filesystem is, a field so a test can say.
+	statfs func(path string, stat *unix.Statfs_t) error
 	// casCacheFill is the package's constant, a field for the same reason.
 	casCacheFill float64
 	// casPolicyEvery is how often an upload asks the kill switch, and closedSessionRetry
@@ -458,7 +462,7 @@ func NewCacheService(
 	}
 	service.remoteAPI = reapi.New(service.openRemoteAPIVolume)
 	service.git = newGitProxy(filepath.Join(stateDir, gitMirrorsDirectory))
-	service.casFill = casFillDefault
+	service.casFill, service.statfs = casFillDefault, unix.Statfs
 	service.casCacheFill = casCacheFill
 	service.casPolicyEvery = casPolicyAge
 	service.closedSessionRetry = time.Minute
