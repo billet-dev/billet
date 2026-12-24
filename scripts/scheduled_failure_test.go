@@ -130,7 +130,8 @@ func TestAScheduledFailureKeepsOneIssue(t *testing.T) {
 			writes: []string{"[issue][create][--repo][o/r][--title][" + title + "]"},
 			says: []string{
 				run + " ended **failure**, at `012345678`.",
-				"- **lane (ec2)** (failure): The one | - **late** (timed_out)",
+				// Those two alone: a job that passed or was skipped is not listed.
+				"at `012345678`. |  | - **lane (ec2)** (failure): The one | - **late** (timed_out) |  | A comment",
 			},
 		},
 		{
