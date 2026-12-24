@@ -1,7 +1,13 @@
 package alloc
 
 import (
+	"context"
+	"database/sql"
 	"errors"
+	"fmt"
+	"maps"
+	"os"
+	"strings"
 	"testing"
 
 	"github.com/billet-dev/billet/internal/config"
@@ -203,6 +209,283 @@ func TestABrowserGoldenIsStaleOnlyWhereARebuildPlacesIt(t *testing.T) {
 			}
 		})
 	}
+}
+
+// goAway puts the fingerprinted host ws-other out of placement as how says: out of contact, draining
+// or cordoned.
+func goAway(t *testing.T, a *Allocator, epoch int64, how string) {
+	t.Helper()
+
+	var err error
+
+	switch how {
+	case "out of contact":
+		err = a.NodeGone(t.Context(), "ws-other", epoch)
+	case "draining":
+		err = a.NodeDraining(t.Context(), "ws-other", epoch, "p-ws-other")
+	case "cordoned":
+		err = a.CordonNode(t.Context(), "ws-other", "test")
+	case "decommissioned":
+		if err = a.NodeGone(t.Context(), "ws-other", epoch); err == nil {
+			_, err = a.Decommission(t.Context(), DecommissionRequest{Node: "ws-other", Actor: "test", Force: true})
+		}
+	default:
+		t.Fatalf("no way to be %s", how)
+	}
+
+	if err != nil {
+		t.Fatalf("ws-other %s: %v", how, err)
+	}
+}
+
+// awayCases are the hosts out of placement beside a live one of another fingerprint with room (#2531):
+// one that may yet restore the golden leaves it no room, and one proved unable leaves it stale.
+var awayCases = []struct {
+	name, how, store, fingerprint string
+	stale                         bool
+}{
+	{"its own fingerprint out of contact", "out of contact", wsStore, wsFingerprint, false},
+	{"its own fingerprint draining", "draining", wsStore, wsFingerprint, false},
+	{"its own fingerprint cordoned", "cordoned", wsStore, wsFingerprint, false},
+	{"not asked yet, out of contact", "out of contact", wsStore, "", false},
+	{"another fingerprint out of contact", "out of contact", wsStore, "sha256:a-third", true},
+	{"its own fingerprint on another store, out of contact", "out of contact", "ceph:another/pool", wsFingerprint, true},
+	{"its own fingerprint decommissioned", "decommissioned", wsStore, wsFingerprint, true},
+}
+
+func TestAHostOutOfPlacementKeepsAWorkspacesGoldenFromStale(t *testing.T) {
+	t.Parallel()
+
+	for _, tc := range awayCases {
+		for _, shared := range []bool{true, false} {
+			t.Run(fmt.Sprintf("%s, shared %t", tc.name, shared), func(t *testing.T) {
+				t.Parallel()
+
+				a, epoch := newWorkspaceAllocator(t)
+				g := publishedGolden(t, a, epoch)
+
+				if shared {
+					if err := a.MarkGoldenShared(t.Context(), g.ID); err != nil {
+						t.Fatalf("MarkGoldenShared: %v", err)
+					}
+				}
+
+				registerFingerprinted(t, a, wsHost, wsImage, "sha256:another", WorkspaceWireVersion, 8)
+				goAway(t, a, registerFingerprintedOn(t, a, "ws-other", tc.store, wsImage, tc.fingerprint,
+					WorkspaceWireVersion, 8), tc.how)
+
+				_, _, err := a.CreateWorkspace(t.Context(), CreateRequest{
+					Owner: "octocat", Organisation: "acme", OwnerID: 583231, OrganisationID: 9919, RepositoryID: 7777,
+					Repository: "acme/test", Name: "stale", GoldenID: g.ID, CreatedBy: "test",
+				})
+				// AN UNSHARED GOLDEN IS ITS HOLDER'S ALONE, whatever a host without its copy last said.
+				if want := tc.stale || !shared; !errors.Is(err, ErrNoCapacity) || errors.Is(err, ErrGoldenStale) != want {
+					t.Errorf("a create = %v, want ErrNoCapacity, stale %t", err, want)
+				}
+			})
+		}
+	}
+}
+
+// AND A BROWSER SESSION'S, which a listed one is told as a host still to come back, never as final.
+func TestAHostOutOfPlacementKeepsABrowserGoldenFromStale(t *testing.T) {
+	t.Parallel()
+
+	for _, tc := range awayCases {
+		for _, listed := range []bool{true, false} {
+			t.Run(fmt.Sprintf("%s, listed %t", tc.name, listed), func(t *testing.T) {
+				t.Parallel()
+
+				a, epoch := newBrowserAllocator(t, nil)
+				g := publishedBrowserGolden(t, a, epoch)
+
+				if err := a.MarkGoldenShared(t.Context(), g.ID); err != nil {
+					t.Fatalf("MarkGoldenShared: %v", err)
+				}
+
+				req := aSessionRequest(newApp(t, a), g)
+				if listed {
+					req.AllowedHosts = []string{"www.amazon.com"}
+				}
+
+				registerFingerprinted(t, a, wsHost, browserImage, "sha256:another", BrowserHostsWireVersion, 8)
+				goAway(t, a, registerFingerprintedOn(t, a, "ws-other", tc.store, browserImage, tc.fingerprint,
+					BrowserHostsWireVersion, 8), tc.how)
+
+				_, _, err := a.CreateBrowserSession(t.Context(), req)
+				if !errors.Is(err, ErrNoCapacity) || errors.Is(err, ErrGoldenStale) != tc.stale ||
+					errors.Is(err, ErrNoEnforcingHost) || errors.Is(err, ErrBrowserHostStarting) != (listed && !tc.stale) {
+					t.Errorf("a session = %v, want ErrNoCapacity, stale %t", err, tc.stale)
+				}
+			})
+		}
+	}
+}
+
+// EVERY WORD A HOST OUT OF PLACEMENT LAST SAID IS WHAT IT IS JUDGED ON, one that runs workspaces alone and
+// one that runs browser sessions alone among them; one the deployment lets run no Linux guest is not
+// asked about at all; and a read that fails is an error, never a verdict.
+func TestAGoldenIsJudgedOnWhatHostsOutOfPlacementLastSaid(t *testing.T) {
+	t.Parallel()
+
+	a := newBareAllocator(t, Limits{MaxVCPU: 8, MaxMemory: 16 * config.GiB, Nodes: map[string]config.NodePolicy{
+		"mac": {Name: "mac", GuestOS: []config.GuestOS{config.GuestMacOS}},
+	}}, []config.Tier{tier("small", 2, 4*config.GiB)})
+
+	for name, said := range map[string][3]bool{
+		"workspaces": {true, false, false}, "browsers": {false, true, false}, "forks": {true, false, true},
+		"mac": {true, true, true}, "neither": {}, "live": {true, true, false},
+	} {
+		reg := testRegistration(name, config.ProviderFirecracker)
+		reg.VCPU, reg.Memory, reg.Site = 8, 16*config.GiB, "site-of-"+name
+		reg.WireMax, reg.WireVersion = BrowserHostsWireVersion, BrowserHostsWireVersion
+		reg.GoldenStore, reg.RunsWorkspaces, reg.RunsBrowsers, reg.ForksWorkspaces = wsStore, said[0], said[1], said[2]
+
+		epoch, err := a.RegisterNode(t.Context(), reg)
+		if err != nil {
+			t.Fatalf("RegisterNode: %v", err)
+		}
+
+		if name != "live" {
+			if err := a.NodeGone(t.Context(), name, epoch); err != nil {
+				t.Fatalf("NodeGone: %v", err)
+			}
+		}
+	}
+
+	golden := workspace.Golden{ID: "g", VCPU: 2, Memory: 4 * config.GiB, Provider: config.ProviderFirecracker}
+	other := map[string]bool{"live": true}
+
+	type said struct {
+		provider               config.ProviderKind
+		site, store            string
+		wire                   int
+		runs, browsers, forked bool
+	}
+
+	judged := map[string]said{}
+
+	judge := func(ctx context.Context, places func(nodeRow, workspaceCaps) bool, admit string) (bool, error) {
+		var stale bool
+
+		err := a.db.View(t.Context(), func(tx querier) error {
+			var err error
+
+			stale, err = a.goldenStale(ctx, tx, golden, other, func(n nodeRow, c workspaceCaps) bool {
+				judged[n.name] = said{n.provider, n.site, c.store, n.wire, c.runs, c.browsers, c.forks}
+
+				return n.name == "live" || n.name == admit
+			}, places)
+
+			return err
+		})
+
+		return stale, err
+	}
+
+	always := func(nodeRow, workspaceCaps) bool { return true }
+
+	if stale, err := judge(t.Context(), always, ""); err != nil || !stale {
+		t.Errorf("with no other host able: stale %t, %v; want stale", stale, err)
+	}
+
+	of := func(name string, runs, browsers, forks bool) said {
+		return said{config.ProviderFirecracker, "site-of-" + name, wsStore, BrowserHostsWireVersion, runs, browsers, forks}
+	}
+
+	want := map[string]said{
+		"live": of("live", true, true, false), "workspaces": of("workspaces", true, false, false),
+		"browsers": of("browsers", false, true, false), "forks": of("forks", true, false, true),
+	}
+	if !maps.Equal(judged, want) {
+		t.Errorf("the hosts were judged on %+v, want %+v", judged, want)
+	}
+
+	for _, admit := range []string{"workspaces", "browsers", "forks"} {
+		if stale, err := judge(t.Context(), always, admit); err != nil || stale {
+			t.Errorf("with %s able and away: stale %t, %v; want not stale", admit, stale, err)
+		}
+	}
+
+	// THE READ OF THE HOSTS OUT OF PLACEMENT FAILS, its context ended as the probe before it is judged.
+	ctx, cancel := context.WithCancel(t.Context())
+	if stale, err := judge(ctx, func(nodeRow, workspaceCaps) bool { cancel(); return true }, ""); !errors.Is(err, context.Canceled) || errors.Is(err, ErrNoCapacity) || stale {
+		t.Errorf("a read that failed: stale %t, %v; want its error", stale, err)
+	}
+
+	if stale, err := judge(ctx, always, ""); !errors.Is(err, context.Canceled) || errors.Is(err, ErrNoCapacity) || stale {
+		t.Errorf("a probe that failed: stale %t, %v; want its error", stale, err)
+	}
+}
+
+// AND NEITHER CALLER TAKES THAT ERROR FOR NO ROOM, on which a recovery gives up what it holds (#2336).
+func TestAFailedReadOfTheHostsAwayIsNeverNoRoom(t *testing.T) {
+	t.Parallel()
+
+	if os.Getenv(ledgerEnv) == "postgres" {
+		t.Skip("the read is made to fail by a view only SQLite takes, whose integer column answers text")
+	}
+
+	// A HOST OUT OF CONTACT IS WHAT CANNOT BE READ, and nothing before the staleness read reads one.
+	spoil := func(t *testing.T, a *Allocator, image string, wire int) {
+		t.Helper()
+
+		registerFingerprinted(t, a, wsHost, image, "sha256:another", wire, 8)
+		goAway(t, a, registerFingerprinted(t, a, "ws-other", image, wsFingerprint, wire, 8), "out of contact")
+
+		if err := a.db.Tx(t.Context(), func(tx *sql.Tx) error {
+			var columns string
+			if err := tx.QueryRowContext(t.Context(), `SELECT group_concat(CASE name WHEN 'wire_version'
+				THEN 'CASE live WHEN 0 THEN ''unreadable'' ELSE wire_version END AS wire_version' ELSE name END)
+				FROM pragma_table_info('nodes')`).Scan(&columns); err != nil {
+				return err
+			}
+
+			if _, err := tx.ExecContext(t.Context(), `ALTER TABLE nodes RENAME TO nodes_kept`); err != nil {
+				return err
+			}
+
+			_, err := tx.ExecContext(t.Context(), `CREATE VIEW nodes AS SELECT `+columns+` FROM nodes_kept`)
+
+			return err
+		}); err != nil {
+			t.Fatalf("spoil the row: %v", err)
+		}
+	}
+
+	check := func(t *testing.T, err error) {
+		t.Helper()
+
+		if err == nil || errors.Is(err, ErrNoCapacity) || !strings.Contains(err.Error(), "take none now") {
+			t.Errorf("with the hosts away unreadable: %v; want that read's own error, never no room", err)
+		}
+	}
+
+	t.Run("a workspace", func(t *testing.T) {
+		t.Parallel()
+
+		a, epoch := newWorkspaceAllocator(t)
+		g := publishedGolden(t, a, epoch)
+		spoil(t, a, wsImage, WorkspaceWireVersion)
+
+		_, _, err := a.CreateWorkspace(t.Context(), CreateRequest{
+			Owner: "octocat", Organisation: "acme", OwnerID: 583231, OrganisationID: 9919, RepositoryID: 7777,
+			Repository: "acme/test", Name: "stale", GoldenID: g.ID, CreatedBy: "test",
+		})
+		check(t, err)
+	})
+
+	t.Run("a browser session", func(t *testing.T) {
+		t.Parallel()
+
+		a, epoch := newBrowserAllocator(t, nil)
+		g := publishedBrowserGolden(t, a, epoch)
+		app := newApp(t, a)
+		spoil(t, a, browserImage, BrowserPublicWireVersion)
+
+		_, _, err := a.CreateBrowserSession(t.Context(), aSessionRequest(app, g))
+		check(t, err)
+	})
 }
 
 // NO HOST RESTORES A GOLDEN ONLY ON PROOF (#1928): every host not decommissioned of its store that runs

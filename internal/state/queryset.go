@@ -396,7 +396,7 @@ type ReadOps interface {
 	ListWorkspaceGenerations(ctx context.Context, workspaceID string) ([]ledgerdb.WorkspaceGeneration, error)
 	ListWorkspaceNodes(ctx context.Context) ([]ledgerdb.ListWorkspaceNodesRow, error)
 	ListCordonedWorkspaceNodes(ctx context.Context) ([]ledgerdb.ListCordonedWorkspaceNodesRow, error)
-	ListBrowserHostsNotPlaceable(ctx context.Context) ([]ledgerdb.ListBrowserHostsNotPlaceableRow, error)
+	ListGuestHostsNotPlaceable(ctx context.Context) ([]ledgerdb.ListGuestHostsNotPlaceableRow, error)
 	ListGoldenHolderHosts(ctx context.Context) ([]ledgerdb.ListGoldenHolderHostsRow, error)
 	ListWorkspaces(ctx context.Context, arg ledgerdb.ListWorkspacesParams) ([]ledgerdb.Workspace, error)
 	ListWorkspacesOfOwner(ctx context.Context, arg ledgerdb.ListWorkspacesOfOwnerParams) ([]ledgerdb.Workspace, error)
