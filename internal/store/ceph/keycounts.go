@@ -761,7 +761,7 @@ func (c *Client) SetQuotaMarks(ctx context.Context, scopes []string, take []Quot
 			held time.Time
 		)
 
-		err := c.withCacheLock(lockingFor(ctx, "setting quota marks"), c.now(), func(now time.Time) error {
+		err := c.withCacheLock(upkeepFor(ctx, "setting quota marks"), c.now(), func(now time.Time) error {
 			held = c.now()
 
 			var err error
@@ -874,7 +874,7 @@ func (c *Client) applyQuotaMarks(ctx context.Context, now time.Time, pass *quota
 			return ErrQuotaMarkBudget
 		}
 
-		if wrote && holding >= evictionHoldLimit {
+		if wrote && c.upkeepHeldEnough(started) {
 			return errQuotaHoldSpent
 		}
 

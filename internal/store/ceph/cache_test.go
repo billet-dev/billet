@@ -449,7 +449,8 @@ func (f *cacheFake) lock(ctx context.Context, args []string) ([]byte, error) {
 			return nil, cacheExitError{code: 2, message: "exit status 2"}
 		}
 		if args[2] != f.lockCookie || args[3] != f.locker {
-			return nil, errors.New("wrong lock owner")
+			// AS rbd ANSWERS FOR A LOCK ANOTHER HAS TAKEN SINCE: the one named is not there.
+			return nil, cacheExitError{code: 2, message: "exit status 2"}
 		}
 
 		f.lockCookie = ""
