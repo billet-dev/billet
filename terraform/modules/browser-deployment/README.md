@@ -22,7 +22,7 @@ Pin the module to the billet release the deployment runs, the same version `bill
 
 ```hcl
 module "browsers" {
-  source = "github.com/billet-dev/billet//terraform/modules/browser-deployment?ref=main"
+  source = "github.com/billet-dev/billet//terraform/modules/browser-deployment?ref=v0.91.0"
 
   name           = "browsers-prod"
   billet_version = "v0.80.0"
