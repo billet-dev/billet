@@ -20,6 +20,21 @@ type fakeIdleLedger struct {
 	l     alloc.IdleLedger
 	err   error
 	reads int
+	// room, owed and heldErr are its word on the keep-alive window, asked of the bounds heldOf.
+	room, owed time.Time
+	heldErr    error
+	heldOf     []string
+	// onHold is what happens as the window is read.
+	onHold func()
+}
+
+func (f *fakeIdleLedger) KeepAliveHold(_ context.Context, window time.Duration, limit int) (time.Time, time.Time, error) {
+	f.heldOf = append(f.heldOf, fmt.Sprintf("%d in %s", limit, window))
+	if f.onHold != nil {
+		f.onHold()
+	}
+
+	return f.room, f.owed, f.heldErr
 }
 
 func (f *fakeIdleLedger) IdleLedger(context.Context) (alloc.IdleLedger, error) {
@@ -187,6 +202,10 @@ func TestTheClockIsReadAfterTheLedger(t *testing.T) {
 type slowLedger struct {
 	l      alloc.IdleLedger
 	during func()
+}
+
+func (s *slowLedger) KeepAliveHold(context.Context, time.Duration, int) (time.Time, time.Time, error) {
+	return time.Time{}, time.Time{}, nil
 }
 
 func (s *slowLedger) IdleLedger(context.Context) (alloc.IdleLedger, error) {
@@ -394,5 +413,77 @@ func TestAKeepAliveNothingFiresIsNoDueWork(t *testing.T) {
 
 	if v := off.judge(t.Context()); !v.Stop || !v.Due.IsZero() {
 		t.Errorf("the same slot with keep-alives off: %+v, want a stop with nothing due", v)
+	}
+}
+
+// A SLOT THE DEPLOYMENT'S CAP HOLDS IS OWED ONCE THE CAP HAS ROOM (#2535), or when another comes due
+// sooner, so it neither keeps the host up nor is slept past; one with room, and one whose window could not
+// be read, is owed now, and one still to come is owed at its time.
+func TestASlotTheWindowHoldsIsOwedWhenItHasRoom(t *testing.T) {
+	t.Parallel()
+
+	due, room := idleNow.Add(-time.Minute), idleNow.Add(40*time.Minute)
+	sooner, later := room.Add(-time.Minute), idleNow.Add(time.Hour)
+
+	for name, c := range map[string]struct {
+		next, room, owed time.Time
+		err              error
+		want, wantRoom   time.Time
+		stop             bool
+	}{
+		"held":            {next: due, room: room, owed: room, want: room, wantRoom: room, stop: true},
+		"another sooner":  {next: due, room: room, owed: sooner, want: sooner, wantRoom: room, stop: true},
+		"with room":       {next: due, want: due},
+		"window not read": {next: due, room: room, owed: room, err: errors.New("boom"), want: due},
+		"still to come":   {next: later, room: room, owed: room, want: later, stop: true},
+	} {
+		ledger := quietLedger(`{"state":"none"}`, true)
+		ledger.l.NextKeepAlive, ledger.room, ledger.owed, ledger.heldErr = c.next, c.room, c.owed, c.err
+
+		j := idleJudgeOver(ledger, &bytes.Buffer{})
+		// AS AN EARLIER OBSERVATION LEFT IT.
+		j.window, j.perWindow, j.heldRoom = 30*time.Minute, 7, idleNow
+
+		f := j.facts(t.Context(), nil)
+		v := idlestop.Judge(f, j.after)
+
+		if !f.NextKeepAlive.Equal(c.want) || v.Stop != c.stop || !j.heldRoom.Equal(c.wantRoom) {
+			t.Errorf("%s: owed at %s with room at %s, want %s and %s; the verdict is %+v, want stop %t", name,
+				f.NextKeepAlive, j.heldRoom, c.want, c.wantRoom, v, c.stop)
+		}
+
+		if len(ledger.heldOf) != 1 || ledger.heldOf[0] != "7 in 30m0s" {
+			t.Errorf("%s: the window was asked %v", name, ledger.heldOf)
+		}
+	}
+
+	// A SESSION THAT FILLS THE WINDOW AS IT IS READ is one the ledger is seen to hold.
+	ledger := quietLedger(`{"state":"none"}`, true)
+	ledger.l.NextKeepAlive, ledger.room, ledger.owed = due, room, room
+	ledger.onHold = func() { ledger.l.OpenSessions = 1 }
+
+	j := idleJudgeOver(ledger, &bytes.Buffer{})
+	if v := idlestop.Judge(j.facts(t.Context(), nil), j.after); v.Stop {
+		t.Errorf("with a session started as the window was read the verdict is %+v, want the host up", v)
+	}
+}
+
+// THE JUDGE ASKS OF THE CAP THE CONFIGURATION SETS, and of none with keep-alives off.
+func TestTheJudgesCapIsTheConfigurations(t *testing.T) {
+	t.Parallel()
+
+	cfg := &config.Config{Server: &config.ServerConfig{Browsers: &config.BrowsersConfig{}}}
+	if fires, _, _ := keepAliveCap(cfg); fires {
+		t.Error("a control plane with no contexts fires keep-alives")
+	}
+
+	cfg.Server.Browsers.Contexts = &config.BrowserContextsConfig{}
+	if fires, _, _ := keepAliveCap(cfg); fires {
+		t.Error("a control plane with no keep-alives fires them")
+	}
+
+	cfg.Server.Browsers.Contexts.KeepAlive = &config.BrowserKeepAliveConfig{Window: "30m", MaxPerWindow: 7}
+	if fires, window, n := keepAliveCap(cfg); !fires || window != 30*time.Minute || n != 7 {
+		t.Errorf("the cap reads %t, %d in %s; want 7 in 30m", fires, n, window)
 	}
 }

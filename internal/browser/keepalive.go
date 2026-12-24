@@ -89,6 +89,9 @@ type KeepAlive struct {
 	// answer, which an unknown's back-off grows from.
 	NextAt   time.Time
 	Attempts int
+	// RefusedAt is when room or a quota first refused the slot at NextAt, or the slot it is a retry
+	// of; zero for one never refused.
+	RefusedAt time.Time
 	// Paused is the reason a paused keep-alive fires nothing, empty while it runs.
 	Paused RunReason
 	// SignIn is its last answer and ProbedAt when; SignOutVersion the READY version a

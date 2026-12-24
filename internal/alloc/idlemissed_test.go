@@ -5,6 +5,9 @@ import (
 	"errors"
 	"testing"
 	"time"
+
+	"github.com/billet-dev/billet/internal/browser"
+	"github.com/billet-dev/billet/internal/state"
 )
 
 // missedOf reads what a records its host missed, failing the test on a read that fails.
@@ -425,4 +428,184 @@ func execRaw(t *testing.T, a *Allocator, query string, args ...any) {
 func pauseKeepAlive(t *testing.T, f keepAliveFixture, contextID string) {
 	t.Helper()
 	execRaw(t, f.a, `UPDATE browser_keepalive_schedules SET paused_reason = 'not_offered' WHERE context_id = $1`, contextID)
+}
+
+// A SLOT A CONTROL PLANE TRIED ON TIME IS NOT ONE IT MISSED (#2535): refused for room within the bound of
+// when it was due, it waits. One first tried later than that was missed, as is the retry of one refused
+// before it was due, and one whose refusal has no time that can be read.
+func TestASlotRefusedOnTimeIsNotMissed(t *testing.T) {
+	const bound = 5 * time.Minute
+
+	f := newKeepAliveFixture(t)
+	ctx := t.Context()
+
+	if _, err := f.a.RecordLateKeepAlives(ctx, f.clock.Now().Add(-time.Hour), bound, nil); err != nil {
+		t.Fatalf("RecordLateKeepAlives: %v", err)
+	}
+
+	noNotices := func(IdleMissed) ([]AlertNotice, error) { return nil, nil }
+	slots := map[string]browser.KeepAlive{}
+
+	for _, name := range []string{"on-time", "another slot's", "late", "retry", "unreadable"} {
+		slots[name] = f.set(t, f.readyContext(t, name))
+		f.clock.advance(time.Second)
+	}
+
+	refusedAt := func(name string, after time.Duration) {
+		t.Helper()
+
+		at := slots[name].NextAt.Add(after)
+		execRaw(t, f.a, `UPDATE browser_keepalive_schedules SET refused_slot = next_at, refused_at = $1 WHERE context_id = $2`,
+			ts(at), slots[name].ContextID)
+	}
+
+	refusedAt("on-time", bound-time.Second)
+	refusedAt("another slot's", 0)
+	refusedAt("late", bound)
+	refusedAt("retry", -time.Second)
+	refusedAt("unreadable", 0)
+	execRaw(t, f.a, `UPDATE browser_keepalive_schedules SET refused_slot = $1 WHERE context_id = $2`,
+		ts(slots["on-time"].NextAt), slots["another slot's"].ContextID)
+	execRaw(t, f.a, `UPDATE browser_keepalive_schedules SET refused_at = 'soon' WHERE context_id = $1`,
+		slots["unreadable"].ContextID)
+	f.clock.advance(time.Hour)
+
+	if late, err := f.a.RecordLateKeepAlives(ctx, f.clock.Now(), bound, noNotices); err != nil || late.Missed != 4 ||
+		!late.DueAt.Equal(slots["another slot's"].NextAt) {
+		t.Errorf("counted %+v, %v; want all but the slot refused on time, the earliest first", late, err)
+	}
+}
+
+// A STOP'S HELD SLOTS ARE NOT ONES IT MISSED (#2535): beginning one accounts for what was due while its
+// control plane ran, where that control plane said so lately, and for nothing where it did not.
+func TestAStopAccountsForTheSlotsDueBeforeIt(t *testing.T) {
+	t.Parallel()
+
+	for name, c := range map[string]struct {
+		since time.Duration
+		moved bool
+	}{
+		"said lately":   {servedLately, true},
+		"said long ago": {servedLately + time.Second, false},
+	} {
+		clock := &keepAliveClock{now: idleWriteNow}
+		a := idleStopAllocator(t, true, clock)
+
+		if err := a.KeepAlivesServed(t.Context()); err != nil {
+			t.Fatalf("KeepAlivesServed: %v", err)
+		}
+
+		clock.advance(c.since)
+
+		plan := idlePlan
+		plan.HeldRoom = clock.Now().Add(time.Hour)
+
+		if _, err := a.BeginIdleStop(t.Context(), plan); err != nil {
+			t.Fatalf("BeginIdleStop: %v", err)
+		}
+
+		// WHAT READ NO STOP JUST BEFORE IT CLEARS NOTHING OF IT.
+		if err := a.KeepAlivesServed(t.Context()); !errors.Is(err, ErrIdleStopUnderWay) {
+			t.Errorf("%s: served during a stop answered %v", name, err)
+		}
+
+		if _, err := a.RecordLateKeepAlives(t.Context(), clock.Now(), time.Minute, nil); !errors.Is(err, ErrIdleStopUnderWay) {
+			t.Errorf("%s: a count during a stop answered %v", name, err)
+		}
+
+		want, wantRoom := idleWriteNow, ""
+		if c.moved {
+			want, wantRoom = clock.Now(), ts(plan.HeldRoom)
+		}
+
+		var through, room string
+		if err := a.db.Reader().QueryRowContext(t.Context(), `SELECT slots_through, held_room FROM idle_missed_reads`).Scan(&through, &room); err != nil {
+			t.Fatal(err)
+		}
+
+		if through != ts(want) || room != wantRoom {
+			t.Errorf("%s: the slots are accounted for through %s and held until %q, want %s and %q", name, through, room,
+				ts(want), wantRoom)
+		}
+	}
+
+	// ONE THAT NEVER COUNTED ANY still has it to do.
+	a := idleStopAllocator(t, true, &keepAliveClock{now: idleWriteNow})
+	if _, err := a.BeginIdleStop(t.Context(), idlePlan); err != nil {
+		t.Fatalf("BeginIdleStop: %v", err)
+	}
+
+	var rows int
+	if err := a.db.Reader().QueryRowContext(t.Context(), `SELECT COUNT(*) FROM idle_missed_reads WHERE slots_through <> ''`).Scan(&rows); err != nil || rows != 0 {
+		t.Errorf("a stop of a deployment that counted nothing accounted for slots: %d rows, %v", rows, err)
+	}
+}
+
+// A SLOT A STOP LEFT HELD BY THE CAP IS MISSED WHERE THE HOST CAME BACK TOO LATE FOR IT (#2535): counted
+// from when the cap had room, still waiting or fired since, refused before the stop or not; and never where
+// the wake was on time, or once a control plane has run since.
+func TestASlotAStopLeftHeldIsMissedOnlyPastItsRoom(t *testing.T) {
+	const bound = 5 * time.Minute
+
+	told := func(IdleMissed) ([]AlertNotice, error) { return nil, nil }
+
+	for name, c := range map[string]struct {
+		back, missed int
+		ran          bool
+	}{
+		"back before there was room": {back: -1},
+		"back as there was":          {back: 0, missed: 2},
+		"a control plane ran since":  {back: 60, ran: true},
+	} {
+		f := newKeepAliveFixture(t)
+		ctx := t.Context()
+
+		if _, err := f.a.RecordLateKeepAlives(ctx, f.clock.Now().Add(-time.Hour), bound, nil); err != nil {
+			t.Fatalf("RecordLateKeepAlives: %v", err)
+		}
+
+		waits, fires := f.set(t, f.readyContext(t, "waits")), f.set(t, f.readyContext(t, "fires"))
+		if err := f.a.RefuseKeepAliveSlot(ctx, waits.ContextID, waits.NextAt); err != nil {
+			t.Fatalf("RefuseKeepAliveSlot: %v", err)
+		}
+
+		if err := f.a.KeepAlivesServed(ctx); err != nil {
+			t.Fatalf("KeepAlivesServed: %v", err)
+		}
+
+		f.clock.advance(time.Minute)
+
+		stopped := f.clock.Now()
+		room := stopped.Add(time.Hour)
+
+		if err := f.a.db.Tx(ctx, func(tx *sql.Tx) error {
+			return servedToStopTx(ctx, state.WriteQueries(tx), stopped, room)
+		}); err != nil {
+			t.Fatalf("servedToStopTx: %v", err)
+		}
+
+		// BEGAN SO MANY MINUTES PAST THE BOUND AFTER THERE WAS ROOM, and one slot fired before the count.
+		upto := room.Add(time.Duration(c.back) * time.Minute)
+		f.clock.advance(upto.Add(bound).Sub(f.clock.Now()))
+
+		if c.ran {
+			if err := f.a.KeepAlivesServed(ctx); err != nil {
+				t.Fatalf("KeepAlivesServed: %v", err)
+			}
+		}
+
+		if _, _, err := f.a.FireKeepAlive(ctx, f.fireOf(t, fires, time.Minute, 100)); err != nil {
+			t.Fatalf("FireKeepAlive: %v", err)
+		}
+
+		late, err := f.a.RecordLateKeepAlives(ctx, upto, bound, told)
+		if err != nil || late.Missed != int64(c.missed) || (c.missed > 0 && !late.DueAt.Equal(waits.NextAt)) {
+			t.Errorf("%s: counted %+v, %v; want %d", name, late, err, c.missed)
+		}
+
+		// AND ONCE.
+		if again, err := f.a.RecordLateKeepAlives(ctx, upto.Add(time.Hour), bound, told); err != nil || again.Missed != 0 {
+			t.Errorf("%s: counted again %+v, %v", name, again, err)
+		}
+	}
 }

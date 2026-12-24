@@ -61,6 +61,7 @@ func (r *edgeActivityRef) load() edgeActivity {
 // idleLedger is what the idle stop reads of the ledger.
 type idleLedger interface {
 	IdleLedger(ctx context.Context) (alloc.IdleLedger, error)
+	KeepAliveHold(ctx context.Context, window time.Duration, limit int) (room, owed time.Time, err error)
 }
 
 // idlePlane is the plane's word on a node: the registration it holds it at, whether it has heard
@@ -79,15 +80,21 @@ type idleJudge struct {
 	// keepAlives says this control plane fires keep-alives: with none configured, a slot left in
 	// the ledger is fired by nothing, and is no work a stopped host must wake for.
 	keepAlives bool
-	ledger     idleLedger
-	plane      idlePlane
-	edge       *edgeActivityRef
-	after      time.Duration
-	now        func() time.Time
-	started    time.Time
-	log        *slog.Logger
-	last       idlestop.Verdict
-	judged     bool
+	// window and perWindow bound the keep-alive sessions the deployment starts: no more than
+	// perWindow within any window.
+	window    time.Duration
+	perWindow int
+	// heldRoom is when the cap has room for the slots the last observation found it holding, zero for none.
+	heldRoom time.Time
+	ledger   idleLedger
+	plane    idlePlane
+	edge     *edgeActivityRef
+	after    time.Duration
+	now      func() time.Time
+	started  time.Time
+	log      *slog.Logger
+	last     idlestop.Verdict
+	judged   bool
 	// node is the one node the last observation read, "" when it read none or several, and
 	// nodeEpoch the registration the ledger held it at.
 	node      string
@@ -104,7 +111,13 @@ type idleJudge struct {
 func (j *idleJudge) facts(ctx context.Context, own *alloc.IdleStop) idlestop.Facts {
 	f := idlestop.Facts{StartedAt: j.started}
 	began := j.now()
-	j.node, j.nodeEpoch = "", 0
+	j.node, j.nodeEpoch, j.heldRoom = "", 0, time.Time{}
+
+	// THE CAP BEFORE THE LEDGER: a session that fills it between the two is then one the ledger sees open.
+	var hold keepAliveHold
+	if j.keepAlives {
+		hold.room, hold.owed, hold.err = j.ledger.KeepAliveHold(ctx, j.window, j.perWindow)
+	}
 
 	l, err := j.ledger.IdleLedger(ctx)
 	if err != nil {
@@ -116,7 +129,7 @@ func (j *idleJudge) facts(ctx context.Context, own *alloc.IdleStop) idlestop.Fac
 		f.Operator = l.BarrierOpen || !l.AdmissionOpen || othersCordon(l.Cordons, own)
 		f.NextWebhook, f.NextAlert = l.NextWebhook, l.NextAlert
 		if j.keepAlives {
-			f.NextKeepAlive = l.NextKeepAlive
+			f.NextKeepAlive = j.nextKeepAlive(l.NextKeepAlive, hold)
 		}
 		f.Nodes = len(l.Nodes)
 
@@ -160,6 +173,47 @@ func (j *idleJudge) facts(ctx context.Context, own *alloc.IdleStop) idlestop.Fac
 	}
 
 	return f
+}
+
+// keepAliveHold is what KeepAliveHold answered.
+type keepAliveHold struct {
+	room, owed time.Time
+	err        error
+}
+
+// nextKeepAlive is when the host must be up for a keep-alive, next being the earliest slot the ledger
+// holds: a slot due already that the deployment's cap starts nothing for is owed only once the cap has room
+// (#2535), and where that could not be read it is owed now.
+func (j *idleJudge) nextKeepAlive(next time.Time, hold keepAliveHold) time.Time {
+	if next.IsZero() || next.After(j.now()) {
+		return next
+	}
+
+	switch {
+	case hold.err != nil:
+		j.log.Warn("could not read whether the keep-alive window has room; the host stays up for the slot due",
+			"error", hold.err)
+
+		return next
+	case hold.room.IsZero():
+		return next
+	default:
+		j.heldRoom = hold.room
+
+		return hold.owed
+	}
+}
+
+// keepAliveCap says whether cfg's control plane fires keep-alives, and the cap it starts them under: a window
+// and how many may start within it.
+func keepAliveCap(cfg *config.Config) (bool, time.Duration, int) {
+	if cfg.Server.Browsers.Contexts == nil || cfg.Server.Browsers.Contexts.KeepAlive == nil {
+		return false, 0, 0
+	}
+
+	set := cfg.Server.Browsers.Contexts.KeepAlive.Settings()
+
+	return true, set.Window, set.MaxPerWindow
 }
 
 // othersCordon says a host is cordoned by anything but the idle stop own, or, with a stop under

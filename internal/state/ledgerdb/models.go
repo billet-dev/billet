@@ -166,6 +166,8 @@ type BrowserKeepaliveSchedule struct {
 	CreatedAt      string
 	CreatedBy      string
 	UpdatedAt      string
+	RefusedSlot    string
+	RefusedAt      string
 }
 
 type BrowserSession struct {
