@@ -185,6 +185,40 @@ func TestADownloadOnlyPullLeavesTheHostItsDisk(t *testing.T) {
 	}
 }
 
+// THE ROOM IS ASKED AGAIN BEFORE EACH PART, since the host goes on filling its disk while one
+// downloads.
+func TestADownloadOnlyPullStopsWhenTheHostFillsItsDisk(t *testing.T) {
+	served := downloadable(t)
+	f := served.fixture
+
+	asked := 0
+	freeIn = func(string) (int64, error) {
+		// THE WHOLE IMAGE'S ROOM, then the first part's, then a disk something else filled.
+		asked++
+		if asked <= 2 {
+			return 1 << 50, nil
+		}
+
+		return downloadSpare, nil
+	}
+
+	out, err := served.pull(t, "--download-only")
+	if err == nil || !strings.Contains(err.Error(), "ahead must leave") {
+		t.Fatalf("a disk that filled answered %v\n%s", err, out)
+	}
+
+	got := 0
+	for _, a := range f.manifest.Downloads() {
+		if slices.Contains(served.asked(), a.Name) {
+			got++
+		}
+	}
+	if got != 1 {
+		t.Errorf("%d parts were downloaded, want the one there was room for", got)
+	}
+	wantNoStaging(t, f)
+}
+
 // ONE PART MISSING FROM THE STORE is a download that was not kept.
 func TestThePartsKeptAreEveryPartAsked(t *testing.T) {
 	staging := t.TempDir()

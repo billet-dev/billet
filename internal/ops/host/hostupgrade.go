@@ -2198,6 +2198,14 @@ func readImageResults(path string) ([]string, error) {
 	return names, nil
 }
 
+// stagedOutputGrace is how long a staged candidate's output is waited for once it has gone,
+// and aheadQuestionBound how long the question asked before the stop may take. Variables so
+// a test need not wait them out.
+var (
+	stagedOutputGrace  = 10 * time.Second
+	aheadQuestionBound = 5 * time.Minute
+)
+
 // runStaged runs the staged candidate, before it is installed.
 //
 // THE EXIT STATUS SURVIVES THE WRAP, because `images compatible` answers with
@@ -2210,6 +2218,9 @@ func (h *systemdHost) runStaged(ctx context.Context, args ...string) error {
 	// here arrives from a manifest, a node or a guest.
 	//nolint:gosec // the candidate was verified against the signed manifest and the arguments are this file's literals; see above
 	cmd := exec.CommandContext(ctx, h.staged, args...)
+	// ONLY THE CANDIDATE IS KILLED when ctx ends, and an rbd it started that stays, with
+	// its output still open, is not waited for past this.
+	cmd.WaitDelay = stagedOutputGrace
 
 	out, err := cmd.CombinedOutput()
 	if err != nil {
@@ -2613,7 +2624,12 @@ func (h *systemdHost) PrepareImages(ctx context.Context) error {
 // promotes what passes. And ONE DOWNLOAD SERVES THEM ALL: a release publishes one image a
 // machine, whatever name a tier gives it, and the first pull to import it removes the parts.
 func (h *systemdHost) DownloadImages(ctx context.Context) {
-	names, err := h.imagesToRefresh(ctx, "images", "compatible", "--no-boot")
+	// BOUNDED, since it reads the image store and boots nothing, and a store that does not
+	// answer must not hold back an upgrade that needs nothing of it yet.
+	asking, answered := context.WithTimeout(ctx, aheadQuestionBound)
+	names, err := h.imagesToRefresh(asking, "images", "compatible", "--no-boot")
+	answered()
+
 	if err != nil {
 		fmt.Fprintf(h.env.Stdout, "  no guest image was downloaded ahead of the stop: %v\n", err)
 
@@ -2654,6 +2670,12 @@ func (h *systemdHost) imagesToRefresh(ctx context.Context, ask ...string) ([]str
 	}
 
 	result := filepath.Join(filepath.Dir(h.staged), "guest-images-to-refresh")
+
+	// THE LAST QUESTION'S ANSWER GOES FIRST: a candidate that dies with this status before
+	// it writes its own must not be read as having given that one.
+	if err := os.Remove(result); err != nil && !errors.Is(err, os.ErrNotExist) {
+		return nil, fmt.Errorf("remove the last list of guest images to refresh: %w", err)
+	}
 
 	err := h.runStaged(ctx, append(ask, "--config", h.configPath(), "--result-file", result)...)
 	if err == nil {

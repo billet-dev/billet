@@ -1243,6 +1243,14 @@ func stageImage(
 	if err := downloadInto(ctx, env, parts, assets, dir, func(ctx context.Context,
 		asset imagesource.Asset,
 	) error {
+		// ASKED AGAIN FOR EACH, since the host goes on writing while one downloads, and a
+		// kept part that no longer verifies was counted as needing nothing.
+		if opts.keepOnly {
+			if err := parts.roomFor([]imagesource.Asset{asset}); err != nil {
+				return err
+			}
+		}
+
 		_, err := client.Download(ctx, asset, dir)
 
 		return err
