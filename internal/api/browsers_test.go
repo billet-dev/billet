@@ -351,6 +351,23 @@ func TestAStartingBrowserHostIsSaidInItsOwnWords(t *testing.T) {
 	}
 }
 
+// A DEPLOYMENT THAT ADMITS NOTHING FOR NOW IS SAID IN ITS OWN WORDS (#2317), and that nothing was
+// started, never no room nor a host that is starting, whose status, code and wait it shares.
+func TestASealedDeploymentIsSaidInItsOwnWords(t *testing.T) {
+	t.Parallel()
+
+	g := keyGrant(t, wsID(7), wsID(8), webauth.ScopeBrowserSessions)
+	b := twoApplications()
+	b.err = api.ErrBrowsersSealed
+
+	code, body := send(t, browsersAPI(t, b), g, http.MethodPost, "/api/v1/browser/sessions",
+		"/api/v1/browser/sessions", `{}`)
+	if code != http.StatusServiceUnavailable || !strings.Contains(string(body), "not accepting new browser sessions") ||
+		!strings.Contains(string(body), "nothing was started") {
+		t.Errorf("a start while the deployment is sealed answered %d %s, want 503 saying so", code, body)
+	}
+}
+
 // A REFUSAL OF WHAT A START ASKED ANSWERS ITS OWN WORDS AND NOTHING ELSE: a typed
 // refusal's reason whole, and any other refusal a fixed sentence.
 func TestABrowserRefusalAnswersOnlyItsReason(t *testing.T) {

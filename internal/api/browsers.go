@@ -100,7 +100,7 @@ var (
 	// and enforce it is starting (#2279): a wait, answered 503.
 	ErrBrowserHostStarting = errors.New("api: the host that runs browser sessions is starting")
 	// ErrBrowsersSealed is a session while the deployment admits no new work (#2317): being drained, or
-	// stopped, upgraded or started again. A wait, answered 503: nothing was recorded.
+	// stopped or started again, or its admission could not be read. A wait, answered 503: nothing was recorded.
 	ErrBrowsersSealed = errors.New("api: this deployment is not accepting new browser sessions now")
 	// ErrBrowserGoldenStale is a session every browser golden of which no host can restore any more
 	// (#1678): built under a host build none has now, which a rebuild, not a retry, changes.
@@ -286,8 +286,8 @@ var (
 		"the host that runs this deployment's browser sessions is starting, or away, and has not yet said it can " +
 			"run one; try again"}
 	refuseBrowsersSealed = &Refusal{http.StatusServiceUnavailable, CodeUnavailable,
-		"this deployment is not accepting new browser sessions just now, as while it is drained, stopped or started " +
-			"again; nothing was started; try again"}
+		"this deployment is not accepting new browser sessions just now, or could not tell whether it is; nothing was " +
+			"started; try again"}
 	refuseAllowedHostsNotEnforced = &Refusal{http.StatusNotImplemented, CodeNotOffered,
 		"a session with a list of allowed hosts is not offered: no host that could run its browser golden " +
 			"enforces one; asking again will not change that until such a host is upgraded or can run it"}
