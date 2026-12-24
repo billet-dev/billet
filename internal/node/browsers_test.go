@@ -203,6 +203,21 @@ type fakeEngine struct {
 	passkeysOf  []string
 	// passkeysThen is what every request after the first answers, where it is set.
 	passkeysThen guestbrowser.PasskeyAnswer
+	// steps is what a steps request answers of its running launch, and stepsErr its refusal.
+	steps    guestbrowser.StartSteps
+	stepsErr error
+}
+
+// Steps answers how the running launch started.
+func (e *fakeEngine) Steps(launch string) (guestbrowser.StartSteps, error) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+
+	if launch != e.report.Launch {
+		return guestbrowser.StartSteps{}, guestbrowser.ErrNotRunning
+	}
+
+	return e.steps, e.stepsErr
 }
 
 // LaunchMode answers the leaves' mode (#2156), which the node logs and nothing decides from.
@@ -380,9 +395,11 @@ type browsingHost struct {
 	launchErr error
 	// firstLaunchTakes is how long the first launch takes.
 	firstLaunchTakes time.Duration
-	ready            error
-	listener         *pipeListener
-	engine           *fakeEngine
+	// launchSteps are the steps every launch says it took.
+	launchSteps []provider.LaunchStep
+	ready       error
+	listener    *pipeListener
+	engine      *fakeEngine
 	// silentDials is how many dials of the control port find nothing listening first.
 	silentDials int
 	dialed      []int
@@ -430,7 +447,7 @@ func (h *browsingHost) LaunchBrowser(_ context.Context, spec provider.Spec, _ st
 		time.Sleep(h.firstLaunchTakes)
 	}
 
-	inst := &provider.Instance{ID: spec.Name, Name: spec.Name, Running: true}
+	inst := &provider.Instance{ID: spec.Name, Name: spec.Name, Running: true, LaunchSteps: h.launchSteps}
 	h.live[spec.Name] = inst
 
 	return inst, nil
@@ -569,11 +586,12 @@ func TestABrowserSessionIsARestoreWithItsEngineStarted(t *testing.T) {
 			engine.learns, engine.started)
 	}
 
-	// AND ONCE MORE, ITS LAUNCHES' MODE ASKED once it started (#2156), which the node logs.
+	// AND TWICE MORE, ITS START'S STEPS AND ITS LAUNCHES' MODE ASKED once it started (#2156), which the
+	// node logs.
 	if !slices.Equal(host.dialed, []int{guestbrowser.ControlPort, guestbrowser.ControlPort,
-		guestbrowser.ControlPort, guestbrowser.ControlPort, guestbrowser.ControlPort}) {
-		t.Errorf("the engine was dialled on %v, want the control port until it listened, then a status, a start "+
-			"and its launches' mode",
+		guestbrowser.ControlPort, guestbrowser.ControlPort, guestbrowser.ControlPort, guestbrowser.ControlPort}) {
+		t.Errorf("the engine was dialled on %v, want the control port until it listened, then a status, a start, "+
+			"its steps and its launches' mode",
 			host.dialed)
 	}
 

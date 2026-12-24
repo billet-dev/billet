@@ -74,11 +74,15 @@ func (p *Provider) LaunchBrowser(
 	// ITS EGRESS MEASURED BY THE GATEWAY IT LEAVES THROUGH (#1565), before a new run is sent; a
 	// launch asked again, of a run already recorded, presents it again, which the edge refuses once
 	// it recorded one, and the gateway's address is the same either way.
+	steps := provider.NewStepTimer()
+
 	if err := p.probeEgress(ctx, spec); err != nil {
 		return nil, err
 	}
 
-	r, err := p.runFor(ctx, spec, image, version)
+	steps.Mark("egress_probe")
+
+	r, err := p.runFor(ctx, spec, image, version, steps)
 	if err != nil {
 		return nil, err
 	}
@@ -94,11 +98,13 @@ func (p *Provider) LaunchBrowser(
 		return nil, fmt.Errorf("lambdamicrovm: %s's MicroVM ended before it ran (%s)", spec.Name, vm.State)
 	}
 
-	if err := p.finish(ctx, r, vm); err != nil {
+	steps.Mark("running")
+
+	if err := p.finish(ctx, r, vm, steps); err != nil {
 		return nil, err
 	}
 
-	return &provider.Instance{ID: spec.Name, Name: spec.Name, Running: true}, nil
+	return &provider.Instance{ID: spec.Name, Name: spec.Name, Running: true, LaunchSteps: steps.Steps()}, nil
 }
 
 // probeEgress measures spec's session's egress as it starts (#1565, ADR-062): its gateway, which every
@@ -177,7 +183,8 @@ func boundPassed(ctx context.Context) bool {
 
 // runFor is spec's run, recorded: the one its record names while its MicroVM has not ended, or
 // a new one of a new token, recorded before it is sent.
-func (p *Provider) runFor(ctx context.Context, spec provider.Spec, image, version string) (*record, error) {
+func (p *Provider) runFor(ctx context.Context, spec provider.Spec, image, version string, steps *provider.StepTimer,
+) (*record, error) {
 	r, found, err := p.rs.get(spec.Name)
 	if err != nil {
 		return nil, err
@@ -232,6 +239,8 @@ func (p *Provider) runFor(ctx context.Context, spec provider.Spec, image, versio
 		return nil, err
 	}
 
+	steps.Mark("connector")
+
 	r, err = p.newRecord(spec, image, version, egress)
 	if err != nil {
 		return nil, err
@@ -252,6 +261,8 @@ func (p *Provider) runFor(ctx context.Context, spec provider.Spec, image, versio
 
 		return nil, err
 	}
+
+	steps.Mark("run")
 
 	return r, nil
 }
@@ -290,11 +301,13 @@ func (p *Provider) replay(ctx context.Context, r *record) (bool, error) {
 // finish hands r's session its grant over its bridge, once, and registers it at the gateway,
 // once; what was done before is recorded, and not done again. A failure after the registration
 // forgets it.
-func (p *Provider) finish(ctx context.Context, r *record, vm awsmicrovm.MicroVM) error {
+func (p *Provider) finish(ctx context.Context, r *record, vm awsmicrovm.MicroVM, steps *provider.StepTimer) error {
 	conn, err := p.conn(ctx, r, vm, microvmbridge.Interactive)
 	if err != nil {
 		return fmt.Errorf("lambdamicrovm: reach %s's bridge: %w", r.Name, err)
 	}
+
+	steps.Mark("bridge")
 
 	if !r.Granted {
 		if err := p.grant(ctx, r, conn); err != nil {
@@ -306,6 +319,8 @@ func (p *Provider) finish(ctx context.Context, r *record, vm awsmicrovm.MicroVM)
 			return err
 		}
 	}
+
+	steps.Mark("grant")
 
 	if !r.Registered {
 		d, err := digestOf(r)
@@ -326,6 +341,8 @@ func (p *Provider) finish(ctx context.Context, r *record, vm awsmicrovm.MicroVM)
 			return err
 		}
 	}
+
+	steps.Mark("register")
 
 	return nil
 }

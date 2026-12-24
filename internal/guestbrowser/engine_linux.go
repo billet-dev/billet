@@ -167,8 +167,12 @@ type browser struct {
 	port      int
 	path      string
 	scripts   []string
-	cancel    context.CancelFunc
-	exited    chan struct{}
+	// clock measures the start's steps into steps, which are written before the launch is the
+	// engine's running one and never after.
+	clock  *stepClock
+	steps  StartSteps
+	cancel context.CancelFunc
+	exited chan struct{}
 	// closedClean is whether Chrome closed cleanly when it was stopped, and saveAsked
 	// whether that stop asked for its profile, both kept for a stop asked again of a
 	// launch whose cleanup could not be proved.
@@ -503,10 +507,15 @@ func (e *Engine) Start(ctx context.Context, id Identity, learn bool, hosts []str
 		}
 	}
 
+	clock := newStepClock(vmstatPath)
+
 	b, add, err := e.admit(id, learn, hosts)
 	if err != nil {
 		return Started{}, err
 	}
+
+	b.clock = clock
+	b.clock.mark(&b.steps.Admit)
 
 	// A RECORDING LAUNCH (#1587) holds its recorder from its start, and records only once its
 	// start has verified its identity (armed below), so nothing of the engine's own pages is
@@ -518,6 +527,8 @@ func (e *Engine) Start(ctx context.Context, id Identity, learn bool, hosts []str
 	if err := e.prepare(ctx, b, pack); err != nil {
 		return Started{}, err
 	}
+
+	b.clock.mark(&b.steps.Prepare)
 
 	b.scripts = add.DocumentScripts
 
@@ -856,6 +867,8 @@ func (e *Engine) launch(ctx context.Context, b *browser, add Addition) (Started,
 		}
 	}
 
+	b.clock.mark(&b.steps.Display)
+
 	if err := e.startChrome(ctx, b, add, cred, display, xauth); err != nil {
 		e.cfg.Log.Warn("could not start the browser", "error", err)
 
@@ -901,11 +914,15 @@ func (e *Engine) launch(ctx context.Context, b *browser, add Addition) (Started,
 		return Started{}, ErrStartFailed
 	}
 
+	b.clock.mark(&b.steps.Answer)
+
 	if err := e.devtoolsEndpoint(vctx, b); err != nil {
 		e.cfg.Log.Warn("the browser did not say where DevTools is", "error", ioClass(err))
 
 		return Started{}, ErrStartFailed
 	}
+
+	b.clock.mark(&b.steps.Port)
 
 	if err := b.cdp.Call(vctx, "", "Target.setDiscoverTargets", map[string]any{"discover": true}, nil); err != nil {
 		return Started{}, ErrStartFailed
@@ -934,6 +951,8 @@ func (e *Engine) launch(ctx context.Context, b *browser, add Addition) (Started,
 	if field != "" {
 		return Started{}, &Error{Code: CodeIdentityMismatch, Field: field}
 	}
+
+	b.clock.mark(&b.steps.Page)
 
 	return Started{Product: v.Product, Launch: b.launch, Identity: verified}, nil
 }
@@ -3263,6 +3282,18 @@ func (e *Engine) LaunchMode() LaunchMode {
 	}
 
 	return LaunchesSwept
+}
+
+// Steps is how launch started, step by step, for a log alone.
+func (e *Engine) Steps(launch string) (StartSteps, error) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+
+	if e.cur == nil || e.cur.launch != launch {
+		return StartSteps{}, ErrNotRunning
+	}
+
+	return e.cur.steps, nil
 }
 
 // Hosts is what launch's requests named so far, for a recording launch (#1587).

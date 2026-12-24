@@ -558,6 +558,20 @@ func browserSpec(t *testing.T, name string, hosts []string) provider.Spec {
 	}
 }
 
+// launchStepNames names inst's launch's steps, in their order.
+func launchStepNames(inst *provider.Instance) string {
+	if inst == nil {
+		return ""
+	}
+
+	names := make([]string, 0, len(inst.LaunchSteps))
+	for _, s := range inst.LaunchSteps {
+		names = append(names, s.Name)
+	}
+
+	return strings.Join(names, " ")
+}
+
 func (r *rig) launch(t *testing.T, spec provider.Spec) (*provider.Instance, error) {
 	t.Helper()
 
@@ -586,6 +600,16 @@ func TestALaunchRecordsItsRunBeforeItIsSentAndRegistersItLast(t *testing.T) {
 
 	if got := strings.Join(r.order, " "); got != "run register" {
 		t.Errorf("the launch asked %q, want a run and, last, the gateway's registration", got)
+	}
+
+	// EACH OF ITS STEPS IS SAID, in their order, and a launch asked again says no run's.
+	if got := launchStepNames(inst); got != "egress_probe connector run running bridge grant register" {
+		t.Errorf("the launch said the steps %q", got)
+	}
+
+	if again, err := r.launch(t, spec); err != nil ||
+		launchStepNames(again) != "egress_probe running bridge grant register" {
+		t.Errorf("the launch asked again said %+v, %v", again, err)
 	}
 
 	rec, _, err := r.p.rs.get(spec.Name)

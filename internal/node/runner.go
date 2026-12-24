@@ -161,6 +161,9 @@ type Runner struct {
 	// that compute is refused while the process lives, whether or not its record could be
 	// written so.
 	givenElsewhere sync.Map
+	// imageStarts is when this node last started each browser image (WithBrowserImageStarts), nil
+	// where it keeps none.
+	imageStarts *imageStarts
 	// profiles is where browser contexts' profiles are spooled (#1023, WithBrowserProfiles),
 	// empty for a node that keeps none.
 	profiles string
