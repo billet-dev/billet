@@ -2371,6 +2371,12 @@ func (c *Client) purgeTrashEntries(ctx context.Context, budget *yieldBudget) (in
 			forgetErr = c.forgetClaimIntent(ctx, id)
 		}
 
+		// ONE STOPPED PARTWAY MAY HAVE LANDED, which no later listing would say, so what it was
+		// cloned from is asked about.
+		if err != nil && ctx.Err() != nil && generationTrashName(d.name) {
+			c.freeParentOf(parent, parentKnown)
+		}
+
 		mu.Lock()
 		if forgetErr != nil {
 			failures = append(failures, forgetErr)
@@ -2840,7 +2846,10 @@ func (c *Client) EvictSuperseded(ctx context.Context) error {
 		ctx = bounded
 	}
 
-	_, err := c.evictInRounds(ctx, supersededGrace, supersededSweepBudget, evictSuperseded, 0)
+	removed, err := c.evictInRounds(ctx, supersededGrace, supersededSweepBudget, evictSuperseded, 0)
+	if removed > 0 {
+		c.evictedUnread.Store(true)
+	}
 
 	return err
 }
@@ -2921,9 +2930,9 @@ func (c *Client) EvictUnderPressure(ctx context.Context) (PressureReport, error)
 	// pool, and caches in use would go for room already on its way.
 	var purged int
 	purged, report.PurgeErr = c.PurgeTrash(ctx)
-	// AFTER A PASS THAT TOOK SOMETHING TOO, whichever purge deleted it, since the next pass now
-	// follows at once (#2591).
-	if (c.pressureTook.Swap(false) || purged > 0) && !sleepFor(ctx, c.fillSettle()) {
+	// AFTER A PASS OR A SWEEP THAT TOOK SOMETHING TOO, whichever purge deleted it, since this pass
+	// follows it at once (#2591).
+	if (c.evictedUnread.Swap(false) || purged > 0) && !sleepFor(ctx, c.fillSettle()) {
 		return report, ctx.Err()
 	}
 	report.Deferred = c.trashUndeleted(ctx, report.PurgeErr, nil)
@@ -2946,7 +2955,7 @@ func (c *Client) EvictUnderPressure(ctx context.Context) (PressureReport, error)
 
 	report.Evicted, err = c.evictInRounds(ctx, pressureIdle, pressureSweepBudget, evictPressure, pressureSweepLimit)
 	report.LockInDoubt = errors.Is(err, errCacheLockMayBeHeld)
-	c.pressureTook.Store(report.Evicted > 0)
+	c.evictedUnread.Store(report.Evicted > 0)
 	c.deferPressureTried()
 
 	return report, err
@@ -3113,8 +3122,14 @@ rounds:
 
 			break
 		}
-		if _, err := c.PurgeTrash(ctx); err != nil {
-			keep(fmt.Errorf("ceph: purge the trash between eviction rounds: %w", err))
+		// A LIMITED SWEEP EVICTS BEFORE IT PURGES, or a purge that took its whole limit, waiting
+		// for a disk that is never quiet, would leave what is superseded in the pool at every
+		// tick, and pressure would take current caches in its place.
+		_, limited := ctx.Value(sweepEndKey{}).(time.Time)
+		if round > 0 || !limited {
+			if _, err := c.PurgeTrash(ctx); err != nil {
+				keep(fmt.Errorf("ceph: purge the trash between eviction rounds: %w", err))
+			}
 		}
 
 		// ONE ROUND, IN HOLDS OF evictionHoldLimit: a job waiting to clone gives up

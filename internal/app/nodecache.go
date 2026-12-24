@@ -605,8 +605,29 @@ func sweepSuperseded(ctx context.Context, storage cacheEvictor, log *slog.Logger
 	// small amount however full the pool is, and jobs wrote more than it took. A pass that takes
 	// nothing ends it, since the next would too, and none begins after supersededSweepEvery, when
 	// the superseded sweep is due again and a full pass may be.
+	//
+	// ONE THAT FINDS EARLIER REMOVALS NOT DELETED YET WAITS AND ASKS AGAIN, a few times: a deletion
+	// stopped partway is refused until Ceph forgets its client, about half a minute.
+	deferred := 0
 	for began, first := time.Now(), true; ; first = false {
-		if !evictPressed(ctx, pressed, log, first) || ctx.Err() != nil {
+		report := evictPressed(ctx, pressed, log, first)
+		switch {
+		case ctx.Err() != nil || report.LockInDoubt || !report.Pressed():
+			return
+		case report.Deferred != nil:
+			deferred++
+			if deferred > pressureDeferrals {
+				return
+			}
+			wait := time.NewTimer(pressureDeferralWait)
+			select {
+			case <-ctx.Done():
+				wait.Stop()
+
+				return
+			case <-wait.C:
+			}
+		case report.Evicted == 0:
 			return
 		}
 		if time.Since(began) >= supersededSweepEvery {
@@ -618,11 +639,19 @@ func sweepSuperseded(ctx context.Context, storage cacheEvictor, log *slog.Logger
 	}
 }
 
+// pressureDeferrals is how many times a sweep waits pressureDeferralWait for what was already
+// removed to be deleted before it leaves the rest to the next.
+const (
+	pressureDeferrals    = 2
+	pressureDeferralWait = 45 * time.Second
+)
+
 // evictPressed runs one pressure pass and logs it, what it read of the pool's ceiling only on
-// a tick's first, and reports whether another may take more: the pool was past its threshold
-// and the pass took something. One that failed after taking some may, as a pass that spent its
-// time under the cache lock has.
-func evictPressed(ctx context.Context, pressed pressureEvictor, log *slog.Logger, first bool) bool {
+// a tick's first. One that failed may still have taken some, as a pass that spent its time under
+// the cache lock has.
+func evictPressed(
+	ctx context.Context, pressed pressureEvictor, log *slog.Logger, first bool,
+) ceph.PressureReport {
 	report, err := pressed.EvictUnderPressure(ctx)
 
 	// THE CEILING CEPH'S NEARFULL PUTS ON THE TARGET (#1524): one it could not tell leaves
@@ -663,7 +692,7 @@ func evictPressed(ctx context.Context, pressed pressureEvictor, log *slog.Logger
 			"will retry", "error", err)
 	}
 
-	return report.Pressed() && report.Evicted > 0 && !report.LockInDoubt
+	return report
 }
 
 // attachmentSweeper is a store that attaches volumes to this node's own instance and

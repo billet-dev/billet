@@ -245,6 +245,8 @@ type pressureStore struct {
 	evicts []int
 	took   time.Duration
 	passes int
+	// defers is how many passes, the first ones, find earlier removals not deleted yet.
+	defers int
 }
 
 func (s *pressureStore) Evict(context.Context, time.Duration) error { return nil }
@@ -260,8 +262,11 @@ func (s *pressureStore) EvictUnderPressure(context.Context) (ceph.PressureReport
 	time.Sleep(s.took)
 
 	report := s.report
-	if len(s.evicts) > 0 {
-		report.Evicted = s.evicts[min(s.passes, len(s.evicts)-1)]
+	switch {
+	case s.passes < s.defers:
+		report.Deferred = errors.New("9 already removed")
+	case len(s.evicts) > 0:
+		report.Evicted = s.evicts[min(s.passes-s.defers, len(s.evicts)-1)]
 	}
 	s.passes++
 
@@ -298,9 +303,6 @@ func TestTheSweepEvictsUnderPressureAfterTheSupersededGo(t *testing.T) {
 		// PRESSED WITH NOTHING TO TAKE is said too: a pool past its threshold that
 		// pressure cannot relieve is the operator's to look at.
 		"pressed, nothing to take": {report: ceph.PressureReport{Read: true, Fill: 0.9, Threshold: 0.75}, want: []string{"past its fill threshold", "evicted=0", "no cache generation can be evicted"}},
-		"pressed, the last not deleted yet": {report: ceph.PressureReport{Read: true, Fill: 0.9, Threshold: 0.75,
-			Deferred: errors.New("3 already removed")},
-			want: []string{"nothing more is evicted until it is", "3 already removed"}},
 		// A PURGE'S FAILURE IS THE TRASH'S, never an eviction's.
 		"room, a purge that failed": {report: ceph.PressureReport{Read: true, Fill: 0.5, Threshold: 0.75,
 			CeilingRead: true, Ceiling: 0.87, PurgeErr: errors.New("held open")},
@@ -350,6 +352,7 @@ func TestPressureGoesOnWhileThePoolIsPastItsThreshold(t *testing.T) {
 		store *pressureStore
 		want  int
 		says  string
+		waits time.Duration
 	}{
 		"until a pass takes nothing": {store: &pressureStore{report: pressed, evicts: []int{9, 9, 0}}, want: 3,
 			says: "no cache generation can be evicted"},
@@ -361,16 +364,23 @@ func TestPressureGoesOnWhileThePoolIsPastItsThreshold(t *testing.T) {
 		"not past a lock it may still hold": {store: &pressureStore{report: ceph.PressureReport{Read: true,
 			Fill: 0.9, Threshold: 0.75, LockInDoubt: true}, evicts: []int{9},
 			err: errors.New("the cache lock may still be held")}, want: 1, says: "may still be held"},
-		"not while what it took is undeleted": {store: &pressureStore{report: ceph.PressureReport{Read: true,
-			Fill: 0.9, Threshold: 0.75, Deferred: errors.New("9 already removed")}}, want: 1, says: "9 already removed"},
+		// WHAT WAS REMOVED BEFORE AND IS NOT DELETED YET is waited for, a few times.
+		"once what it took is deleted": {store: &pressureStore{report: pressed, defers: 1, evicts: []int{9, 0}},
+			want: 3, says: "nothing more is evicted until it is", waits: pressureDeferralWait},
+		"not while what it took stays undeleted": {store: &pressureStore{report: pressed, defers: 9}, want: 3,
+			says: "9 already removed", waits: 2 * pressureDeferralWait},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 
 			synctest.Test(t, func(t *testing.T) {
 				var logged bytes.Buffer
+				began := time.Now()
 				sweepSuperseded(t.Context(), tc.store, slog.New(slog.NewTextHandler(&logged, nil)))
 
+				if waited := time.Since(began) - time.Duration(tc.store.passes)*tc.store.took; waited != tc.waits {
+					t.Errorf("it waited %s between passes, want %s", waited, tc.waits)
+				}
 				if tc.store.passes != tc.want {
 					t.Errorf("pressure made %d passes, want %d", tc.store.passes, tc.want)
 				}

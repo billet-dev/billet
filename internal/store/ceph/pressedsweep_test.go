@@ -61,12 +61,27 @@ func TestASupersededSweepIsShortWhileThePoolIsPressed(t *testing.T) {
 					f.trash[fmt.Sprintf("id-%d", i)] = fmt.Sprintf("billet-%08x", i)
 				}
 
+				// ONE GENERATION SUPERSEDED, which leaves the pool however long the purge would take.
+				const key = "acme/api/go"
+				now := time.Now().UTC()
+				current, superseded := expiredGeneration(now, 'a'), expiredGeneration(now.Add(-3*time.Hour), 'b')
+				for handle, used := range map[string]time.Time{current: now, superseded: now.Add(-3 * time.Hour)} {
+					f.addVolume(handle)
+					setIndexRecord(t, f, c, generationKey(key, handle), cachePointer{Key: key, Generation: handle,
+						Handle: handle, UsedAt: used, RetentionHours: 7 * 24})
+				}
+				setIndexRecord(t, f, c, pointerKey(key), cachePointer{Key: key, Generation: current,
+					Handle: current, UsedAt: now, RetentionHours: 7 * 24})
+
 				began := time.Now()
 				err := c.EvictSuperseded(t.Context())
 				took := time.Since(began)
 
 				if took > tc.within || took < tc.least {
 					t.Errorf("the sweep took %s, want %s to %s", took, tc.least, tc.within)
+				}
+				if !generationRemoved(f, superseded) || !f.images[current] {
+					t.Error("the superseded generation stayed, or the current one went")
 				}
 				if (len(f.trash) == 0) != tc.all {
 					t.Errorf("the sweep left %d of %d in the trash, want all deleted %v", len(f.trash), trashed, tc.all)
