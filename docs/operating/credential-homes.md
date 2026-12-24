@@ -169,6 +169,8 @@ Review the open removals (`billet workspaces homes removals --open`) before you 
 
 An EFS home has no such obligation: its credential is minted for one access point and an hour and lives in its node's memory alone, so a lost node's credential lapses within that hour ([EFS homes](../deploying/efs-homes.md)).
 
+**A VMM that ends without a destroy** leaves nothing attached either ([#1212](https://github.com/billet-dev/billet/issues/1212)). Once its host has proved it gone, the control plane revokes a CephFS home's key as above, and the node closes an EFS home's tunnel at its next sweep. **A node put back on an older billet** needs no step: a CephFS key is the control plane's to revoke, and an EFS home's tunnel and credential end with the process that held them. What may stay is a small record under `node.state_dir`, which names the compute and its owner's ids and holds no credential. A later release removes it at a sweep. An EFS home's record is the exception where the node's EFS settings changed meanwhile: it is kept, with a warning at each sweep.
+
 ## Removing a person's home (offboarding)
 
 A home outlives every workspace of its owner's: their agent's sign-ins, their conversations and the tool directories they persist stay in it until it is removed ([#1465](https://github.com/billet-dev/billet/issues/1465)). When someone leaves, remove it on the control plane's host:

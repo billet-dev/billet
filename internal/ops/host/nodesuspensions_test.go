@@ -256,3 +256,31 @@ func TestNodeSuspensionsReadsTheJailsUnderItsChrootBase(t *testing.T) {
 		t.Errorf("a capture its jail records answered %s", printed)
 	}
 }
+
+// A MICROVM WITHOUT ITS JAIL IS NAMED BY ITS CGROUP (#1212), and could-not-tell is never none.
+func TestTheCheckNamesAVMMWithoutItsJail(t *testing.T) {
+	t.Parallel()
+
+	const cgroup = "/sys/fs/cgroup/firecracker-v1.16.2/billet-x"
+
+	for name, tc := range map[string]struct {
+		cgroups []string
+		err     error
+		want    []string
+	}{
+		"none":   {want: []string{"microVMs without a jail: none"}},
+		"one":    {cgroups: []string{cgroup}, want: []string{"WARNING", "1 still run", cgroup, "A VMM whose jail is gone"}},
+		"unread": {err: errors.New("no hierarchy"), want: []string{"WARNING", "could not be told", "no hierarchy"}},
+	} {
+		got := withoutJailSummary(tc.cgroups, tc.err)
+		for _, w := range tc.want {
+			if !strings.Contains(got, w) {
+				t.Errorf("%s: %q does not say %q", name, got, w)
+			}
+		}
+
+		if name == "none" && strings.Contains(got, "WARNING") {
+			t.Errorf("none: %q warns", got)
+		}
+	}
+}

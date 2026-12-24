@@ -304,6 +304,10 @@ func (n *Node) open(ctx context.Context, bundle *wirecert.Bundle) error {
 		return err
 	}
 
+	if err := requireStoppable(ctx, p); err != nil {
+		return err
+	}
+
 	if err := requirePageReporting(ctx, p); err != nil {
 		return err
 	}

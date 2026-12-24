@@ -102,7 +102,7 @@ func (p *Provider) CheckHost(ctx context.Context, needsRootResize bool) (HostRep
 		}
 	}
 
-	if err := p.checkStoppable(); err != nil {
+	if err := p.RequireStoppable(); err != nil {
 		return report, err
 	}
 
@@ -114,12 +114,13 @@ func (p *Provider) CheckHost(ctx context.Context, needsRootResize bool) (HostRep
 	return report, nil
 }
 
-// checkStoppable proves a microVM started on this host could be stopped through its cgroup, as each
+// RequireStoppable proves a microVM started on this host could be stopped through its cgroup, as each
 // launch asks first (stoppable, #1403): the cgroup-v2 hierarchy the host's own, in its first cgroup
 // namespace, a kernel that kills a cgroup whole (cgroup.kill, 5.14), and a boot to record. A host where
 // it fails (a container, a unit with private cgroups, an older kernel) refuses every launch, so it is
-// refused here, never registered to advertise capacity it cannot use.
-func (p *Provider) checkStoppable() error {
+// refused here and at its node's start, never registered to advertise capacity it cannot use: and
+// what it was once given would be held for good, since no miss there proves a VMM gone (#1212).
+func (p *Provider) RequireStoppable() error {
 	if err := p.stoppable(); err != nil {
 		return fmt.Errorf("firecracker: a microVM started on this host could not be stopped through its cgroup, "+
 			"so every launch would be refused: %w", err)
