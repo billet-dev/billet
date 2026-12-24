@@ -949,6 +949,155 @@ func TestActivityMovesTheIdleTimeout(t *testing.T) {
 	}
 }
 
+// newController replaces the harness's controller with one that has seen nothing.
+func (h *harness) newController(t *testing.T) {
+	t.Helper()
+
+	if err := h.c.Wait(); err != nil {
+		t.Fatalf("Wait: %v", err)
+	}
+
+	c, err := New(h.a, h.wire, &config.BrowsersConfig{GoldenImages: []string{image}}, nil, WithClock(h.clock),
+		WithAbsence(time.Minute, 2*time.Minute), WithDeny(harnessDeny))
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+
+	h.c = c
+}
+
+// registerAgain is the harness's host registering under another process, as it does once it is back.
+func (h *harness) registerAgain(t *testing.T, process string) int64 {
+	t.Helper()
+
+	epoch, err := h.a.RegisterNode(t.Context(), alloc.NodeRegistration{
+		Name: host, Provider: h.provider, VCPU: 8, Memory: 16 * config.GiB, WireMin: 12, Incarnation: process,
+		WireMax: nodeapi.Version, WireVersion: nodeapi.Version, RunsBrowsers: true, BuildsGoldens: true,
+		GoldenStore: store,
+	})
+	if err != nil {
+		t.Fatalf("RegisterNode: %v", err)
+	}
+
+	return epoch
+}
+
+// A SESSION IS NEVER RELEASED AS IDLE FOR TIME ITS NODE WAS AWAY (#2318): whether its node stopped,
+// went silent or its control plane restarted, it is given its whole idle timeout from its node's
+// return, again at a second restart, from the ledger by a controller that saw none of it. An
+// abandoned one ends that one idle timeout after the last return, so a host may then sleep, and
+// its lifetime ends it wherever its node is.
+func TestANodesRestartGivesASessionItsIdleTimeoutAgain(t *testing.T) {
+	t.Parallel()
+
+	const idle = config.DefaultBrowserIdleTimeout
+
+	aways := map[string]func(context.Context, *harness, int64) error{
+		"its node stopped": func(ctx context.Context, h *harness, epoch int64) error {
+			return h.a.NodeWithdrawn(ctx, host, epoch, "first")
+		},
+		"its node went silent": func(ctx context.Context, h *harness, epoch int64) error {
+			return h.a.NodeGone(ctx, host, epoch)
+		},
+		"its control plane restarted": func(ctx context.Context, h *harness, _ int64) error {
+			return h.a.ForgetEveryNode(ctx)
+		},
+	}
+
+	for name, away := range aways {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			h := newHarness(t)
+
+			s, err := h.c.Start(t.Context(), StartRequest{ApplicationID: h.app.ID})
+			if err != nil {
+				t.Fatalf("Start: %v", err)
+			}
+
+			h.pass(t)
+
+			held := func(when string) {
+				t.Helper()
+				h.pass(t)
+
+				// AND THE LEDGER REFUSES THE ASK ITSELF, whoever judged it due.
+				if err := h.a.RequestBrowserRelease(t.Context(), s.ID, browser.ReleaseIdleTimeout, "controller"); err != nil {
+					t.Fatalf("RequestBrowserRelease: %v", err)
+				}
+
+				if got := h.session(t, s.ID); got.State != browser.StateRunning || got.Request != browser.RequestNone {
+					t.Fatalf("%s, the session is %s with a release asked for %q, want running and none", when, got.State,
+						got.Reason)
+				}
+			}
+
+			epoch := h.registerAgain(t, "first")
+
+			for _, restart := range []string{"the first restart", "a second right after"} {
+				if err := away(t.Context(), h, epoch); err != nil {
+					t.Fatalf("away: %v", err)
+				}
+
+				h.advance(idle + time.Minute)
+				held("away in " + restart)
+
+				epoch = h.registerAgain(t, "first")
+				h.newController(t)
+				held("just back from " + restart)
+
+				h.advance(idle - time.Second)
+				held("short of its idle timeout after " + restart)
+			}
+
+			h.advance(time.Second)
+			h.pass(t)
+
+			if got := h.session(t, s.ID); got.Reason != browser.ReleaseIdleTimeout {
+				t.Fatalf("unused for its idle timeout since its node's return, the session's release reads %q", got.Reason)
+			}
+
+			h.pass(t)
+
+			ledger, err := h.a.IdleLedger(t.Context())
+			if err != nil {
+				t.Fatalf("IdleLedger: %v", err)
+			}
+
+			if ledger.OpenSessions != 0 || ledger.OpenComputes != 0 {
+				t.Errorf("released, it still keeps its host up: %d open sessions and %d computes", ledger.OpenSessions,
+					ledger.OpenComputes)
+			}
+		})
+	}
+}
+
+// A SESSION'S LIFETIME ENDS IT WHILE ITS NODE IS AWAY, so a node that never returns holds none open
+// for ever.
+func TestALifetimeEndsASessionWhoseNodeIsAway(t *testing.T) {
+	t.Parallel()
+
+	h := newHarness(t)
+
+	s, err := h.c.Start(t.Context(), StartRequest{ApplicationID: h.app.ID})
+	if err != nil {
+		t.Fatalf("Start: %v", err)
+	}
+
+	h.pass(t)
+
+	if err := h.a.ForgetEveryNode(t.Context()); err != nil {
+		t.Fatalf("ForgetEveryNode: %v", err)
+	}
+
+	h.advance(config.DefaultBrowserLifetime)
+	h.pass(t)
+
+	if got := h.session(t, s.ID); got.Reason != browser.ReleaseAbsoluteTimeout {
+		t.Errorf("past its lifetime with its node away, the session's release reads %q, want absolute_timeout", got.Reason)
+	}
+}
+
 // A HOST THAT RESTARTED UNDER A SESSION, FINDING NO VMM FOR IT TWICE ACROSS THE GRACE,
 // PROVES IT GONE: the compute is recorded gone on that absence, and the session ends.
 func TestASessionWhoseVMMVanishedEnds(t *testing.T) {

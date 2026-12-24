@@ -590,7 +590,7 @@ func (c *Controller) revokeHomes(ctx context.Context) error {
 		// pass, since each is a key that still works.
 		return fmt.Errorf("%d home keys are owed their revocation, and this control plane "+
 			"provisions no cephfs home to revoke them with; set server.workspaces.homes.cephfs back, or revoke each "+
-			"by hand (docs/operating/credential-homes.md)", len(owed))
+			"by hand and settle it (billet workspaces homes keys; docs/operating/credential-homes.md)", len(owed))
 	}
 
 	// NOTHING MORE ONCE THE ALLOWANCE IS SPENT, the ledger's read included: the next pass asks.
@@ -708,7 +708,8 @@ func (c *Controller) revokeHomes(ctx context.Context) error {
 	if held > 0 {
 		errs = append(errs, fmt.Errorf("%d home keys are owed their revocation at a place "+
 			"other than %s, where this control plane's homes are now, or under a name it would not give them now, so "+
-			"whether each is revoked cannot be told here (docs/operating/credential-homes.md)", held, here))
+			"whether each is revoked cannot be told here; revoke each by hand and settle it (billet workspaces homes "+
+			"keys; docs/operating/credential-homes.md)", held, here))
 	}
 
 	return errors.Join(errs...)
