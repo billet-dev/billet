@@ -41,6 +41,11 @@ func (h *adoptedHost) started(t *testing.T, start int) {
 	h.write(t, "proc/4242/stat", fmt.Sprintf("4242 (firecracker) S%s %d 0 0\n", strings.Repeat(" 0", 18), start))
 }
 
+// heldPages is a memory.stat of a guest holding anon and shmem beside its file pages.
+func heldPages(anon, shmem int) string {
+	return fmt.Sprintf("anon %d\nfile 90000\nshmem %d\ninactive_anon 0\nactive_anon %d\n", anon, shmem, anon+shmem)
+}
+
 func adoptGuest(t *testing.T, targetErr error) *adoptedHost {
 	t.Helper()
 
@@ -59,7 +64,7 @@ func adoptGuest(t *testing.T, targetErr error) *adoptedHost {
 	h := &adoptedHost{r: New(a, host, &fakeJIT{setID: 7}, p, nil), p: p, root: root, lease: lease.ID}
 	h.r.counters = usage.Reader{Root: root}
 	h.started(t, 77)
-	h.write(t, "cg/guest/memory.stat", "anon 5000\nfile 90000\nshmem 40\n")
+	h.write(t, "cg/guest/memory.stat", heldPages(5000, 40))
 	if err := h.r.Recover(t.Context()); err != nil {
 		t.Fatalf("Recover: %v", err)
 	}
@@ -79,7 +84,7 @@ func TestAnAdoptedGuestsMemoryIsReadOnlyWhileItsProcessRuns(t *testing.T) {
 		t.Fatalf("an adopted guest was named as launched: %v", got)
 	}
 
-	h.write(t, "cg/guest/memory.stat", "anon 7000\nfile 1\nshmem 0\n")
+	h.write(t, "cg/guest/memory.stat", heldPages(7000, 0))
 	if got := h.r.AdoptedMemory(); got[h.lease] != 7000 {
 		t.Fatalf("read %v after the guest grew, want 7000", got)
 	}

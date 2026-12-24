@@ -2252,8 +2252,9 @@ func (r *Runner) completeAdoption(ctx context.Context, a adoption, lease *alloc.
 	if a.forced != nil {
 		return r.settleForceReleased(ctx, a.forced)
 	}
-	if a.measure {
-		r.resumeMonitoring(ctx, lease, inst)
+	// ASKED ONCE: measuring the job finds where its memory is read too.
+	if a.measure && r.resumeMonitoring(ctx, lease, inst) {
+		return nil
 	}
 
 	r.locateMemory(ctx, lease.ID, inst)

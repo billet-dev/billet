@@ -37,20 +37,11 @@ func (r *Runner) AdoptedMemory() map[string]int64 {
 	return held
 }
 
-// adoptedTarget is where a held guest's counters are, asked of the backend once: the
-// custody entry keeps the answer, for the job's measurement and for its memory alike.
+// adoptedTarget asks the backend where an adopted guest's counters are, and keeps the
+// answer with its custody entry, which reads its memory by it.
 func (r *Runner) adoptedTarget(
 	ctx context.Context, src provider.UsageSource, leaseID string, inst *provider.Instance,
 ) (usage.Target, error) {
-	r.mu.Lock()
-	entry := r.custody[leaseID]
-	r.mu.Unlock()
-	if entry != nil {
-		if t := entry.memory.Load(); t != nil {
-			return *t, nil
-		}
-	}
-
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), usageReportLimit)
 	defer cancel()
 
@@ -59,21 +50,33 @@ func (r *Runner) adoptedTarget(
 		return usage.Target{}, err
 	}
 	t := usageTargetOf(found)
-	if entry != nil {
+
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if entry := r.custody[leaseID]; entry != nil {
 		entry.memory.Store(&t)
 	}
 
 	return t, nil
 }
 
-// locateMemory finds where a held guest's memory is read: at its adoption, and at each
-// tend that finds it running until the backend has proved its process. A backend that
-// cannot say costs the reading its precision and nothing else.
+// locateMemory finds where a held guest's memory is read, unless its entry knows: at its
+// adoption, when nothing else asked the backend, and at each tend that finds it running
+// until the backend has said. A backend that cannot say costs a guarded node's reading
+// its precision and nothing else.
 func (r *Runner) locateMemory(ctx context.Context, leaseID string, inst *provider.Instance) {
 	src, ok := r.provider.(provider.UsageSource)
 	if !ok {
 		return
 	}
+
+	r.mu.Lock()
+	entry := r.custody[leaseID]
+	r.mu.Unlock()
+	if entry == nil || entry.memory.Load() != nil {
+		return
+	}
+
 	if _, err := r.adoptedTarget(ctx, src, leaseID, inst); err != nil {
 		r.log.Debug("could not find an adopted guest's process; a memory guard counts its whole charge "+
 			"against this host, and the next tend asks again", "name", inst.Name, "lease", leaseID, "error", err)

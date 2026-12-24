@@ -95,22 +95,41 @@ type runningSource interface {
 	AdoptedMemory() map[string]int64
 }
 
-// nodeMemoryReading is one reading of this guarded node's host: the leases whose
-// guests it has running and what its adopted guests hold, read FIRST, so a guest that
-// starts, or takes memory, before MemAvailable is read is counted against the reading
-// rather than taken as included in it, then MemAvailable and memory pressure. A sampling that took longer than bound is not
-// sent: a reading must describe one moment.
+// nodeMemoryReading is one reading of this guarded node's host: the leases whose guests
+// it has running, MemAvailable and memory pressure, and what its adopted guests held
+// throughout. The guests are read FIRST, so one that starts, or takes memory, before
+// MemAvailable is read is counted against the reading rather than taken as included in
+// it; and what the adopted hold is read AGAIN AFTER, so memory one gave back in between,
+// which MemAvailable then includes, is not taken as held too. A sampling that took longer
+// than bound is not sent: a reading must describe one moment.
 func nodeMemoryReading(guests runningSource, meminfo, pressure string, bound time.Duration,
 ) (nodeapi.MemoryReportRequest, bool) {
 	start := time.Now()
-	running, adopted := guests.RunningLeases(), guests.AdoptedMemory()
+	running, before := guests.RunningLeases(), guests.AdoptedMemory()
 
 	available, full, ok := readHostMemory(meminfo, pressure)
-	if !ok || time.Since(start) > bound {
+	if !ok {
+		return nodeapi.MemoryReportRequest{}, false
+	}
+
+	held := heldThroughout(before, guests.AdoptedMemory())
+	if time.Since(start) > bound {
 		return nodeapi.MemoryReportRequest{}, false
 	}
 
 	return nodeapi.MemoryReportRequest{
-		AvailableBytes: available, FullPressure: full, RunningLeases: running, AdoptedMemory: adopted,
+		AvailableBytes: available, FullPressure: full, RunningLeases: running, AdoptedMemory: held,
 	}, true
+}
+
+// heldThroughout is the less of what each guest held at two reads, for those in both.
+func heldThroughout(before, after map[string]int64) map[string]int64 {
+	held := make(map[string]int64, len(before))
+	for lease, bytes := range before {
+		if later, ok := after[lease]; ok {
+			held[lease] = min(bytes, later)
+		}
+	}
+
+	return held
 }

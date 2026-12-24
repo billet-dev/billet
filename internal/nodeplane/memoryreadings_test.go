@@ -3,6 +3,7 @@ package nodeplane
 import (
 	"bytes"
 	"encoding/json"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"strconv"
@@ -75,6 +76,12 @@ func TestAReadingAnswersOnlyForItsProcess(t *testing.T) {
 	crowd := make(map[string]int64, nodeapi.MaxRunningLeases+1)
 	for i := range nodeapi.MaxRunningLeases + 1 {
 		crowd[strconv.Itoa(i)] = 1
+	}
+
+	full := maps.Clone(crowd)
+	delete(full, "0")
+	if code := post("inc-full", nodeapi.MemoryReportRequest{AdoptedMemory: full}); code != http.StatusNoContent {
+		t.Fatalf("a reading naming the most guests it may was answered %d", code)
 	}
 
 	for _, bad := range []nodeapi.MemoryReportRequest{

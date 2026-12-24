@@ -472,7 +472,8 @@ func (r Reader) isVCPUThread(t Target, v vcpuThread) (bool, error) {
 }
 
 // HeldMemory is the memory the job at t holds that its host no longer counts as
-// available: its cgroup's anonymous and shared pages, in bytes. It is an error unless
+// available: its cgroup's anonymous and shared pages, in bytes, and no more of them than
+// the kernel keeps on its anonymous lists. It is an error unless
 // t's process, by its pid and start time, was running both before and after the read,
 // so what is answered is never another job's or a finished one's.
 //
@@ -482,6 +483,10 @@ func (r Reader) isVCPUThread(t Target, v vcpuThread) (bool, error) {
 // GiB of them each beside their own memory (measured 2026-12-24, where each cgroup's
 // anon was its VMM's RssAnon to 0.04%, and a restored one's to 0.6% five seconds after
 // its restore, with 310 MiB of its snapshot mapped beside it).
+//
+// NOR PAGES FREED LAZILY (MADV_FREE), which stay in anon, and out of the anonymous lists,
+// until something takes them: 128 of 256 MiB freed that way left anon at 256 and moved
+// 128 to inactive_file, which MemAvailable counts (kernel 7.0, 2026-12-24).
 func (r Reader) HeldMemory(t Target) (int64, error) {
 	if t.Process || t.PID <= 0 || t.PIDStart == 0 || t.CgroupDir == "" {
 		return 0, errors.New("usage: a job with no process and cgroup of its own holds no memory that can be read")
@@ -499,17 +504,20 @@ func (r Reader) HeldMemory(t Target) (int64, error) {
 	if err != nil {
 		return 0, err
 	}
-	anon, okAnon := stat["anon"]
-	shmem, okShmem := stat["shmem"]
-	if !okAnon || !okShmem || anon < 0 || shmem < 0 {
-		return 0, errors.New("usage: memory.stat does not say what is anonymous and what is shared")
+	var pages [4]int64
+	for i, key := range []string{"anon", "shmem", "active_anon", "inactive_anon"} {
+		n, ok := stat[key]
+		if !ok || n < 0 {
+			return 0, fmt.Errorf("usage: memory.stat does not say how much is %s", key)
+		}
+		pages[i] = n
 	}
 
 	if err := r.stillRuns(t); err != nil {
 		return 0, err
 	}
 
-	return anon + shmem, nil
+	return min(pages[0]+pages[1], pages[2]+pages[3]), nil
 }
 
 // stillRuns is nil only while t's pid names the process that started when t was made.

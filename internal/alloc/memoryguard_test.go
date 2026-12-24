@@ -358,23 +358,76 @@ func TestAnAdoptedGuestCountsForWhatItHasNotTaken(t *testing.T) {
 	}
 }
 
-// WHAT A GUEST HELD GOES WITH ITS CHARGE: once its lease is released, a reading that
-// still names it neither counts it nor credits it.
+// WHAT A GUEST HELD GOES WITH ITS CHARGE: of 40 GiB available with 16 kept, a 32 GiB
+// guest holding 16 leaves 8 to sell. Once its lease is released, the same reading leaves
+// the 24 above the reserve: it neither counts the guest nor credits it.
 func TestAnEndedAdoptedGuestLeavesNothingBehindInAReading(t *testing.T) {
+	t.Parallel()
+
+	for ended, want := range map[bool]int{false: 1, true: 3} {
+		a, readings, now := guardedFleet(t, guard16)
+		readings.set("inc-1", MemoryReading{Available: 400 * config.GiB, At: *now})
+		leases, err := a.Escrow(t.Context(), "huge", 1)
+		if err != nil || len(leases) != 1 {
+			t.Fatalf("Escrow: %v, %v", leases, err)
+		}
+		launch(t, a, leases)
+		l := leases[0]
+		readings.set("inc-1", MemoryReading{
+			Available: 40 * config.GiB, Adopted: map[string]config.ByteSize{l.ID: 16 * config.GiB}, At: *now,
+		})
+		if ended {
+			if err := a.Release(t.Context(), l.ID, l.Epoch, PhaseDone); err != nil {
+				t.Fatalf("Release: %v", err)
+			}
+		}
+		if got := bought(t, a, 10); got != want {
+			t.Errorf("ended %v: sold %d, want %d", ended, got, want)
+		}
+	}
+}
+
+// SEVERAL ADOPTED GUESTS ARE SAID TOGETHER, each held to its own charge.
+func TestARefusalSumsTheAdoptedGuests(t *testing.T) {
 	t.Parallel()
 
 	a, readings, now := guardedFleet(t, guard16)
 	readings.set("inc-1", MemoryReading{Available: 400 * config.GiB, At: *now})
-	l := buy(t, a, 1)[0]
-	launch(t, a, []*Lease{l})
-	readings.set("inc-1", MemoryReading{
-		Available: 32 * config.GiB, Adopted: map[string]config.ByteSize{l.ID: 8 * config.GiB}, At: *now,
-	})
-	if err := a.Release(t.Context(), l.ID, l.Epoch, PhaseDone); err != nil {
-		t.Fatalf("Release: %v", err)
+	leases := buy(t, a, 2)
+	launch(t, a, leases)
+	readings.set("inc-1", MemoryReading{Available: 24 * config.GiB, At: *now, Adopted: map[string]config.ByteSize{
+		leases[0].ID: 64 * config.GiB, leases[1].ID: 2 * config.GiB,
+	}})
+	why, err := a.WhyNoRoom(t.Context(), "big")
+	if err != nil {
+		t.Fatalf("WhyNoRoom: %v", err)
 	}
-	if got := bought(t, a, 10); got != 2 {
-		t.Fatalf("sold %d, want the 2 the reading's 16 GiB above the reserve holds", got)
+	if got, want := why.String(), "6GiB charged that the reading does not include, 2GiB to sell "+
+		"(16GiB charged to adopted guests, 10GiB of it already in use)"; !strings.Contains(got, want) {
+		t.Fatalf("said %q, want %q", got, want)
+	}
+}
+
+// THE ADMISSION MODEL COUNTS WHAT AN ADOPTED GUEST HOLDS ONCE: another tier's two 8 GiB
+// guests, holding 4 each, give those back when they end, so 16 GiB available with 16 kept
+// could then hold an 8 GiB guest, and 12 could not.
+func TestTheAdmissionModelCountsAnAdoptedGuestOnce(t *testing.T) {
+	t.Parallel()
+
+	for available, want := range map[config.ByteSize]bool{16 * config.GiB: true, 12 * config.GiB: false} {
+		a, readings, now := guardedFleet(t, guard16)
+		readings.set("inc-1", MemoryReading{Available: 400 * config.GiB, At: *now})
+		others, err := a.Escrow(t.Context(), "other", 2)
+		if err != nil || len(others) != 2 {
+			t.Fatalf("Escrow other: %v, %v", others, err)
+		}
+		launch(t, a, others)
+		readings.set("inc-1", MemoryReading{Available: available, At: *now, Adopted: map[string]config.ByteSize{
+			others[0].ID: 4 * config.GiB, others[1].ID: 4 * config.GiB,
+		}})
+		if got := guardAdmission(t, a, "big").CanGrow; got != want {
+			t.Errorf("with %s available the tier could grow: %v, want %v", available, got, want)
+		}
 	}
 }
 

@@ -819,7 +819,7 @@ func (r *Runner) tendOne(ctx context.Context, c *custody) error {
 		return r.finishReleased(ctx, c, "terminal")
 	}
 
-	if inst.Running {
+	if inst.Running && !c.discard {
 		r.locateMemory(ctx, c.leaseID, inst)
 	}
 
