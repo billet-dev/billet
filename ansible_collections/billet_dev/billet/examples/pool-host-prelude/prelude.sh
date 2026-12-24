@@ -520,8 +520,8 @@ pull+=("$image")
 # A BUDGET, NOT A COUNT: a pull's download has no deadline of its own, so the attempts
 # share PRELUDE_BUDGET_SECONDS from the prelude's start, none begins with under a minute
 # left, and each is cut off at twenty minutes, so a stalled one leaves time for another: a
-# pull before the node has registered fetches the kernel alone, and one by a billet that
-# still fetched the whole image took seventeen. The join's token lives two hours from the
+# pull before the node has registered fetches the kernel alone, where an older
+# billet fetches the whole image, which took seventeen. The join's token lives two hours from the
 # order, and the host needs time after this to enroll.
 #
 # EACH FAILURE IS SAID ON THE CONSOLE, in this script's words alone: on 2026-11-30 two hosts
@@ -561,12 +561,13 @@ room() {
 # pull_kernel pulls until $kernels holds a kernel, named in $kernel, or the budget is spent.
 kernels=/var/lib/billet/kernels
 pull_kernel() {
-	local budget=${PRELUDE_BUDGET_SECONDS:-5400} log=$work/kernel-pull.log n=0 attempt began status from why
+	local budget=${PRELUDE_BUDGET_SECONDS:-5400} log=$work/kernel-pull.log n=0 attempt began status from why line
+	local words='answered [0-9]{3}\b|no such artifact|could not reach|the transfer failed|gave no byte|could not download|no usable manifest|not authentic|does not satisfy|hashes to|could not decompress|ran past its budget|no space left'
 	kernel=""
 	while [ $((budget - SECONDS)) -gt 60 ]; do
 		n=$((n + 1)) attempt=$((budget - SECONDS)) began=$SECONDS status=0
 		[ "$attempt" -le 1200 ] || attempt=1200
-		echo "attempt $n" >>"$log"
+		echo "attempt $n, $(date -u +%FT%TZ)" >>"$log"
 		from=$(wc -c <"$log")
 		timeout --kill-after=60 "$attempt" billet images pull --config "$work/preview/billet.yaml" \
 			"${pull[@]:5}" >>"$log" 2>&1 || status=$?
@@ -575,11 +576,14 @@ pull_kernel() {
 				sort -n | tail -1 | cut -d' ' -f2-)
 		fi
 		[ -z "$kernel" ] || return 0
-		# ONLY WORDS NAMED HERE leave the log, which quotes what a network answered.
-		why=$(tail -c "+$((from + 1))" "$log" | grep -aoE \
-			'answered [0-9]{3}\b|could not reach|gave no byte|not found|ran past its budget|not authentic|no space left' |
-			tail -1) || true
-		[ "$status" -ne 124 ] || why="cut off"
+		# ONLY $words LEAVE THE LOG, which quotes what a network answered, and only from the
+		# error the pull ended on, its last "billet: " line: it recovered from any before. A
+		# pull that was cut off wrote none, so it is given the last trouble it had.
+		line='^billet: '
+		case $status in 124 | 137) line=$words ;; esac
+		why=$(tail -c "+$((from + 1))" "$log" | grep -aE "$line" | tail -1 | grep -aoE "$words" |
+			paste -sd, - | cut -c1-160) || true
+		case $status in 124 | 137) why="cut off${why:+, last: $why}" ;; esac
 		echo "prelude: kernel pull attempt $n ended with status $status after $((SECONDS - began))s: ${why:-see $log}" >&2
 		sleep "${pull_retry_pause:-30}"
 	done

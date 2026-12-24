@@ -292,8 +292,9 @@ prelude)
 		printf 'export PRELUDE_JOIN_SERVER=%q\n' "$listen"
 		printf 'export PRELUDE_INIT_ARGS=%q\n' "$(echo $args)"
 		printf 'export PRELUDE_MAX_LIFETIME_MINUTES=%q\n' "$lifetime"
-		# INSIDE THE 55 MINUTES THE LANE'S FIRST JOBS WAIT for a host, with time left to
-		# enroll and run them: a host still retrying past that says why to nobody.
+		# INSIDE THE 55 MINUTES THE LANE WAITS for its first jobs, so a host that cannot
+		# install its kernel has said so on its console before the lane gives up and
+		# releases it.
 		echo 'export PRELUDE_BUDGET_SECONDS=2100'
 		# WITHOUT ITS COMMENTS OR ITS LEADING TABS, neither of which means anything inside
 		# the template's here-documents and quoted lines (its test checks the result parses).
