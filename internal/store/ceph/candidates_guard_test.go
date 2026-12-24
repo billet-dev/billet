@@ -237,6 +237,7 @@ func TestACandidatesJudgementIsBoundByTheRoundsBudget(t *testing.T) {
 			// tc.spent OF ITS BUDGET.
 			var deadlines []time.Duration
 			offset, spent := time.Duration(0), false
+			var waiting *lockTurn
 			c := candidateClient(t, f)
 			c.sweepOnward = tc.onward
 			c.clock = func() time.Time { return now.Add(offset) }
@@ -245,7 +246,7 @@ func TestACandidatesJudgementIsBoundByTheRoundsBudget(t *testing.T) {
 					slices.Contains(args, c.cacheIndex()) {
 					spent, offset = true, tc.spent
 					if tc.waits {
-						c.lockLine.enter("a clone", lockForClone)
+						waiting = c.lockLine.enter("a clone", lockForClone)
 					}
 				}
 				if slices.Contains(args, candidate) && slices.Contains(args, "image-meta") {
@@ -254,6 +255,8 @@ func TestACandidatesJudgementIsBoundByTheRoundsBudget(t *testing.T) {
 						left = time.Until(deadline)
 					}
 					deadlines = append(deadlines, left)
+					// JUDGED, so the clone goes, or the sweep's next hold would wait behind it.
+					c.lockLine.leave(waiting)
 				}
 
 				return f.run(ctx, bin, args)

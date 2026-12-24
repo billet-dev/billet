@@ -715,7 +715,7 @@ func TestASweepGoesOnWhileNoJobWaits(t *testing.T) {
 				removed := superseded + 2 - left
 				mu.Lock()
 				defer mu.Unlock()
-				if want := fmt.Sprintf("takeable=%d removed=%d ", superseded, removed); strings.Count(out.String(), want) != 1 {
+				if want := fmt.Sprintf("past_grace=%d removed=%d ", superseded, removed); strings.Count(out.String(), want) != 1 {
 					t.Errorf("the sweep's line lacks %q:\n%s", want, out.String())
 				}
 				held := time.Duration(removed) * removal

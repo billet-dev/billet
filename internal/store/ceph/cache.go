@@ -389,7 +389,7 @@ func (c *Client) withCacheLockReleased(
 		releaseCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), c.wait)
 		defer cancel()
 		if err := lock.Release(releaseCtx); err != nil {
-			c.lockLog().Warn("could not release the cache index lock after a panic", "op", op, "error", err)
+			c.lockLog().Warn("could not release the cache index lock after an operation that did not return", "op", op, "error", err)
 		}
 	}()
 	workErr := fn(lockedAt)
@@ -2670,8 +2670,8 @@ func (c *Client) evictInRounds(
 	var stopped error
 	remaining := budget
 	removed, holds := 0, 0
-	// takeable is what the pass's first hold found it could take, -1 where none said.
-	takeable := -1
+	// pastGrace is what the pass's first hold found past its grace, -1 where none said.
+	pastGrace := -1
 	ctx = upkeepFor(ctx, mode.String())
 
 	// onward is what the pass may hold the lock for while no job waits.
@@ -2700,8 +2700,25 @@ rounds:
 		// again where it stopped, with everything it judges by read again.
 		lap := evictionLap{budget: budget, onward: onward, tried: map[string]bool{}}
 		roundRemoved := 0
+		spent := func() bool {
+			if !c.evictionSpent(budget-remaining, budget, onward) {
+				return false
+			}
+			c.resumeEvictionAfter(mode, lap.last)
+			stopped = errors.Join(ctx.Err(), fmt.Errorf("ceph: the cache lock was held %s in all, over %d "+
+				"short hold(s), so what is left of the round waits for the next eviction pass",
+				(budget-remaining).Round(time.Second), holds))
+
+			return true
+		}
 
 		for {
+			// THE RELEASE CAN SPEND WHAT WAS LEFT, and a job can come in the gap after it or in
+			// the purge: the lock is not taken again to find that out.
+			if spent() {
+				break rounds
+			}
+
 			var r evictionRound
 			var held time.Time
 
@@ -2716,8 +2733,8 @@ rounds:
 			if taken == nil {
 				holds++
 			}
-			if takeable < 0 && r.counted {
-				takeable = r.takeable
+			if pastGrace < 0 && r.counted {
+				pastGrace = r.pastGrace
 			}
 			removed += r.removed
 			roundRemoved += r.removed
@@ -2749,14 +2766,7 @@ rounds:
 			if !r.yielded {
 				break
 			}
-			// THE RELEASE CAN SPEND WHAT WAS LEFT, and the lock is not taken again to find
-			// that out.
-			if c.evictionSpent(budget-remaining, budget, onward) {
-				c.resumeEvictionAfter(mode, lap.last)
-				stopped = errors.Join(ctx.Err(), fmt.Errorf("ceph: the cache lock was held %s in all, over %d "+
-					"short hold(s), so what is left of the round waits for the next eviction pass",
-					(budget-remaining).Round(time.Second), holds))
-
+			if spent() {
 				break rounds
 			}
 			if !sleepFor(ctx, evictionRoundGap(c.cacheLockRetry)) {
@@ -2771,10 +2781,12 @@ rounds:
 		}
 	}
 
-	// A SWEEP THAT FALLS BEHIND IS SEEN BEFORE THE POOL FILLS (#2572): takeable rises from
-	// one sweep to the next by what was superseded meanwhile and what was not removed.
-	if mode == evictSuperseded && max(takeable, removed) > 0 {
-		c.lockLog().Info("swept superseded cache generations", "takeable", takeable, "removed", removed,
+	// A SWEEP THAT FALLS BEHIND IS SEEN BEFORE THE POOL FILLS (#2572): what is past its
+	// grace rises from one sweep to the next by what was superseded meanwhile and what was not
+	// removed. SOME OF IT IS NEVER ZERO: a generation newer ones were cloned from, or a
+	// candidate another node made, is past its grace and is not this sweep's to take yet.
+	if mode == evictSuperseded && max(pastGrace, removed) > 0 {
+		c.lockLog().Info("swept superseded cache generations", "past_grace", pastGrace, "removed", removed,
 			"held", (budget - remaining).Round(time.Second), "holds", holds)
 	}
 
@@ -2795,10 +2807,10 @@ type evictionRound struct {
 	yielded bool
 	// failures are the generations the hold could not remove or judge.
 	failures []error
-	// takeable is how many generations a superseded sweep could take as the hold began, and
+	// pastGrace is how many generations were past a superseded sweep's grace as the hold began, and
 	// counted whether the hold got as far as counting them.
-	takeable int
-	counted  bool
+	pastGrace int
+	counted   bool
 }
 
 // evictionLap is one round of eviction across the holds of the cache lock it takes.
@@ -3132,12 +3144,12 @@ func (c *Client) evictGenerations(
 
 	var failures []error
 
-	removed, takeable, counted := 0, 0, false
+	removed, pastGrace, counted := 0, 0, false
 	done := func(stop error) evictionRound {
-		return evictionRound{removed: removed, stop: stop, failures: failures, takeable: takeable, counted: counted}
+		return evictionRound{removed: removed, stop: stop, failures: failures, pastGrace: pastGrace, counted: counted}
 	}
 	yield := func() evictionRound {
-		return evictionRound{removed: removed, yielded: true, failures: failures, takeable: takeable, counted: counted}
+		return evictionRound{removed: removed, yielded: true, failures: failures, pastGrace: pastGrace, counted: counted}
 	}
 
 	metadata, err := c.cacheIndexMetadata(ctx)
@@ -3380,7 +3392,7 @@ func (c *Client) evictGenerations(
 				continue
 			}
 			if !protected[handle] && now.Sub(lastUsed[handle]) >= supersededGrace {
-				takeable++
+				pastGrace++
 			}
 		case evictPressure:
 			// A KEY'S CURRENT GENERATION, OR ONE IN THE LINEAGE BEHIND A GENERATION
