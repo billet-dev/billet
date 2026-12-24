@@ -408,17 +408,19 @@ func TestATrimLeavesTheSchedulerIDsMadeSince(t *testing.T) {
 // two batches deleted is recorded as one sum, the furthest of each.
 func TestAgeIsFromTheFinishAndBatchesAddUp(t *testing.T) {
 	a, now := trimFleet(t)
-	first, second, late := oldJob(t, a, 0), oldJob(t, a, 0), oldJob(t, a, 0)
+	first, second, third, late := oldJob(t, a, 0), oldJob(t, a, 0), oldJob(t, a, 0), oldJob(t, a, 0)
 	runSQL(t, a, `UPDATE leases SET phase = 'failed' WHERE id = $1`, first)
 	runSQL(t, a, `UPDATE job_history SET finished_at = $1 WHERE lease_id = $2`, ts(now.Add(time.Hour)), second)
+	runSQL(t, a, `UPDATE job_history SET finished_at = $1 WHERE lease_id = $2`, ts(now.Add(2*time.Hour)), third)
 	began := *now
 	*now = now.Add(100 * 24 * time.Hour)
 	runSQL(t, a, `UPDATE job_history SET finished_at = $1 WHERE lease_id = $2`, ts(now.Add(-10*24*time.Hour)), late)
 	l := limitsOf(t, a, keep90)
 	trimmedFirst := *now
 
-	// THE HIGHER NUMBER FIRST, so a sum or a maximum that is only the last batch's shows.
-	for _, lease := range []string{second, late, first} {
+	// THE HIGHEST IN THE MIDDLE, so a maximum that is only the first batch's, or the
+	// last's, shows.
+	for _, lease := range []string{second, third, late, first} {
 		if _, err := a.TrimJobs(t.Context(), l, []string{lease}); err != nil {
 			t.Fatalf("TrimJobs: %v", err)
 		}
@@ -431,10 +433,52 @@ func TestAgeIsFromTheFinishAndBatchesAddUp(t *testing.T) {
 	if err != nil {
 		t.Fatalf("JobHistoryTrims: %v", err)
 	}
-	want := state.JobHistoryTrims{Jobs: 2, FirstAt: trimmedFirst, LastAt: trimmedFirst.Add(2 * time.Minute),
-		FinishedThrough: began.Add(time.Hour), UsageThrough: 2}
+	want := state.JobHistoryTrims{Jobs: 3, FirstAt: trimmedFirst, LastAt: trimmedFirst.Add(3 * time.Minute),
+		FinishedThrough: began.Add(2 * time.Hour), UsageThrough: 3}
 	if trims != want {
 		t.Errorf("recorded %+v, want %+v", trims, want)
+	}
+}
+
+// ONE BATCH IS SUMMED WHOLE, whichever of its jobs is read first: the range of finishes,
+// the lowest of billet's own ids beside a job GitHub numbered, and the furthest usage.
+func TestABatchIsSummedWhicheverJobComesFirst(t *testing.T) {
+	for name, order := range map[string][]int{"as made": {0, 1, 2}, "reversed": {2, 1, 0}, "mixed": {1, 2, 0}} {
+		t.Run(name, func(t *testing.T) {
+			a, now := trimFleet(t)
+			began := *now
+			var made, ids []string
+			for i, request := range []int64{mintID(t, a, "high"), mintID(t, a, "low"), 77} {
+				lease := oldJob(t, a, request)
+				runSQL(t, a, `UPDATE job_history SET finished_at = $1 WHERE lease_id = $2`,
+					ts(began.Add(time.Duration(i)*time.Hour)), lease)
+				made = append(made, lease)
+			}
+			mintID(t, a, "newest")
+			for _, i := range order {
+				ids = append(ids, made[i])
+			}
+			*now = now.Add(100 * 24 * time.Hour)
+			l := limitsOf(t, a, keep90)
+			preview, err := a.PreviewJobHistory(t.Context(), l)
+			if err != nil {
+				t.Fatalf("PreviewJobHistory: %v", err)
+			}
+			out, err := a.TrimJobs(t.Context(), l, ids)
+			if err != nil {
+				t.Fatalf("TrimJobs: %v", err)
+			}
+			last := began.Add(2 * time.Hour)
+			if out.Jobs != 3 || out.Identities != 2 || !out.Oldest.Equal(began) || !out.Newest.Equal(last) {
+				t.Errorf("deleted %+v, want 3 jobs and 2 ids from %s to %s", out, began, last)
+			}
+			if !preview.Oldest.Equal(began) || !preview.Newest.Equal(last) {
+				t.Errorf("the preview is from %s to %s, want %s to %s", preview.Oldest, preview.Newest, began, last)
+			}
+			if trims, err := a.db.JobHistoryTrims(t.Context()); err != nil || trims.UsageThrough != 3 {
+				t.Errorf("recorded %+v (%v), want usage through 3", trims, err)
+			}
+		})
 	}
 }
 
@@ -586,16 +630,20 @@ func TestACodeBuildJobWaitsForItsRegistrationsSweep(t *testing.T) {
 		sweeps map[string]time.Duration
 		failed string
 		nodes  []string
+		// region is where the nodes stage, the sweeps' own where empty.
+		region string
 		want   int
 		held   string
 	}{
-		"every path swept":              {sweeps: map[string]time.Duration{"/a": 31 * day, "/b": 40 * day}, nodes: []string{"/a", "/b"}, want: 1},
+		"every path swept":              {sweeps: map[string]time.Duration{"/a": 31 * day, "/b": 40 * day}, nodes: []string{"/a", "/b"}, want: 1, held: "/a in us-west-2 was last swept on"},
+		"swept until now":               {sweeps: map[string]time.Duration{"/a": 99 * day}, nodes: []string{"/a"}, want: 1},
+		"swept in another region":       {sweeps: map[string]time.Duration{"/a": 99 * day}, nodes: []string{"/a"}, region: "us-east-1", held: "/a in us-east-1 was never swept"},
 		"one path never swept":          {sweeps: map[string]time.Duration{"/a": 31 * day}, nodes: []string{"/a", "/b"}, held: `/b in us-west-2 was never swept`},
-		"one path swept too soon":       {sweeps: map[string]time.Duration{"/a": 40 * day, "/b": 29 * day}, nodes: []string{"/a", "/b"}},
-		"the first path swept too soon": {sweeps: map[string]time.Duration{"/a": 29 * day, "/b": 40 * day}, nodes: []string{"/a", "/b"}},
+		"one path swept too soon":       {sweeps: map[string]time.Duration{"/a": 40 * day, "/b": 29 * day}, nodes: []string{"/a", "/b"}, held: "/b in us-west-2 was last swept on"},
+		"the first path swept too soon": {sweeps: map[string]time.Duration{"/a": 29 * day, "/b": 40 * day}, nodes: []string{"/a", "/b"}, held: "/a in us-west-2 was last swept on"},
 		"one pass stopped":              {sweeps: map[string]time.Duration{"/a": 40 * day, "/b": 40 * day}, failed: "/b", nodes: []string{"/a", "/b"}, held: `/b in us-west-2 stopped on an error`},
 		"a host naming no path":         {sweeps: map[string]time.Duration{"/a": 40 * day, "": 40 * day}, nodes: []string{"/a", ""}, held: `host "cb-1" has not said`},
-		"a path moved off, swept":       {sweeps: map[string]time.Duration{"/a": 40 * day, "/b": 31 * day}, nodes: []string{"/a"}, want: 1},
+		"a path moved off, swept":       {sweeps: map[string]time.Duration{"/a": 40 * day, "/b": 31 * day}, nodes: []string{"/a"}, want: 1, held: "/b in us-west-2 was last swept on"},
 		"a path moved off too soon":     {sweeps: map[string]time.Duration{"/a": 40 * day, "/b": 29 * day}, nodes: []string{"/a"}, held: "/b in us-west-2 was last swept on"},
 		"no host at all":                {},
 	} {
@@ -609,7 +657,11 @@ func TestACodeBuildJobWaitsForItsRegistrationsSweep(t *testing.T) {
 			runSQL(t, a, `UPDATE leases SET chosen_provider = '' WHERE id = $1`, cloud)
 			finished := *now
 			for i, path := range tc.nodes {
-				if err := registerSweepingNode(t, a, fmt.Sprintf("cb-%d", i), regionOf(path), path); err != nil {
+				region := regionOf(path)
+				if tc.region != "" {
+					region = tc.region
+				}
+				if err := registerSweepingNode(t, a, fmt.Sprintf("cb-%d", i), region, path); err != nil {
 					t.Fatalf("register: %v", err)
 				}
 			}
@@ -625,7 +677,7 @@ func TestACodeBuildJobWaitsForItsRegistrationsSweep(t *testing.T) {
 			*now = now.Add(100 * day)
 
 			l := limitsOf(t, a, keep90)
-			if tc.held != "" && !strings.Contains(l.CodeBuildHeld, tc.held) || len(tc.nodes) == 0 && l.CodeBuildHeld != "" {
+			if (tc.held == "") != (l.CodeBuildHeld == "") || !strings.Contains(l.CodeBuildHeld, tc.held) {
 				t.Errorf("held as %q, want %q", l.CodeBuildHeld, tc.held)
 			}
 			trimAll(t, a, l)
@@ -693,6 +745,30 @@ func TestOldRunsRecordsGo(t *testing.T) {
 		if n := rowsOf(t, a, `SELECT COUNT(*) FROM `+table+` WHERE run_id = 1`); n != 0 {
 			t.Errorf("%s still has the old run", table)
 		}
+	}
+}
+
+// EITHER RECORD ALONE SAYS THERE MAY BE MORE, with no pull request's read to say it.
+func TestEachRunRecordSaysThereMayBeMore(t *testing.T) {
+	for table, insert := range map[string]string{
+		"stranded_recoveries": `INSERT INTO stranded_recoveries
+			(repo, run_id, run_attempt, tier, lease_id, job_name, ended_at, state, created_at, settled_at)
+			VALUES ('o/r', $1, 1, 'small', 'l', 'j', 'e', 'rerun', 'c', $2)`,
+		"job_reruns": `INSERT INTO job_reruns (repo, run_id, run_attempt, kind, state, created_at, settled_at)
+			VALUES ('o/r', $1, 1, 'k', 'rerun', 'c', $2)`,
+	} {
+		t.Run(table, func(t *testing.T) {
+			a, now := trimFleet(t)
+			for run := 1; run <= 2; run++ {
+				runSQL(t, a, insert, run, ts(*now))
+			}
+			*now = now.Add(100 * 24 * time.Hour)
+			for i, want := range []bool{true, true, false} {
+				if more, err := a.TrimRunRecords(t.Context(), limitsOf(t, a, keep90), 1); err != nil || more != want {
+					t.Errorf("batch %d says more is %v (%v), want %v", i, more, err, want)
+				}
+			}
+		})
 	}
 }
 

@@ -35,18 +35,29 @@ func historyLedger(t *testing.T, jobs int) (*alloc.Allocator, *state.DB, []strin
 		t.Fatalf("RegisterNode: %v", err)
 	}
 	ids := make([]string, 0, jobs)
-	for range jobs {
-		lease, err := a.Reserve(t.Context(), "billet-4vcpu-a")
-		if err != nil {
-			t.Fatalf("Reserve: %v", err)
+	for i := range jobs {
+		if i > 0 {
+			now = now.Add(time.Minute)
 		}
-		if err := a.Release(t.Context(), lease.ID, lease.Epoch, alloc.PhaseDone); err != nil {
-			t.Fatalf("Release: %v", err)
-		}
-		ids = append(ids, lease.ID)
+		ids = append(ids, finishJob(t, a))
 	}
 
 	return a, db, ids, &now
+}
+
+// finishJob runs a job to its end now, and returns its lease.
+func finishJob(t *testing.T, a *alloc.Allocator) string {
+	t.Helper()
+
+	lease, err := a.Reserve(t.Context(), "billet-4vcpu-a")
+	if err != nil {
+		t.Fatalf("Reserve: %v", err)
+	}
+	if err := a.Release(t.Context(), lease.ID, lease.Epoch, alloc.PhaseDone); err != nil {
+		t.Fatalf("Release: %v", err)
+	}
+
+	return lease.ID
 }
 
 func kept(t *testing.T, a *alloc.Allocator, ids []string) int {
@@ -100,14 +111,29 @@ func TestAPassDeletesJobsPastTheConfiguredHistoryRetention(t *testing.T) {
 		t.Errorf("the hold was logged %d times, want once:\n%s", n, log)
 	}
 
-	// A RUN'S RECORD GOES IN THE SAME PASS, by its own age.
+	// RUNS' RECORDS GO IN THE SAME PASS, by their own age and past one batch; and a job
+	// of each batch has an id of billet's own.
 	if err := db.Tx(t.Context(), func(tx *sql.Tx) error {
-		_, err := tx.ExecContext(t.Context(), `INSERT INTO run_pull_request_reads (repository_id, run_id, read_at)
-			VALUES (5, 1, '2026-06-01T00:00:00Z')`)
+		for run := range runBatchRecords + 1 {
+			if _, err := tx.ExecContext(t.Context(), `INSERT INTO run_pull_request_reads (repository_id, run_id, read_at)
+				VALUES (5, $1, '2026-06-01T00:00:00Z')`, run+1); err != nil {
+				return err
+			}
+		}
+		for i, lease := range []string{ids[0], ids[len(ids)-1], "newest"} {
+			if _, err := tx.ExecContext(t.Context(), `INSERT INTO job_identities (job_id, internal_id) VALUES ($1, $2)`,
+				lease, -1-i); err != nil {
+				return err
+			}
+			if _, err := tx.ExecContext(t.Context(), `UPDATE job_history SET request_id = $1 WHERE lease_id = $2`,
+				-1-i, lease); err != nil {
+				return err
+			}
+		}
 
-		return err
+		return nil
 	}); err != nil {
-		t.Fatalf("seed a run's record: %v", err)
+		t.Fatalf("seed runs' records and ids: %v", err)
 	}
 	set, log := build(config.ServerConfig{JobHistoryRetention: "2160h", JobHistoryExported: &off})
 	set.retirePass(t.Context(), *now)
@@ -122,26 +148,27 @@ func TestAPassDeletesJobsPastTheConfiguredHistoryRetention(t *testing.T) {
 	}
 	said := log.String()
 	first, last := strings.Index(said, "deleting jobs past"), strings.Index(said, "deleted jobs past")
-	if first < 0 || last < first || strings.Count(said, "jobs=53 finished_from=2026-06-01") != 1 ||
-		!strings.Contains(said, "jobs=53 scheduler_ids=0 finished_from=2026-06-01") {
+	const span = "finished_from=2026-06-01T00:00:00.000Z finished_to=2026-06-01T00:52:00.000Z"
+	if first < 0 || last < first || strings.Count(said, "jobs=53 "+span) != 1 ||
+		!strings.Contains(said, "jobs=53 scheduler_ids=2 "+span) {
 		t.Errorf("the pass did not say what it would delete, and then what it did:\n%s", said)
 	}
 }
 
 // A PASS THAT CANNOT SAY WHAT IT IS ABOUT TO DELETE DELETES NOTHING, and says it, and
-// deletes, once it can. The unreadable time is in the first batch; the second would go.
+// deletes, once it can. The unreadable time is in the second batch, so the first would go.
 func TestAnUnreadPreviewDeletesNothing(t *testing.T) {
 	t.Parallel()
 
 	a, db, ids, now := historyLedger(t, historyBatchJobs+3)
 	set := func(at string) {
 		if err := db.Tx(t.Context(), func(tx *sql.Tx) error {
-			_, err := tx.ExecContext(t.Context(), `UPDATE job_history SET queued_at = '0', finished_at = $1
-				WHERE lease_id = $2`, at, ids[0])
+			_, err := tx.ExecContext(t.Context(), `UPDATE job_history SET finished_at = $1 WHERE lease_id = $2`, at,
+				ids[len(ids)-1])
 
 			return err
 		}); err != nil {
-			t.Fatalf("set the first job's finish: %v", err)
+			t.Fatalf("set the last job's finish: %v", err)
 		}
 	}
 	good := now.Format(time.RFC3339Nano)
@@ -152,12 +179,51 @@ func TestAnUnreadPreviewDeletesNothing(t *testing.T) {
 
 	set("0")
 	s.retirePass(t.Context(), *now)
-	if n := kept(t, a, ids); n != len(ids) {
-		t.Fatalf("a pass whose preview could not be read left %d of %d jobs", n, len(ids))
+	if n := kept(t, a, ids); n != len(ids) || !strings.Contains(log.String(), "could not count the jobs") {
+		t.Fatalf("a pass whose preview could not be read left %d of %d jobs, and logged:\n%s", n, len(ids), &log)
 	}
 	set(good)
 	s.retirePass(t.Context(), *now)
 	if n := kept(t, a, ids); n != 0 || !strings.Contains(log.String(), "deleting jobs past") {
 		t.Errorf("the next pass left %d jobs, and logged:\n%s", n, &log)
+	}
+}
+
+// A PASS WITH NOTHING TO DELETE KEEPS THE ANNOUNCEMENT FOR THE FIRST THAT HAS SOMETHING,
+// and what holds CodeBuild jobs back is said once.
+func TestTheFirstDeleteIsAnnouncedWheneverItComes(t *testing.T) {
+	t.Parallel()
+
+	a, db, ids, now := historyLedger(t, 1)
+	if err := db.Tx(t.Context(), func(tx *sql.Tx) error {
+		_, err := tx.ExecContext(t.Context(), `INSERT INTO credential_sweeps
+			(region, path, swept_at, removed, removed_total, kept, unaccounted, foreign_names, error)
+			VALUES ('r', '/a', '2026-06-01T00:00:00Z', 0, 0, 0, 0, 0, 'stopped')`)
+
+		return err
+	}); err != nil {
+		t.Fatalf("seed a sweep: %v", err)
+	}
+	var log bytes.Buffer
+	s := New(a, &fakeProvisioner{}, nil, "test", slog.New(slog.NewTextHandler(&log, nil)),
+		WithJobHistoryRetention(config.JobHistoryPolicy{Retention: 90 * 24 * time.Hour}))
+
+	s.retirePass(t.Context(), *now)
+	if strings.Contains(log.String(), "deleting jobs past") {
+		t.Fatalf("a pass with nothing to delete announced a delete:\n%s", &log)
+	}
+	*now = now.Add(100 * 24 * time.Hour)
+	s.retirePass(t.Context(), *now)
+	if n := kept(t, a, ids); n != 0 || !strings.Contains(log.String(), "deleting jobs past") {
+		t.Errorf("%d jobs are left, and the first delete was not announced:\n%s", n, &log)
+	}
+	ids = append(ids, finishJob(t, a))
+	*now = now.Add(100 * 24 * time.Hour)
+	s.retirePass(t.Context(), *now)
+	if n := kept(t, a, ids); n != 0 || strings.Count(log.String(), "deleting jobs past") != 1 {
+		t.Errorf("%d jobs are left, or a later delete was announced again:\n%s", n, &log)
+	}
+	if n := strings.Count(log.String(), "/a in r stopped on an error"); n != 1 {
+		t.Errorf("what holds CodeBuild jobs was logged %d times, want once:\n%s", n, &log)
 	}
 }

@@ -240,10 +240,8 @@ func jobStatsOf(q statsQuery, f statsFacts) jobStats {
 	from := q.Now.Add(-q.Window)
 	out := jobStats{By: q.By, Repo: q.Repo, From: from, Until: q.Now, PreviousFrom: from.Add(-q.Window),
 		Partial: f.partial, PreviousPartial: f.previousPartial}
-	// A DELETED JOB LEAVES ITS WINDOW SHORT, which is partial whatever was read.
 	if f.deletedThrough.After(out.PreviousFrom) {
-		out.DeletedThrough, out.PreviousPartial = f.deletedThrough, true
-		out.Partial = out.Partial || f.deletedThrough.After(from)
+		out.DeletedThrough = f.deletedThrough
 	}
 	out.Groups = statsGroupsOf(q.By, from, factsOfRepo(f.current, q.Repo), factsOfRepo(f.previous, q.Repo))
 
@@ -809,12 +807,30 @@ func statsScope(r *jobStats) string {
 // statsTime is a window's end as the report prints it.
 func statsTime(t time.Time) string { return t.UTC().Format(time.RFC3339) }
 
+// short says whether the window, and then the one before it, may be without some of its
+// jobs: the read left its oldest out, or the history's retention deleted them.
+func (r *jobStats) short() (bool, bool) {
+	return r.Partial || r.DeletedThrough.After(r.From), r.PreviousPartial || !r.DeletedThrough.IsZero()
+}
+
 // statsPartial says which windows left jobs out, empty when neither did.
 func statsPartial(r *jobStats) string {
+	unread := statsUnread(r)
+	if r.DeletedThrough.IsZero() {
+		return unread
+	}
+	deleted := "PARTIAL: server.job_history_retention deleted jobs that finished up to " +
+		statsTime(r.DeletedThrough) + ", so what began before then is short; shorten --since"
+	if unread == "" {
+		return deleted
+	}
+
+	return deleted + ". " + unread
+}
+
+// statsUnread says which windows held more than a read takes.
+func statsUnread(r *jobStats) string {
 	switch {
-	case !r.DeletedThrough.IsZero():
-		return "PARTIAL: server.job_history_retention deleted jobs that finished up to " + statsTime(r.DeletedThrough) +
-			", so what began before then is short; shorten --since"
 	case r.Partial && r.PreviousPartial:
 		return "PARTIAL: both windows hold more jobs than one report reads, and their oldest were left out; shorten --since"
 	case r.Partial:
@@ -1119,10 +1135,11 @@ func statsFiguresJSONOf(f *statsFigures) statsFiguresJSON {
 }
 
 func renderJobStatsJSON(w io.Writer, r jobStats) error {
+	partial, previousPartial := r.short()
 	out := jobStatsJSON{
 		From: r.From.UTC().Format(time.RFC3339Nano), Until: r.Until.UTC().Format(time.RFC3339Nano),
 		PreviousFrom: r.PreviousFrom.UTC().Format(time.RFC3339Nano), By: r.By, Repo: r.Repo, Covers: statsCovers,
-		Partial: r.Partial, PreviousPartial: r.PreviousPartial, Groups: []statsGroupJSON{},
+		Partial: partial, PreviousPartial: previousPartial, Groups: []statsGroupJSON{},
 	}
 	if !r.DeletedThrough.IsZero() {
 		out.DeletedThrough = r.DeletedThrough.UTC().Format(time.RFC3339Nano)

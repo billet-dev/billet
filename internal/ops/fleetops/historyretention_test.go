@@ -5,10 +5,13 @@ import (
 	"database/sql"
 	"encoding/json"
 	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/billet-dev/billet/internal/alloc"
+	"github.com/billet-dev/billet/internal/config"
 	"github.com/billet-dev/billet/internal/state"
 )
 
@@ -63,6 +66,10 @@ func ageJobs(t *testing.T, stateDir string, d time.Duration) {
 	onLedger(t, stateDir, func(db *state.DB) {
 		at := time.Now().Add(-d).UTC().Format(time.RFC3339Nano)
 		execLedger(t, db, `UPDATE job_history SET queued_at = $1, finished_at = $2`, at, at)
+		// ONE A DAY OLDER, so a range has two ends.
+		first := time.Now().Add(-d - 24*time.Hour).UTC().Format(time.RFC3339Nano)
+		execLedger(t, db, `UPDATE job_history SET queued_at = $1, finished_at = $2
+			WHERE lease_id = (SELECT MIN(lease_id) FROM job_history)`, first, first)
 	})
 }
 
@@ -102,7 +109,8 @@ func TestARetentionIsPreviewedAndAnExportConfirmed(t *testing.T) {
 		!strings.Contains(err.Error(), "60 days") {
 		t.Errorf("a day's retention: %v, want refused", err)
 	}
-	if got := retentionOf(t, "--config", cfg, "--older-than", "2160h"); got.Deletable != 3 || got.Set || got.Oldest == "" {
+	if got := retentionOf(t, "--config", cfg, "--older-than", "2160h"); got.Deletable != 3 || got.Set ||
+		got.Oldest == "" || got.Oldest >= got.Newest {
 		t.Errorf("tried, the preview is %+v, want 3 jobs to go", got)
 	}
 	if got := retentionOf(t, "--config", cfg, "--older-than", "2640h"); got.Deletable != 0 || got.OldEnough != 0 {
@@ -194,6 +202,19 @@ func TestAnExportSaysWhatTheRetentionDeleted(t *testing.T) {
 	cfg := writeJobsConfig(t, stateDir)
 	finishUsageLeases(t, stateDir, 2)
 
+	onLedger(t, stateDir, func(db *state.DB) {
+		execLedger(t, db, `INSERT INTO credential_sweeps
+			(region, path, swept_at, removed, removed_total, kept, unaccounted, foreign_names, error)
+			VALUES ('r', '/a', '2026-06-01T00:00:00Z', 0, 0, 0, 0, 0, 'stopped')`)
+	})
+	if got := retentionOf(t, "--config", cfg, "--older-than", "2160h"); !strings.Contains(got.CodeBuildHeld, "/a in r") {
+		t.Errorf("the preview does not name the path holding CodeBuild jobs: %+v", got)
+	}
+	held, heldOut := bufferedEnv()
+	if err := Jobs(t.Context(), held, []string{"retention", "--config", cfg, "--older-than", "2160h"}); err != nil ||
+		!strings.Contains(heldOut.String(), "jobs may be kept longer: the last sweep of /a in r") {
+		t.Errorf("the preview's text does not name the path (%v):\n%s", err, heldOut)
+	}
 	first := exportUsage(t, cfg, "", "1")[0].Cursor
 	export := func(more ...string) string {
 		env, _ := bufferedEnv()
@@ -208,16 +229,20 @@ func TestAnExportSaysWhatTheRetentionDeleted(t *testing.T) {
 	if said := export(); strings.Contains(said, "deleted") {
 		t.Errorf("with nothing deleted, the export said %q", said)
 	}
+	through := time.Now().Add(-100 * 24 * time.Hour).UTC().Format(time.RFC3339)
 	onLedger(t, stateDir, func(db *state.DB) {
 		execLedger(t, db, `INSERT INTO job_history_trims (id, jobs, first_at, last_at, finished_through, usage_through)
-			VALUES (1, 7, $1, $1, $1, 7)`, "2026-06-01T00:00:00Z")
+			VALUES (1, 7, $1, $1, $1, 7)`, through)
 	})
+	if got := retentionOf(t, "--config", cfg, "--older-than", "2160h"); got.Deleted != 7 {
+		t.Errorf("the preview says %d were deleted, want 7", got.Deleted)
+	}
 	if said := export(); !strings.Contains(said, "7 older records are not here") {
 		t.Errorf("the export said %q, want the 7 deleted records named", said)
 	}
 	env, stdout := bufferedEnv()
-	if err := Jobs(t.Context(), env, []string{"stats", "--config", cfg, "--since", "365d", "--json"}); err != nil ||
-		!strings.Contains(stdout.String(), `"deleted_through": "2026-06-01T00:00:00Z"`) {
+	if err := Jobs(t.Context(), env, []string{"stats", "--config", cfg, "--since", "60d", "--json"}); err != nil ||
+		!strings.Contains(stdout.String(), `"deleted_through": "`+through+`"`) {
 		t.Errorf("the statistics do not say what was deleted (%v):\n%s", err, stdout)
 	}
 	if said := export("--since", first); strings.Contains(said, "deleted") {
@@ -238,16 +263,92 @@ func TestStatsSayWhichWindowTheRetentionShortened(t *testing.T) {
 		"in both":         {ago: 10 * day, current: true, previous: true},
 	} {
 		r := jobStatsOf(statsQuery{Window: 45 * day, Now: now}, statsFacts{deletedThrough: now.Add(-tc.ago)})
-		if r.Partial != tc.current || r.PreviousPartial != tc.previous {
-			t.Errorf("%s: partial %v and %v, want %v and %v", name, r.Partial, r.PreviousPartial, tc.current, tc.previous)
+		if current, previous := r.short(); current != tc.current || previous != tc.previous {
+			t.Errorf("%s: short %v and %v, want %v and %v", name, current, previous, tc.current, tc.previous)
 		}
 		if said := strings.Contains(statsPartial(&r), "job_history_retention deleted jobs"); said != tc.previous {
 			t.Errorf("%s: the report says %q", name, statsPartial(&r))
 		}
+		if said := strings.Contains(statsNone(&r), "deleted by the history's retention"); said != tc.previous {
+			t.Errorf("%s: an empty report says %q", name, statsNone(&r))
+		}
 	}
 
-	a := fixedAllocator(t, nil)
-	if r, err := buildJobStats(t.Context(), a, statsQuery{Window: 45 * day, Now: now}); err != nil || r.PreviousPartial {
-		t.Errorf("with nothing deleted, partial is %v (%v)", r.PreviousPartial, err)
+	both := jobStatsOf(statsQuery{Window: 45 * day, Now: now},
+		statsFacts{deletedThrough: now.Add(-10 * day), partial: true})
+	if said := statsPartial(&both); !strings.Contains(said, "job_history_retention") ||
+		!strings.Contains(said, "this window holds more jobs than one report reads") {
+		t.Errorf("short for two reasons, the report says %q", said)
+	}
+	r, err := buildJobStats(t.Context(), fixedAllocator(t, nil), statsQuery{Window: 45 * day, Now: now})
+	if err != nil || !r.DeletedThrough.IsZero() || statsPartial(&r) != "" {
+		t.Errorf("with nothing deleted, the report says %q (%v)", statsPartial(&r), err)
+	}
+}
+
+// A SITE OVER A WINDOW THE RETENTION SHORTENED SAYS SO ON ITS INDEX AND ITS VIEWS, and a
+// lease it does not hold is could-not-tell rather than outside the window.
+func TestASiteSaysTheRetentionShortenedItsWindow(t *testing.T) {
+	stateDir := t.TempDir()
+	seedLedger(t, stateDir)
+	db, err := state.Open(t.Context(), stateDir)
+	if err != nil {
+		t.Fatalf("state.Open: %v", err)
+	}
+	t.Cleanup(func() { _ = db.Close() })
+	writeFixedJobs(t, db, []fixedJob{siteJob("a", time.Hour)})
+	execLedger(t, db, `INSERT INTO job_history_trims (id, jobs, first_at, last_at, finished_through, usage_through)
+		VALUES (1, 7, $1, $1, $1, 7)`, reportNow.Add(-48*time.Hour).UTC().Format(time.RFC3339Nano))
+	a, err := alloc.New(db, alloc.Limits{MaxVCPU: 8, MaxMemory: 32 * config.GiB}, []config.Tier{waitTier})
+	if err != nil {
+		t.Fatalf("alloc.New: %v", err)
+	}
+	site := func(window time.Duration, leases ...string) (map[string]string, error) {
+		out := filepath.Join(t.TempDir(), "site")
+		_, err := writeJobSite(t.Context(), a, siteQuery{Window: window, Now: reportNow, Limit: siteJobsLimit,
+			Leases: leases}, nil, out)
+		if err != nil {
+			return nil, err
+		}
+
+		return readSite(t, out), nil
+	}
+
+	const said = "server.job_history_retention deleted jobs that finished up to"
+	files, err := site(7 * 24 * time.Hour)
+	if err != nil {
+		t.Fatalf("writeJobSite: %v", err)
+	}
+	for _, page := range []string{"index.html", "nodes.html"} {
+		if !strings.Contains(files[page], said) {
+			t.Errorf("%s does not say what the retention deleted", page)
+		}
+	}
+	if !strings.Contains(files["nodes.html"], "It may have more: "+said) {
+		t.Error("a node's group does not say it may have more jobs")
+	}
+	if _, err := site(7*24*time.Hour, "gone"); err == nil || !strings.Contains(err.Error(), "could not tell whether lease gone") ||
+		!strings.Contains(err.Error(), said) {
+		t.Errorf("a lease that may be deleted: %v, want could-not-tell", err)
+	}
+	if files, err = site(24 * time.Hour); err != nil || strings.Contains(files["index.html"], said) {
+		t.Errorf("a window the retention left whole says it is short (%v)", err)
+	}
+}
+
+// THE TEXT PREVIEW SAYS WHICH CONFIRMATION IS MISSING, and what went before.
+func TestTheTextPreviewSaysWhyNothingGoes(t *testing.T) {
+	at := time.Date(2026, 6, 1, 0, 0, 0, 0, time.UTC)
+	policy := config.JobHistoryPolicy{Retention: 90 * 24 * time.Hour, Exported: true}
+	for hold, want := range map[alloc.JobHistoryHold]string{
+		alloc.HoldUsageUnconfirmed: "0: no usage export was ever confirmed",
+		alloc.HoldUsageStale:       "0: the last usage export was confirmed on 2026-06-01, over 35 days ago",
+	} {
+		env, out := bufferedEnv()
+		printRetention(env, policy, true, alloc.JobHistoryPreview{Aged: 3, Limits: alloc.JobHistoryLimits{Hold: hold,
+			Confirmed: state.UsageConfirmed{ConfirmedAt: at}}}, state.JobHistoryTrims{Jobs: 7, LastAt: at})
+		if !strings.Contains(out.String(), want) || !strings.Contains(out.String(), "7 so far, the last on 2026-06-01") {
+			t.Errorf("held as %s, the preview says:\n%s", hold, out)
+		}
 	}
 }
