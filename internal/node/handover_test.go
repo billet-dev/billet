@@ -1049,11 +1049,26 @@ func TestAFailedLookupLeavesTheCheckpointForTheNextRecovery(t *testing.T) {
 	}
 
 	h.p.targetErr = nil
+	// A TEND FINDS WHERE ITS MEMORY IS READ, and that answer is not the measuring's: the
+	// next recovery asks the backend itself.
+	if err := next.Tend(t.Context()); err != nil {
+		t.Fatalf("Tend: %v", err)
+	}
+	next.mu.Lock()
+	entry := next.custody[h.lease.ID]
+	next.mu.Unlock()
+	if entry == nil || entry.memory.Load() == nil {
+		t.Fatal("the tend did not find where the guest's memory is read")
+	}
+	asked = h.p.targets.Load()
 	if err := next.Recover(t.Context()); err != nil {
 		t.Fatalf("Recover again: %v", err)
 	}
 	if !nextMonitor.Measuring(h.name) {
 		t.Fatal("the next recovery did not measure the job")
+	}
+	if got := h.p.targets.Load() - asked; got != 1 {
+		t.Errorf("the recovery that measured it asked the backend %d times, want once", got)
 	}
 	if err := next.Destroy(t.Context(), h.lease.RequestID); err != nil {
 		t.Fatalf("Destroy: %v", err)

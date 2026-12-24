@@ -112,7 +112,10 @@ func nodeMemoryReading(guests runningSource, meminfo, pressure string, bound tim
 		return nodeapi.MemoryReportRequest{}, false
 	}
 
-	held := heldThroughout(before, guests.AdoptedMemory())
+	held := map[string]int64{}
+	if len(before) > 0 {
+		held = heldThroughout(before, guests.AdoptedMemory())
+	}
 	if time.Since(start) > bound {
 		return nodeapi.MemoryReportRequest{}, false
 	}

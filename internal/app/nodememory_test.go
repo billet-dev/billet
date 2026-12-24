@@ -195,11 +195,28 @@ func TestASlowReadOfAdoptedGuestsIsNotSent(t *testing.T) {
 				time.Sleep(20 * time.Millisecond)
 			}
 
-			return nil
+			return map[string]int64{"adopted": 1}
 		}}
 		if _, ok := nodeMemoryReading(guests, info, pressure, 10*time.Millisecond); ok {
 			t.Errorf("a sampling whose read %d took twice its bound was sent", slow)
 		}
+	}
+}
+
+// NOTHING IS READ AGAIN WHERE THE FIRST READ FOUND NOTHING, which every node with no
+// adopted guest does every five seconds.
+func TestAReadingWithNothingHeldReadsOnce(t *testing.T) {
+	t.Parallel()
+
+	info, pressure := procFiles(t, meminfo, memoryPressure)
+	asked := 0
+	guests := changingGuests{reads: new(int), asked: func(int) map[string]int64 {
+		asked++
+
+		return nil
+	}}
+	if r, ok := nodeMemoryReading(guests, info, pressure, time.Minute); !ok || len(r.AdoptedMemory) != 0 || asked != 1 {
+		t.Errorf("read %+v, %v after %d reads of the guests; want one read and nothing held", r, ok, asked)
 	}
 }
 
