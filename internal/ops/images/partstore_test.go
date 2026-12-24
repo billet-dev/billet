@@ -143,6 +143,8 @@ func TestAKeptPartIsTakenOnlyWholeAndItsOwn(t *testing.T) {
 		t.Fatal(err)
 	}
 
+	store.prune(assets)
+
 	dir := t.TempDir()
 
 	var asked []string
