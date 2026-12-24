@@ -1141,6 +1141,7 @@ type WriteOps interface {
 	InsertBrowserContextVersion(ctx context.Context, arg ledgerdb.InsertBrowserContextVersionParams) error
 	RecordBrowserContextVersionSaved(ctx context.Context,
 		arg ledgerdb.RecordBrowserContextVersionSavedParams) (int64, error)
+	ExtendBrowserContextSave(ctx context.Context, arg ledgerdb.ExtendBrowserContextSaveParams) (int64, error)
 	SettleBrowserContextVersion(ctx context.Context, arg ledgerdb.SettleBrowserContextVersionParams) (int64, error)
 	FailSavingVersionOfSession(ctx context.Context, arg ledgerdb.FailSavingVersionOfSessionParams) (int64, error)
 	EndBrowserSessionPersist(ctx context.Context, id string) (int64, error)
