@@ -462,7 +462,7 @@ func writeContextNotReady(w http.ResponseWriter, e *ContextNotReady) {
 	why := "the browser context's save is in flight; ask again once it settles"
 	if e.HostAway {
 		why = "the browser context's last session was released, and it is waiting for its host, which is away, to " +
-			"finish its save and stop; no session is using the context; ask again once its host is back"
+			"save it, if it has not yet, and stop; no session is using the context; ask again once its host is back"
 	}
 
 	WriteError(w, http.StatusConflict, CodeContextNotReady, why)
