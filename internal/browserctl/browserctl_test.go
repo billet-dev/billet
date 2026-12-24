@@ -966,7 +966,7 @@ func (h *harness) newController(t *testing.T) {
 	h.c = c
 }
 
-// registerAgain is the harness's host registering under another process, as it does once it is back.
+// registerAgain is the harness's host registering again, as it does once it is back.
 func (h *harness) registerAgain(t *testing.T) int64 {
 	t.Helper()
 
@@ -991,6 +991,18 @@ func TestANodesRestartGivesASessionItsIdleTimeoutAgain(t *testing.T) {
 	t.Parallel()
 
 	const idle = config.DefaultBrowserIdleTimeout
+
+	aways := map[string]func(context.Context, *harness, int64) error{
+		"its node stopped": func(ctx context.Context, h *harness, epoch int64) error {
+			return h.a.NodeWithdrawn(ctx, host, epoch, "first")
+		},
+		"its node went silent": func(ctx context.Context, h *harness, epoch int64) error {
+			return h.a.NodeGone(ctx, host, epoch)
+		},
+		"its control plane restarted": func(ctx context.Context, h *harness, _ int64) error {
+			return h.a.ForgetEveryNode(ctx)
+		},
+	}
 
 	for name, away := range aways {
 		t.Run(name, func(t *testing.T) {
