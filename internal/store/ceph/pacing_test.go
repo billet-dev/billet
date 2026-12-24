@@ -1,8 +1,10 @@
 package ceph
 
 import (
+	"bytes"
 	"context"
 	"fmt"
+	"log/slog"
 	"os"
 	"slices"
 	"strconv"
@@ -35,6 +37,7 @@ func TestAPurgeDeletionWaitsOutAStarvedHostForABoundedTime(t *testing.T) {
 
 			f := newCacheFake()
 			var (
+				logged    bytes.Buffer
 				pauses    int
 				beforeRm  []int
 				deletions int
@@ -48,7 +51,7 @@ func TestAPurgeDeletionWaitsOutAStarvedHostForABoundedTime(t *testing.T) {
 				return f.run(ctx, bin, args)
 			}
 			c, err := New(valid(), WithBinary("/usr/bin/rbd"), WithCephBinary("/usr/bin/ceph"),
-				withRunner(run), withIOPressure(
+				withRunner(run), WithLockLog(slog.New(slog.NewTextHandler(&logged, nil))), withIOPressure(
 					func() (float64, bool) { return tc.pressure, tc.known },
 					func(context.Context, time.Duration) bool { pauses++; return true }))
 			if err != nil {
@@ -67,6 +70,11 @@ func TestAPurgeDeletionWaitsOutAStarvedHostForABoundedTime(t *testing.T) {
 			// EACH DELETION WAITED ITS OWN TURN, before it ran.
 			if want := []int{tc.pauses, 2 * tc.pauses}; !slices.Equal(beforeRm, want) {
 				t.Errorf("the deletions ran after %v pauses, want %v", beforeRm, want)
+			}
+			// THE LOG SAYS HOW LONG IT WAITED, and nothing where it did not.
+			says := fmt.Sprintf("waited=%s ", 2*time.Duration(tc.pauses)*purgeQuietPoll)
+			if got := logged.String(); tc.pauses > 0 && !strings.Contains(got, says) || tc.pauses == 0 && got != "" {
+				t.Errorf("the purge logged %q, want %q only where it waited", got, says)
 			}
 		})
 	}

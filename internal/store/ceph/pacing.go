@@ -46,8 +46,8 @@ func readHostIOPressure() (float64, bool) {
 }
 
 // yieldBudget is how long one purge pass may still spend yielding, shared by its
-// workers.
-type yieldBudget struct{ remaining atomic.Int64 }
+// workers, and how long they did.
+type yieldBudget struct{ remaining, waited atomic.Int64 }
 
 func newYieldBudget(d time.Duration) *yieldBudget {
 	b := &yieldBudget{}
@@ -69,7 +69,7 @@ func (c *Client) waitForQuietIO(ctx context.Context, budget *yieldBudget) {
 	}
 
 	waited := time.Duration(0)
-	for waited < purgeQuietMax {
+	for waited < purgeQuietMax && !c.sweepOver(ctx) {
 		full, known := c.ioPressure()
 		if !known || full < purgePressureLimit || !budget.take(purgeQuietPoll) {
 			return
@@ -78,6 +78,7 @@ func (c *Client) waitForQuietIO(ctx context.Context, budget *yieldBudget) {
 			return
 		}
 		waited += purgeQuietPoll
+		budget.waited.Add(int64(purgeQuietPoll))
 	}
 }
 

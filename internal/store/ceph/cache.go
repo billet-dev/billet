@@ -2141,7 +2141,7 @@ func (c *Client) PurgeTrash(ctx context.Context) (int, error) {
 	}
 
 	// ONE YIELDING BUDGET FOR THE WHOLE PASS, both of its deletion phases.
-	budget := newYieldBudget(purgePassYieldMax)
+	budget, began := newYieldBudget(purgePassYieldMax), c.now()
 
 	// A CLAIM A CRASH LEFT IN THE POOL IS FINISHED FIRST, back into the trash this pass lists
 	// (#1282).
@@ -2151,6 +2151,12 @@ func (c *Client) PurgeTrash(ctx context.Context) (int, error) {
 	failures = append(claimed, failures...)
 
 	finished, unfinished := c.finishHalfRemoved(ctx, budget)
+
+	if waited := time.Duration(budget.waited.Load()); waited > 0 {
+		c.lockLog().Info("a purge of the cache pool's trash waited for the host's disks to be quiet; the wait "+
+			"is a sum over its workers", "waited", waited, "workers", max(c.purgeWorkers, 1),
+			"took", c.now().Sub(began).Round(time.Second), "deleted", purged+finished)
+	}
 
 	return purged + finished, errors.Join(append(failures, unfinished...)...)
 }
@@ -2371,6 +2377,12 @@ func (c *Client) purgeTrashEntries(ctx context.Context, budget *yieldBudget) (in
 			forgetErr = c.forgetClaimIntent(ctx, id)
 		}
 
+		// ONE STOPPED PARTWAY MAY HAVE LANDED, which no later listing would say, so what it was
+		// cloned from is asked about.
+		if err != nil && ctx.Err() != nil && parentKnown && generationTrashName(d.name) {
+			c.freeParentOf(parent, true)
+		}
+
 		mu.Lock()
 		if forgetErr != nil {
 			failures = append(failures, forgetErr)
@@ -2439,7 +2451,7 @@ func (c *Client) purgeTrashEntries(ctx context.Context, budget *yieldBudget) (in
 
 		for _, d := range batch {
 			// A PASS CUT SHORT keeps what it knew of an entry it did not reach.
-			cut := ctx.Err() != nil
+			cut := c.sweepOver(ctx)
 			if generationTrashName(d.name) {
 				if generationsBegun.IsZero() {
 					generationsBegun = c.now()
@@ -2650,7 +2662,7 @@ func (c *Client) finishHalfRemoved(ctx context.Context, budget *yieldBudget) (in
 			return finished, append(failures, err)
 		}
 
-		if c.now().Sub(started) >= halfRemovedBudget {
+		if c.now().Sub(started) >= halfRemovedBudget || c.sweepOver(ctx) {
 			keepFrom(i)
 
 			return finished, failures
@@ -2831,9 +2843,37 @@ func (c *Client) EvictSuperseded(ctx context.Context) error {
 		return pinErr
 	}
 
+	// PRESSURE'S TURN COMES SOON WHILE THE POOL IS SHORT OF ROOM (#2591), or may be: a fill nobody
+	// read limits the sweep too, and the pressure sweep after it says why it was not read.
+	if reading, err := c.PoolFill(ctx); err != nil || reading.Fill >= c.threshold(reading) {
+		ctx = context.WithValue(ctx, sweepEndKey{}, c.now().Add(pressedSweepLimit))
+		bounded, cancel := context.WithTimeout(ctx, pressedSweepMax)
+		defer cancel()
+		ctx = bounded
+	}
+
 	_, err := c.evictInRounds(ctx, supersededGrace, supersededSweepBudget, evictSuperseded, 0)
 
 	return err
+}
+
+// pressedSweepLimit is how long a superseded sweep goes on starting work while the pool is past
+// its threshold, its purges and their waits for a quiet disk included; pressedSweepMax is when
+// what it had started is stopped too. ITS LOCK BUDGET BOUNDS NEITHER: on 2026-12-24 one took 14
+// minutes on the reference deployment, purging between its rounds, while the pool filled.
+const (
+	pressedSweepLimit = 3 * time.Minute
+	pressedSweepMax   = 5 * time.Minute
+)
+
+// sweepEndKey carries when a sweep and its purges stop starting work.
+type sweepEndKey struct{}
+
+// sweepOver reports whether ctx's sweep starts nothing more: it was cancelled, or its limit passed.
+func (c *Client) sweepOver(ctx context.Context) bool {
+	end, limited := ctx.Value(sweepEndKey{}).(time.Time)
+
+	return ctx.Err() != nil || limited && !c.now().Before(end)
 }
 
 // PressureReport is what one pressure sweep read and did.
@@ -2860,6 +2900,9 @@ type PressureReport struct {
 	// could not delete.
 	Deferred error
 	PurgeErr error
+	// LockInDoubt says the cache lock's release failed, so it may still be held and another pass
+	// would only wait for it.
+	LockInDoubt bool
 }
 
 // Pressed says the pool was past its threshold, so the sweep evicted what it could. A
@@ -2890,7 +2933,9 @@ func (c *Client) EvictUnderPressure(ctx context.Context) (PressureReport, error)
 	// pool, and caches in use would go for room already on its way.
 	var purged int
 	purged, report.PurgeErr = c.PurgeTrash(ctx)
-	if purged > 0 && !sleepFor(ctx, c.fillSettle()) {
+	// AFTER ANY PASS THAT TOOK SOMETHING TOO, whichever purge deleted it, since this pass
+	// follows it at once (#2591).
+	if (c.evictedUnread.Swap(false) || purged > 0) && !sleepFor(ctx, c.fillSettle()) {
 		return report, ctx.Err()
 	}
 	report.Deferred = c.trashUndeleted(ctx, report.PurgeErr, nil)
@@ -2912,6 +2957,7 @@ func (c *Client) EvictUnderPressure(ctx context.Context) (PressureReport, error)
 	c.prunePressureLineage()
 
 	report.Evicted, err = c.evictInRounds(ctx, pressureIdle, pressureSweepBudget, evictPressure, pressureSweepLimit)
+	report.LockInDoubt = errors.Is(err, errCacheLockMayBeHeld)
 	c.deferPressureTried()
 
 	return report, err
@@ -3073,8 +3119,19 @@ rounds:
 			break
 		}
 
-		if _, err := c.PurgeTrash(ctx); err != nil {
-			keep(fmt.Errorf("ceph: purge the trash between eviction rounds: %w", err))
+		if c.sweepOver(ctx) {
+			stopped = ctx.Err()
+
+			break
+		}
+		// A LIMITED SWEEP EVICTS BEFORE IT PURGES, or a purge that took its whole limit, waiting
+		// for a disk that is never quiet, would leave what is superseded in the pool at every
+		// tick, and pressure would take current caches in its place.
+		_, limited := ctx.Value(sweepEndKey{}).(time.Time)
+		if round > 0 || !limited {
+			if _, err := c.PurgeTrash(ctx); err != nil {
+				keep(fmt.Errorf("ceph: purge the trash between eviction rounds: %w", err))
+			}
 		}
 
 		// ONE ROUND, IN HOLDS OF evictionHoldLimit: a job waiting to clone gives up
@@ -3098,6 +3155,12 @@ rounds:
 			// THE RELEASE CAN SPEND WHAT WAS LEFT, and a job can come in the gap after it or in
 			// the purge: the lock is not taken again to find that out.
 			if spent() {
+				break rounds
+			}
+			if c.sweepOver(ctx) {
+				c.resumeEvictionAfter(mode, lap.last)
+				stopped = ctx.Err()
+
 				break rounds
 			}
 
@@ -3170,6 +3233,10 @@ rounds:
 	if mode == evictSuperseded && max(pastGrace, removed) > 0 {
 		c.lockLog().Info("swept superseded cache generations", "past_grace", pastGrace, "removed", removed,
 			"held", (budget - remaining).Round(time.Second), "holds", holds)
+	}
+
+	if removed > 0 {
+		c.evictedUnread.Store(true)
 	}
 
 	return removed, errors.Join(stopped, failures.err())
