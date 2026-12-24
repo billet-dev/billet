@@ -3,11 +3,9 @@
 package e2e
 
 import (
-	"bytes"
 	"context"
 	"crypto/rand"
 	"os"
-	"os/exec"
 	"regexp"
 	"strconv"
 	"strings"
@@ -95,14 +93,8 @@ func TestRealFirecrackerAConversationIsResumedInANewWorkspace(t *testing.T) {
 			}
 
 			if all {
-				homeCtx, cancelHome := settleContext(t)
-				out, err := exec.CommandContext(homeCtx, "ceph", "--conf", homes.cfg.ConfPath, "--keyring",
-					homes.adminKeyring, "fs", "subvolume", "rm", homes.cfg.FS, provisioner.Name(octocat),
-					"--group_name", homes.cfg.Group, "--force").CombinedOutput()
-				cancelHome()
-
-				if err != nil {
-					t.Errorf("cleanup: remove the home: %v: %s", err, bytes.TrimSpace(out))
+				if err := removeRealHome(t, homes, provisioner.Name(octocat)); err != nil {
+					t.Errorf("cleanup: %v", err)
 				}
 			} else {
 				t.Errorf("cleanup: the home %s is left: a VMM of its owner is not proved gone, or its key not revoked", provisioner.Name(octocat))

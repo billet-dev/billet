@@ -7,6 +7,7 @@ import (
 	"context"
 	"crypto/rand"
 	"encoding/hex"
+	"encoding/json"
 	"fmt"
 	"io"
 	"log/slog"
@@ -325,14 +326,8 @@ func TestRealFirecrackerWorkspacesMountTheirOwnersHomesAndNoOneElses(t *testing.
 					continue
 				}
 
-				homeCtx, cancelHome := settleContext(t)
-				out, err := exec.CommandContext(homeCtx, "ceph", "--conf", homes.cfg.ConfPath, "--keyring",
-					homes.adminKeyring, "fs", "subvolume", "rm", homes.cfg.FS, name, "--group_name",
-					homes.cfg.Group, "--force").CombinedOutput()
-				cancelHome()
-
-				if err != nil {
-					t.Errorf("cleanup: remove the home %s: %v: %s", name, err, bytes.TrimSpace(out))
+				if err := removeRealHome(t, homes, name); err != nil {
+					t.Errorf("cleanup: %v", err)
 				}
 			}
 		}
@@ -805,6 +800,60 @@ func keysRevoked(t *testing.T, s *stack, compute string) bool {
 	}
 
 	return len(homes) > 0
+}
+
+// removeRealHome removes the owner's home name, which its caller proved nothing holds any more: the
+// guard billet took of it as it was made (#2244) first, since the cluster removes no home that
+// holds a snapshot, and never a snapshot billet does not take.
+func removeRealHome(t *testing.T, homes realHomes, name string) error {
+	t.Helper()
+
+	run := func(args ...string) ([]byte, error) {
+		ctx, cancel := settleContext(t)
+		defer cancel()
+
+		var said bytes.Buffer
+
+		cmd := exec.CommandContext(ctx, "ceph", append([]string{"--conf", homes.cfg.ConfPath, "--keyring",
+			homes.adminKeyring, "fs", "subvolume"}, append(args, "--group_name", homes.cfg.Group)...)...)
+		cmd.Stderr = &said
+
+		out, err := cmd.Output()
+		if err != nil {
+			return nil, fmt.Errorf("home %s: %v: %w: %s", name, args, err, bytes.TrimSpace(said.Bytes()))
+		}
+
+		return out, nil
+	}
+
+	out, err := run("snapshot", "ls", homes.cfg.FS, name, "--format", "json")
+	if err != nil {
+		// A HOME NEVER MADE is nothing to remove, on the cluster's own word.
+		if strings.Contains(err.Error(), "Error ENOENT") {
+			return nil
+		}
+
+		return err
+	}
+
+	var snapshots []struct{ Name string }
+	if err := json.Unmarshal(out, &snapshots); err != nil {
+		return fmt.Errorf("home %s: read its snapshots: %w", name, err)
+	}
+
+	for _, s := range snapshots {
+		if !strings.HasPrefix(s.Name, "billet-guard-") {
+			return fmt.Errorf("home %s is left: it holds a snapshot %q, which billet never takes", name, s.Name)
+		}
+
+		if _, err := run("snapshot", "rm", homes.cfg.FS, name, s.Name); err != nil {
+			return err
+		}
+	}
+
+	_, err = run("rm", homes.cfg.FS, name, "--force")
+
+	return err
 }
 
 // keyThere reports whether the cluster holds entity's key, read with the admin's keyring:

@@ -1,14 +1,12 @@
 package e2e
 
 import (
-	"bytes"
 	"context"
 	"crypto/rand"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -127,14 +125,8 @@ func (ts *taskStack) tearDown(t *testing.T) func() {
 				continue
 			}
 
-			homeCtx, cancelHome := settleContext(t)
-			out, err := exec.CommandContext(homeCtx, "ceph", "--conf", ts.homes.cfg.ConfPath, "--keyring",
-				ts.homes.adminKeyring, "fs", "subvolume", "rm", ts.homes.cfg.FS, ts.provisioner.Name(o),
-				"--group_name", ts.homes.cfg.Group, "--force").CombinedOutput()
-			cancelHome()
-
-			if err != nil {
-				t.Errorf("cleanup: remove the home: %v: %s", err, bytes.TrimSpace(out))
+			if err := removeRealHome(t, ts.homes, ts.provisioner.Name(o)); err != nil {
+				t.Errorf("cleanup: %v", err)
 			}
 		}
 
