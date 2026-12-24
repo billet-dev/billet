@@ -587,7 +587,8 @@ type pressureEvictor interface {
 // PRESSURE ON EVERY SWEEP, AFTER THE SUPERSEDED ONES GO, because retention alone
 // let one CI build cache keyed per commit fill the reference deployment's pool past
 // Ceph's nearfull (2026-11-12): what the pool can hold is the bound, read every
-// ten minutes, and what nothing reads any more is taken first.
+// ten minutes, and what nothing reads any more is taken first: pressure alone goes by last
+// use, and would take a current cache idle for days before a superseded one idle for hours.
 func sweepSuperseded(ctx context.Context, storage cacheEvictor, log *slog.Logger) {
 	if sweeper, ok := storage.(supersededEvictor); ok {
 		if err := sweeper.EvictSuperseded(ctx); err != nil && ctx.Err() == nil {
@@ -600,11 +601,34 @@ func sweepSuperseded(ctx context.Context, storage cacheEvictor, log *slog.Logger
 		return
 	}
 
+	// PASS AFTER PASS WHILE THE POOL IS PAST ITS THRESHOLD (#2591): one pass a tick is the same
+	// small amount however full the pool is, and jobs wrote more than it took. A pass that takes
+	// nothing ends it, since the next would too, and so does supersededSweepEvery, when the
+	// superseded sweep is due again and a full pass may be.
+	for began, first := time.Now(), true; ; first = false {
+		if !evictPressed(ctx, pressed, log, first) || ctx.Err() != nil {
+			return
+		}
+		if time.Since(began) >= supersededSweepEvery {
+			log.Warn("the site's cache pool was still past its fill threshold when the next sweep came due, "+
+				"so eviction goes on after it", "after", time.Since(began).Round(time.Second))
+
+			return
+		}
+	}
+}
+
+// evictPressed runs one pressure pass and logs it, what it read of the pool's ceiling only on
+// a tick's first, and reports whether another may take more: the pool was past its threshold
+// and the pass took something. One that failed after taking some may, as a pass that spent its
+// time under the cache lock has.
+func evictPressed(ctx context.Context, pressed pressureEvictor, log *slog.Logger, first bool) bool {
 	report, err := pressed.EvictUnderPressure(ctx)
 
 	// THE CEILING CEPH'S NEARFULL PUTS ON THE TARGET (#1524): one it could not tell leaves
 	// the target alone, and one below it binds; either is said.
 	switch {
+	case !first:
 	case !report.CeilingRead && err == nil:
 		log.Info("could not tell the fill at which the site's cache pool reaches Ceph's nearfull, so it is "+
 			"evicted at its configured target alone", "target", report.Target, "reason", report.CeilingUnread)
@@ -625,6 +649,10 @@ func sweepSuperseded(ctx context.Context, storage cacheEvictor, log *slog.Logger
 		log.Warn("the site's cache pool is past its fill threshold, and what was evicted before is not deleted "+
 			"yet, so nothing more is evicted until it is", "fill", report.Fill, "threshold", report.Threshold,
 			"reason", report.Deferred)
+	case report.Pressed() && report.Evicted == 0 && err == nil:
+		log.Warn("the site's cache pool is past its fill threshold, and no cache generation can be evicted "+
+			"now: each is in use, was used within the hour or is kept by a newer one", "fill", report.Fill,
+			"threshold", report.Threshold, "evicted", report.Evicted)
 	case report.Pressed():
 		log.Warn("the site's cache pool is past its fill threshold, so the least recently used cache "+
 			"generations are evicted ahead of their retention", "fill", report.Fill,
@@ -634,6 +662,8 @@ func sweepSuperseded(ctx context.Context, storage cacheEvictor, log *slog.Logger
 		log.Warn("could not evict cache generations while the site's cache pool is short of room; "+
 			"will retry", "error", err)
 	}
+
+	return report.Pressed() && report.Evicted > 0
 }
 
 // attachmentSweeper is a store that attaches volumes to this node's own instance and
