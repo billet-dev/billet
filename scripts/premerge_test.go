@@ -92,16 +92,23 @@ exit 0
 // the server is ready, and names port 54329 for it; a run fails where
 // FAKE_DOCKER_RUN_FAIL is set. As Docker does, a run makes its container a volume, a file
 // of VOLUMES where that is set, and a removal keeps it unless it is given -v. With
-// HANG_LEDGER=docker the run says so in HUNG once it has, and does not return.
+// HANG_LEDGER=docker the run says so in HUNG once it has, and does not return; with
+// HANG_LEDGER=late it says so first, and the container is made a second later, whatever
+// became of the run, which HUNG.made then says.
 const premergeDocker = `#!/bin/sh
 { printf %s docker; ` + recordArgv + `; } >> "$STEPS"
 case "$1" in
 run)
 	[ -z "${FAKE_DOCKER_RUN_FAIL-}" ] || exit 1
+	if [ "${HANG_LEDGER-}" = late ]; then
+		(trap '' INT TERM; : > "$HUNG"; sleep 1; : > "$VOLUMES/$5"; : > "$HUNG.made") >/dev/null 2>&1 &
+		exec sleep 300
+	fi
 	[ -z "${VOLUMES-}" ] || : > "$VOLUMES/$5"
 	if [ "${HANG_LEDGER-}" = docker ]; then : > "$HUNG"; exec sleep 300; fi
 	echo 0123abcd
 	;;
+inspect) [ -e "${VOLUMES-}/$2" ] || exit 1 ;;
 rm)
 	for last; do :; done
 	case " $* " in *" -v "*) [ -z "${VOLUMES-}" ] || rm -f "$VOLUMES/$last" ;; esac

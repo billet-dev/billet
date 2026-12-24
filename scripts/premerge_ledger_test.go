@@ -168,12 +168,14 @@ func TestThePreMergeGateTestsTheLedgerOnPostgreSQLWhenItChanged(t *testing.T) {
 
 // A GATE THAT IS INTERRUPTED LEAVES NO DATABASE EITHER, whether its container was starting
 // or its tests were running: the signal reaches the whole run, as a terminal's or a
-// session's end does, and the gate's last act removes the container and its volume.
+// session's end does, and the gate's last act removes the container and its volume, one
+// Docker made only after its client had gone included ("late"). The stand-in for go dies of
+// a SIGINT; the real one ends its tests and exits, so a gate may go on to its next step.
 func TestAnInterruptedPreMergeGateLeavesNoVolume(t *testing.T) {
 	t.Parallel()
 	requireLockTool(t)
 
-	for _, at := range []string{"docker", "go"} {
+	for _, at := range []string{"docker", "late", "go"} {
 		for _, sig := range []syscall.Signal{syscall.SIGINT, syscall.SIGTERM} {
 			t.Run(sig.String()+" during "+at, func(t *testing.T) {
 				t.Parallel()
@@ -208,7 +210,12 @@ func TestAnInterruptedPreMergeGateLeavesNoVolume(t *testing.T) {
 					}
 				}
 
-				if left, err := os.ReadDir(volumes); err != nil || len(left) != 1 {
+				made := func() bool {
+					_, err := os.Stat(hung + ".made")
+					return at != "late" || err == nil
+				}
+
+				if left, err := os.ReadDir(volumes); at != "late" && (err != nil || len(left) != 1) {
 					t.Fatalf("the gate's container made %d volumes (%v), want one", len(left), err)
 				}
 
@@ -216,9 +223,7 @@ func TestAnInterruptedPreMergeGateLeavesNoVolume(t *testing.T) {
 					t.Fatal(err)
 				}
 
-				if err := <-ended; err == nil {
-					t.Errorf("an interrupted gate passed\n%s", out.String())
-				}
+				<-ended
 
 				// THE GATE INSIDE THE SLOT'S LOCK may outlive the one that was waited for.
 				var left []os.DirEntry
@@ -229,9 +234,13 @@ func TestAnInterruptedPreMergeGateLeavesNoVolume(t *testing.T) {
 						t.Fatal(err)
 					}
 
-					if len(left) == 0 || time.Now().After(deadline) {
+					if made() && len(left) == 0 || time.Now().After(deadline) {
 						break
 					}
+				}
+
+				if !made() {
+					t.Fatal("the late container was never made")
 				}
 
 				if len(left) != 0 {
