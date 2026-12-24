@@ -33,6 +33,19 @@ A compute lease has no TTL. Silence from a host proves nothing about a VMM there
 
 A launch whose answer was lost stays charged, and the controller asks again; a destroy the backend only accepted stays charged, and it is asked again until a later answer proves the VMM gone.
 
+### A VMM whose jail is gone
+
+"No instance" is the host's answer only where there is neither a jail nor a running process. On Firecracker a jail is a directory under the node's chroot base, and one removed by hand, or a chroot base unmounted, leaves its VMM running ([#1212](https://github.com/billet-dev/billet/issues/1212)). So a host with no jail for a VMM also reads the VMM's cgroup, which it cannot leave: while that holds a process, in it or beneath it, or cannot be read, the host answers an error, and the workspace's checkout, home and capacity all stay held. After a restart of the host the cgroups are gone with the processes, and the answer is "no instance" as before.
+
+`billet check` on the node names each such cgroup under `microVMs without a jail`, and the control plane's log carries the host's error each time it asks. To end one:
+
+1. Read what runs in it: `cat <cgroup>/cgroup.procs`, and the same in any directory beneath it. Another deployment on the same host has its jails under its own chroot base, so a VMM of its own is listed here too: leave that one alone.
+2. If the chroot base was only unmounted, mount it again and stop there: billet finds the jail and the VMM is an ordinary one.
+3. Otherwise end the VMM: `echo 1 > <cgroup>/cgroup.kill`, as root. Its guest loses what it had not written, as at a power cut.
+4. The host's next two answers, at least two minutes apart, release what it held, and the workspace then needs recovery.
+
+A process that does not end when it is killed is stuck in the kernel, usually on storage that does not answer. Nothing is released while it is there, because it may still write to the checkout. Restore the storage, or restart the host.
+
 ## A golden build that fails to start
 
 A golden build whose launch its host read as failed (its store or its VMM answered with a refusal) is never launched again by itself: its golden fails with that first failure, as soon as the host has proved nothing of the launch is left ([#2402](https://github.com/billet-dev/billet/issues/2402)). A brief fault of the store therefore fails a golden that a second try might have built: `billet workspaces goldens show` gives the command that asks for it again, then why it failed. A golden rebuilt because its repository changed is the same: the repository stays on its older golden until its branch moves again, its cadence comes round or an operator builds it, and `billet workspaces goldens rebuilds` shows the failure and the command.
