@@ -1090,6 +1090,9 @@ func (c *Controller) askForRelease(ctx context.Context, s browser.Session, cmp w
 		}
 
 		if g.Passkeys == workspace.GoldenPasskeysNotRefused {
+			c.log.Warn("an interactive session waits on a golden whose Chrome does not refuse passkeys", "session", s.ID,
+				"golden", g.ID, "product", g.PasskeysProduct)
+
 			reason, due = browser.ReleasePasskeysNotRefused, true
 		}
 	}

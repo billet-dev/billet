@@ -651,6 +651,11 @@ func (r *Runner) passkeysOf(ctx context.Context, host provider.BrowserHost, name
 		case <-pause.C:
 			answer, err = ask()
 		}
+
+		if err != nil || answer != guestbrowser.PasskeysNotRefused {
+			r.log.Warn("a browser session's engine said once that its Chrome does not refuse passkeys, and not when "+
+				"asked again", "session", session)
+		}
 	}
 
 	switch {
