@@ -65,7 +65,7 @@ name=${BILLET_UNIT_SANDBOX_NAME:-billet-unit-sandboxes-$$}
 container=
 cleanup() {
     if [ -n "${container}" ]; then
-        docker rm -f "${container}" >/dev/null 2>&1 || true
+        docker rm -f -v "${container}" >/dev/null 2>&1 || true
     fi
 }
 trap cleanup EXIT INT TERM

@@ -166,6 +166,12 @@ func TestAStartsRefusalIsTheAPIsWord(t *testing.T) {
 		}
 	}
 
+	// A DEPLOYMENT ADMITTING NOTHING FOR NOW (#2317), as while it is stopped or started again, is a wait,
+	// never the could-not-read its caller would take as an outcome unknown.
+	if err := startRefusal(fmt.Errorf("browserctl: %w", alloc.ErrAdmissionSealed)); !errors.Is(err, api.ErrBrowsersSealed) {
+		t.Errorf("a start while the deployment is sealed = %v, want ErrBrowsersSealed", err)
+	}
+
 	// A QUOTA A LATER GOLDEN MET is still the 429 it is: the wait keeps it beneath.
 	exceeded := &application.Exceeded{Which: application.QuotaConcurrentSessions, Limit: 1}
 	if err := startRefusal(errors.Join(fmt.Errorf("golden g1: %w", starting), exceeded)); !errors.Is(err,

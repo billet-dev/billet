@@ -437,3 +437,74 @@ func TestAHostIsWaitedForItsFingerprintOnlyWhereItWillBeAsked(t *testing.T) {
 		}
 	}
 }
+
+// A SESSION REFUSED WHILE ITS ONE NODE RESTARTS IS A WAIT (#2317), from the withdrawal its process sends as
+// it stops until a successor that registers ready can take it: with a list or without one, a start answers
+// no room or a host starting, which the API says when to ask again after (TestAStartsRefusalIsTheAPIsWord
+// and api's), never the not offered a client takes as final; and then it is placed.
+func TestASessionWaitsOutItsNodesRestart(t *testing.T) {
+	t.Parallel()
+
+	for name, hosts := range map[string][]string{"no list": nil, "a list": {"example.com"}} {
+		a, epoch := newBrowserAllocator(t, nil)
+		g := publishedBrowserGoldenOf(t, a, epoch, "browser-image@verified")
+		req := aSessionRequest(newApp(t, a), g)
+		req.AllowedHosts = hosts
+
+		register := func(process string) int64 {
+			t.Helper()
+
+			reg := testRegistration(wsHost, config.ProviderFirecracker)
+			reg.VCPU, reg.Memory, reg.Incarnation = 8, 16*config.GiB, process
+			reg.WireMax, reg.WireVersion = GoldenFingerprintWireVersion, GoldenFingerprintWireVersion
+			reg.RunsWorkspaces, reg.BuildsGoldens, reg.GoldenStore, reg.RunsBrowsers = true, true, wsStore, true
+
+			next, err := a.RegisterNode(t.Context(), reg)
+			if err != nil {
+				t.Fatalf("RegisterNode: %v", err)
+			}
+
+			return next
+		}
+
+		waits := func(when string) {
+			t.Helper()
+
+			_, _, created := a.CreateBrowserSession(t.Context(), req)
+			if !errors.Is(created, ErrNoCapacity) || errors.Is(created, ErrAllowedHostsNotEnforced) ||
+				errors.Is(created, ErrNoEnforcingHost) || errors.Is(created, ErrGoldenStale) ||
+				errors.Is(created, ErrBrowserHostStarting) != (hosts != nil) {
+				t.Errorf("%s, %s: a start answered %v, want a wait", name, when, created)
+			}
+
+			if err := a.JudgeSessionAllowedHosts(t.Context(), req); err != nil {
+				t.Errorf("%s, %s: its list was judged %v, want its placement to answer", name, when, err)
+			}
+		}
+
+		// AN ORDINARY HOST BEFORE ITS STOP, asked its fingerprint under the registration it then withdraws, so
+		// only the withdrawal, and then that registration's end, keeps a session from it.
+		stopping := register("before")
+		if err := a.RecordNodeFingerprint(t.Context(), wsHost, stopping, g.FingerprintKey(), wsFingerprint); err != nil {
+			t.Fatalf("RecordNodeFingerprint: %v", err)
+		}
+
+		if err := a.NodeWithdrawn(t.Context(), wsHost, stopping, "before"); err != nil {
+			t.Fatalf("NodeWithdrawn: %v", err)
+		}
+
+		waits("withdrawn")
+
+		started := register("after")
+
+		waits("registered again, not yet asked its fingerprint")
+
+		if err := a.RecordNodeFingerprint(t.Context(), wsHost, started, g.FingerprintKey(), wsFingerprint); err != nil {
+			t.Fatalf("RecordNodeFingerprint: %v", err)
+		}
+
+		if _, cmp, err := a.CreateBrowserSession(t.Context(), req); err != nil || cmp.Node != wsHost {
+			t.Errorf("%s, once it is back: %v on %q, want it placed", name, err, cmp.Node)
+		}
+	}
+}

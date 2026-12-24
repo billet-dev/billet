@@ -314,6 +314,8 @@ func TestAStartIsRefusedAsItShouldBe(t *testing.T) {
 			http.StatusNotImplemented, api.CodeNotOffered, ""},
 		"a list whose host is starting": {api.ErrBrowserHostStarting, `{"allowed_hosts": ["a.example"]}`,
 			http.StatusServiceUnavailable, api.CodeUnavailable, "5"},
+		"a deployment admitting nothing for now": {api.ErrBrowsersSealed, `{}`, http.StatusServiceUnavailable,
+			api.CodeUnavailable, "5"},
 		"two lists naming nothing in common": {api.ErrAllowedHostsConflict, `{"context_id": "c1"}`,
 			http.StatusConflict, api.CodeAllowedHostsConflict, ""},
 		"a list billet did not write": {api.ErrAllowedHostsUnreadable, `{}`, http.StatusServiceUnavailable,
@@ -346,6 +348,23 @@ func TestAStartingBrowserHostIsSaidInItsOwnWords(t *testing.T) {
 		"/api/v1/browser/sessions", `{"allowed_hosts": ["a.example"]}`)
 	if code != http.StatusServiceUnavailable || !strings.Contains(string(body), "is starting, or away, and has not yet said it can run one") {
 		t.Errorf("a start while its host is starting answered %d %s, want 503 saying the host is starting", code, body)
+	}
+}
+
+// A DEPLOYMENT THAT ADMITS NOTHING FOR NOW IS SAID IN ITS OWN WORDS (#2317), and that nothing was
+// started, never no room nor a host that is starting, whose status, code and wait it shares.
+func TestASealedDeploymentIsSaidInItsOwnWords(t *testing.T) {
+	t.Parallel()
+
+	g := keyGrant(t, wsID(7), wsID(8), webauth.ScopeBrowserSessions)
+	b := twoApplications()
+	b.err = api.ErrBrowsersSealed
+
+	code, body := send(t, browsersAPI(t, b), g, http.MethodPost, "/api/v1/browser/sessions",
+		"/api/v1/browser/sessions", `{}`)
+	if code != http.StatusServiceUnavailable || !strings.Contains(string(body), "not accepting new browser sessions") ||
+		!strings.Contains(string(body), "nothing was started") {
+		t.Errorf("a start while the deployment is sealed answered %d %s, want 503 saying so", code, body)
 	}
 }
 
