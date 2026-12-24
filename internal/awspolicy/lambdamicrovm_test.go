@@ -64,7 +64,22 @@ func TestALambdaMicroVMNodesGrantIsItsDeploymentsImages(t *testing.T) {
  "Resource":["arn:aws:lambda:us-west-2:123456789012:microvm-image:billet-*"],
  "Condition":{"StringEquals":{"aws:ResourceTag/sh.billet.owner":"dep-1"}}},
 {"Sid":"BilletMicroVMArtifacts","Effect":"Allow","Action":["s3:GetObject","s3:PutObject"],
- "Resource":["arn:aws:s3:::billet-artifacts/billet-microvm-images/dep-1/billet-*"]}]}`)
+ "Resource":["arn:aws:s3:::billet-artifacts/billet-microvm-images/dep-1/billet-*"]},
+{"Sid":"BilletMicroVMLogCreate","Effect":"Allow","Action":["logs:CreateLogGroup"],
+ "Resource":["arn:aws:logs:us-west-2:123456789012:log-group:/aws/lambda-microvms/billet-*",
+  "arn:aws:logs:us-west-2:123456789012:log-group:/aws/lambda-microvms/billet-*:*"],
+ "Condition":{"StringEquals":{"aws:RequestTag/sh.billet.owner":"dep-1"},
+  "ForAllValues:StringEquals":{"aws:TagKeys":["sh.billet.owner"]}}},
+{"Sid":"BilletMicroVMLogTagOwn","Effect":"Allow","Action":["logs:TagResource"],
+ "Resource":["arn:aws:logs:us-west-2:123456789012:log-group:/aws/lambda-microvms/billet-*",
+  "arn:aws:logs:us-west-2:123456789012:log-group:/aws/lambda-microvms/billet-*:*"],
+ "Condition":{"StringEquals":{"aws:RequestTag/sh.billet.owner":"dep-1","aws:ResourceTag/sh.billet.owner":"dep-1"},
+  "ForAllValues:StringEquals":{"aws:TagKeys":["sh.billet.owner"]}}},
+{"Sid":"BilletMicroVMLogKeep","Effect":"Allow",
+ "Action":["logs:PutRetentionPolicy","logs:DescribeLogStreams","logs:GetLogEvents","logs:DeleteLogGroup"],
+ "Resource":["arn:aws:logs:us-west-2:123456789012:log-group:/aws/lambda-microvms/billet-*",
+  "arn:aws:logs:us-west-2:123456789012:log-group:/aws/lambda-microvms/billet-*:*"],
+ "Condition":{"StringEquals":{"aws:ResourceTag/sh.billet.owner":"dep-1"}}}]}`)
 }
 
 func imageBuilderInputs(owner string) Inputs {
@@ -182,19 +197,24 @@ func TestALambdaMicroVMNodeWithoutABuildHoldsNoImageWrite(t *testing.T) {
 	}
 }
 
-// THE BUILD ROLE READS THE CODE ARTIFACTS AND NOTHING ELSE.
-func TestALambdaMicroVMBuildRoleReadsTheArtifactsAlone(t *testing.T) {
+// THE BUILD ROLE READS THE CODE ARTIFACTS AND WRITES ITS LOG to a group tagged as its deployment's,
+// and makes no group (#2459).
+func TestALambdaMicroVMBuildRoleReadsTheArtifactsAndWritesItsLog(t *testing.T) {
 	t.Parallel()
 
-	p, err := Inputs{Region: "us-west-2", NoCompute: true,
-		LambdaMicroVMBuildRole: &LambdaMicroVMBuildRole{Bucket: "billet-artifacts"}}.Build()
+	p, err := Inputs{Region: "us-west-2", NoCompute: true, Owner: "dep-1",
+		LambdaMicroVMBuildRole: &LambdaMicroVMBuildRole{Account: "123456789012", Bucket: "billet-artifacts"}}.Build()
 	if err != nil {
 		t.Fatalf("Build: %v", err)
 	}
 
 	samePolicy(t, "lambda-microvm build role", p, `{"Version":"2012-10-17","Statement":[
 {"Sid":"BilletMicroVMBuildArtifacts","Effect":"Allow","Action":["s3:GetObject"],
- "Resource":["arn:aws:s3:::billet-artifacts/billet-microvm-images/*/billet-*"]}]}`)
+ "Resource":["arn:aws:s3:::billet-artifacts/billet-microvm-images/*/billet-*"]},
+{"Sid":"BilletMicroVMBuildLog","Effect":"Allow","Action":["logs:CreateLogStream","logs:PutLogEvents"],
+ "Resource":["arn:aws:logs:us-west-2:123456789012:log-group:/aws/lambda-microvms/billet-*",
+  "arn:aws:logs:us-west-2:123456789012:log-group:/aws/lambda-microvms/billet-*:*"],
+ "Condition":{"StringEquals":{"aws:ResourceTag/sh.billet.owner":"dep-1"}}}]}`)
 }
 
 // WHAT A LAMBDA-MICROVM GRANT REFUSES, each by the clause that names it.
@@ -248,17 +268,18 @@ func TestALambdaMicroVMGrantRefusesWhatItCannotScope(t *testing.T) {
 	}
 
 	for _, tc := range []struct {
-		name, region, bucket, claim string
+		name, region, account, bucket, claim string
 	}{
-		{"no bucket", "us-west-2", "", "artifact bucket"},
-		{"a wildcard", "us-west-2", "b*", "wildcard"},
-		{"no region", "", "b", "region in the aws partition"},
+		{"no bucket", "us-west-2", "123456789012", "", "artifact bucket"},
+		{"a wildcard", "us-west-2", "123456789012", "b*", "wildcard"},
+		{"no region", "", "123456789012", "b", "region in the aws partition"},
+		{"no account", "us-west-2", "", "b", "12-digit"},
 	} {
 		t.Run("build role/"+tc.name, func(t *testing.T) {
 			t.Parallel()
 
 			_, err := Inputs{Region: tc.region, NoCompute: true,
-				LambdaMicroVMBuildRole: &LambdaMicroVMBuildRole{Bucket: tc.bucket}}.Build()
+				LambdaMicroVMBuildRole: &LambdaMicroVMBuildRole{Account: tc.account, Bucket: tc.bucket}}.Build()
 			if err == nil || !strings.Contains(err.Error(), tc.claim) {
 				t.Errorf("Build: %v, want a refusal naming %q", err, tc.claim)
 			}

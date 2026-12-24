@@ -170,5 +170,7 @@ func (p *Provider) ReclaimGolden(ctx context.Context, builder string) error {
 		return fmt.Errorf("lambdamicrovm: delete %s's image: %w", name, err)
 	}
 
+	p.deleteLog(ctx, name)
+
 	return nil
 }

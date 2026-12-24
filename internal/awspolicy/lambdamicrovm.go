@@ -6,6 +6,7 @@ import (
 	"regexp"
 
 	"github.com/billet-dev/billet/internal/archivestore"
+	"github.com/billet-dev/billet/internal/awslogs"
 	"github.com/billet-dev/billet/internal/awsmicrovm"
 	"github.com/billet-dev/billet/internal/config"
 	"github.com/billet-dev/billet/internal/provider/ec2"
@@ -52,9 +53,12 @@ type LambdaMicroVMImageBuilder struct {
 }
 
 // LambdaMicroVMBuildRole is the role Lambda builds a golden's image AS: it reads the code
-// artifacts and nothing else (a build role granted s3:GetObject alone built images, measured
-// 2026-12-12).
+// artifacts, and writes its log to a group its node made and tagged as this deployment's (#2459).
+// It may make no group: Lambda wrote to one already there without that, and wrote nothing to one
+// tagged as another deployment's or not at all (measured 2026-12-24).
 type LambdaMicroVMBuildRole struct {
+	// Account is the 12-digit account the images' log groups are in.
+	Account string
 	// Bucket is node.lambda_microvm.build.artifact_bucket.
 	Bucket string
 }
@@ -101,7 +105,7 @@ func lambdaMicroVMStatements(partition, region, owner string, m LambdaMicroVM) (
 		lambdamicrovm.ImageNamePattern())
 	ownerKey := "aws:ResourceTag/" + lambdamicrovm.OwnerTagKey
 
-	stmts := make([]Statement, 0, 11)
+	stmts := make([]Statement, 0, 14)
 	stmts = append(stmts,
 		// THE LISTINGS, which IAM authorizes on no resource.
 		Statement{
@@ -181,7 +185,12 @@ func lambdaMicroVMStatements(partition, region, owner string, m LambdaMicroVM) (
 		return nil, err
 	}
 
-	return append(stmts,
+	logs, err := imageLogStatements(partition, region, m.Account, owner)
+	if err != nil {
+		return nil, err
+	}
+
+	return append(append(stmts,
 		// THE BUILDER ROLE, assumed to create an image: never the node's own create, whose build
 		// needs the egress the node is denied.
 		Statement{
@@ -199,7 +208,7 @@ func lambdaMicroVMStatements(partition, region, owner string, m LambdaMicroVM) (
 			Resource: []string{fmt.Sprintf("arn:%s:s3:::%s/%s", partition, b.Bucket,
 				lambdamicrovm.ArtifactPattern(deployment))},
 		},
-	), nil
+	), logs...), nil
 }
 
 // lambdaMicroVMImageBuilderStatements is the builder role's grant.
@@ -273,24 +282,72 @@ func lambdaMicroVMImageBuilderStatements(partition, suffix, region, owner string
 	}, nil
 }
 
-// lambdaMicroVMBuildRoleStatement is the build role's one grant: reading the code artifacts.
-func lambdaMicroVMBuildRoleStatement(partition, region string, r LambdaMicroVMBuildRole) (Statement, error) {
+// lambdaMicroVMBuildRoleStatements is the build role's one grant: reading the code artifacts.
+func lambdaMicroVMBuildRoleStatements(partition, region, owner string, r LambdaMicroVMBuildRole) ([]Statement,
+	error,
+) {
 	if err := lambdaMicroVMPartition(partition, region); err != nil {
-		return Statement{}, err
+		return nil, err
+	}
+
+	if !accountPattern.MatchString(r.Account) {
+		return nil, fmt.Errorf("awspolicy: the lambda-microvm images' account %q is not a 12-digit account id", r.Account)
 	}
 
 	if r.Bucket == "" {
-		return Statement{}, errors.New("awspolicy: a lambda-microvm build role needs its artifact bucket")
+		return nil, errors.New("awspolicy: a lambda-microvm build role needs its artifact bucket")
 	}
 
 	if err := literalARNComponent("artifact bucket", r.Bucket); err != nil {
-		return Statement{}, err
+		return nil, err
 	}
 
-	return Statement{
-		Sid: "BilletMicroVMBuildArtifacts", Effect: "Allow",
-		Action:   []string{archivestore.IAMS3GetObject},
-		Resource: []string{fmt.Sprintf("arn:%s:s3:::%s/%s", partition, r.Bucket, lambdamicrovm.ArtifactPattern("*"))},
+	return []Statement{
+		{
+			Sid: "BilletMicroVMBuildArtifacts", Effect: "Allow",
+			Action:   []string{archivestore.IAMS3GetObject},
+			Resource: []string{fmt.Sprintf("arn:%s:s3:::%s/%s", partition, r.Bucket, lambdamicrovm.ArtifactPattern("*"))},
+		},
+		{
+			Sid: "BilletMicroVMBuildLog", Effect: "Allow",
+			Action: awslogs.WriterIAMActions(), Resource: imageLogGroups(partition, region, r.Account),
+			Condition: ownerTagCondition("aws:ResourceTag/"+lambdamicrovm.OwnerTagKey, owner),
+		},
+	}, nil
+}
+
+// imageLogGroups is every golden image's log group, and the streams in it.
+func imageLogGroups(partition, region, account string) []string {
+	group := fmt.Sprintf("arn:%s:logs:%s:%s:log-group:%s", partition, region, account,
+		awslogs.GroupOf(lambdamicrovm.ImageNamePattern()))
+
+	return []string{group, group + ":*"}
+}
+
+// imageLogStatements are what a node keeps its images' log groups with (#2459): one made only under
+// its deployment's owner tag, and one read, kept or deleted only while it carries it.
+func imageLogStatements(partition, region, account, owner string) ([]Statement, error) {
+	groups := imageLogGroups(partition, region, account)
+	carries := ownerTagCondition("aws:ResourceTag/"+lambdamicrovm.OwnerTagKey, owner)
+
+	asks, err := mergeConditions(ownerTagCondition("aws:RequestTag/"+lambdamicrovm.OwnerTagKey, owner),
+		map[string]any{"ForAllValues:StringEquals": map[string]any{"aws:TagKeys": []string{lambdamicrovm.OwnerTagKey}}})
+	if err != nil {
+		return nil, err
+	}
+
+	// THE TAGGING IS HELD TO A GROUP ALREADY CARRYING THE TAG, which one being made does: held to the
+	// tag asked for alone, a node retagged another deployment's group as its own and deleted it
+	// (both measured 2026-12-24).
+	both, err := mergeConditions(asks, carries)
+	if err != nil {
+		return nil, err
+	}
+
+	return []Statement{
+		{Sid: "BilletMicroVMLogCreate", Effect: "Allow", Action: awslogs.CreateIAMActions(), Resource: groups, Condition: asks},
+		{Sid: "BilletMicroVMLogTagOwn", Effect: "Allow", Action: []string{awslogs.ActionTag}, Resource: groups, Condition: both},
+		{Sid: "BilletMicroVMLogKeep", Effect: "Allow", Action: awslogs.GroupIAMActions(), Resource: groups, Condition: carries},
 	}, nil
 }
 

@@ -48,12 +48,12 @@ Four principals, each with exactly what `billet init iam` prints for the node's 
 
 | Role | Trusted by | Its grant |
 |---|---|---|
-| The node's | the instance it runs on (`ec2.amazonaws.com`) | `billet init iam`: runs, reaches and ends only MicroVMs of this deployment's own `billet-*` images, reads any `billet-*` image, passes the deployment's connector (its versions too) and Lambda's ingress connector, reads the connector and its network, assumes the image builder, puts and reads the code artifacts under `billet-microvm-images/`, and deletes its goldens' images; it is denied Lambda's `INTERNET_EGRESS` connector, in every region |
+| The node's | the instance it runs on (`ec2.amazonaws.com`) | `billet init iam`: runs, reaches and ends only MicroVMs of this deployment's own `billet-*` images, reads any `billet-*` image, passes the deployment's connector (its versions too) and Lambda's ingress connector, reads the connector and its network, assumes the image builder, puts and reads the code artifacts under `billet-microvm-images/`, deletes its goldens' images, and makes, reads and deletes those images' log groups; it is denied Lambda's `INTERNET_EGRESS` connector, in every region |
 | The image builder (`build.builder_role`) | the node's role, by its ARN alone | `billet init iam --image-builder-role`: creates and tags an image under this deployment's owner tag, passes `INTERNET_EGRESS` for the image's build, passes the build role to Lambda, and runs nothing |
-| The build role (`build.role`) | `lambda.amazonaws.com` | `billet init iam --build-role`: reads the code artifacts and nothing else |
+| The build role (`build.role`) | `lambda.amazonaws.com` | `billet init iam --build-role`: reads the code artifacts, writes its images' logs to log groups tagged as this deployment's, and nothing else |
 | The connector's operator | `lambda.amazonaws.com` | the network-interface actions above |
 
-The node's grant takes `--account`, the account its images live in, and scopes everything by the deployment's id (`--deployment`, else the config's `server.deployment_id`, else the state directory's), so name or mint the deployment's identity first, as the browser deployment module does before billet first starts ([#2367](https://github.com/billet-dev/billet/issues/2367)); `--account-wide` scopes by the owner tag's presence instead, which is safe only for one deployment an account. And an S3 bucket for the code artifacts, which the node writes under `billet-microvm-images/` and never overwrites.
+The node's and the build role's grants take `--account`, the account the images live in, and scope everything by the deployment's id (`--deployment`, else the config's `server.deployment_id`, else the state directory's), so name or mint the deployment's identity first, as the browser deployment module does before billet first starts ([#2367](https://github.com/billet-dev/billet/issues/2367)); `--account-wide` scopes by the owner tag's presence instead, which is safe only for one deployment an account. And an S3 bucket for the code artifacts, which the node writes under `billet-microvm-images/` and never overwrites.
 
 An image's build needs the internet, which a build through the deployment's connector does not have (a build naming it failed with no log, measured 2026-12-12), and the node's grant refuses Lambda's own egress: so the node assumes the image builder for the create alone. A session's run from an image built that way names the deployment's connector and is not asked to pass `INTERNET_EGRESS` (measured 2026-12-13).
 
@@ -155,14 +155,22 @@ A session's way out is proved at its start: the agent in its MicroVM proves the 
 
 ### When an image does not build
 
-The golden fails with "its image did not build, or was deleted, before it was captured". Any golden already published keeps serving. billet cannot say why yet ([#2459](https://github.com/billet-dev/billet/issues/2459)): the cause is in the build's own log, which AWS writes only where the build role may, and the role above may not. The likeliest causes:
+The golden fails, and any golden already published keeps serving. Since AWS writes each build's log to CloudWatch, billet keeps the end of it: `billet workspaces goldens show <golden>` prints its last lines (at most 8 KiB) as the build's own report, not billet's words, with control characters replaced, and nothing at all of a log that holds something shaped like a GitHub token. The reason is usually in the last few lines: the Dockerfile step that failed, or the agent's `refused a hook` line with `hook=validate`.
+
+The likeliest causes:
 
 - **The build could not reach the internet**, from which it installs Amazon Linux's packages and Google's Chrome. The image builder must be allowed to pass `INTERNET_EGRESS`, and Google's and Amazon's repositories must have answered.
 - **The build role could not read the code artifact**, because its policy names another bucket or the bucket's key refuses it.
 - **Chrome did not start in the image's validation**, which starts it once.
 - **The image's Chrome does not refuse passkey requests** ([Passkeys in a session](../operating/browsers.md#passkeys-in-a-session)). Each build installs Google's current stable Chrome, so this can begin with no change of yours. Keep the golden you have, and report it.
 
-To read the cause, let the build role write the log and build the golden again. Give it a policy of its own with `logs:CreateLogGroup`, `logs:CreateLogStream`, `logs:PutLogEvents` and `logs:TagResource` on `arn:aws:logs:REGION:ACCOUNT:log-group:/aws/lambda-microvms/billet-*` and the same with `:*` after it, which is what a build was measured to log with (2026-12-12). A build that reached its own steps then writes them to CloudWatch, in the group named for the image, and one that reached its validation writes the agent's `refused a hook` line with `hook=validate`, which holds the reason. A build AWS ended before that writes nothing even with the grant (measured 2026-12-12, for one through a network connector): look at the image version's state and its `CreateMicrovmImage` event in CloudTrail instead. Delete the group and the policy when you are done, since billet removes neither.
+**When the golden says its build's log could not be read**, one of these is why:
+
+- **The node's role or the build role holds a policy from before billet read these logs** ([#2459](https://github.com/billet-dev/billet/issues/2459)). Images still build without the new statements. Attach what `billet init iam` and `billet init iam --build-role` print now, or apply the browser deployment module, and build the golden again. The node logs `could not make a golden image's log group` when its own policy is the old one.
+- **AWS ended the build before it wrote anything** (measured 2026-12-12, for one through a network connector). Look at the image version's state and its `CreateMicrovmImage` event in CloudTrail.
+- **The image was deleted**, not failed.
+
+billet makes each image's log group itself, `/aws/lambda-microvms/<image>`, tagged with the deployment's `sh.billet.owner`, before it asks for the image, and has its lines expire after seven days. The build role can write only to a group with that tag and can make none. The group is deleted with its golden's image, or at a failed build's end once billet has read it. A log billet could not read is left for you: its lines expire, and the empty group stays until you delete it.
 
 ## What was measured
 

@@ -10,6 +10,23 @@
       "Resource": [
         "arn:aws:s3:::tfartifactbucket/billet-microvm-images/*/billet-*"
       ]
+    },
+    {
+      "Sid": "BilletMicroVMBuildLog",
+      "Effect": "Allow",
+      "Action": [
+        "logs:CreateLogStream",
+        "logs:PutLogEvents"
+      ],
+      "Resource": [
+        "arn:aws:logs:us-west-2:000000000000:log-group:/aws/lambda-microvms/billet-*",
+        "arn:aws:logs:us-west-2:000000000000:log-group:/aws/lambda-microvms/billet-*:*"
+      ],
+      "Condition": {
+        "StringEquals": {
+          "aws:ResourceTag/sh.billet.owner": "decafbaddecafbaddecafbaddecafbad"
+        }
+      }
     }
   ]
 }

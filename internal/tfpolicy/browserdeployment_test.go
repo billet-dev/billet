@@ -65,8 +65,10 @@ func browserDeploymentPolicyCases() map[string]awspolicy.Inputs {
 			LambdaMicroVMImageBuilder: &awspolicy.LambdaMicroVMImageBuilder{BuildRole: browserBuildRolePlaceholder},
 		},
 		"build-role-policy.json": {
-			Partition: "aws", Region: browserRegionPlaceholder, NoCompute: true,
-			LambdaMicroVMBuildRole: &awspolicy.LambdaMicroVMBuildRole{Bucket: browserArtifactsPlaceholder},
+			Partition: "aws", Region: browserRegionPlaceholder, NoCompute: true, Owner: browserOwnerPlaceholder,
+			LambdaMicroVMBuildRole: &awspolicy.LambdaMicroVMBuildRole{
+				Account: browserAccountPlaceholder, Bucket: browserArtifactsPlaceholder,
+			},
 		},
 		"controller-policy.json": {
 			Partition: "aws", DNSSuffix: "amazonaws.com", Region: browserRegionPlaceholder, NoCompute: true,

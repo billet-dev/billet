@@ -157,16 +157,16 @@ func TestInitIAMPrintsALambdaMicroVMImageBuildersGrant(t *testing.T) {
 	}
 }
 
-// THE BUILD ROLE'S GRANT IS ITS BUCKET'S READ ALONE, and says it is the build role's.
+// THE BUILD ROLE'S GRANT IS ITS BUCKET'S READ AND ITS IMAGES' LOGS, and says it is the build role's.
 func TestInitIAMPrintsALambdaMicroVMBuildRolesGrant(t *testing.T) {
 	t.Parallel()
 
-	p, stderr, err := runMicroVMIAM(t, lambdaMicroVMIAMFlags{build: true})
+	p, stderr, err := runMicroVMIAM(t, lambdaMicroVMIAMFlags{build: true, account: "123456789012", deployment: testDeployID})
 	if err != nil {
 		t.Fatal(err)
 	}
 
-	if len(p.Statement) != 1 || p.Statement[0].Sid != "BilletMicroVMBuildArtifacts" ||
+	if len(p.Statement) != 2 || p.Statement[1].Sid != "BilletMicroVMBuildLog" || p.Statement[0].Sid != "BilletMicroVMBuildArtifacts" ||
 		p.Statement[0].Resource[0] != "arn:aws:s3:::billet-artifacts/billet-microvm-images/*/billet-*" {
 		t.Errorf("the build role's grant is %+v", p.Statement)
 	}
@@ -190,10 +190,10 @@ func TestInitIAMRefusesWhatALambdaMicroVMGrantDoesNotTake(t *testing.T) {
 		{"no account", lambdaMicroVMIAMFlags{deployment: mvmDeployment}, "needs --account"},
 		{"a short account", lambdaMicroVMIAMFlags{account: "1111", deployment: mvmDeployment}, "12-digit"},
 		{"no deployment", lambdaMicroVMIAMFlags{account: "111122223333"}, "could not determine this deployment"},
-		{"a build role with an account", lambdaMicroVMIAMFlags{build: true, account: "111122223333"},
-			"takes no --account"},
-		{"a build role with a deployment", lambdaMicroVMIAMFlags{build: true, deployment: mvmDeployment},
-			"takes no --account"},
+		{"a build role with no deployment", lambdaMicroVMIAMFlags{build: true, account: "111122223333"},
+			"could not determine this deployment"},
+		{"a build role with no account", lambdaMicroVMIAMFlags{build: true, deployment: mvmDeployment},
+			"--build-role needs --account"},
 		{"both roles", lambdaMicroVMIAMFlags{build: true, builder: true}, "two principals"},
 		{"an image builder with an account", lambdaMicroVMIAMFlags{builder: true, account: "111122223333",
 			deployment: mvmDeployment}, "names no account"},
