@@ -75,11 +75,13 @@ func premergeTools() map[string]string {
 
 // premergeGo is the go stand-in: premergeStand's record, with the ledger's DSN and
 // BILLET_TEST_LEDGER before the arguments where a DSN is set, and a failure of such a
-// run of the package FAIL_LEDGER names.
+// run of the package FAIL_LEDGER names. With HANG_LEDGER=go such a run says so in HUNG and
+// does not return.
 const premergeGo = `#!/bin/sh
 { printf %s go; [ -z "${BILLET_TEST_POSTGRES_DSN-}" ] || printf ' dsn=%s ledger=%s' "$BILLET_TEST_POSTGRES_DSN" "${BILLET_TEST_LEDGER-}"; ` +
 	recordArgv + `; } >> "$STEPS"
 [ "${FAIL-}" != go ] || exit 1
+if [ -n "${BILLET_TEST_POSTGRES_DSN-}" ] && [ "${HANG_LEDGER-}" = go ]; then : > "$HUNG"; exec sleep 300; fi
 if [ -n "${BILLET_TEST_POSTGRES_DSN-}" ] && [ -n "${FAIL_LEDGER-}" ]; then
 	case " $* " in *" $FAIL_LEDGER "*) exit 1 ;; esac
 fi
@@ -88,11 +90,22 @@ exit 0
 
 // premergeDocker is the docker stand-in: it records its arguments, starts nothing, says
 // the server is ready, and names port 54329 for it; a run fails where
-// FAKE_DOCKER_RUN_FAIL is set.
+// FAKE_DOCKER_RUN_FAIL is set. As Docker does, a run makes its container a volume, a file
+// of VOLUMES where that is set, and a removal keeps it unless it is given -v. With
+// HANG_LEDGER=docker the run says so in HUNG once it has, and does not return.
 const premergeDocker = `#!/bin/sh
 { printf %s docker; ` + recordArgv + `; } >> "$STEPS"
 case "$1" in
-run) [ -z "${FAKE_DOCKER_RUN_FAIL-}" ] || exit 1; echo 0123abcd ;;
+run)
+	[ -z "${FAKE_DOCKER_RUN_FAIL-}" ] || exit 1
+	[ -z "${VOLUMES-}" ] || : > "$VOLUMES/$5"
+	if [ "${HANG_LEDGER-}" = docker ]; then : > "$HUNG"; exec sleep 300; fi
+	echo 0123abcd
+	;;
+rm)
+	for last; do :; done
+	case " $* " in *" -v "*) [ -z "${VOLUMES-}" ] || rm -f "$VOLUMES/$last" ;; esac
+	;;
 port) echo 127.0.0.1:54329 ;;
 esac
 exit 0
@@ -179,33 +192,7 @@ func premergeFixture(t *testing.T, before ...func(root string)) (root, remote, b
 func runPremerge(t *testing.T, root, remote string, args []string, extra ...string) (int, string, []string) {
 	t.Helper()
 
-	// THE LOCK THE RUN MUST HOLD, which the verify stand-in probes: the first of two gate
-	// slots of the test's own where flock is, and the machine's shared gate lock, under
-	// the case's own cache, where it is not.
-	locks := t.TempDir()
-	slots := filepath.Join(locks, "slot.1") + " " + filepath.Join(locks, "slot.2")
-	probe := filepath.Join(locks, "slot.1")
-	cache := filepath.Join(t.TempDir(), "cache")
-
-	if !lookPath("flock") {
-		probe = filepath.Join(cache, "dev-gate.lock")
-	}
-
-	steps := filepath.Join(t.TempDir(), "steps")
-
-	// ANSIBLE.POSIX AT ITS PIN, where the run is told to look.
-	collections := t.TempDir()
-	hookWrite(t, collections, "ansible_collections/ansible/posix/MANIFEST.json",
-		`{"collection_info": {"namespace": "ansible", "name": "posix", "version": "2.2.2"}}`)
-
-	env := append([]string{"STEPS=" + steps, "PREMERGE_REMOTE=" + remote, "PREMERGE_SLOTS=" + slots,
-		"PREMERGE_ANSIBLE_COLLECTIONS=" + filepath.Join(t.TempDir(), "none") + ":" + collections,
-		"PREMERGE_HEAVY_LOCK=" + filepath.Join(locks, "heavy.lock"),
-		"PROBE_LOCK=" + probe, "XDG_CACHE_HOME=" + cache, "CI=true", "GOCACHE=" + filepath.Join(cache, "go-build"),
-		"GIT_CONFIG_GLOBAL=/dev/null", "GIT_CONFIG_NOSYSTEM=1"}, extra...)
-
-	cmd := gateCommand(t, root, "scripts/gates/premerge.sh", env...)
-	cmd.Args = append(cmd.Args, args...)
+	cmd, steps := premergeCommand(t, root, remote, args, extra...)
 
 	out, err := cmd.CombinedOutput()
 
@@ -237,6 +224,42 @@ func runPremerge(t *testing.T, root, remote string, args []string, extra ...stri
 	}
 
 	return code, string(out), recorded
+}
+
+// premergeCommand is a run of premerge.sh in root, not yet started, and the file its
+// stand-ins record their steps in.
+func premergeCommand(t *testing.T, root, remote string, args []string, extra ...string) (*exec.Cmd, string) {
+	t.Helper()
+
+	// THE LOCK THE RUN MUST HOLD, which the verify stand-in probes: the first of two gate
+	// slots of the test's own where flock is, and the machine's shared gate lock, under
+	// the case's own cache, where it is not.
+	locks := t.TempDir()
+	slots := filepath.Join(locks, "slot.1") + " " + filepath.Join(locks, "slot.2")
+	probe := filepath.Join(locks, "slot.1")
+	cache := filepath.Join(t.TempDir(), "cache")
+
+	if !lookPath("flock") {
+		probe = filepath.Join(cache, "dev-gate.lock")
+	}
+
+	steps := filepath.Join(t.TempDir(), "steps")
+
+	// ANSIBLE.POSIX AT ITS PIN, where the run is told to look.
+	collections := t.TempDir()
+	hookWrite(t, collections, "ansible_collections/ansible/posix/MANIFEST.json",
+		`{"collection_info": {"namespace": "ansible", "name": "posix", "version": "2.2.2"}}`)
+
+	env := append([]string{"STEPS=" + steps, "PREMERGE_REMOTE=" + remote, "PREMERGE_SLOTS=" + slots,
+		"PREMERGE_ANSIBLE_COLLECTIONS=" + filepath.Join(t.TempDir(), "none") + ":" + collections,
+		"PREMERGE_HEAVY_LOCK=" + filepath.Join(locks, "heavy.lock"),
+		"PROBE_LOCK=" + probe, "XDG_CACHE_HOME=" + cache, "CI=true", "GOCACHE=" + filepath.Join(cache, "go-build"),
+		"GIT_CONFIG_GLOBAL=/dev/null", "GIT_CONFIG_NOSYSTEM=1"}, extra...)
+
+	cmd := gateCommand(t, root, "scripts/gates/premerge.sh", env...)
+	cmd.Args = append(cmd.Args, args...)
+
+	return cmd, steps
 }
 
 // premergeSteps is every step the gate runs, in its order, for a change verify sees

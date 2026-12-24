@@ -6,7 +6,9 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+	"syscall"
 	"testing"
+	"time"
 
 	"gopkg.in/yaml.v3"
 )
@@ -77,7 +79,9 @@ func TestThePreMergeGateTestsTheLedgerOnPostgreSQLWhenItChanged(t *testing.T) {
 			root, remote, base := premergeFixture(t)
 			hookWrite(t, root, changed, "changed\n")
 
-			code, out, steps := runPremerge(t, root, remote, []string{base})
+			volumes := t.TempDir()
+
+			code, out, steps := runPremerge(t, root, remote, []string{base}, "VOLUMES="+volumes)
 			if code != 0 {
 				t.Fatalf("premerge.sh exited %d\n%s", code, out)
 			}
@@ -97,10 +101,14 @@ func TestThePreMergeGateTestsTheLedgerOnPostgreSQLWhenItChanged(t *testing.T) {
 				"docker" + argv("port", name, "5432/tcp"),
 				"go dsn=" + dsn + " ledger=" + argv("test", "-count=1", "-timeout", "35m", "./internal/state/"),
 				"go dsn=" + dsn + " ledger=postgres" + argv("test", "-count=1", "-timeout", "20m", "./internal/alloc/"),
-				"docker" + argv("rm", "-f", name),
+				"docker" + argv("rm", "-f", "-v", name),
 			}
 			if !slices.Equal(got, want) {
 				t.Errorf("the ledger's steps were\n%q\nwant\n%q", got, want)
+			}
+
+			if left, err := os.ReadDir(volumes); err != nil || len(left) != 0 {
+				t.Errorf("the finished gate left %d volumes (%v)", len(left), err)
 			}
 		})
 	}
@@ -134,7 +142,7 @@ func TestThePreMergeGateTestsTheLedgerOnPostgreSQLWhenItChanged(t *testing.T) {
 			}
 
 			got := ledgerSteps(steps)
-			if len(got) != 6 || got[len(got)-1] != "docker"+argv("rm", "-f", containerOf(t, got[0])) {
+			if len(got) != 6 || got[len(got)-1] != "docker"+argv("rm", "-f", "-v", containerOf(t, got[0])) {
 				t.Errorf("after a failed test of %s the ledger's steps were %q, want both tests and the removal", pkg, got)
 			}
 		})
@@ -152,10 +160,125 @@ func TestThePreMergeGateTestsTheLedgerOnPostgreSQLWhenItChanged(t *testing.T) {
 			t.Errorf("a container that could not start gave exit %d\n%s", code, out)
 		}
 
-		if got := ledgerSteps(steps); len(got) != 1 {
-			t.Errorf("after a container that could not start the ledger's steps were %q, want its run alone", got)
+		if got := ledgerSteps(steps); len(got) != 2 || got[1] != "docker"+argv("rm", "-f", "-v", containerOf(t, got[0])) {
+			t.Errorf("after a container that could not start the ledger's steps were %q, want its run and its removal", got)
 		}
 	})
+}
+
+// A GATE THAT IS INTERRUPTED LEAVES NO DATABASE EITHER, whether its container was starting
+// or its tests were running: the signal reaches the whole run, as a terminal's or a
+// session's end does, and the gate's last act removes the container and its volume.
+func TestAnInterruptedPreMergeGateLeavesNoVolume(t *testing.T) {
+	t.Parallel()
+	requireLockTool(t)
+
+	for _, at := range []string{"docker", "go"} {
+		for _, sig := range []syscall.Signal{syscall.SIGINT, syscall.SIGTERM} {
+			t.Run(sig.String()+" during "+at, func(t *testing.T) {
+				t.Parallel()
+
+				root, remote, base := premergeFixture(t)
+				hookWrite(t, root, "internal/state/x.go", "changed\n")
+
+				hung := filepath.Join(t.TempDir(), "hung")
+				volumes := t.TempDir()
+
+				var out strings.Builder
+
+				cmd, _ := premergeCommand(t, root, remote, []string{base}, "HANG_LEDGER="+at, "HUNG="+hung, "VOLUMES="+volumes)
+				cmd.Stdout, cmd.Stderr = &out, &out
+				cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+				cmd.WaitDelay = time.Minute
+
+				if err := cmd.Start(); err != nil {
+					t.Fatal(err)
+				}
+
+				ended := make(chan error, 1)
+				go func() { ended <- cmd.Wait() }()
+
+				for there := false; !there; {
+					select {
+					case err := <-ended:
+						t.Fatalf("the gate ended before it was interrupted: %v\n%s", err, out.String())
+					case <-time.After(20 * time.Millisecond):
+						_, err := os.Stat(hung)
+						there = err == nil
+					}
+				}
+
+				if left, err := os.ReadDir(volumes); err != nil || len(left) != 1 {
+					t.Fatalf("the gate's container made %d volumes (%v), want one", len(left), err)
+				}
+
+				if err := syscall.Kill(-cmd.Process.Pid, sig); err != nil {
+					t.Fatal(err)
+				}
+
+				if err := <-ended; err == nil {
+					t.Errorf("an interrupted gate passed\n%s", out.String())
+				}
+
+				// THE GATE INSIDE THE SLOT'S LOCK may outlive the one that was waited for.
+				var left []os.DirEntry
+
+				for deadline := time.Now().Add(time.Minute); ; time.Sleep(20 * time.Millisecond) {
+					var err error
+					if left, err = os.ReadDir(volumes); err != nil {
+						t.Fatal(err)
+					}
+
+					if len(left) == 0 || time.Now().After(deadline) {
+						break
+					}
+				}
+
+				if len(left) != 0 {
+					t.Errorf("the interrupted gate left the volume of %s", left[0].Name())
+				}
+			})
+		}
+	}
+}
+
+// NO SCRIPT REMOVES A CONTAINER AND KEEPS ITS VOLUMES: `docker rm` leaves what the image
+// declared, which nothing here keeps on purpose; what a script keeps, it mounts by path.
+func TestEveryContainerAScriptRemovesTakesItsVolumes(t *testing.T) {
+	t.Parallel()
+
+	removal := regexp.MustCompile(`\bdocker (?:container )?rm\b[^|&;\n]*`)
+	volumes := regexp.MustCompile(` (?:-[a-z]*v[a-z]*|--volumes)\b`)
+	seen := 0
+
+	err := filepath.WalkDir(".", func(path string, d os.DirEntry, err error) error {
+		if err != nil || d.IsDir() || filepath.Ext(path) != ".sh" {
+			return err
+		}
+
+		for i, line := range strings.Split(readFile(t, path), "\n") {
+			if strings.HasPrefix(strings.TrimSpace(line), "#") {
+				continue
+			}
+
+			for _, rm := range removal.FindAllString(line, -1) {
+				seen++
+
+				if !volumes.MatchString(rm) {
+					t.Errorf("%s:%d keeps the container's volumes: %s", path, i+1, rm)
+				}
+			}
+		}
+
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if seen < 7 {
+		t.Errorf("the walk found %d removals, and the scripts had more when it was written", seen)
+	}
 }
 
 // THE GATE'S POSTGRESQL IS CI'S: premerge.sh's pg_image is the image CI's test-postgres

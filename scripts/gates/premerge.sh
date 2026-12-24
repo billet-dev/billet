@@ -308,11 +308,13 @@ unset PREMERGE_LOCKED PREMERGE_MARK
 if ! lint_cache=$(mktemp -d "${TMPDIR:-/tmp}/premerge-golangci.XXXXXX"); then
 	cannot_tell "could not make a golangci-lint cache for this run"
 fi
-# AND THE LEDGER'S POSTGRESQL, once one was started (THE LEDGER ON POSTGRESQL), on any exit.
+# AND THE LEDGER'S POSTGRESQL, once one was asked for (THE LEDGER ON POSTGRESQL), on any
+# exit, WITH ITS DATABASE: `docker rm -f` keeps the volume the image declares, one started
+# with --rm included (Docker 29.9.2, 2026-12-24), and gates had left billet-testenv 282.
 pg_container=
 cleanup() {
 	rm -rf "$lint_cache"
-	[ -z "$pg_container" ] || docker rm -f "$pg_container" >/dev/null 2>&1
+	[ -z "$pg_container" ] || docker rm -f -v "$pg_container" >/dev/null 2>&1
 }
 trap cleanup EXIT
 export GOLANGCI_LINT_CACHE=$lint_cache
@@ -591,13 +593,14 @@ ledger_on_postgres() {
 	fi
 	name=premerge-pg-$$-$RANDOM
 	say "starting $name from $pg_image"
+	# NAMED BEFORE IT IS STARTED, so a run that ends meanwhile removes it too.
+	pg_container=$name
 	if ! docker run -d --rm --name "$name" --label billet-premerge=ledger \
 		-e POSTGRES_USER=billet -e POSTGRES_PASSWORD=billet -e POSTGRES_DB=billet \
 		-p 127.0.0.1::5432 "$pg_image" -c max_locks_per_transaction=1024 -c vacuum_truncate=off >/dev/null; then
 		say "docker could not start $pg_image"
 		return 1
 	fi
-	pg_container=$name
 	for i in $(seq 60); do
 		if docker exec "$name" pg_isready -q -h 127.0.0.1 -U billet -d billet >/dev/null 2>&1; then
 			ready=1
@@ -615,7 +618,7 @@ ledger_on_postgres() {
 	env BILLET_TEST_POSTGRES_DSN="$dsn" ${nice_cmd[@]+"${nice_cmd[@]}"} go test -count=1 -timeout 35m ./internal/state/ || ok=1
 	env BILLET_TEST_POSTGRES_DSN="$dsn" BILLET_TEST_LEDGER=postgres ${nice_cmd[@]+"${nice_cmd[@]}"} \
 		go test -count=1 -timeout 20m ./internal/alloc/ || ok=1
-	docker rm -f "$name" >/dev/null 2>&1 && pg_container=
+	docker rm -f -v "$name" >/dev/null 2>&1 && pg_container=
 	return "$ok"
 }
 if [ -n "$ledger_diff$ledger_new" ]; then

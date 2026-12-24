@@ -130,7 +130,7 @@ else
 fi
 
 say "remove the stray, then local down must stop both units"
-docker rm -f "$STRAY" >/dev/null 2>&1
+docker rm -f -v "$STRAY" >/dev/null 2>&1
 docker inspect "$STRAY" >/dev/null 2>&1 &&
     bad "the stray was not removed" || echo "stray removed"
 
