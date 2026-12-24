@@ -18,7 +18,7 @@ func TestEveryRefusedRemovalSaysWhyAndTheWayPastIt(t *testing.T) {
 			t.Errorf("%s says %q, want why and that discard goes past it", r, words)
 		}
 
-		if ended := strings.Contains(words, "its coding agent, ended for the removal"); ended !=
+		if ended := strings.Contains(words, "its coding agent"); ended !=
 			strings.Contains(string(r), "_agent_") {
 			t.Errorf("%s says %q of its agent", r, words)
 		}

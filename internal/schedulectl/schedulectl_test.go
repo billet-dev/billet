@@ -2994,11 +2994,12 @@ func TestAnOwnersUseEndsARemovalKeptForItsHomeWhateverRefusesIt(t *testing.T) {
 }
 
 // AN OWNER'S OWN REFUSED REMOVAL IS NOT THEIR SCHEDULE'S TO COUNT (#1182): a run that keeps its
-// workspace owes no removal.
+// workspace a while owes no removal yet.
 func TestAnOwnersRefusedRemovalOfAKeptWorkspaceIsNotCounted(t *testing.T) {
 	t.Parallel()
 
-	h := newHarness(t, schedule.EndKeep, 0)
+	// ITS REMOVAL NOT YET DUE, which is as good as none.
+	h := newHarness(t, schedule.EndKeepHours, 24)
 	ctx := t.Context()
 	slot := time.Date(2026, 12, 3, 9, 0, 0, 0, time.UTC)
 

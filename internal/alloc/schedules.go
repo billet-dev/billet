@@ -496,7 +496,7 @@ func (a *Allocator) admitTx(ctx context.Context, q state.WriteOps, s *schedule.S
 	// ITS RUNS HOLD ITS CAP OF WORKSPACES, suspended (#1429) or kept for their owner's home (#1182):
 	// nothing more fires, admitted nowhere, until its owner resumes or removes one. A suspend its runs' ends owe counts as one, carried or
 	// not, so a burst of runs never slips past one in flight, nor past one refused now and asked again.
-	kept, err := heldBySchedule(ctx, q, *s)
+	kept, err := a.heldBySchedule(ctx, q, *s)
 	if err != nil {
 		return schedule.Run{}, err
 	}
@@ -977,9 +977,9 @@ func (a *Allocator) ScheduleRuns(ctx context.Context, scheduleID string, limit i
 }
 
 // heldBySchedule is the names of the workspaces s's runs hold against its cap, oldest first.
-func heldBySchedule(ctx context.Context, q state.ReadOps, s schedule.Schedule) ([]string, error) {
+func (a *Allocator) heldBySchedule(ctx context.Context, q state.ReadOps, s schedule.Schedule) ([]string, error) {
 	names, err := q.ListHeldWorkspacesOfSchedule(ctx, ledgerdb.ListHeldWorkspacesOfScheduleParams{
-		OwnerID: s.OwnerID, CreatedBy: "schedule:" + s.ID, ScheduleID: s.ID,
+		OwnerID: s.OwnerID, CreatedBy: "schedule:" + s.ID, ScheduleID: s.ID, Now: ts(a.now()),
 	})
 	if err != nil {
 		return nil, fmt.Errorf("alloc: read the workspaces schedule %s holds: %w", s.Name, err)
@@ -996,7 +996,7 @@ func (a *Allocator) WorkspacesHeldBySchedule(ctx context.Context, s schedule.Sch
 	err := a.db.View(ctx, func(tx state.Querier) error {
 		var err error
 
-		names, err = heldBySchedule(ctx, state.ReadQueries(tx), s)
+		names, err = a.heldBySchedule(ctx, state.ReadQueries(tx), s)
 
 		return err
 	})

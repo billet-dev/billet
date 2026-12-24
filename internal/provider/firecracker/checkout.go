@@ -180,7 +180,7 @@ func writeRequest(ctx context.Context, stream io.ReadWriteCloser, instance, requ
 //
 // A teardown that does not reach the guard (no jail, or one this deployment may not end)
 // is unread, never a stop: no checkout was read.
-func (p *Provider) DestroySaved(ctx context.Context, instance string) (provider.Teardown, error) {
+func (p *Provider) DestroySaved(ctx context.Context, instance string, by time.Time) (provider.Teardown, error) {
 	var held io.Closer
 
 	var stopped bool
@@ -229,6 +229,11 @@ func (p *Provider) DestroySaved(ctx context.Context, instance string) (provider.
 			marked = true
 
 			return func() { stopped = true }, nil
+		}
+
+		// UNDER THE LOCK, whose wait is unbounded: the pause is proved within StopWithin of the ask.
+		if !by.IsZero() && time.Now().Add(guestcheckout.StopWithin).After(by) {
+			return nil, fmt.Errorf("firecracker: %s: %w", j.id, provider.ErrSettleLapsed)
 		}
 
 		stream, asked, err := p.askFrozen(ctx, j)

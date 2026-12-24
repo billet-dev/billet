@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"sync"
+	"time"
 
 	"github.com/billet-dev/billet/internal/nodeapi"
 	"github.com/billet-dev/billet/internal/provider"
@@ -250,6 +251,12 @@ func (r *Runner) workspaceDestroySaved(ctx context.Context, cmd nodeapi.Workspac
 		// would stop a VMM found running since.
 		if proved {
 			if err := keeper.FinishSaved(ctx, name); err != nil {
+				// ITS VMM GONE, the stop is remembered though what is left of it is not: asked again
+				// with no instance to find, it would read as a checkout nobody can ask.
+				if _, found, findErr := r.provider.Find(ctx, name); findErr == nil && !found {
+					r.savedStops.add(cmd.Compute)
+				}
+
 				return fmt.Errorf("finish the teardown of %s, proved stopped on its saved checkout: %w", name, err)
 			}
 
@@ -279,7 +286,13 @@ func (r *Runner) workspaceDestroySaved(ctx context.Context, cmd nodeapi.Workspac
 		return nil
 	}
 
-	teardown, err := keeper.DestroySaved(ctx, name)
+	// AND STOPPED WHILE THAT HOLDS, or the agent may have started again and written since.
+	var by time.Time
+	if cmd.KeepHome != nil && !asked.IsZero() {
+		by = asked.Add(r.settleHeld())
+	}
+
+	teardown, err := keeper.DestroySaved(ctx, name, by)
 	if teardown == provider.TeardownStopped {
 		r.settleOutlived(asked, out)
 	}
@@ -297,6 +310,10 @@ func (r *Runner) workspaceDestroySaved(ctx context.Context, cmd nodeapi.Workspac
 	}
 
 	switch {
+	case errors.Is(err, provider.ErrSettleLapsed):
+		r.homeKept(ctx, cmd, name, out)
+
+		return nil
 	case errors.Is(err, provider.ErrCheckoutUnsaved):
 		r.log.Info("a removal was refused: its guest reported its checkout holds work that is nowhere else",
 			"compute", cmd.Compute, "workspace", cmd.Workspace)

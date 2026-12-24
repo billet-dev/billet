@@ -133,7 +133,7 @@ func (p *Provider) FinishSaved(ctx context.Context, instance string) error {
 
 // DestroySaved stops instance only once its guest, its checkout frozen, reports it saved,
 // holding the freeze until the instance is gone.
-func (p *Provider) DestroySaved(ctx context.Context, instance string) (provider.Teardown, error) {
+func (p *Provider) DestroySaved(ctx context.Context, instance string, _ time.Time) (provider.Teardown, error) {
 	id, ok := p.workspaceInstance(instance)
 	if !ok {
 		return provider.TeardownRequested, fmt.Errorf("simulated: %s: %w: no workspace's VMM to ask", instance,

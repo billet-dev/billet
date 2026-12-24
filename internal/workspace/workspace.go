@@ -673,8 +673,8 @@ func (r RemovalRefusal) Describe() string {
 	}
 
 	if why, ok := strings.CutSuffix(string(r), agentStoppedSuffix); ok {
-		return RemovalRefusal(why).Describe() + "; its coding agent, ended for the removal, could not be started again, " +
-			"so it may be stopped: where it is, " + agentStartHint
+		return RemovalRefusal(why).Describe() + "; billet could not start its coding agent again and cannot tell " +
+			"whether it runs: where it does not, " + agentStartHint
 	}
 
 	switch r {

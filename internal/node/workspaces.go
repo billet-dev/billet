@@ -2035,15 +2035,20 @@ func (r *Runner) settleHome(ctx context.Context, cmd nodeapi.WorkspaceCommand, i
 	return asked
 }
 
+// settleHeld is how long a settle holds, from before it was asked.
+func (r *Runner) settleHeld() time.Duration {
+	if r.settleHolds == 0 {
+		return provider.SettleHolds
+	}
+
+	return r.settleHolds
+}
+
 // settleOutlived answers a settle asked at asked as could-not-tell once the stop it came
 // before is proved later than its hold (#1316): the guest's hold on its agent may have lapsed
 // first, and a start queued at its boot run and written to the home before the kill.
 func (r *Runner) settleOutlived(asked time.Time, out *nodeapi.WorkspaceResult) {
-	holds := r.settleHolds
-	if holds == 0 {
-		holds = provider.SettleHolds
-	}
-
+	holds := r.settleHeld()
 	if out.HomeSettled && !asked.IsZero() && time.Since(asked) >= holds {
 		r.log.Warn("a workspace's VMM was stopped after its settle's hold; what its home holds of its last writes "+
 			"is could-not-tell", "held", holds, "since", time.Since(asked))

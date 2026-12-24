@@ -6,8 +6,10 @@ import (
 	"errors"
 	"io"
 	"net"
+	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/billet-dev/billet/internal/config"
 	"github.com/billet-dev/billet/internal/guestagentstate"
@@ -25,6 +27,33 @@ type homeKeepingProvider struct {
 	// left is what an earlier removal left: a VMM proved stopped, or one that cannot be read.
 	left    bool
 	leftErr error
+	// goneAtFinish removes the instance before its finish answers, whatever that answers.
+	goneAtFinish bool
+	// lapses is a settle that lapses before the VMM can be paused, where a bound was given.
+	lapses bool
+}
+
+func (p *homeKeepingProvider) FinishSaved(ctx context.Context, instance string) error {
+	err := p.settlingProvider.FinishSaved(ctx, instance)
+
+	if p.goneAtFinish {
+		p.mu.Lock()
+		delete(p.live, instance)
+		p.mu.Unlock()
+	}
+
+	return err
+}
+
+func (p *homeKeepingProvider) DestroySaved(ctx context.Context, instance string, by time.Time,
+) (provider.Teardown, error) {
+	if p.lapses && !by.IsZero() {
+		p.note("lapsed")
+
+		return provider.TeardownRequested, provider.ErrSettleLapsed
+	}
+
+	return p.settlingProvider.DestroySaved(ctx, instance, by)
 }
 
 func (p *homeKeepingProvider) SettleSaved(context.Context, string) (bool, error) {
@@ -73,9 +102,9 @@ func TestARemovalKeepsAWorkspaceWhoseHomeIsNotWrittenBack(t *testing.T) {
 	unsettled := func(why string) error { return &provider.HomeUnsettled{Why: why} }
 
 	for name, tc := range map[string]struct {
-		syncErr, settleErr, startErr error
-		home                         string
-		notAsked, noHome, owed       bool
+		syncErr, settleErr, startErr   error
+		home                           string
+		notAsked, noHome, owed, lapses bool
 		// waits is a removal that has not waited as long as it may.
 		waits              bool
 		acts, kept, reason string
@@ -106,6 +135,8 @@ func TestARemovalKeepsAWorkspaceWhoseHomeIsNotWrittenBack(t *testing.T) {
 			left: true},
 		"an agent that did not end, which writes on": {settleErr: unsettled(provider.UnsettledAgent),
 			acts: "sync,settle,resume-agent", kept: nodeapi.HomeKeptUnsettled, restarted: true},
+		"a settle that lapsed before the stop": {lapses: true, acts: "sync,settle,lapsed,resume-agent",
+			kept: nodeapi.HomeKeptUnsettled, restarted: true},
 		"a guest too old to ask": {syncErr: unsettled(provider.UnsettledTooOld),
 			settleErr: unsettled(provider.UnsettledTooOld), acts: "sync,settle,destroy-saved", stopped: true,
 			reason: provider.UnsettledTooOld},
@@ -118,7 +149,7 @@ func TestARemovalKeepsAWorkspaceWhoseHomeIsNotWrittenBack(t *testing.T) {
 			t.Parallel()
 
 			fake, compute := aWorkspaceVMM()
-			p := &homeKeepingProvider{syncErr: tc.syncErr, home: tc.home, settlingProvider: &settlingProvider{
+			p := &homeKeepingProvider{syncErr: tc.syncErr, home: tc.home, lapses: tc.lapses, settlingProvider: &settlingProvider{
 				checkoutProvider: &checkoutProvider{fakeProvider: fake}, settleErr: tc.settleErr, startErr: tc.startErr}}
 			r := settlingRunner(t, p.settlingProvider, compute)
 			r.provider = p
@@ -232,10 +263,45 @@ func TestAnEarlierRemovalIsSettledBeforeItsHomeIsAsked(t *testing.T) {
 				t.Fatalf("answered %t %q after %q, want ok %t after %q", res.OK, res.Error, got, tc.ok, tc.acts)
 			}
 
+			// AND ITS HOME LET GO OF, before it is answered stopped.
+			homes, ok := r.homes[config.HomesCephFS].(*recordingHomes)
+			if !ok {
+				t.Fatal("the runner's homes are not the recorder")
+			}
+
+			if tc.ok && !slices.Equal(homes.detached, []string{compute + "/cephfs"}) {
+				t.Fatalf("let go of the homes of %v, want only %s's", homes.detached, compute)
+			}
+
 			// FINISHED, NEVER STOPPED AFRESH, only where it was proved stopped.
 			if finished := len(p.finished) == 1; finished != tc.left {
 				t.Fatalf("its earlier stop was finished %t, want %t", finished, tc.left)
 			}
 		})
+	}
+}
+
+// A FINISH THAT FAILS AFTER ITS VMM WENT IS STILL A STOP (#1182): asked again with no instance to find,
+// the removal is finished rather than refused as a checkout nobody can ask.
+func TestAFailedFinishOfAProvedStopIsFinishedWhenAskedAgain(t *testing.T) {
+	t.Parallel()
+
+	fake, compute := aWorkspaceVMM()
+	p := &homeKeepingProvider{left: true, goneAtFinish: true, settlingProvider: &settlingProvider{
+		checkoutProvider: &checkoutProvider{fakeProvider: fake, finishFails: 1}}}
+	r := settlingRunner(t, p.settlingProvider, compute)
+	r.provider = p
+
+	ask := func() nodeapi.CommandResult {
+		return r.WorkspaceCommand(t.Context(), nodeapi.CommandWorkspaceDestroySaved, nodeapi.WorkspaceCommand{
+			Compute: compute, Provider: config.ProviderDocker, Home: aNamedHome(), KeepHome: &nodeapi.KeepHome{}}, false)
+	}
+
+	if res := ask(); res.OK {
+		t.Fatalf("a finish that failed answered %+v", res.Workspace)
+	}
+
+	if res := ask(); !res.OK || !res.Workspace.Stopped || res.Workspace.CheckoutUnread {
+		t.Fatalf("asked again it answered %t %q %+v, want stopped", res.OK, res.Error, res.Workspace)
 	}
 }
