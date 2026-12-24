@@ -409,11 +409,11 @@ func pullImage(ctx context.Context, env cli.Env, args []string, end context.Canc
 			switch {
 			case *budget < 0:
 			case *budget == 0:
-				b := pullBudget(m, *completionWait)
+				b, what := pullBudget(m, *completionWait), "what the image publishes"
 				if kernelAlone != nil {
-					b = pullBudgetBase
+					b, what = pullBudgetBase, "the kernel alone"
 				}
-				fmt.Fprintf(env.Stdout, "this pull may run %s, for what the image publishes\n", b.Round(time.Minute))
+				fmt.Fprintf(env.Stdout, "this pull may run %s, for %s\n", b.Round(time.Minute), what)
 				budgetTimer = time.AfterFunc(b, func() { end(errPullBudget) })
 			default:
 				// WHAT IS LEFT OF IT, which may be nothing.

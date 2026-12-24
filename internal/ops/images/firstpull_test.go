@@ -80,25 +80,63 @@ func TestAPullThatImportsNothingStagesTheKernelAlone(t *testing.T) {
 			f := stage(t)
 			removeRootfs(t, f)
 
-			wantKernelAlone(t, f, f.pull(t))
+			var out strings.Builder
+
+			env := processEnv()
+			env.Stdout = &out
+
+			wantKernelAlone(t, f, cmdImagesPull(t.Context(), env, []string{"--config", f.cfgPath, "--from", f.from,
+				"--staging-dir", f.staging, "--kernel-dir", f.kernelDir, "--skip-signature-verification",
+				"ubuntu-2404-x64"}))
+
+			for _, want := range []string{"so it fetches the image's kernel alone",
+				"this pull may run " + pullBudgetBase.String() + ","} {
+				if !strings.Contains(out.String(), want) {
+					t.Errorf("the pull said %q, want %q", out.String(), want)
+				}
+			}
 		})
 	}
 }
 
 // AND ONE THAT MAY IMPORT STAGES THE WHOLE IMAGE, registered or not.
 func TestAPullThatMayImportStagesTheWholeImage(t *testing.T) {
-	for name, run := range map[string]*completionPull{
-		"registered": newCompletionPull(t, "google-chrome",
-			completionReportFor("installed=google-chrome 155.0.8059.84"), &fakeCompletionStore{}),
-		"accepts everything": firstPull(t, everyComponent()),
+	for name, stage := range map[string]func(t *testing.T) *pullFixture{
+		"registered": func(t *testing.T) *pullFixture {
+			return newCompletionPull(t, "google-chrome",
+				completionReportFor("installed=google-chrome 155.0.8059.84"), &fakeCompletionStore{}).fixture
+		},
+		"accepts everything": func(t *testing.T) *pullFixture {
+			return firstPull(t, everyComponent()).fixture
+		},
 	} {
 		t.Run(name, func(t *testing.T) {
-			part := removeRootfs(t, run.fixture)
+			f := stage(t)
+			part := removeRootfs(t, f)
 
-			if err := run.pull(t); err == nil || !strings.Contains(err.Error(), "the manifest names "+part) {
+			if err := f.pull(t); err == nil || !strings.Contains(err.Error(), "the manifest names "+part) {
 				t.Fatalf("a pull without its root filesystem answered %v, want it to have asked for %s", err, part)
 			}
 		})
+	}
+}
+
+// AN IMAGE THAT LEAVES NOTHING OUT IS IMPORTED BEFORE THE NODE HAS REGISTERED: what the
+// deployment accepts says nothing about it.
+func TestAFirstPullOfAnImageThatLeavesNothingOutImportsIt(t *testing.T) {
+	f := newPullFixture(t)
+	usePullSeams(t, f.publisher, durablefile.Installer{}, currentRunner)
+
+	if err := imageaccept.Remove(filepath.Join(filepath.Dir(f.cfgPath), "node")); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := f.pull(t); err != nil {
+		t.Fatal(err)
+	}
+
+	if got := f.publisher.calls(); got != 1 {
+		t.Errorf("ImportGeneration was reached %d times, want once", got)
 	}
 }
 
@@ -113,13 +151,28 @@ func TestAnUnreadableAcceptanceRefusesBeforeAnythingIsStaged(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	err := run.pull(t)
-	if err == nil || cli.ExitStatus(err) == 2 || strings.Contains(err.Error(), part) ||
-		!strings.Contains(err.Error(), imageaccept.Path(node)) {
+	wantUnreadable(t, run.fixture, run.pull(t))
+
+	served := serveImage(t, run.fixture, func(string) {})
+	_, err := served.pull(t)
+	wantUnreadable(t, run.fixture, err)
+
+	if asked := served.asked(); slices.Contains(asked, run.fixture.manifest.Kernel.Name) || slices.Contains(asked, part) {
+		t.Errorf("a refused pull asked for %q, want the manifest alone", asked)
+	}
+}
+
+// wantUnreadable fails unless err is the refusal of a record that could not be read, and
+// nothing was installed.
+func wantUnreadable(t *testing.T, f *pullFixture, err error) {
+	t.Helper()
+
+	record := imageaccept.Path(filepath.Join(filepath.Dir(f.cfgPath), "node"))
+	if err == nil || cli.ExitStatus(err) == 2 || !strings.Contains(err.Error(), record) {
 		t.Fatalf("the pull answered %v, want it refused for the record it could not read", err)
 	}
 
-	if _, err := os.Stat(run.fixture.kernelDir); !errors.Is(err, os.ErrNotExist) {
+	if _, err := os.Stat(f.kernelDir); !errors.Is(err, os.ErrNotExist) {
 		t.Errorf("a refused pull made the kernel directory: %v", err)
 	}
 }
@@ -142,6 +195,10 @@ func TestAFirstPullDownloadsTheKernelAloneAndKeepsVerifiedParts(t *testing.T) {
 
 	kept := filepath.Join(parts.dir, part.SHA256)
 	writeAsset(t, kept, []byte("a root filesystem, for the purposes of this test"))
+
+	// ANOTHER IMAGE'S GOES, or superseded images' gigabytes would gather.
+	superseded := filepath.Join(parts.dir, strings.Repeat("e", 64))
+	writeAsset(t, superseded, []byte("a superseded image's part"))
 	parts.release()
 
 	out, err := served.pull(t)
@@ -159,34 +216,55 @@ func TestAFirstPullDownloadsTheKernelAloneAndKeepsVerifiedParts(t *testing.T) {
 		t.Errorf("the part an earlier pull verified was not kept: %v", err)
 	}
 
+	if _, err := os.Stat(superseded); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("a part of no image published now was kept: %v", err)
+	}
+
 	if want := "this pull may run " + pullBudgetBase.String() + ","; !strings.Contains(out, want) {
 		t.Errorf("the pull said %q, want %q: it waits for no completion", out, want)
 	}
 }
 
-// A RECORD THAT GOES DURING THE DOWNLOAD IMPORTS NOTHING: what is accepted is asked again
-// once the image is here.
-func TestAnAcceptanceThatGoesDuringTheDownloadImportsNothing(t *testing.T) {
-	run := newCompletionPull(t, "google-chrome", completionReportFor("installed=google-chrome 155.0.8059.84"),
-		&fakeCompletionStore{verified: ceph.Generation{Name: "g20260901000000"}, found: true})
-	f := run.fixture
-	part := f.manifest.RootfsMultipart.Parts[0].Name
+// WHAT IS ACCEPTED IS ASKED AGAIN ONCE THE IMAGE IS HERE: a record that went during the
+// download imports nothing, one that cannot be read by then refuses, and neither runs a
+// completion.
+func TestAnAcceptanceThatChangesDuringTheDownloadIsAskedAgain(t *testing.T) {
+	for name, tc := range map[string]struct {
+		during func(node string) error
+		want   func(t *testing.T, f *pullFixture, err error)
+	}{
+		"gone": {during: imageaccept.Remove, want: wantKernelAlone},
+		"unreadable": {during: func(node string) error {
+			return os.WriteFile(imageaccept.Path(node), []byte("{"), 0o600)
+		}, want: wantUnreadable},
+	} {
+		t.Run(name, func(t *testing.T) {
+			run := newCompletionPull(t, "google-chrome", completionReportFor("installed=google-chrome 155.0.8059.84"),
+				&fakeCompletionStore{verified: ceph.Generation{Name: "g20260901000000"}, found: true})
+			f := run.fixture
+			part := f.manifest.RootfsMultipart.Parts[0].Name
 
-	served := serveImage(t, f, func(name string) {
-		if name != part {
-			return
-		}
+			served := serveImage(t, f, func(name string) {
+				if name != part {
+					return
+				}
 
-		if err := imageaccept.Remove(filepath.Join(filepath.Dir(f.cfgPath), "node")); err != nil {
-			t.Error(err)
-		}
-	})
+				if err := tc.during(filepath.Join(filepath.Dir(f.cfgPath), "node")); err != nil {
+					t.Error(err)
+				}
+			})
 
-	_, err := served.pull(t)
-	wantKernelAlone(t, f, err)
+			_, err := served.pull(t)
+			tc.want(t, f, err)
 
-	if asked := served.asked(); !slices.Contains(asked, part) {
-		t.Errorf("the pull asked for %q, so its record never went during its download", asked)
+			if len(run.backend.launched) != 0 {
+				t.Errorf("a completion ran for a pull that imports nothing: %+v", run.backend.launched)
+			}
+
+			if asked := served.asked(); !slices.Contains(asked, part) {
+				t.Errorf("the pull asked for %q, so its record never changed during its download", asked)
+			}
+		})
 	}
 }
 
