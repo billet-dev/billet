@@ -117,6 +117,9 @@ func startRefusal(err error) error {
 	switch {
 	case errors.Is(err, browserctl.ErrNotConfigured):
 		return api.ErrBrowsersNotOffered
+	// A DEPLOYMENT ADMITTING NOTHING FOR NOW is judged before anything of the session is recorded.
+	case errors.Is(err, alloc.ErrAdmissionSealed):
+		return api.ErrBrowsersSealed
 	// AN APPLICATION GONE SINCE ITS KEY WAS READ is one that does not stand, before
 	// anything else is said of what it asked.
 	case errors.Is(err, alloc.ErrApplicationNotFound), errors.Is(err, alloc.ErrApplicationRemoved):
