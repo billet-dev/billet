@@ -120,6 +120,63 @@ Only an operator turns it on, for at most 24 hours at a time; no key can. Whethe
 
 The record is read from the session's browser once, before its release stops it, within ten seconds; a read that fails never holds the release, and the record says it could not be read. A session released while its node is away (restarting, or stopped for an upgrade) waits for it, since its stop needs the node too, and is read once the node is back: for at most ten minutes from the release, or, for a session saving a context, the first half of `save_timeout`, so its save keeps the rest; past that the record says it could not be read ([#2316](https://github.com/billet-dev/billet/issues/2316)). A session recording nothing says why: its node is older than recording (node wire 121), its browser golden's engine is (rebuild the golden), or its browser never started. A recording session is never held off a host for any of these. What is recorded is the guest's word and decides nothing: `hosts` prints each session's hosts with a ready `billet applications allowed-hosts` line of every answered host, which you edit and run yourself (with more than the 64 a list holds, it says so instead). A record is kept 7 days after its session ends, then removed with its hosts, since it records what a person browsed; removing the application closes its window, and its records follow the same week. Each window opened, moved or closed is one of the application's events.
 
+### A deployment that stops when idle
+
+A development deployment may stop its own host when nothing uses it (`scale_to_zero` in the [`browser-deployment` module](https://github.com/billet-dev/billet/tree/main/terraform/modules/browser-deployment), [#2256](https://github.com/billet-dev/billet/issues/2256)). Its edge then answers nothing at all until something starts the host. What starts it for a client is the waker, a small function beside the deployment, called with a token of its own (`billet init waker-token`), never with an application's key. Production keeps its host up and needs none of this.
+
+A client asks the waker for as long as the edge does not answer, asks again for a session only where billet says to, and waits until the session runs:
+
+```js
+const key = { Authorization: `Bearer ${BILLET_KEY}`, "Content-Type": "application/json" };
+const delay = (answer) => Number(answer?.headers.get("Retry-After"));
+
+export async function startSession(body, seconds = 180) {
+  const deadline = Date.now() + seconds * 1000;
+  const left = () => Math.max(1, deadline - Date.now());
+  const ask = (url, options, most) =>
+    fetch(url, { ...options, signal: AbortSignal.timeout(Math.min(most, left())) }).catch(() => null);
+  const pause = (wait) => new Promise((done) => setTimeout(done, Math.min(wait * 1000, left())));
+  let session;
+
+  while (Date.now() < deadline) {
+    // The edge first, and the waker for as long as the edge does not answer.
+    if (!(await ask(`${EDGE}/healthz`, {}, 3000))?.ok) {
+      const woken = await ask(WAKER, { method: "POST", headers: { Authorization: `Bearer ${WAKER_TOKEN}` } }, 35000);
+      if ([401, 403, 410].includes(woken?.status)) throw new Error(`the waker answered ${woken.status}`);
+      await pause(delay(woken) || 2);
+      continue;
+    }
+
+    if (!session) {
+      const made = await ask(`${EDGE}/api/v1/browser/sessions`, { method: "POST", headers: key, body: JSON.stringify(body) }, 30000);
+      const said = await made?.json().catch(() => null);
+      if (made?.status === 201 && said?.id) session = said;
+      else if (said?.error?.code && delay(made)) await pause(delay(made));
+      else if (said?.error?.code) throw new Error(`refused ${made.status} ${said.error.code}: ${said.error.message}`);
+      else throw new Error("no answer of billet's: list the application's sessions before asking again");
+      continue;
+    }
+
+    const read = await ask(`${EDGE}/api/v1/browser/sessions/${session.id}`, { headers: key }, 10000);
+    if (read?.ok) session = (await read.json().catch(() => null)) ?? session;
+    if (session.state === "running") return session;
+    if (session.state !== "starting") throw new Error(`session ${session.id} is ${session.state}`);
+    await pause(1);
+  }
+
+  throw new Error(session ? `session ${session.id} did not start in time` : "the browser deployment did not answer in time");
+}
+```
+
+`EDGE` is the edge's origin and `WAKER` the module's `waker_url`. This client uses a waker token, so the token's hash has to be in the module's `waker_token_sha256s` first; without one, the waker takes AWS callers alone. The token and the key come from the application's secret store, and this runs on the application's server: neither may reach a web page or a phone.
+
+- **How long it takes.** A stopped host had a running session 37 and 38 seconds after the first call when it was measured ([the record](../reference/records/managed-browser-backends.md)); while the host is up, the waker is not called. Tell a person waiting that the browser is starting, and give it the client's three minutes before you call it failed.
+- **The waker's `200` is EC2's word that the host is running**, not that the edge answers yet, so the client goes by the edge alone. Asking the waker more than once starts nothing twice.
+- **A refusal of billet's with `Retry-After`** made no session, so wait that long and ask again: the host is starting or away, nothing has room, a context's save is in flight, or this minute's quota is used. One without it is not mended by asking again.
+- **An answer to the `POST` that is not billet's, or none**, may have made a session: list the application's sessions before asking again.
+- **What keeps the host up** is work: an open session, a request to the edge (`/healthz` is not counted), a keep-alive about to run. A context's saved profile outlives a stop, though a site may end its sign-in meanwhile. The host is woken for a webhook's retry that falls due.
+- **A CDP connection that breaks** may be the session, the host or only the network. Read the session by its id; if the edge does not answer, start again from the waker.
+
 ### Driving a session over CDP
 
 `cdp_url` is `wss://<edge>/api/v1/browser/sessions/<id>/cdp`. Connect to it as a WebSocket over HTTP/1.1, with the key as `Authorization: Bearer bak_…`, and speak the Chrome DevTools Protocol to the browser:
