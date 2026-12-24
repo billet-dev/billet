@@ -2141,7 +2141,7 @@ func (c *Client) PurgeTrash(ctx context.Context) (int, error) {
 	}
 
 	// ONE YIELDING BUDGET FOR THE WHOLE PASS, both of its deletion phases.
-	budget := newYieldBudget(purgePassYieldMax)
+	budget, began := newYieldBudget(purgePassYieldMax), c.now()
 
 	// A CLAIM A CRASH LEFT IN THE POOL IS FINISHED FIRST, back into the trash this pass lists
 	// (#1282).
@@ -2151,6 +2151,12 @@ func (c *Client) PurgeTrash(ctx context.Context) (int, error) {
 	failures = append(claimed, failures...)
 
 	finished, unfinished := c.finishHalfRemoved(ctx, budget)
+
+	if waited := time.Duration(budget.waited.Load()); waited > 0 {
+		c.lockLog().Info("a purge of the cache pool's trash waited for the host's disks to be quiet; the wait "+
+			"is a sum over its workers", "waited", waited, "workers", max(c.purgeWorkers, 1),
+			"took", c.now().Sub(began).Round(time.Second), "deleted", purged+finished)
+	}
 
 	return purged + finished, errors.Join(append(failures, unfinished...)...)
 }
@@ -2373,8 +2379,8 @@ func (c *Client) purgeTrashEntries(ctx context.Context, budget *yieldBudget) (in
 
 		// ONE STOPPED PARTWAY MAY HAVE LANDED, which no later listing would say, so what it was
 		// cloned from is asked about.
-		if err != nil && ctx.Err() != nil && generationTrashName(d.name) {
-			c.freeParentOf(parent, parentKnown)
+		if err != nil && ctx.Err() != nil && parentKnown && generationTrashName(d.name) {
+			c.freeParentOf(parent, true)
 		}
 
 		mu.Lock()
@@ -2846,10 +2852,7 @@ func (c *Client) EvictSuperseded(ctx context.Context) error {
 		ctx = bounded
 	}
 
-	removed, err := c.evictInRounds(ctx, supersededGrace, supersededSweepBudget, evictSuperseded, 0)
-	if removed > 0 {
-		c.evictedUnread.Store(true)
-	}
+	_, err := c.evictInRounds(ctx, supersededGrace, supersededSweepBudget, evictSuperseded, 0)
 
 	return err
 }
@@ -2930,7 +2933,7 @@ func (c *Client) EvictUnderPressure(ctx context.Context) (PressureReport, error)
 	// pool, and caches in use would go for room already on its way.
 	var purged int
 	purged, report.PurgeErr = c.PurgeTrash(ctx)
-	// AFTER A PASS OR A SWEEP THAT TOOK SOMETHING TOO, whichever purge deleted it, since this pass
+	// AFTER ANY PASS THAT TOOK SOMETHING TOO, whichever purge deleted it, since this pass
 	// follows it at once (#2591).
 	if (c.evictedUnread.Swap(false) || purged > 0) && !sleepFor(ctx, c.fillSettle()) {
 		return report, ctx.Err()
@@ -2955,7 +2958,6 @@ func (c *Client) EvictUnderPressure(ctx context.Context) (PressureReport, error)
 
 	report.Evicted, err = c.evictInRounds(ctx, pressureIdle, pressureSweepBudget, evictPressure, pressureSweepLimit)
 	report.LockInDoubt = errors.Is(err, errCacheLockMayBeHeld)
-	c.evictedUnread.Store(report.Evicted > 0)
 	c.deferPressureTried()
 
 	return report, err
@@ -3231,6 +3233,10 @@ rounds:
 	if mode == evictSuperseded && max(pastGrace, removed) > 0 {
 		c.lockLog().Info("swept superseded cache generations", "past_grace", pastGrace, "removed", removed,
 			"held", (budget - remaining).Round(time.Second), "holds", holds)
+	}
+
+	if removed > 0 {
+		c.evictedUnread.Store(true)
 	}
 
 	return removed, errors.Join(stopped, failures.err())

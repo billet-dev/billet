@@ -606,3 +606,91 @@ func (c *steppedClock) advance(d time.Duration) {
 
 	c.at = c.at.Add(d)
 }
+
+// THE FILL SETTLES AFTER A SUPERSEDED SWEEP THAT TOOK SOMETHING TOO, whose own purge deleted it,
+// or pressure would take current caches for room already made.
+func TestPressureLetsASweepSettleBeforeItReadsTheFill(t *testing.T) {
+	t.Parallel()
+
+	const key = "acme/api/go"
+
+	now := time.Now().UTC()
+	f := newCacheFake()
+	f.dfAnswer = func() string { return `{"pools":[{"name":"billet-cache","stats":{"percent_used":0.9}}]}` }
+	c := evictingClient(t, f, f.run)
+	c.evictSettle = 50 * time.Millisecond
+
+	current, superseded := expiredGeneration(now, 'a'), expiredGeneration(now.Add(-3*time.Hour), 'b')
+	for handle, used := range map[string]time.Time{current: now, superseded: now.Add(-3 * time.Hour)} {
+		f.addVolume(handle)
+		setIndexRecord(t, f, c, generationKey(key, handle),
+			cachePointer{Key: key, Generation: handle, Handle: handle, UsedAt: used, RetentionHours: 7 * 24})
+	}
+	setIndexRecord(t, f, c, pointerKey(key),
+		cachePointer{Key: key, Generation: current, Handle: current, UsedAt: now, RetentionHours: 7 * 24})
+
+	if err := c.EvictSuperseded(t.Context()); err != nil || f.images[superseded] || len(f.trash) != 0 {
+		t.Fatalf("EvictSuperseded = %v, trash %v, want the superseded one deleted", err, f.trash)
+	}
+
+	ended := time.Now()
+	if report, err := c.EvictUnderPressure(t.Context()); err != nil || !report.Read {
+		t.Fatalf("EvictUnderPressure = %+v, %v", report, err)
+	}
+	if took := time.Since(ended); took < c.evictSettle {
+		t.Errorf("pressure read the fill within %s of the sweep, want %s", took, c.evictSettle)
+	}
+}
+
+// A DELETION STOPPED PARTWAY MAY HAVE LANDED, and no later listing says so: the next purge asks
+// about the writer it was cloned from. One whose writer nobody could name makes no other due.
+func TestAStoppedDeletionLeavesItsWriterDue(t *testing.T) {
+	t.Parallel()
+
+	for name, unread := range map[string]bool{"its writer known": false, "its writer unread": true} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			now := time.Now()
+			f := newCacheFake()
+			cut, stop := context.WithCancel(t.Context())
+			c := cacheClient(t, f, withRunner(func(ctx context.Context, bin string, args []string) ([]byte, error) {
+				if unread && slices.Contains(args, "info") && slices.Contains(args, "--image-id") {
+					return nil, errors.New("no monitors")
+				}
+
+				out, err := f.run(ctx, bin, args)
+				if err == nil && slices.Contains(args, "trash") && slices.Contains(args, "rm") && cut.Err() == nil {
+					stop()
+
+					return nil, context.Canceled
+				}
+
+				return out, err
+			}))
+			generation, writer := expiredGeneration(now, 'b'), orphanVolume(now, 'a')
+			f.addVolume(generation)
+			f.parents[generation] = writer + "@g1"
+			f.trash["id-0-writer"] = strings.TrimPrefix(writer, "billet-cache/")
+
+			if n, err := c.PurgeTrash(t.Context()); n != 0 || err != nil {
+				t.Fatalf("PurgeTrash = %d, %v while the generation lives, want the writer held", n, err)
+			}
+			if err := c.removeCacheImage(t.Context(), generation); err != nil {
+				t.Fatalf("removeCacheImage: %v", err)
+			}
+
+			removals := c.cacheRemovals.Load()
+			if _, err := c.PurgeTrash(cut); err == nil || cut.Err() == nil || len(f.trash) != 1 {
+				t.Fatalf("PurgeTrash = %v, trash %v, want it stopped as the generation went", err, f.trash)
+			}
+			if c.cacheRemovals.Load() != removals {
+				t.Error("a stopped deletion made every held entry due")
+			}
+
+			if _, err := c.PurgeTrash(t.Context()); err != nil || (len(f.trash) == 0) == unread {
+				t.Errorf("the next purge = %v, trash %v, want the writer asked about %v", err, f.trash, !unread)
+			}
+		})
+	}
+}

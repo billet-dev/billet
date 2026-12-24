@@ -155,7 +155,7 @@ type Client struct {
 	// and generationDeleted when one was last deleted, both under trashHeldMu too.
 	trashRefused      map[string]trashRefusal
 	generationDeleted time.Time
-	// evictedUnread says a superseded sweep or a pressure pass removed a generation since the
+	// evictedUnread says an eviction pass removed a generation since a pressure pass last let the
 	// fill was last read, so one read at once may not show it.
 	evictedUnread atomic.Bool
 	// cacheRemovals counts the cache images this client deleted without knowing which trash
