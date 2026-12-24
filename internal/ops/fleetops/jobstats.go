@@ -114,7 +114,10 @@ type jobStats struct {
 	By, Repo                  string
 	From, Until, PreviousFrom time.Time
 	Partial, PreviousPartial  bool
-	Groups                    []statsGroup
+	// DeletedThrough is the latest finish of a job a retention deleted, where a window
+	// begins before it, and zero otherwise.
+	DeletedThrough time.Time
+	Groups         []statsGroup
 }
 
 // statsGroup is one group's figures in the window and the one before it. Workflow
@@ -213,15 +216,22 @@ func buildJobStats(ctx context.Context, a *alloc.Allocator, q statsQuery) (jobSt
 		return jobStats{}, err
 	}
 
+	// READ AFTER THE JOBS, so a job deleted between the two is covered by it.
+	deleted, err := a.HistoryDeletedThrough(ctx)
+	if err != nil {
+		return jobStats{}, err
+	}
+
 	return jobStatsOf(q, statsFacts{current: current, previous: previous, partial: partial,
-		previousPartial: previousPartial}), nil
+		previousPartial: previousPartial, deletedThrough: deleted}), nil
 }
 
 // statsFacts is what one report reads: both windows' jobs, every repository's,
-// and whether each read left jobs out.
+// whether each read left jobs out, and the latest finish of a job a retention deleted.
 type statsFacts struct {
 	current, previous        []alloc.JobFact
 	partial, previousPartial bool
+	deletedThrough           time.Time
 }
 
 // jobStatsOf groups the jobs already read for q, so several reports over one
@@ -230,6 +240,11 @@ func jobStatsOf(q statsQuery, f statsFacts) jobStats {
 	from := q.Now.Add(-q.Window)
 	out := jobStats{By: q.By, Repo: q.Repo, From: from, Until: q.Now, PreviousFrom: from.Add(-q.Window),
 		Partial: f.partial, PreviousPartial: f.previousPartial}
+	// A DELETED JOB LEAVES ITS WINDOW SHORT, which is partial whatever was read.
+	if f.deletedThrough.After(out.PreviousFrom) {
+		out.DeletedThrough, out.PreviousPartial = f.deletedThrough, true
+		out.Partial = out.Partial || f.deletedThrough.After(from)
+	}
 	out.Groups = statsGroupsOf(q.By, from, factsOfRepo(f.current, q.Repo), factsOfRepo(f.previous, q.Repo))
 
 	return out
@@ -797,6 +812,9 @@ func statsTime(t time.Time) string { return t.UTC().Format(time.RFC3339) }
 // statsPartial says which windows left jobs out, empty when neither did.
 func statsPartial(r *jobStats) string {
 	switch {
+	case !r.DeletedThrough.IsZero():
+		return "PARTIAL: server.job_history_retention deleted jobs that finished up to " + statsTime(r.DeletedThrough) +
+			", so what began before then is short; shorten --since"
 	case r.Partial && r.PreviousPartial:
 		return "PARTIAL: both windows hold more jobs than one report reads, and their oldest were left out; shorten --since"
 	case r.Partial:
@@ -813,6 +831,9 @@ func statsPartial(r *jobStats) string {
 // COULD-NOT-TELL: the jobs a --repo asks for may all be among the oldest, which
 // were not read.
 func statsNone(r *jobStats) string {
+	if !r.DeletedThrough.IsZero() {
+		return "no job was read in either window that this report counts: some were deleted by the history's retention"
+	}
 	if r.Partial || r.PreviousPartial {
 		return "no job was read in either window that this report counts: a window holds more jobs than one " +
 			"report reads, and its oldest were left out"
@@ -930,15 +951,17 @@ func renderJobStatsPageIn(w io.Writer, r jobStats, site *statsPageSite) error {
 // The JSON report. Every duration is in seconds, and a figure with nothing behind
 // it is null, never zero.
 type jobStatsJSON struct {
-	From            string           `json:"from"`
-	Until           string           `json:"until"`
-	PreviousFrom    string           `json:"previous_from"`
-	By              string           `json:"by"`
-	Repo            string           `json:"repo,omitempty"`
-	Covers          string           `json:"covers"`
-	Partial         bool             `json:"partial"`
-	PreviousPartial bool             `json:"previous_partial"`
-	Groups          []statsGroupJSON `json:"groups"`
+	From            string `json:"from"`
+	Until           string `json:"until"`
+	PreviousFrom    string `json:"previous_from"`
+	By              string `json:"by"`
+	Repo            string `json:"repo,omitempty"`
+	Covers          string `json:"covers"`
+	Partial         bool   `json:"partial"`
+	PreviousPartial bool   `json:"previous_partial"`
+	// DeletedThrough is empty where no job a window would hold was deleted.
+	DeletedThrough string           `json:"deleted_through,omitempty"`
+	Groups         []statsGroupJSON `json:"groups"`
 }
 
 type statsGroupJSON struct {
@@ -1100,6 +1123,9 @@ func renderJobStatsJSON(w io.Writer, r jobStats) error {
 		From: r.From.UTC().Format(time.RFC3339Nano), Until: r.Until.UTC().Format(time.RFC3339Nano),
 		PreviousFrom: r.PreviousFrom.UTC().Format(time.RFC3339Nano), By: r.By, Repo: r.Repo, Covers: statsCovers,
 		Partial: r.Partial, PreviousPartial: r.PreviousPartial, Groups: []statsGroupJSON{},
+	}
+	if !r.DeletedThrough.IsZero() {
+		out.DeletedThrough = r.DeletedThrough.UTC().Format(time.RFC3339Nano)
 	}
 	for i := range r.Groups {
 		g := &r.Groups[i]

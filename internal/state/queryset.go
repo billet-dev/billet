@@ -849,10 +849,10 @@ type WriteOps interface {
 	TrimLeases(ctx context.Context, packed string) (int64, error)
 	TrimJobIdentities(ctx context.Context, arg ledgerdb.TrimJobIdentitiesParams) (int64, error)
 	TrimPoolSlotIdentities(ctx context.Context, arg ledgerdb.TrimPoolSlotIdentitiesParams) (int64, error)
-	TrimStrandedRecoveries(ctx context.Context, before string) error
-	TrimJobReruns(ctx context.Context, before string) error
-	TrimRunPullRequests(ctx context.Context, before string) error
-	TrimRunPullRequestReads(ctx context.Context, before string) error
+	TrimStrandedRecoveries(ctx context.Context, arg ledgerdb.TrimStrandedRecoveriesParams) (int64, error)
+	TrimJobReruns(ctx context.Context, arg ledgerdb.TrimJobRerunsParams) (int64, error)
+	TrimRunPullRequests(ctx context.Context, arg ledgerdb.TrimRunPullRequestsParams) error
+	TrimRunPullRequestReads(ctx context.Context, arg ledgerdb.TrimRunPullRequestReadsParams) (int64, error)
 	RecordJobHistoryTrim(ctx context.Context, arg ledgerdb.RecordJobHistoryTrimParams) error
 	RecordUsageConfirmed(ctx context.Context, arg ledgerdb.RecordUsageConfirmedParams) error
 	DeleteRetiredJobSeries(ctx context.Context, stamp string) (int64, error)

@@ -25,6 +25,10 @@ const (
 	// AWS's; a month is past both whatever either clock did.
 	codeBuildSweptPast = 30 * 24 * time.Hour
 
+	// codeBuildSweepLate is how long after a path's last sweep it is said to hold jobs
+	// back. A path in use is swept every few minutes.
+	codeBuildSweepLate = 7 * 24 * time.Hour
+
 	// identitiesPerJob bounds how many scheduler ids a batch deletes for each of its
 	// jobs: a job takes at most two, one of each kind, and what a batch leaves is above
 	// every later batch's ids too, so a later one takes it.
@@ -42,9 +46,10 @@ const (
 	HoldUsageStale       JobHistoryHold = "usage-confirmation-stale"
 )
 
-// JobHistoryLimits is what may be deleted now, read once a pass. What it says stays
-// true while it is used: a confirmation, a sweep and an age only ever let more go, and
-// each batch asks the rest again in its own transaction.
+// JobHistoryLimits is what may be deleted now, read once a pass. An age and a sweep only
+// ever let more go, so what it says of them stays true while it is used; the confirmation,
+// which an operator may take back, and the rest are asked again in each batch's own
+// transaction.
 type JobHistoryLimits struct {
 	Hold JobHistoryHold
 	// Before is the cutoff a job finished before; UsageBefore the usage number it is
@@ -52,6 +57,9 @@ type JobHistoryLimits struct {
 	Before          time.Time
 	UsageBefore     int64
 	CodeBuildBefore time.Time
+	// CodeBuildHeld is why a CodeBuild job may be kept past its age, in an operator's
+	// words, and empty where the sweeps are up to date or there is nothing to sweep.
+	CodeBuildHeld string
 	// Confirmed is the export's last confirmation, where usage is exported.
 	Confirmed state.UsageConfirmed
 }
@@ -100,7 +108,7 @@ func (a *Allocator) JobHistoryLimits(ctx context.Context, policy config.JobHisto
 		}
 
 		var err error
-		out.CodeBuildBefore, err = codeBuildSweptBefore(ctx, state.ReadQueries(q))
+		out.CodeBuildBefore, out.CodeBuildHeld, err = codeBuildSweptBefore(ctx, state.ReadQueries(q), now)
 
 		return err
 	})
@@ -109,46 +117,59 @@ func (a *Allocator) JobHistoryLimits(ctx context.Context, policy config.JobHisto
 }
 
 // codeBuildSweptBefore is the moment up to which every CodeBuild job's staged
-// registration was dealt with, zero where that is not proved: the sweep never removes a
-// registration whose lease the ledger does not know, so deleting the lease first would
-// leave a runner's credential behind for good.
+// registration was dealt with, zero where that is not proved, and what stands in the way:
+// the sweep never removes a registration whose lease the ledger does not know, so deleting
+// the lease first would leave a runner's credential behind for good.
 //
 // PROVED BY A CLEAN PASS OVER EVERY PATH, the oldest of them deciding. A host that never
-// named its path is never swept, and a pass that stopped says nothing about the rest.
-func codeBuildSweptBefore(ctx context.Context, q state.ReadOps) (time.Time, error) {
-	paths, err := q.ListCodeBuildRegistrationPaths(ctx, string(config.ProviderCodeBuild))
+// named its path is never swept, and a pass that stopped says nothing about the rest. A
+// path a host has since moved off counts by its last pass, though nothing sweeps it now:
+// which job staged under which path is not recorded.
+func codeBuildSweptBefore(ctx context.Context, q state.ReadOps, now time.Time) (time.Time, string, error) {
+	hosts, err := q.ListCodeBuildRegistrationPaths(ctx, string(config.ProviderCodeBuild))
 	if err != nil {
-		return time.Time{}, fmt.Errorf("alloc: list codebuild registration paths: %w", err)
+		return time.Time{}, "", fmt.Errorf("alloc: list codebuild registration paths: %w", err)
 	}
 	sweeps, err := q.ListCredentialSweeps(ctx)
 	if err != nil {
-		return time.Time{}, fmt.Errorf("alloc: list credential sweeps: %w", err)
+		return time.Time{}, "", fmt.Errorf("alloc: list credential sweeps: %w", err)
 	}
-	type key struct{ region, path string }
-	swept := map[key]time.Time{}
+	type place struct{ region, path string }
+	swept := map[place]bool{}
 	for _, s := range sweeps {
-		at, err := time.Parse(time.RFC3339Nano, s.SweptAt)
-		if err != nil || s.Error != "" {
-			continue
+		swept[place{s.Region, s.Path}] = true
+	}
+	for _, h := range hosts {
+		switch at := (place{h.CodebuildRegion, h.CodebuildJitPath}); {
+		case at.region == "" || at.path == "":
+			return time.Time{}, fmt.Sprintf("host %q has not said where it stages registrations", h.Name), nil
+		case !swept[at]:
+			return time.Time{}, fmt.Sprintf("%s in %s was never swept", at.path, at.region), nil
 		}
-		swept[key{s.Region, s.Path}] = at
 	}
 
 	var oldest time.Time
-	for _, p := range paths {
-		at := swept[key{p.CodebuildRegion, p.CodebuildJitPath}]
-		if p.CodebuildRegion == "" || p.CodebuildJitPath == "" || at.IsZero() {
-			return time.Time{}, nil
+	held := ""
+	for _, s := range sweeps {
+		at, err := time.Parse(time.RFC3339Nano, s.SweptAt)
+		if err != nil {
+			return time.Time{}, "", fmt.Errorf("alloc: when %s in %s was swept: %w", s.Path, s.Region, err)
+		}
+		if s.Error != "" {
+			return time.Time{}, fmt.Sprintf("the last sweep of %s in %s stopped on an error", s.Path, s.Region), nil
 		}
 		if oldest.IsZero() || at.Before(oldest) {
 			oldest = at
+			if now.Sub(at) > codeBuildSweepLate {
+				held = fmt.Sprintf("%s in %s was last swept on %s", s.Path, s.Region, at.UTC().Format(time.DateOnly))
+			}
 		}
 	}
 	if oldest.IsZero() {
-		return time.Time{}, nil
+		return time.Time{}, "", nil
 	}
 
-	return oldest.Add(-codeBuildSweptPast), nil
+	return oldest.Add(-codeBuildSweptPast), held, nil
 }
 
 // codeBuildCutoff is the CodeBuild cutoff as the queries compare it: a zero one is
@@ -238,10 +259,18 @@ func (a *Allocator) TrimJobs(ctx context.Context, l JobHistoryLimits, leaseIDs [
 	var out TrimmedJobs
 	err = a.db.Tx(ctx, func(tx *sql.Tx) error {
 		out = TrimmedJobs{}
+		usageBefore := l.UsageBefore
+		if l.Confirmed.Sequence != 0 {
+			confirmed, err := state.ReadUsageConfirmed(ctx, tx)
+			if err != nil {
+				return err
+			}
+			usageBefore = min(usageBefore, confirmed.Sequence)
+		}
 		// READ IN THE TRANSACTION THAT DELETES: a lease the list named may since have
 		// gained a completion or an alert.
 		rows, err := state.ReadQueries(tx).ReadTrimmableBatch(ctx, ledgerdb.ReadTrimmableBatchParams{
-			Before: ts(l.Before), UsageBefore: l.UsageBefore, CodebuildBefore: l.codeBuildCutoff(), Packed: listed,
+			Before: ts(l.Before), UsageBefore: usageBefore, CodebuildBefore: l.codeBuildCutoff(), Packed: listed,
 		})
 		if err != nil {
 			return fmt.Errorf("alloc: read the jobs the retention may delete: %w", err)
@@ -343,24 +372,49 @@ func trimJobRows(ctx context.Context, q state.WriteOps, packed string, jobs int)
 	return nil
 }
 
-// TrimRunRecords deletes what is kept by workflow run rather than by job, for runs
-// settled or read before l's cutoff: recoveries, re-runs and pull requests.
-func (a *Allocator) TrimRunRecords(ctx context.Context, l JobHistoryLimits) error {
+// TrimRunRecords deletes at most limit of each record kept by workflow run rather than by
+// job, for runs settled or read before l's cutoff: recoveries, re-runs and pull requests.
+// It says whether there may be more.
+func (a *Allocator) TrimRunRecords(ctx context.Context, l JobHistoryLimits, limit int) (bool, error) {
 	if l.Hold != "" {
-		return nil
+		return false, nil
 	}
 
-	return a.db.Tx(ctx, func(tx *sql.Tx) error {
+	more := false
+	err := a.db.Tx(ctx, func(tx *sql.Tx) error {
 		q := state.WriteQueries(tx)
-		before := ts(l.Before)
-		for _, trim := range []func(context.Context, string) error{
-			q.TrimStrandedRecoveries, q.TrimJobReruns, q.TrimRunPullRequests, q.TrimRunPullRequestReads,
-		} {
-			if err := trim(ctx, before); err != nil {
-				return fmt.Errorf("alloc: delete old runs' records: %w", err)
-			}
+		before, most := ts(l.Before), int64(limit)
+		recoveries, err := q.TrimStrandedRecoveries(ctx,
+			ledgerdb.TrimStrandedRecoveriesParams{Before: before, MaxRows: most})
+		if err != nil {
+			return fmt.Errorf("alloc: delete old recoveries: %w", err)
 		}
+		reruns, err := q.TrimJobReruns(ctx, ledgerdb.TrimJobRerunsParams{Before: before, MaxRows: most})
+		if err != nil {
+			return fmt.Errorf("alloc: delete old re-runs: %w", err)
+		}
+		// BEFORE THE READS, which are what say which runs' these are.
+		if err := q.TrimRunPullRequests(ctx,
+			ledgerdb.TrimRunPullRequestsParams{Before: before, MaxRows: most}); err != nil {
+			return fmt.Errorf("alloc: delete old runs' pull requests: %w", err)
+		}
+		reads, err := q.TrimRunPullRequestReads(ctx,
+			ledgerdb.TrimRunPullRequestReadsParams{Before: before, MaxRows: most})
+		if err != nil {
+			return fmt.Errorf("alloc: delete old runs' reads: %w", err)
+		}
+		more = max(recoveries, reruns, reads) >= most
 
 		return nil
 	})
+
+	return more, err
+}
+
+// HistoryDeletedThrough is the latest finish of a job a retention has deleted, zero when
+// none has been: a window that begins before it may be short of jobs.
+func (a *Allocator) HistoryDeletedThrough(ctx context.Context) (time.Time, error) {
+	trims, err := a.db.JobHistoryTrims(ctx)
+
+	return trims.FinishedThrough, err
 }

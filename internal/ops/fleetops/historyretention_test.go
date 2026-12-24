@@ -109,19 +109,24 @@ func TestARetentionIsPreviewedAndAnExportConfirmed(t *testing.T) {
 		t.Errorf("110 days' preview is %+v, want nothing", got)
 	}
 
+	if got := retentionOf(t, "--config", cfg, "--older-than", "2160h", "--exported"); got.Hold != "usage-unconfirmed" {
+		t.Errorf("tried as exported, the preview is %+v, want it held", got)
+	}
+
 	withHistoryRetention(t, cfg, "true")
 	if got := retentionOf(t, "--config", cfg); got.Hold != "usage-unconfirmed" || got.Deletable != 0 ||
 		got.OldEnough != 3 || !got.Set {
 		t.Errorf("before any confirmation the preview is %+v, want all three held", got)
 	}
 
-	for name, args := range map[string][]string{
-		"no cursor":            {"confirm", "--config", cfg},
-		"not a cursor":         {"confirm", "--config", cfg, "--cursor", "yesterday"},
-		"another lease's mark": {"confirm", "--config", cfg, "--cursor", strings.Replace(records[1].Cursor, ".2.", ".3.", 1)},
+	for _, tc := range []struct{ cursor, says string }{
+		{"", "usage: billet usage confirm"},
+		{"yesterday", "not a cursor this billet wrote; nothing was confirmed"},
+		{strings.Replace(records[1].Cursor, ".2.", ".3.", 1), "is not the one the cursor names"},
 	} {
-		if err := Usage(t.Context(), env, args); err == nil {
-			t.Errorf("%s was confirmed", name)
+		err := Usage(t.Context(), env, []string{"confirm", "--config", cfg, "--cursor", tc.cursor})
+		if err == nil || !strings.Contains(err.Error(), tc.says) {
+			t.Errorf("confirming %q: %v, want it to say %q", tc.cursor, err, tc.says)
 		}
 	}
 	if got := retentionOf(t, "--config", cfg); got.Hold != "usage-unconfirmed" {
@@ -136,7 +141,7 @@ func TestARetentionIsPreviewedAndAnExportConfirmed(t *testing.T) {
 	if !strings.Contains(out.String(), "up to 3 is stored") {
 		t.Errorf("confirm said %q", out)
 	}
-	if got := retentionOf(t, "--config", cfg); got.Hold != "" || got.Deletable != 2 || got.Unconfirmed != 1 ||
+	if got := retentionOf(t, "--config", cfg); got.Hold != "" || got.Deletable != 2 || got.Unconfirmed != 0 ||
 		got.ConfirmedAt == "" {
 		t.Errorf("confirmed up to the third, the preview is %+v, want the two before it to go", got)
 	}
@@ -145,7 +150,7 @@ func TestARetentionIsPreviewedAndAnExportConfirmed(t *testing.T) {
 	if err := Jobs(t.Context(), env, []string{"retention", "--config", cfg}); err != nil {
 		t.Fatalf("billet jobs retention: %v", err)
 	}
-	for _, want := range []string{"90 days", "old enough    3", "unconfirmed   1", "would delete  2, finished "} {
+	for _, want := range []string{"90 days", "old enough    3", "unconfirmed   0", "would delete  2, finished ", "would keep    1"} {
 		if !strings.Contains(out.String(), want) {
 			t.Errorf("the text preview lacks %q:\n%s", want, out)
 		}
@@ -189,11 +194,12 @@ func TestAnExportSaysWhatTheRetentionDeleted(t *testing.T) {
 	cfg := writeJobsConfig(t, stateDir)
 	finishUsageLeases(t, stateDir, 2)
 
-	export := func() string {
+	first := exportUsage(t, cfg, "", "1")[0].Cursor
+	export := func(more ...string) string {
 		env, _ := bufferedEnv()
 		errs := new(bytes.Buffer)
 		env.Stderr = errs
-		if err := Usage(t.Context(), env, []string{"export", "--config", cfg, "--json"}); err != nil {
+		if err := Usage(t.Context(), env, append([]string{"export", "--config", cfg, "--json"}, more...)); err != nil {
 			t.Fatalf("billet usage export: %v", err)
 		}
 
@@ -208,5 +214,40 @@ func TestAnExportSaysWhatTheRetentionDeleted(t *testing.T) {
 	})
 	if said := export(); !strings.Contains(said, "7 older records are not here") {
 		t.Errorf("the export said %q, want the 7 deleted records named", said)
+	}
+	env, stdout := bufferedEnv()
+	if err := Jobs(t.Context(), env, []string{"stats", "--config", cfg, "--since", "365d", "--json"}); err != nil ||
+		!strings.Contains(stdout.String(), `"deleted_through": "2026-06-01T00:00:00Z"`) {
+		t.Errorf("the statistics do not say what was deleted (%v):\n%s", err, stdout)
+	}
+	if said := export("--since", first); strings.Contains(said, "deleted") {
+		t.Errorf("an export resumed past them said %q", said)
+	}
+}
+
+// A WINDOW A RETENTION DELETED JOBS FROM IS PARTIAL, and says why; one it did not is not.
+func TestStatsSayWhichWindowTheRetentionShortened(t *testing.T) {
+	now := time.Now()
+	day := 24 * time.Hour
+	for name, tc := range map[string]struct {
+		ago               time.Duration
+		current, previous bool
+	}{
+		"before both":     {ago: 91 * day},
+		"in the previous": {ago: 60 * day, previous: true},
+		"in both":         {ago: 10 * day, current: true, previous: true},
+	} {
+		r := jobStatsOf(statsQuery{Window: 45 * day, Now: now}, statsFacts{deletedThrough: now.Add(-tc.ago)})
+		if r.Partial != tc.current || r.PreviousPartial != tc.previous {
+			t.Errorf("%s: partial %v and %v, want %v and %v", name, r.Partial, r.PreviousPartial, tc.current, tc.previous)
+		}
+		if said := strings.Contains(statsPartial(&r), "job_history_retention deleted jobs"); said != tc.previous {
+			t.Errorf("%s: the report says %q", name, statsPartial(&r))
+		}
+	}
+
+	a := fixedAllocator(t, nil)
+	if r, err := buildJobStats(t.Context(), a, statsQuery{Window: 45 * day, Now: now}); err != nil || r.PreviousPartial {
+		t.Errorf("with nothing deleted, partial is %v (%v)", r.PreviousPartial, err)
 	}
 }

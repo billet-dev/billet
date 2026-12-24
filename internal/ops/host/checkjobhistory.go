@@ -44,4 +44,8 @@ func writeJobHistory(w io.Writer, retention time.Duration, limits alloc.JobHisto
 	default:
 		fmt.Fprintf(w, "history  jobs are kept for %s after they finish\n", kept)
 	}
+	if limits.CodeBuildHeld != "" {
+		fmt.Fprintf(w, "history  WARN CodeBuild jobs may be kept longer, until every path runners' registrations are "+
+			"staged under is swept: %s\n", limits.CodeBuildHeld)
+	}
 }

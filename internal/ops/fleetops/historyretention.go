@@ -73,6 +73,8 @@ type retentionPreview struct {
 	Newest      string `json:"newest"`
 	// Deleted is what the retention has deleted so far.
 	Deleted int64 `json:"deleted"`
+	// CodeBuildHeld is why a CodeBuild job may be kept past its age.
+	CodeBuildHeld string `json:"codebuild_held"`
 }
 
 // cmdJobsRetention is `billet jobs retention`: what server.job_history_retention would
@@ -140,6 +142,7 @@ func cmdJobsRetention(ctx context.Context, env cli.Env, args []string) error {
 			ConfirmedAt: retentionTime(limits.Confirmed.ConfirmedAt), OldEnough: preview.Aged,
 			Unconfirmed: preview.Unconfirmed, Deletable: preview.Jobs, Oldest: retentionTime(preview.Oldest),
 			Newest: retentionTime(preview.Newest), Deleted: trims.Jobs,
+			CodeBuildHeld: limits.CodeBuildHeld,
 		}); err != nil {
 			return fmt.Errorf("write the retention's preview: %w", err)
 		}
@@ -189,6 +192,12 @@ func printRetention(env cli.Env, policy config.JobHistoryPolicy, set bool, p all
 		if kept := p.Aged - p.Unconfirmed - p.Jobs; kept > 0 {
 			fmt.Fprintf(env.Stdout, "  would keep    %d, which something still needs\n", kept)
 		}
+		if p.Limits.CodeBuildHeld != "" {
+			fmt.Fprintf(env.Stdout, "  CodeBuild     jobs may be kept longer: %s\n", p.Limits.CodeBuildHeld)
+		}
+	}
+	if policy.Exported && p.Limits.Hold == "" {
+		fmt.Fprintln(env.Stdout, "  The last confirmed record itself is kept, so an export can go on from it.")
 	}
 	if trims.Jobs > 0 {
 		fmt.Fprintf(env.Stdout, "  deleted       %d so far, the last on %s\n", trims.Jobs,

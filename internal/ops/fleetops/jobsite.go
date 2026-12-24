@@ -315,6 +315,9 @@ func writeJobSite(ctx context.Context, a *alloc.Allocator, q siteQuery, records 
 	if facts.previous, facts.previousPartial, err = a.JobFacts(ctx, from.Add(-q.Window), from); err != nil {
 		return siteSummary{}, err
 	}
+	if facts.deletedThrough, err = a.HistoryDeletedThrough(ctx); err != nil {
+		return siteSummary{}, err
+	}
 	sel, err := selectSiteJobs(facts.current, facts.partial, q)
 	if err != nil {
 		return siteSummary{}, err

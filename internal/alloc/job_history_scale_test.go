@@ -54,6 +54,10 @@ func TestMeasureATrimAtScale(t *testing.T) {
 			}
 		}
 
+		if err := rows.Err(); err != nil {
+			t.Fatalf("columns: %v", err)
+		}
+
 		return into, from
 	}
 	seeded := time.Now()
@@ -65,6 +69,7 @@ func TestMeasureATrimAtScale(t *testing.T) {
 		if err != nil {
 			return err
 		}
+		defer put.Close()
 		for n := 1; n <= jobs; n++ {
 			if _, err := put.ExecContext(t.Context(), n, fmt.Sprintf("%032x", uint64(n)*0x9e3779b97f4a7c15),
 				ts(first.Add(time.Duration(n)*step))); err != nil {
@@ -80,6 +85,11 @@ func TestMeasureATrimAtScale(t *testing.T) {
 		}
 		for _, stmt := range []string{
 			`INSERT INTO job_identities (job_id, internal_id) SELECT 'j' || n, -n FROM seed`,
+			`INSERT INTO run_pull_request_reads (repository_id, run_id, read_at) SELECT 5, n, at FROM seed WHERE n % 5 = 0`,
+			`INSERT INTO run_pull_requests (repository_id, run_id, number, base_repository_id)
+				SELECT 5, n, 1 + n % 900, 5 FROM seed WHERE n % 5 = 0`,
+			`INSERT INTO alert_outbox (id, rule_name, destination, lease_id, alert_condition, payload, state, next_at, created_at)
+				SELECT 'a' || n, 'r', 'd', id, 'failed', '{}', 'sent', at, at FROM seed WHERE n % 100 = 0`,
 			`DROP TABLE seed`,
 		} {
 			if _, err := tx.ExecContext(t.Context(), stmt); err != nil {
@@ -101,7 +111,8 @@ func TestMeasureATrimAtScale(t *testing.T) {
 	}
 	t.Logf("preview: %d of %d jobs in %s", preview.Jobs, jobs, time.Since(began))
 
-	for _, size := range []int{10, 50, 100} {
+	left := int(preview.Jobs)
+	for _, size := range []int{10, 25, 50} {
 		began = time.Now()
 		ids, err := a.TrimmableJobs(t.Context(), l, size*100)
 		if err != nil {
@@ -119,8 +130,11 @@ func TestMeasureATrimAtScale(t *testing.T) {
 			took = append(took, time.Since(began))
 			deleted, freed = deleted+out.Jobs, freed+out.Identities
 		}
-		if deleted != len(ids) {
-			t.Errorf("listed %d jobs and deleted %d", len(ids), deleted)
+		if want := min(size*100, left); len(ids) != want || deleted != want {
+			t.Errorf("listed %d jobs and deleted %d, want %d", len(ids), deleted, want)
+		}
+		if left -= deleted; len(took) == 0 {
+			break
 		}
 		slices.Sort(took)
 		slow := 0
@@ -133,4 +147,17 @@ func TestMeasureATrimAtScale(t *testing.T) {
 			"over 50ms; %d ids", size, len(ids), listed, took[len(took)/2], took[len(took)*99/100],
 			took[len(took)-1], slow, len(took), freed)
 	}
+
+	var took []time.Duration
+	for more := true; more; {
+		began = time.Now()
+		if more, err = a.TrimRunRecords(t.Context(), l, 500); err != nil {
+			t.Fatalf("TrimRunRecords: %v", err)
+		}
+		took = append(took, time.Since(began))
+	}
+	last := took[len(took)-1]
+	slices.Sort(took)
+	t.Logf("run records, 500 a batch: %d batches, %s at the median, %s at most, %s the last", len(took),
+		took[len(took)/2], took[len(took)-1], last)
 }

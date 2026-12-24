@@ -9,12 +9,14 @@
 -- WHAT IT ASKS: finished before the cutoff; its lease closed, which an open one, one in
 -- custody, teardown or quarantine is not; numbered for the usage export, and below the
 -- number the caller names (the confirmed one, where usage is exported); for a CodeBuild
--- job, finished before the moment the caller proved every staged registration was swept
+-- job, by its history's word or its lease's, finished before the moment the caller proved every staged registration was swept
 -- up to, since the sweep never removes one whose lease it does not know; and named by no
 -- pool runner, completion, hold, stranded recovery, force-destroy or alert unsettled.
 --
 -- queued_at IS ONLY WHAT THE INDEX FINDS CANDIDATES BY: a job finishes after it queued,
--- so it leaves none out.
+-- so it leaves none out. The usage number is written + 0 so that no engine walks the
+-- whole kept history by ITS index instead, every ten minutes; and what names a lease
+-- without an index on it is read once, as a list, and not once a job.
 
 -- name: CountTrimmableJobs :one
 -- How many jobs may go, and when the first and last of them finished.
@@ -26,22 +28,23 @@ SELECT CAST(COUNT(*) AS BIGINT) AS jobs,
  WHERE h.queued_at < CAST(@before AS TEXT)
    AND COALESCE(h.finished_at, '') <> '' AND h.finished_at < CAST(@before AS TEXT)
    AND l.phase IN ('done', 'failed')
-   AND h.usage_seq > 0 AND h.usage_seq < CAST(@usage_before AS BIGINT)
-   AND (h.chosen_provider <> 'codebuild' OR h.finished_at < CAST(@codebuild_before AS TEXT))
+   AND h.usage_seq + 0 > 0 AND h.usage_seq + 0 < CAST(@usage_before AS BIGINT)
+   AND ((h.chosen_provider <> 'codebuild' AND l.chosen_provider <> 'codebuild')
+        OR h.finished_at < CAST(@codebuild_before AS TEXT))
    AND NOT EXISTS (SELECT 1 FROM pool_runners AS p WHERE p.lease_id = h.lease_id)
    AND NOT EXISTS (SELECT 1 FROM pending_completions AS c WHERE c.lease_id = h.lease_id)
    AND NOT EXISTS (SELECT 1 FROM lease_holds AS o WHERE o.lease_id = h.lease_id AND o.ended_at = '')
-   AND NOT EXISTS (SELECT 1 FROM stranded_recoveries AS r
-                    WHERE r.lease_id = h.lease_id AND r.state IN ('cancelling', 'rerunning'))
+   AND h.lease_id NOT IN (SELECT r.lease_id FROM stranded_recoveries AS r
+                           WHERE r.state IN ('cancelling', 'rerunning'))
    AND NOT EXISTS (SELECT 1 FROM force_destroy_target AS f
                     WHERE f.lease_id = h.lease_id AND f.state = 'pending')
-   AND NOT EXISTS (SELECT 1 FROM alert_outbox AS a WHERE a.lease_id = h.lease_id AND a.state = 'pending');
+   AND h.lease_id NOT IN (SELECT a.lease_id FROM alert_outbox AS a WHERE a.state = 'pending');
 
 -- name: CountAgedJobs :one
 -- Every job older than the cutoff, whether it may go or not, and how many of those are
--- at or past the usage number the caller names: what a preview says is held back.
+-- past the usage number the caller names: what a preview says no export holds.
 SELECT CAST(COUNT(*) AS BIGINT) AS jobs,
-       CAST(COALESCE(SUM(CASE WHEN h.usage_seq >= CAST(@usage_before AS BIGINT) THEN 1 ELSE 0 END), 0)
+       CAST(COALESCE(SUM(CASE WHEN h.usage_seq > CAST(@usage_before AS BIGINT) THEN 1 ELSE 0 END), 0)
             AS BIGINT) AS unconfirmed
   FROM job_history AS h
  WHERE h.queued_at < CAST(@before AS TEXT)
@@ -55,16 +58,17 @@ SELECT h.lease_id
  WHERE h.queued_at < CAST(@before AS TEXT)
    AND COALESCE(h.finished_at, '') <> '' AND h.finished_at < CAST(@before AS TEXT)
    AND l.phase IN ('done', 'failed')
-   AND h.usage_seq > 0 AND h.usage_seq < CAST(@usage_before AS BIGINT)
-   AND (h.chosen_provider <> 'codebuild' OR h.finished_at < CAST(@codebuild_before AS TEXT))
+   AND h.usage_seq + 0 > 0 AND h.usage_seq + 0 < CAST(@usage_before AS BIGINT)
+   AND ((h.chosen_provider <> 'codebuild' AND l.chosen_provider <> 'codebuild')
+        OR h.finished_at < CAST(@codebuild_before AS TEXT))
    AND NOT EXISTS (SELECT 1 FROM pool_runners AS p WHERE p.lease_id = h.lease_id)
    AND NOT EXISTS (SELECT 1 FROM pending_completions AS c WHERE c.lease_id = h.lease_id)
    AND NOT EXISTS (SELECT 1 FROM lease_holds AS o WHERE o.lease_id = h.lease_id AND o.ended_at = '')
-   AND NOT EXISTS (SELECT 1 FROM stranded_recoveries AS r
-                    WHERE r.lease_id = h.lease_id AND r.state IN ('cancelling', 'rerunning'))
+   AND h.lease_id NOT IN (SELECT r.lease_id FROM stranded_recoveries AS r
+                           WHERE r.state IN ('cancelling', 'rerunning'))
    AND NOT EXISTS (SELECT 1 FROM force_destroy_target AS f
                     WHERE f.lease_id = h.lease_id AND f.state = 'pending')
-   AND NOT EXISTS (SELECT 1 FROM alert_outbox AS a WHERE a.lease_id = h.lease_id AND a.state = 'pending')
+   AND h.lease_id NOT IN (SELECT a.lease_id FROM alert_outbox AS a WHERE a.state = 'pending')
  ORDER BY h.queued_at, h.lease_id
  LIMIT CAST(@max_rows AS BIGINT);
 
@@ -84,16 +88,17 @@ SELECT h.lease_id, CAST(COALESCE(h.request_id, 0) AS BIGINT) AS request_id, h.us
  WHERE h.queued_at < CAST(@before AS TEXT)
    AND COALESCE(h.finished_at, '') <> '' AND h.finished_at < CAST(@before AS TEXT)
    AND l.phase IN ('done', 'failed')
-   AND h.usage_seq > 0 AND h.usage_seq < CAST(@usage_before AS BIGINT)
-   AND (h.chosen_provider <> 'codebuild' OR h.finished_at < CAST(@codebuild_before AS TEXT))
+   AND h.usage_seq + 0 > 0 AND h.usage_seq + 0 < CAST(@usage_before AS BIGINT)
+   AND ((h.chosen_provider <> 'codebuild' AND l.chosen_provider <> 'codebuild')
+        OR h.finished_at < CAST(@codebuild_before AS TEXT))
    AND NOT EXISTS (SELECT 1 FROM pool_runners AS p WHERE p.lease_id = h.lease_id)
    AND NOT EXISTS (SELECT 1 FROM pending_completions AS c WHERE c.lease_id = h.lease_id)
    AND NOT EXISTS (SELECT 1 FROM lease_holds AS o WHERE o.lease_id = h.lease_id AND o.ended_at = '')
-   AND NOT EXISTS (SELECT 1 FROM stranded_recoveries AS r
-                    WHERE r.lease_id = h.lease_id AND r.state IN ('cancelling', 'rerunning'))
+   AND h.lease_id NOT IN (SELECT r.lease_id FROM stranded_recoveries AS r
+                           WHERE r.state IN ('cancelling', 'rerunning'))
    AND NOT EXISTS (SELECT 1 FROM force_destroy_target AS f
                     WHERE f.lease_id = h.lease_id AND f.state = 'pending')
-   AND NOT EXISTS (SELECT 1 FROM alert_outbox AS a WHERE a.lease_id = h.lease_id AND a.state = 'pending');
+   AND h.lease_id NOT IN (SELECT a.lease_id FROM alert_outbox AS a WHERE a.state = 'pending');
 
 -- name: TrimJobUsage :exec
 WITH RECURSIVE ids (id, rest) AS (
@@ -197,9 +202,10 @@ DELETE FROM job_identities
  WHERE internal_id IN (
     SELECT i.internal_id FROM job_identities AS i
      WHERE i.internal_id >= CAST(@from_id AS BIGINT)
-       AND i.internal_id > (SELECT MIN(n.internal_id)
-                              FROM (SELECT internal_id FROM job_identities
-                                    UNION ALL SELECT internal_id FROM pool_slot_identities) AS n)
+       AND i.internal_id > (SELECT MIN(n.lowest)
+                              FROM (SELECT MIN(internal_id) AS lowest FROM job_identities
+                                    UNION ALL
+                                    SELECT MIN(internal_id) AS lowest FROM pool_slot_identities) AS n)
        AND NOT EXISTS (SELECT 1 FROM leases AS l
                         WHERE l.request_id = i.internal_id AND l.phase NOT IN ('done','failed'))
        AND NOT EXISTS (SELECT 1 FROM pending_completions AS c
@@ -217,9 +223,10 @@ DELETE FROM pool_slot_identities
  WHERE internal_id IN (
     SELECT i.internal_id FROM pool_slot_identities AS i
      WHERE i.internal_id >= CAST(@from_id AS BIGINT)
-       AND i.internal_id > (SELECT MIN(n.internal_id)
-                              FROM (SELECT internal_id FROM job_identities
-                                    UNION ALL SELECT internal_id FROM pool_slot_identities) AS n)
+       AND i.internal_id > (SELECT MIN(n.lowest)
+                              FROM (SELECT MIN(internal_id) AS lowest FROM job_identities
+                                    UNION ALL
+                                    SELECT MIN(internal_id) AS lowest FROM pool_slot_identities) AS n)
        AND NOT EXISTS (SELECT 1 FROM leases AS l
                         WHERE l.id = i.lease_id AND l.phase NOT IN ('done','failed'))
        AND NOT EXISTS (SELECT 1 FROM pending_completions AS c
@@ -230,27 +237,41 @@ DELETE FROM pool_slot_identities
      ORDER BY i.internal_id DESC
      LIMIT CAST(@max_rows AS BIGINT));
 
--- name: TrimStrandedRecoveries :exec
--- Settled recoveries of runs older than the cutoff. One recovery a run is what its row
--- holds, and no run lasts as long as the shortest retention.
+-- name: TrimStrandedRecoveries :execrows
+-- At most max_rows settled recoveries of runs older than the cutoff. One recovery a run is
+-- what its row holds, and no run lasts as long as the shortest retention.
 DELETE FROM stranded_recoveries
- WHERE state NOT IN ('cancelling', 'rerunning') AND settled_at <> ''
-   AND settled_at < CAST(@before AS TEXT);
+ WHERE (repo, run_id, run_attempt) IN (
+    SELECT s.repo, s.run_id, s.run_attempt FROM stranded_recoveries AS s
+     WHERE s.state NOT IN ('cancelling', 'rerunning') AND s.settled_at <> ''
+       AND s.settled_at < CAST(@before AS TEXT)
+     LIMIT CAST(@max_rows AS BIGINT));
 
--- name: TrimJobReruns :exec
--- Settled re-runs, for TrimStrandedRecoveries' reason.
+-- name: TrimJobReruns :execrows
+-- At most max_rows settled re-runs, for TrimStrandedRecoveries' reason.
 DELETE FROM job_reruns
- WHERE settled_at <> '' AND settled_at < CAST(@before AS TEXT);
+ WHERE (repo, run_id, run_attempt) IN (
+    SELECT s.repo, s.run_id, s.run_attempt FROM job_reruns AS s
+     WHERE s.settled_at <> '' AND s.settled_at < CAST(@before AS TEXT)
+     LIMIT CAST(@max_rows AS BIGINT));
 
 -- name: TrimRunPullRequests :exec
--- What a run read before the cutoff listed as its pull requests.
+-- What the first max_rows runs read before the cutoff listed as their pull requests: the
+-- same runs, in the same order, whose reads TrimRunPullRequestReads deletes after it.
 DELETE FROM run_pull_requests
- WHERE EXISTS (SELECT 1 FROM run_pull_request_reads AS r
-                WHERE r.repository_id = run_pull_requests.repository_id
-                  AND r.run_id = run_pull_requests.run_id AND r.read_at < CAST(@before AS TEXT));
+ WHERE (repository_id, run_id) IN (
+    SELECT s.repository_id, s.run_id FROM run_pull_request_reads AS s
+     WHERE s.read_at < CAST(@before AS TEXT)
+     ORDER BY s.repository_id, s.run_id
+     LIMIT CAST(@max_rows AS BIGINT));
 
--- name: TrimRunPullRequestReads :exec
-DELETE FROM run_pull_request_reads WHERE read_at < CAST(@before AS TEXT);
+-- name: TrimRunPullRequestReads :execrows
+DELETE FROM run_pull_request_reads
+ WHERE (repository_id, run_id) IN (
+    SELECT s.repository_id, s.run_id FROM run_pull_request_reads AS s
+     WHERE s.read_at < CAST(@before AS TEXT)
+     ORDER BY s.repository_id, s.run_id
+     LIMIT CAST(@max_rows AS BIGINT));
 
 -- name: RecordJobHistoryTrim :exec
 -- What one batch deleted, added to what was deleted before.

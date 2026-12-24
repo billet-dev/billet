@@ -12,6 +12,8 @@ const (
 	// historyBatches how many of those a pass takes.
 	historyBatchJobs = 50
 	historyBatches   = 100
+	// runBatchRecords is how many of each record kept by run one transaction deletes.
+	runBatchRecords = 500
 )
 
 // WithJobHistoryRetention is server.job_history_retention and
@@ -45,6 +47,13 @@ func (s *Server) trimJobHistoryOnce(ctx context.Context) {
 	if limits.Hold != "" {
 		return
 	}
+	if limits.CodeBuildHeld != s.historyCodeBuildHeld {
+		s.historyCodeBuildHeld = limits.CodeBuildHeld
+		if limits.CodeBuildHeld != "" {
+			s.log.Warn("CodeBuild jobs may be kept past their history's retention until every path runners' "+
+				"registrations are staged under is swept", "reason", limits.CodeBuildHeld)
+		}
+	}
 	if !s.announceTrim(ctx, limits) {
 		return
 	}
@@ -76,8 +85,14 @@ func (s *Server) trimJobHistoryOnce(ctx context.Context) {
 	s.log.Info("deleted jobs past their history's retention", "jobs", total.Jobs, "scheduler_ids", total.Identities,
 		"finished_from", total.Oldest, "finished_to", total.Newest, "retention", s.historyPolicy.Retention)
 
-	if err := s.alloc.TrimRunRecords(ctx, limits); err != nil {
-		s.log.Warn("could not delete old runs' records; trying again", "error", err)
+	for range historyBatches {
+		more, err := s.alloc.TrimRunRecords(ctx, limits, runBatchRecords)
+		if err != nil {
+			s.log.Warn("could not delete old runs' records; trying again", "error", err)
+		}
+		if err != nil || !more {
+			return
+		}
 	}
 }
 
@@ -93,8 +108,8 @@ func (s *Server) announceTrim(ctx context.Context, limits alloc.JobHistoryLimits
 		s.log.Warn("could not count the jobs past their history's retention; trying again", "error", err)
 		return false
 	}
-	s.historyAnnounced = true
 	if p.Jobs > 0 {
+		s.historyAnnounced = true
 		s.log.Info("deleting jobs past their history's retention", "jobs", p.Jobs, "finished_from", p.Oldest,
 			"finished_to", p.Newest, "old_enough", p.Aged, "usage_unconfirmed", p.Unconfirmed,
 			"retention", s.historyPolicy.Retention)

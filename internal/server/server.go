@@ -81,11 +81,12 @@ type Server struct {
 	detailRetention time.Duration
 	seriesRetention time.Duration
 	// historyPolicy is how long a job's whole record is kept (#2519); zero keeps every
-	// one. historyHold and historyAnnounced are the retention loop's alone: the hold it
-	// last logged, and whether it said what it is about to delete.
-	historyPolicy    config.JobHistoryPolicy
-	historyHold      alloc.JobHistoryHold
-	historyAnnounced bool
+	// one. historyHold and historyAnnounced are the retention loop's alone, with
+	// historyCodeBuildHeld: the holds it last logged, and whether it said what it is about to delete.
+	historyPolicy        config.JobHistoryPolicy
+	historyHold          alloc.JobHistoryHold
+	historyCodeBuildHeld string
+	historyAnnounced     bool
 	// testRetention and testBound are how long a job's test results are kept and how
 	// many bytes of them in all; zero is config's default for each.
 	testRetention time.Duration

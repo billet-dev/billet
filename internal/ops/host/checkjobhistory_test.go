@@ -2,6 +2,7 @@ package host
 
 import (
 	"bytes"
+	"os"
 	"strings"
 	"testing"
 	"time"
@@ -22,6 +23,8 @@ func TestCheckSaysWhenNoJobIsDeleted(t *testing.T) {
 		warns  bool
 	}{
 		"nothing holds": {limits: alloc.JobHistoryLimits{Confirmed: confirmed}, want: []string{"kept for 90 days"}},
+		"a path unswept": {limits: alloc.JobHistoryLimits{CodeBuildHeld: "/a in r was never swept"}, warns: true,
+			want: []string{"kept for 90 days", "CodeBuild jobs may be kept longer", "/a in r was never swept"}},
 		"never confirmed": {limits: alloc.JobHistoryLimits{Hold: alloc.HoldUsageUnconfirmed}, warns: true,
 			want: []string{"kept for 90 days", "ever confirmed", "none is deleted", "billet usage confirm"}},
 		"confirmed too long ago": {limits: alloc.JobHistoryLimits{Hold: alloc.HoldUsageStale, Confirmed: confirmed},
@@ -37,5 +40,36 @@ func TestCheckSaysWhenNoJobIsDeleted(t *testing.T) {
 		if warns := strings.Contains(out.String(), "WARN"); warns != tc.warns {
 			t.Errorf("%s: warns %v, want %v:\n%s", name, warns, tc.warns, out.String())
 		}
+	}
+}
+
+// THE CHECK ASKS ITS LEDGER, where a retention is set, and says nothing where none is.
+func TestBilletCheckReportsTheJobHistorysRetention(t *testing.T) {
+	t.Setenv("BILLET_MAINTENANCE", "")
+	stubGitHubUnverifiable(t)
+	cfgPath := writeCheckConfig(t)
+	check := func() string {
+		var err error
+		out := capture(t, func() { err = Check(t.Context(), processEnv(), []string{"--config", cfgPath}) })
+		if err != nil {
+			t.Fatalf("billet check: %v\n%s", err, out)
+		}
+
+		return out
+	}
+	if out := check(); strings.Contains(out, "\nhistory  ") {
+		t.Errorf("with no retention set, the check reports one:\n%s", out)
+	}
+	body, err := os.ReadFile(cfgPath)
+	if err != nil {
+		t.Fatalf("read the config: %v", err)
+	}
+	set := strings.Replace(string(body), "server:\n",
+		"server:\n  job_history_retention: 2160h\n  job_history_exported: true\n", 1)
+	if err := os.WriteFile(cfgPath, []byte(set), 0o600); err != nil {
+		t.Fatalf("write the config: %v", err)
+	}
+	if out := check(); !strings.Contains(out, "history  WARN jobs are kept for 90 days, but no usage export was ever") {
+		t.Errorf("the check does not say why nothing is deleted:\n%s", out)
 	}
 }

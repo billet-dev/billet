@@ -2,9 +2,11 @@ package alloc
 
 import (
 	"database/sql"
+	"errors"
 	"fmt"
 	"os"
 	"regexp"
+	"strings"
 	"testing"
 	"time"
 
@@ -167,7 +169,7 @@ func leaseTables(t *testing.T, a *Allocator) []string {
 }
 
 // A JOB PAST THE RETENTION GOES WHOLE AND ONE INSIDE IT STAYS WHOLE: no table still
-// names the deleted lease, the newer job's rows are all there, and what went is recorded.
+// of a job's own names the deleted lease, the newer job's rows are all there, and what went is recorded.
 func TestAJobPastTheHistoryRetentionGoesWhole(t *testing.T) {
 	a, now := trimFleet(t)
 	old := oldJob(t, a, mintID(t, a, "old"))
@@ -188,15 +190,21 @@ func TestAJobPastTheHistoryRetentionGoesWhole(t *testing.T) {
 		}
 	}
 
+	// Kept past a job by a retention or a use of its own, and settled before it goes.
+	elsewhere := map[string]bool{"alert_marks": true, "alert_outbox": true, "force_destroy_target": true,
+		"lease_holds": true, "stranded_recoveries": true, "pending_completions": true, "pool_runners": true,
+		"pool_slot_identities": true, "usage_confirmed": true}
 	tables := leaseTables(t, a)
 	before := map[string]int{}
 	for _, table := range tables {
 		before[table] = rowsOf(t, a, `SELECT COUNT(*) FROM `+table+` WHERE lease_id = $1`, recent)
 	}
-	for _, table := range []string{"job_history", "job_usage", "job_series", "job_run_windows", "job_destinations",
-		"job_destination_openings", "job_guest_reports", "job_guest_memory", "job_egress", "job_test_results"} {
+	for _, table := range tables {
+		if elsewhere[table] {
+			continue
+		}
 		if n := rowsOf(t, a, `SELECT COUNT(*) FROM `+table+` WHERE lease_id = $1`, old); n == 0 {
-			t.Errorf("the old job has no row in %s, so the trim proves nothing of it", table)
+			t.Errorf("the old job has no row in %s, so this proves nothing of it: seed one, and trim it", table)
 		}
 	}
 
@@ -304,6 +312,16 @@ func TestATrimNeverFreesASchedulerIDForReuse(t *testing.T) {
 	pooled := mintID(t, a, "pooled")
 	runSQL(t, a, `INSERT INTO pool_runners (lease_id, tier, launch_request_id, runner_name, status, updated_at)
 		VALUES ('elsewhere', 'small', $1, 'r', 'idle', 'x')`, pooled)
+	mintID(t, a, "completing-by-job")
+	runSQL(t, a, `INSERT INTO pending_completions (tier, request_id, result, job_id)
+		VALUES ('small', 900, 'succeeded', 'completing-by-job')`)
+	taken := mintID(t, a, "taken")
+	runSQL(t, a, `INSERT INTO pool_runners
+		(lease_id, tier, launch_request_id, actual_request_id, job_id, runner_name, status, updated_at)
+		VALUES ('elsewhere-2', 'small', 901, $1, '', 'r2', 'busy', 'x')`, taken)
+	mintID(t, a, "taken-by-job")
+	runSQL(t, a, `INSERT INTO pool_runners (lease_id, tier, launch_request_id, job_id, runner_name, status, updated_at)
+		VALUES ('elsewhere-3', 'small', 902, 'taken-by-job', 'r3', 'busy', 'x')`)
 	oldJob(t, a, mintID(t, a, "old"))
 	lowest := mintID(t, a, "lowest")
 	oldJob(t, a, lowest)
@@ -314,13 +332,131 @@ func TestATrimNeverFreesASchedulerIDForReuse(t *testing.T) {
 		t.Errorf("deleted %d jobs and %d ids, want 2 and the 2 nothing needs", out.Jobs, out.Identities)
 	}
 	for job, want := range map[string]int{"never-ran": 0, "old": 0, "kept-assignment": 1, "completing": 1,
-		"running": 1, "pooled": 1, "lowest": 1} {
+		"running": 1, "pooled": 1, "completing-by-job": 1, "taken": 1, "taken-by-job": 1, "lowest": 1} {
 		if n := rowsOf(t, a, `SELECT COUNT(*) FROM job_identities WHERE job_id = $1`, job); n != want {
 			t.Errorf("%s has %d ids, want %d", job, n, want)
 		}
 	}
 	if next := mintID(t, a, "next"); next != lowest-1 {
 		t.Errorf("the next id is %d, want %d: one a finished job never had", next, lowest-1)
+	}
+}
+
+// AN ID MADE AFTER A DELETED JOB'S STAYS, of a job and of a pool slot alike: it may be one
+// GitHub offered and no lease has yet, which nothing else in the ledger names.
+func TestATrimLeavesTheSchedulerIDsMadeSince(t *testing.T) {
+	a, now := trimFleet(t)
+	slot := func(lease string) int64 {
+		var id int64
+		if err := a.db.Tx(t.Context(), func(tx *sql.Tx) error {
+			if err := state.WriteQueries(tx).InsertPoolSlotIdentity(t.Context(), lease); err != nil {
+				return err
+			}
+			var err error
+			id, err = state.ReadQueries(tx).ReadPoolSlotIdentity(t.Context(), lease)
+
+			return err
+		}); err != nil {
+			t.Fatalf("mint a slot's id: %v", err)
+		}
+
+		return id
+	}
+	slot("free")
+	open := busyLease(t, a)
+	slot(open.ID)
+	completing := slot("completing")
+	runSQL(t, a, `INSERT INTO pending_completions (tier, request_id, result) VALUES ('small', $1, 'succeeded')`,
+		completing)
+	slot("completing-lease")
+	runSQL(t, a, `INSERT INTO pending_completions (tier, request_id, result, lease_id)
+		VALUES ('small', 903, 'succeeded', 'completing-lease')`)
+	launched := slot("launched")
+	runSQL(t, a, `INSERT INTO pool_runners (lease_id, tier, launch_request_id, runner_name, status, updated_at)
+		VALUES ('elsewhere', 'small', $1, 'r', 'idle', 'x')`, launched)
+	taken := slot("taken")
+	runSQL(t, a, `INSERT INTO pool_runners
+		(lease_id, tier, launch_request_id, actual_request_id, runner_name, status, updated_at)
+		VALUES ('elsewhere-2', 'small', 904, $1, 'r2', 'busy', 'x')`, taken)
+	slot("pooled")
+	runSQL(t, a, `INSERT INTO pool_runners (lease_id, tier, launch_request_id, runner_name, status, updated_at)
+		VALUES ('pooled', 'small', 905, 'r3', 'idle', 'x')`)
+	oldJob(t, a, mintID(t, a, "old"))
+	mintID(t, a, "waiting")
+	slot("waiting-slot")
+	mintID(t, a, "newest")
+	*now = now.Add(100 * 24 * time.Hour)
+
+	if out := trimAll(t, a, limitsOf(t, a, keep90)); out.Jobs != 1 || out.Identities != 2 {
+		t.Errorf("deleted %d jobs and %d ids, want 1 and the 2 made up to it that nothing needs", out.Jobs,
+			out.Identities)
+	}
+	for id, want := range map[string]int{"old": 0, "waiting": 1, "newest": 1} {
+		if n := rowsOf(t, a, `SELECT COUNT(*) FROM job_identities WHERE job_id = $1`, id); n != want {
+			t.Errorf("job %s has %d ids, want %d", id, n, want)
+		}
+	}
+	for lease, want := range map[string]int{"free": 0, open.ID: 1, "completing": 1, "completing-lease": 1,
+		"launched": 1, "taken": 1, "pooled": 1, "waiting-slot": 1} {
+		if n := rowsOf(t, a, `SELECT COUNT(*) FROM pool_slot_identities WHERE lease_id = $1`, lease); n != want {
+			t.Errorf("slot %s has %d ids, want %d", lease, n, want)
+		}
+	}
+}
+
+// AGE IS COUNTED FROM THE FINISH, NOT THE QUEUE, and a failed job is as old as any; what
+// two batches deleted is recorded as one sum, the furthest of each.
+func TestAgeIsFromTheFinishAndBatchesAddUp(t *testing.T) {
+	a, now := trimFleet(t)
+	first, second, late := oldJob(t, a, 0), oldJob(t, a, 0), oldJob(t, a, 0)
+	runSQL(t, a, `UPDATE leases SET phase = 'failed' WHERE id = $1`, first)
+	runSQL(t, a, `UPDATE job_history SET finished_at = $1 WHERE lease_id = $2`, ts(now.Add(time.Hour)), second)
+	began := *now
+	*now = now.Add(100 * 24 * time.Hour)
+	runSQL(t, a, `UPDATE job_history SET finished_at = $1 WHERE lease_id = $2`, ts(now.Add(-10*24*time.Hour)), late)
+	l := limitsOf(t, a, keep90)
+	trimmedFirst := *now
+
+	// THE HIGHER NUMBER FIRST, so a sum or a maximum that is only the last batch's shows.
+	for _, lease := range []string{second, late, first} {
+		if _, err := a.TrimJobs(t.Context(), l, []string{lease}); err != nil {
+			t.Fatalf("TrimJobs: %v", err)
+		}
+		*now = now.Add(time.Minute)
+	}
+	if n := rowsOf(t, a, `SELECT COUNT(*) FROM job_history WHERE lease_id = $1`, late); n != 1 {
+		t.Error("a job that finished ten days ago went, for when it was queued")
+	}
+	trims, err := a.db.JobHistoryTrims(t.Context())
+	if err != nil {
+		t.Fatalf("JobHistoryTrims: %v", err)
+	}
+	want := state.JobHistoryTrims{Jobs: 2, FirstAt: trimmedFirst, LastAt: trimmedFirst.Add(2 * time.Minute),
+		FinishedThrough: began.Add(time.Hour), UsageThrough: 2}
+	if trims != want {
+		t.Errorf("recorded %+v, want %+v", trims, want)
+	}
+}
+
+// ConfirmUsage ASKS THE LEDGER ITSELF: a place of another history confirms nothing.
+func TestAConfirmationOfAnotherHistoryIsRefused(t *testing.T) {
+	a, now := trimFleet(t)
+	oldJob(t, a, 0)
+	place, err := a.db.UsageRecordAt(t.Context(), 1)
+	if err != nil {
+		t.Fatalf("UsageRecordAt: %v", err)
+	}
+	for name, c := range map[string]state.UsageConfirmed{
+		"another lease": {Sequence: 1, LeaseID: "other", Mark: place.Mark, ConfirmedAt: *now},
+		"another mark":  {Sequence: 1, LeaseID: place.LeaseID, Mark: "other", ConfirmedAt: *now},
+		"no record":     {Sequence: 2, LeaseID: place.LeaseID, Mark: place.Mark, ConfirmedAt: *now},
+	} {
+		if err := a.db.ConfirmUsage(t.Context(), c); !errors.Is(err, state.ErrNoUsageRecord) {
+			t.Errorf("%s: %v, want ErrNoUsageRecord", name, err)
+		}
+	}
+	if c, err := a.db.UsageConfirmed(t.Context()); err != nil || c != (state.UsageConfirmed{}) {
+		t.Errorf("a refused confirmation left %+v (%v)", c, err)
 	}
 }
 
@@ -385,8 +521,10 @@ func TestAnExportedDeploymentKeepsWhatNoExportConfirmed(t *testing.T) {
 	*now = confirmed.Add(UsageConfirmedFor + time.Second)
 	if l := limitsOf(t, a, exported); l.Hold != HoldUsageStale {
 		t.Errorf("hold %q past the confirmation's term, want %q", l.Hold, HoldUsageStale)
-	} else if out := trimAll(t, a, l); out.Jobs != 0 {
-		t.Errorf("deleted %d jobs on a stale confirmation", out.Jobs)
+	} else if ids, err := a.TrimmableJobs(t.Context(), l, 10); err != nil || len(ids) != 0 {
+		t.Errorf("listed %d jobs on a stale confirmation (%v)", len(ids), err)
+	} else if out, err := a.TrimJobs(t.Context(), l, jobs); err != nil || out.Jobs != 0 {
+		t.Errorf("deleted %d jobs on a stale confirmation (%v)", out.Jobs, err)
 	}
 	*now = confirmed.Add(UsageConfirmedFor)
 
@@ -398,11 +536,29 @@ func TestAnExportedDeploymentKeepsWhatNoExportConfirmed(t *testing.T) {
 	if err != nil {
 		t.Fatalf("PreviewJobHistory: %v", err)
 	}
-	if preview.Aged != 3 || preview.Unconfirmed != 2 || preview.Jobs != 1 {
-		t.Errorf("the preview counts %d old, %d unconfirmed and %d to go, want 3, 2 and 1", preview.Aged,
+	if preview.Aged != 3 || preview.Unconfirmed != 1 || preview.Jobs != 1 {
+		t.Errorf("the preview counts %d old, %d unconfirmed and %d to go, want 3, 1 and 1", preview.Aged,
 			preview.Unconfirmed, preview.Jobs)
 	}
-	trimAll(t, a, l)
+	// TAKEN BACK DURING THE PASS: the deleting transaction asks again.
+	one, err := a.db.UsageRecordAt(t.Context(), 1)
+	if err != nil {
+		t.Fatalf("UsageRecordAt: %v", err)
+	}
+	for _, c := range []struct {
+		state.UsageConfirmed
+		want int
+	}{
+		{state.UsageConfirmed{Sequence: 1, LeaseID: one.LeaseID, Mark: one.Mark, ConfirmedAt: *now}, 0},
+		{state.UsageConfirmed{Sequence: 2, LeaseID: place.LeaseID, Mark: place.Mark, ConfirmedAt: *now}, 1},
+	} {
+		if err := a.db.ConfirmUsage(t.Context(), c.UsageConfirmed); err != nil {
+			t.Fatalf("ConfirmUsage: %v", err)
+		}
+		if out, err := a.TrimJobs(t.Context(), l, jobs); err != nil || out.Jobs != c.want {
+			t.Errorf("confirmed to %d, the batch deleted %d jobs (%v), want %d", c.Sequence, out.Jobs, err, c.want)
+		}
+	}
 	for i, want := range []int{0, 1, 1} {
 		if n := rowsOf(t, a, `SELECT COUNT(*) FROM job_history WHERE lease_id = $1`, jobs[i]); n != want {
 			t.Errorf("job %d has %d rows, want %d", i+1, n, want)
@@ -417,6 +573,13 @@ func TestAnExportedDeploymentKeepsWhatNoExportConfirmed(t *testing.T) {
 // after the job finished. Another backend's job never waits for one.
 func TestACodeBuildJobWaitsForItsRegistrationsSweep(t *testing.T) {
 	day := 24 * time.Hour
+	regionOf := func(path string) string {
+		if path == "" {
+			return ""
+		}
+
+		return "us-west-2"
+	}
 	for name, tc := range map[string]struct {
 		// sweeps is path to when it was swept, counted from the job's finish; an error
 		// beside it is a pass that stopped.
@@ -424,25 +587,29 @@ func TestACodeBuildJobWaitsForItsRegistrationsSweep(t *testing.T) {
 		failed string
 		nodes  []string
 		want   int
+		held   string
 	}{
-		"every path swept":        {sweeps: map[string]time.Duration{"/a": 31 * day, "/b": 40 * day}, nodes: []string{"/a", "/b"}, want: 1},
-		"one path never swept":    {sweeps: map[string]time.Duration{"/a": 31 * day}, nodes: []string{"/a", "/b"}},
-		"one path swept too soon": {sweeps: map[string]time.Duration{"/a": 40 * day, "/b": 29 * day}, nodes: []string{"/a", "/b"}},
-		"one pass stopped":        {sweeps: map[string]time.Duration{"/a": 40 * day, "/b": 40 * day}, failed: "/b", nodes: []string{"/a", "/b"}},
-		"a host naming no path":   {sweeps: map[string]time.Duration{"/a": 40 * day, "": 40 * day}, nodes: []string{"/a", ""}},
-		"no host at all":          {},
+		"every path swept":              {sweeps: map[string]time.Duration{"/a": 31 * day, "/b": 40 * day}, nodes: []string{"/a", "/b"}, want: 1},
+		"one path never swept":          {sweeps: map[string]time.Duration{"/a": 31 * day}, nodes: []string{"/a", "/b"}, held: `/b in us-west-2 was never swept`},
+		"one path swept too soon":       {sweeps: map[string]time.Duration{"/a": 40 * day, "/b": 29 * day}, nodes: []string{"/a", "/b"}},
+		"the first path swept too soon": {sweeps: map[string]time.Duration{"/a": 29 * day, "/b": 40 * day}, nodes: []string{"/a", "/b"}},
+		"one pass stopped":              {sweeps: map[string]time.Duration{"/a": 40 * day, "/b": 40 * day}, failed: "/b", nodes: []string{"/a", "/b"}, held: `/b in us-west-2 stopped on an error`},
+		"a host naming no path":         {sweeps: map[string]time.Duration{"/a": 40 * day, "": 40 * day}, nodes: []string{"/a", ""}, held: `host "cb-1" has not said`},
+		"a path moved off, swept":       {sweeps: map[string]time.Duration{"/a": 40 * day, "/b": 31 * day}, nodes: []string{"/a"}, want: 1},
+		"a path moved off too soon":     {sweeps: map[string]time.Duration{"/a": 40 * day, "/b": 29 * day}, nodes: []string{"/a"}, held: "/b in us-west-2 was last swept on"},
+		"no host at all":                {},
 	} {
 		t.Run(name, func(t *testing.T) {
 			a, now := trimFleet(t)
 			cloud, local := oldJob(t, a, 0), oldJob(t, a, 0)
 			runSQL(t, a, `UPDATE job_history SET chosen_provider = 'codebuild' WHERE lease_id = $1`, cloud)
+			byLease := oldJob(t, a, 0)
+			runSQL(t, a, `UPDATE job_history SET chosen_provider = '' WHERE lease_id = $1`, byLease)
+			runSQL(t, a, `UPDATE leases SET chosen_provider = 'codebuild' WHERE id = $1`, byLease)
+			runSQL(t, a, `UPDATE leases SET chosen_provider = '' WHERE id = $1`, cloud)
 			finished := *now
 			for i, path := range tc.nodes {
-				region := "us-west-2"
-				if path == "" {
-					region = ""
-				}
-				if err := registerSweepingNode(t, a, fmt.Sprintf("cb-%d", i), region, path); err != nil {
+				if err := registerSweepingNode(t, a, fmt.Sprintf("cb-%d", i), regionOf(path), path); err != nil {
 					t.Fatalf("register: %v", err)
 				}
 			}
@@ -453,13 +620,20 @@ func TestACodeBuildJobWaitsForItsRegistrationsSweep(t *testing.T) {
 				}
 				runSQL(t, a, `INSERT INTO credential_sweeps
 					(region, path, swept_at, removed, removed_total, kept, unaccounted, foreign_names, error)
-					VALUES ('us-west-2', $1, $2, 0, 0, 0, 0, 0, $3)`, path, ts(finished.Add(after)), failure)
+					VALUES ($1, $2, $3, 0, 0, 0, 0, 0, $4)`, regionOf(path), path, ts(finished.Add(after)), failure)
 			}
 			*now = now.Add(100 * day)
 
-			trimAll(t, a, limitsOf(t, a, keep90))
+			l := limitsOf(t, a, keep90)
+			if tc.held != "" && !strings.Contains(l.CodeBuildHeld, tc.held) || len(tc.nodes) == 0 && l.CodeBuildHeld != "" {
+				t.Errorf("held as %q, want %q", l.CodeBuildHeld, tc.held)
+			}
+			trimAll(t, a, l)
 			if n := rowsOf(t, a, `SELECT COUNT(*) FROM job_history WHERE lease_id = $1`, cloud); n != 1-tc.want {
 				t.Errorf("the codebuild job has %d rows, want %d", n, 1-tc.want)
+			}
+			if n := rowsOf(t, a, `SELECT COUNT(*) FROM leases WHERE id = $1`, byLease); n != 1-tc.want {
+				t.Errorf("the job only its lease says ran on codebuild has %d rows, want %d", n, 1-tc.want)
 			}
 			if n := rowsOf(t, a, `SELECT COUNT(*) FROM job_history WHERE lease_id = $1`, local); n != 0 {
 				t.Errorf("the docker job waited for a codebuild sweep")
@@ -485,11 +659,34 @@ func TestOldRunsRecordsGo(t *testing.T) {
 		runSQL(t, a, `INSERT INTO job_reruns (repo, run_id, run_attempt, kind, state, created_at, settled_at)
 			VALUES ('o/r', $1, 1, 'k', $2, 'c', $3)`, run, row[0], row[1])
 	}
-	if err := a.TrimRunRecords(t.Context(), limitsOf(t, a, keep90)); err != nil {
+	runSQL(t, a, `UPDATE stranded_recoveries SET settled_at = $1 WHERE run_id = 3`, old)
+	runSQL(t, a, `INSERT INTO stranded_recoveries
+		(repo, run_id, run_attempt, tier, lease_id, job_name, ended_at, state, created_at)
+		VALUES ('o/r', 4, 1, 'small', 'l', 'j', 'e', 'rerun', 'c')`)
+	held := limitsOf(t, a, keep90)
+	held.Hold = HoldUsageStale
+	if _, err := a.TrimRunRecords(t.Context(), held, 10); err != nil {
 		t.Fatalf("TrimRunRecords: %v", err)
 	}
+	if n := rowsOf(t, a, `SELECT COUNT(*) FROM job_reruns`); n != 3 {
+		t.Errorf("a held retention left %d re-runs of 3", n)
+	}
+	runSQL(t, a, `INSERT INTO run_pull_request_reads (repository_id, run_id, read_at) VALUES (4, 1, $1)`, old)
+	// ONE RUN A BATCH: its pull requests go with its own read, never another's.
+	for i, want := range []struct {
+		more bool
+		pull int
+	}{{true, 2}, {true, 1}, {false, 1}} {
+		more, err := a.TrimRunRecords(t.Context(), limitsOf(t, a, keep90), 1)
+		if err != nil || more != want.more {
+			t.Fatalf("batch %d says more is %v (%v), want %v", i, more, err, want.more)
+		}
+		if n := rowsOf(t, a, `SELECT COUNT(*) FROM run_pull_requests`); n != want.pull {
+			t.Errorf("after batch %d, %d pull requests are left, want %d", i, n, want.pull)
+		}
+	}
 	for table, want := range map[string]int{"run_pull_request_reads": 1, "run_pull_requests": 1,
-		"stranded_recoveries": 2, "job_reruns": 2} {
+		"stranded_recoveries": 3, "job_reruns": 2} {
 		if n := rowsOf(t, a, `SELECT COUNT(*) FROM `+table); n != want {
 			t.Errorf("%s has %d rows, want %d", table, n, want)
 		}
@@ -503,8 +700,9 @@ func TestOldRunsRecordsGo(t *testing.T) {
 func TestNoRetentionIsNoCutoff(t *testing.T) {
 	a, _ := trimFleet(t)
 	for _, d := range []time.Duration{0, config.MinJobHistoryRetention - time.Second} {
-		if _, err := a.JobHistoryLimits(t.Context(), config.JobHistoryPolicy{Retention: d}); err == nil {
-			t.Errorf("a retention of %s was taken", d)
+		if _, err := a.JobHistoryLimits(t.Context(), config.JobHistoryPolicy{Retention: d}); err == nil ||
+			!strings.Contains(err.Error(), "is under") {
+			t.Errorf("a retention of %s: %v, want refused as under the least", d, err)
 		}
 	}
 }

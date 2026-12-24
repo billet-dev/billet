@@ -2,6 +2,7 @@ package server
 
 import (
 	"bytes"
+	"database/sql"
 	"errors"
 	"log/slog"
 	"strings"
@@ -69,7 +70,7 @@ func kept(t *testing.T, a *alloc.Allocator, ids []string) int {
 func TestAPassDeletesJobsPastTheConfiguredHistoryRetention(t *testing.T) {
 	t.Parallel()
 
-	a, _, ids, now := historyLedger(t, historyBatchJobs+3)
+	a, db, ids, now := historyLedger(t, historyBatchJobs+3)
 	off, exported := false, true
 	build := func(cfg config.ServerConfig) (*Server, *bytes.Buffer) {
 		opts, err := OptionsFromConfig(&config.Config{Server: &cfg})
@@ -99,10 +100,25 @@ func TestAPassDeletesJobsPastTheConfiguredHistoryRetention(t *testing.T) {
 		t.Errorf("the hold was logged %d times, want once:\n%s", n, log)
 	}
 
+	// A RUN'S RECORD GOES IN THE SAME PASS, by its own age.
+	if err := db.Tx(t.Context(), func(tx *sql.Tx) error {
+		_, err := tx.ExecContext(t.Context(), `INSERT INTO run_pull_request_reads (repository_id, run_id, read_at)
+			VALUES (5, 1, '2026-06-01T00:00:00Z')`)
+
+		return err
+	}); err != nil {
+		t.Fatalf("seed a run's record: %v", err)
+	}
 	set, log := build(config.ServerConfig{JobHistoryRetention: "2160h", JobHistoryExported: &off})
 	set.retirePass(t.Context(), *now)
 	if n := kept(t, a, ids); n != 0 {
 		t.Errorf("a pass left %d of %d jobs", n, len(ids))
+	}
+	runs := -1
+	if err := db.View(t.Context(), func(q state.Querier) error {
+		return q.QueryRowContext(t.Context(), `SELECT COUNT(*) FROM run_pull_request_reads`).Scan(&runs)
+	}); err != nil || runs != 0 {
+		t.Errorf("a pass left %d old runs' records (%v)", runs, err)
 	}
 	said := log.String()
 	first, last := strings.Index(said, "deleting jobs past"), strings.Index(said, "deleted jobs past")
@@ -112,22 +128,36 @@ func TestAPassDeletesJobsPastTheConfiguredHistoryRetention(t *testing.T) {
 	}
 }
 
-// A PASS THAT CANNOT SAY WHAT IT IS ABOUT TO DELETE DELETES NOTHING, and says it when it can.
+// A PASS THAT CANNOT SAY WHAT IT IS ABOUT TO DELETE DELETES NOTHING, and says it, and
+// deletes, once it can. The unreadable time is in the first batch; the second would go.
 func TestAnUnreadPreviewDeletesNothing(t *testing.T) {
 	t.Parallel()
 
-	a, db, _, now := historyLedger(t, 1)
+	a, db, ids, now := historyLedger(t, historyBatchJobs+3)
+	set := func(at string) {
+		if err := db.Tx(t.Context(), func(tx *sql.Tx) error {
+			_, err := tx.ExecContext(t.Context(), `UPDATE job_history SET queued_at = '0', finished_at = $1
+				WHERE lease_id = $2`, at, ids[0])
+
+			return err
+		}); err != nil {
+			t.Fatalf("set the first job's finish: %v", err)
+		}
+	}
+	good := now.Format(time.RFC3339Nano)
 	*now = now.Add(100 * 24 * time.Hour)
-	s := New(a, &fakeProvisioner{}, nil, "test", nil,
+	var log bytes.Buffer
+	s := New(a, &fakeProvisioner{}, nil, "test", slog.New(slog.NewTextHandler(&log, nil)),
 		WithJobHistoryRetention(config.JobHistoryPolicy{Retention: 90 * 24 * time.Hour}))
-	limits, err := a.JobHistoryLimits(t.Context(), s.historyPolicy)
-	if err != nil {
-		t.Fatalf("JobHistoryLimits: %v", err)
+
+	set("0")
+	s.retirePass(t.Context(), *now)
+	if n := kept(t, a, ids); n != len(ids) {
+		t.Fatalf("a pass whose preview could not be read left %d of %d jobs", n, len(ids))
 	}
-	if err := db.Close(); err != nil {
-		t.Fatalf("Close: %v", err)
-	}
-	if s.announceTrim(t.Context(), limits) || s.historyAnnounced {
-		t.Error("a preview that could not be read let the pass go on")
+	set(good)
+	s.retirePass(t.Context(), *now)
+	if n := kept(t, a, ids); n != 0 || !strings.Contains(log.String(), "deleting jobs past") {
+		t.Errorf("the next pass left %d jobs, and logged:\n%s", n, &log)
 	}
 }
