@@ -95,6 +95,8 @@ func TestLiveEFSHomesForAGuest(t *testing.T) {
 		t.Fatalf("NewEFSHomes: %v", err)
 	}
 
+	claimLiveFileSystem(t, efs, region, fsID, h.deployment)
+
 	h.efs, h.sts = efs, awssts.New(region, "", creds, nil)
 
 	// AN OWNER OF THIS RUN'S OWN, by a random id, so the home it reaches holds nothing of an

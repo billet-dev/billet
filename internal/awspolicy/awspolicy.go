@@ -769,12 +769,12 @@ func (in Inputs) Build() (Policy, error) {
 	}
 
 	if in.LambdaMicroVMBuildRole != nil {
-		stmt, err := lambdaMicroVMBuildRoleStatement(partition, in.Region, *in.LambdaMicroVMBuildRole)
+		stmts, err := lambdaMicroVMBuildRoleStatements(partition, in.Region, in.Owner, *in.LambdaMicroVMBuildRole)
 		if err != nil {
 			return Policy{}, err
 		}
 
-		p.Statement = append(p.Statement, stmt)
+		p.Statement = append(p.Statement, stmts...)
 	}
 
 	if in.Identity != nil {
