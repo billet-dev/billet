@@ -194,6 +194,21 @@ func TestAnInputStreamsHoldIsWrittenBeforeItsOpenIsAnswered(t *testing.T) {
 		t.Errorf("the connection to an engine that was not told is still open: %v", err)
 	}
 
+	// A HOLD THAT FINISHED PAST ITS BOUND IS NOT ONE, though its write says it went.
+	late := &finishesOnceClosed{closed: make(chan struct{})}
+
+	_, err = runner(late).OpenStream(t.Context(), nodeapi.StreamOpen{Kind: nodeapi.StreamBrowserInput,
+		Compute: session, Session: aSession, Hold: true})
+	if got := refusalCode(t, err); got != nodeapi.StreamUnavailable || late.closes != 1 {
+		t.Errorf("an engine told past the bound answered %s and was closed %d times, want %s and once", got, late.closes,
+			nodeapi.StreamUnavailable)
+	}
+
+	// AND THE BOUND IS UNDER THE ENGINE'S OWN, or a hold in time for the node is late for the engine.
+	if holdInputWithin >= guestbrowser.AdmitWait {
+		t.Errorf("a hold may take %s and the engine gives the input after %s", holdInputWithin, guestbrowser.AdmitWait)
+	}
+
 	refusing := &refusesWrites{}
 
 	_, err = runner(refusing).OpenStream(t.Context(), nodeapi.StreamOpen{Kind: nodeapi.StreamBrowserInput,
@@ -202,6 +217,28 @@ func TestAnInputStreamsHoldIsWrittenBeforeItsOpenIsAnswered(t *testing.T) {
 		t.Errorf("an engine whose connection refused the hold answered %s and was closed %d times, want %s and once", got,
 			refusing.closes, nodeapi.StreamUnavailable)
 	}
+}
+
+// finishesOnceClosed is a connection whose write succeeds only once it has been closed.
+type finishesOnceClosed struct {
+	bytes.Buffer
+	closed chan struct{}
+	closes int
+}
+
+func (c *finishesOnceClosed) Write(p []byte) (int, error) {
+	<-c.closed
+
+	return len(p), nil
+}
+
+func (c *finishesOnceClosed) Close() error {
+	c.closes++
+	if c.closes == 1 {
+		close(c.closed)
+	}
+
+	return nil
 }
 
 // refusesWrites is a connection that takes nothing, and counts its closes.

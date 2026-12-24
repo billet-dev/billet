@@ -70,9 +70,10 @@ const (
 	inputCallBound   = 5 * time.Second
 	castCallBound    = 10 * time.Second
 	viewerControl    = 8
-	// admitWait is how long an input connection waits for its first byte before it takes the
-	// input without one, as a billet from before kindHold (#2500) sends none.
-	admitWait = 5 * time.Second
+	// AdmitWait is how long an input connection waits for its first byte before it takes the
+	// input without one, as a billet from before kindHold (#2500) sends none. NEVER SHORTER: a node
+	// already deployed writes the hold within a bound of its own, set under this one.
+	AdmitWait = 5 * time.Second
 	// pendingViewers is how many connections a port holds beyond its viewers, joined,
 	// turned away or ended and still saying so; one more is closed at once. An ended
 	// viewer is given endedWriteBound to be told, so its room comes back soon.
@@ -1373,10 +1374,10 @@ func serveViewer(ctx context.Context, conn net.Conn, h *hub, input bool, log *sl
 // node sends for it (nodeapi.BrowserInputHold; the plane for a node below that wire, #2506), says that
 // the edge's word will come, which is then waited for until the connection ends, since the edge bounds
 // its own admission; its kindJoin is that word. An edge from before them says neither: its viewer's
-// first byte lets a connection in, and so does admitWait without one. ONE BYTE IS READ at a time, so
+// first byte lets a connection in, and so does AdmitWait without one. ONE BYTE IS READ at a time, so
 // a wait that ends never ends inside a frame.
 func admitted(conn net.Conn) net.Conn {
-	if err := conn.SetReadDeadline(time.Now().Add(admitWait)); err != nil {
+	if err := conn.SetReadDeadline(time.Now().Add(AdmitWait)); err != nil {
 		return nil
 	}
 

@@ -438,12 +438,27 @@ func TestAnInputStreamIsHeldByOneSideAlone(t *testing.T) {
 	}
 }
 
-// heldConn is a connection whose writes, once armed, stop where they are until it closes.
+// heldConn is a connection whose writes, once armed, stop where they are until it closes. handled is
+// closed once what it read while armed has been acted on: its reader came back for more.
 type heldConn struct {
 	net.Conn
-	armed          atomic.Bool
-	writing, ended chan struct{}
-	once, closing  sync.Once
+	armed                   atomic.Bool
+	writing, ended, handled chan struct{}
+	once, closing, told     sync.Once
+	readArmed               atomic.Bool
+}
+
+func (c *heldConn) Read(p []byte) (int, error) {
+	if c.readArmed.Load() {
+		c.told.Do(func() { close(c.handled) })
+	}
+
+	n, err := c.Conn.Read(p)
+	if n > 0 && c.armed.Load() {
+		c.readArmed.Store(true)
+	}
+
+	return n, err
 }
 
 func (c *heldConn) Write(p []byte) (int, error) {
@@ -464,16 +479,76 @@ func (c *heldConn) Close() error {
 }
 
 // THE PLANE'S HOLD WAITS NO LONGER THAN ITS OPEN (#2506): a connection held by another stream's write ends
-// it at the open's bound, as could-not-tell, with its stream gone.
+// it at the open's bound, as could-not-tell, with its stream gone; and a channel that ends meanwhile is said
+// to be no channel, at once.
 func TestAnInputStreamWhoseHoldStallsIsNotOpened(t *testing.T) {
 	t.Parallel()
+
+	t.Run("until the open's bound", func(t *testing.T) {
+		t.Parallel()
+
+		const bound = 5 * time.Second
+
+		p, conn, session := aStalledHold(t)
+
+		ctx, cancel := context.WithTimeout(t.Context(), bound)
+		defer cancel()
+
+		began := time.Now()
+
+		stream, err := p.OpenNodeStream(ctx, "n1", nodeapi.StreamOpen{Kind: nodeapi.StreamBrowserInput,
+			Compute: aCompute, Hold: true})
+		if stream != nil || !errors.Is(err, ErrStreamUnavailable) || !errors.Is(err, context.DeadlineExceeded) {
+			t.Errorf("an input stream whose hold stalled = %v, %v; want none, could-not-tell at the open's bound", stream, err)
+		}
+
+		// WELL UNDER THE RELAY'S OWN GIVING UP on a connection that does not move, which would end it too.
+		if took := time.Since(began); took > 5*bound {
+			t.Errorf("the open waited %s for a hold bound to %s", took, bound)
+		}
+
+		if n := session.Streams(); n != 1 {
+			t.Errorf("%d streams are open, want the other alone", n)
+		}
+
+		if !conn.armed.Load() {
+			t.Error("nothing held the connection")
+		}
+	})
+
+	t.Run("until its channel ends", func(t *testing.T) {
+		t.Parallel()
+
+		p, conn, session := aStalledHold(t)
+
+		go func() {
+			// THE OPEN HAS BEEN ANSWERED once its answer was read and acted on, and the hold is next.
+			<-conn.handled
+			time.Sleep(100 * time.Millisecond)
+
+			_ = session.Close()
+		}()
+
+		stream, err := p.OpenNodeStream(t.Context(), "n1", nodeapi.StreamOpen{Kind: nodeapi.StreamBrowserInput,
+			Compute: aCompute, Hold: true})
+		if stream != nil || !errors.Is(err, ErrNoChannel) || !strings.Contains(err.Error(), "hold its input") {
+			t.Errorf("an input stream whose channel ended during its hold = %v, %v; want none, no channel", stream, err)
+		}
+	})
+}
+
+// aStalledHold is a plane whose node does not write the hold, with one stream open on its bulk channel: as
+// the next open is answered, that stream's write takes the connection and never ends.
+func aStalledHold(t *testing.T) (*Plane, *heldConn, *mux.Session) {
+	t.Helper()
 
 	p := aPlaneWithNode()
 	p.nodes["n1"].wireVersion = nodeapi.VersionBrowserInputHold - 1
 	p.publishRegistration(p.nodes["n1"])
 
 	a, b := net.Pipe()
-	conn := &heldConn{Conn: a, writing: make(chan struct{}), ended: make(chan struct{})}
+	conn := &heldConn{Conn: a, writing: make(chan struct{}), ended: make(chan struct{}),
+		handled: make(chan struct{})}
 	blocker := make(chan io.Writer, 1)
 	opens := 0
 
@@ -503,34 +578,15 @@ func TestAnInputStreamWhoseHoldStallsIsNotOpened(t *testing.T) {
 		dial: dials.Add(1)}
 	p.channels.install(t.Context(), channelKey{node: "n1", class: nodeapi.ChannelBulk}, c, p.registrationOf("n1"))
 
-	open := nodeapi.StreamOpen{Kind: nodeapi.StreamBrowserInput, Compute: aCompute}
-
-	other, err := p.OpenNodeStream(t.Context(), "n1", open)
+	other, err := p.OpenNodeStream(t.Context(), "n1", nodeapi.StreamOpen{Kind: nodeapi.StreamBrowserInput,
+		Compute: aCompute})
 	if err != nil {
 		t.Fatalf("open the stream that holds the connection: %v", err)
 	}
 
 	blocker <- other
 
-	ctx, cancel := context.WithTimeout(t.Context(), 2*time.Second)
-	defer cancel()
-
-	began := time.Now()
-	open.Hold = true
-
-	stream, err := p.OpenNodeStream(ctx, "n1", open)
-	if stream != nil || !errors.Is(err, ErrStreamUnavailable) || !errors.Is(err, context.DeadlineExceeded) {
-		t.Errorf("an input stream whose hold stalled = %v, %v; want none, could-not-tell at the open's bound", stream, err)
-	}
-
-	// WELL UNDER THE RELAY'S OWN GIVING UP on a connection that does not move, which would end it too.
-	if took := time.Since(began); took > 20*time.Second {
-		t.Errorf("the open waited %s for a hold bound to 2s", took)
-	}
-
-	if n := session.Streams(); n != 1 {
-		t.Errorf("%d streams are open, want the other alone", n)
-	}
+	return p, conn, session
 }
 
 // A NODE'S BULK DIAL NEVER REFUSES ITS INTERACTIVE ONE: a process dials both from one
