@@ -218,6 +218,15 @@ echo "$down_out" | tail -6
 [ "$down_status" -eq 0 ] && ok "local down drained and stopped the node again" ||
     bad "local down did not succeed after the acknowledged start (exit $down_status)"
 
+# ITS SCALE SETS LEAVE GITHUB WITH IT: each run is a deployment of its own, so what one
+# leaves behind no later run would remove.
+say "billet teardown"
+teardown_out=$(runuser -u billet -- "$BILLET" teardown --all --yes --config "$CFG" 2>&1)
+teardown_status=$?
+echo "$teardown_out" | tail -4
+[ "$teardown_status" -eq 0 ] && ok "its scale sets were removed" ||
+    bad "billet teardown left a scale set on GitHub (exit $teardown_status)"
+
 say "result"
 if [ "$fail" -eq 0 ]; then
     echo "ALL ASSERTIONS PASSED"
