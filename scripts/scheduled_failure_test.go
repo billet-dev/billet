@@ -2,6 +2,7 @@ package scripts_test
 
 import (
 	"errors"
+	"maps"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -70,12 +71,77 @@ func TestEveryScheduledWorkflowIsWatched(t *testing.T) {
 	}
 }
 
-// fakeIssuesGH answers the two questions the script asks from files, refuses one whose
-// file is absent as gh does (a body on stdout, a message on stderr, exit 1), and records
-// every write as one line a call, its arguments each between brackets.
+// THE SCRIPT IS HANDED THE WATCHED RUN, NOT ITS OWN, and only a run nobody was watching:
+// github.run_attempt or github.workflow in place of the event's would read another run's
+// jobs, or keep one issue for every workflow. Text held to text, since only GitHub
+// evaluates it.
+func TestTheScheduledFailureWorkflowReportsTheRunItWatched(t *testing.T) {
+	t.Parallel()
+
+	body, err := os.ReadFile("../.github/workflows/scheduled-failure.yml")
+	if err != nil {
+		t.Fatalf("read the workflow: %v", err)
+	}
+
+	var w struct {
+		On struct {
+			WorkflowRun struct {
+				Types []string `yaml:"types"`
+			} `yaml:"workflow_run"`
+		} `yaml:"on"`
+		Jobs map[string]struct {
+			If    string `yaml:"if"`
+			Steps []struct {
+				Run string            `yaml:"run"`
+				Env map[string]string `yaml:"env"`
+			} `yaml:"steps"`
+		} `yaml:"jobs"`
+	}
+	if err := yaml.Unmarshal(body, &w); err != nil {
+		t.Fatalf("parse the workflow: %v", err)
+	}
+
+	if !slices.Equal(w.On.WorkflowRun.Types, []string{"completed"}) {
+		t.Errorf("it runs when a run is %q, want completed", w.On.WorkflowRun.Types)
+	}
+
+	const run = "github.event.workflow_run."
+
+	job := w.Jobs["report"]
+	if want := "(" + run + "event == 'schedule' || " + run + "event == 'push') && " + run + "head_branch == 'main' && " +
+		run + "head_repository.full_name == github.repository"; job.If != want {
+		t.Errorf("it reports a run if %q, want %q", job.If, want)
+	}
+
+	if len(job.Steps) == 0 {
+		t.Fatal("the job has no steps")
+	}
+
+	last := job.Steps[len(job.Steps)-1]
+	if last.Run != "scripts/scheduled-failure.sh" {
+		t.Errorf("its last step runs %q", last.Run)
+	}
+
+	want := map[string]string{
+		"GH_TOKEN": "${{ github.token }}", "REPOSITORY": "${{ github.repository }}",
+		"WORKFLOW": "${{ " + run + "name }}", "CONCLUSION": "${{ " + run + "conclusion }}",
+		"WORKFLOW_ID": "${{ " + run + "workflow_id }}",
+		"RUN_ID":      "${{ " + run + "id }}", "RUN_ATTEMPT": "${{ " + run + "run_attempt }}",
+		"RUN_URL": "${{ " + run + "html_url }}", "HEAD_SHA": "${{ " + run + "head_sha }}",
+	}
+	if !maps.Equal(last.Env, want) {
+		t.Errorf("it hands the script %q, want %q", last.Env, want)
+	}
+}
+
+// fakeIssuesGH answers the three questions the script asks from files, the first time with
+// a failure where $FAKE/flaky says so, refuses one whose
+// file is absent as gh does (exit 1, and a body on stdout only where GitHub sent one), and
+// records every write as one line a call, its arguments each between brackets.
 const fakeIssuesGH = `#!/usr/bin/env bash
 case "$1 $3" in
 "api repos/o/r/issues?state=open&per_page=100") f=issues ;;
+"api repos/o/r/actions/workflows/5/runs?branch=main&status=completed&per_page=100") f=runs ;;
 "api repos/o/r/actions/runs/77/attempts/2/jobs?per_page=100") f=jobs ;;
 "issue "*)
 	line=""
@@ -87,8 +153,10 @@ case "$1 $3" in
 *) echo "the fake gh was asked $*" >&2; exit 2 ;;
 esac
 [ "$2" = --paginate ] || { echo "asked without --paginate" >&2; exit 2; }
-if [ ! -f "$FAKE/$f" ]; then
-	echo '{"message":"Server Error"}'
+echo "$f" >>"$FAKE/asked"
+if [ ! -f "$FAKE/$f" ] || { [ -f "$FAKE/flaky" ] && [ "$(grep -c "^$f\$" "$FAKE/asked")" -lt 3 ]; }; then
+	# A connection that failed writes no body, and one GitHub refused writes one.
+	[ -f "$FAKE/silent" ] || echo '{"message":"Server Error"}'
 	echo "gh: HTTP 502" >&2
 	exit 1
 fi
@@ -110,16 +178,26 @@ func TestAScheduledFailureKeepsOneIssue(t *testing.T) {
 		jobs = `{"jobs":[{"name":"good","conclusion":"success","steps":[]},` +
 			`{"name":"unused","conclusion":"skipped"},` +
 			`{"name":"lane (ec2)","conclusion":"failure","steps":[` +
-			`{"name":"Fine","conclusion":"success"},{"name":"The one","conclusion":"failure"}]}]}` +
+			`{"name":"Fine","conclusion":"success"},{"name":"The one","conclusion":"failure"},` +
+			`{"name":"Its wait","conclusion":"cancelled"}]}]}` +
 			// A second page, as --paginate writes it: a second document.
-			`{"jobs":[{"name":"late","conclusion":"timed_out","steps":[]}]}`
+			`{"jobs":[{"name":"late","conclusion":"timed_out","steps":[]},{"name":"lost","conclusion":null}]}`
 		run = "[This run](https://example.invalid/77)"
+		// This run, an older one, and three newer that answer nothing: one a person
+		// dispatched, one GitHub cancelled and one skipped.
+		runs = `{"workflow_runs":[{"id":80,"event":"schedule","conclusion":"cancelled"},` +
+			`{"id":79,"event":"push","conclusion":"skipped"},{"id":78,"event":"workflow_dispatch","conclusion":"success"},` +
+			`{"id":77,"event":"schedule","conclusion":"failure"}]}{"workflow_runs":[{"id":76,"event":"schedule","conclusion":"success"}]}`
+		none = "none"
 	)
 
 	for _, tc := range []struct {
 		name         string
 		conclusion   string
 		issues, jobs string // empty: GitHub does not answer
+		runs         string // empty: runs, above; none: GitHub does not answer
+		flaky        bool   // GitHub answers each question the third time
+		silent       bool   // what does not answer says nothing on stdout
 		writeFails   bool
 		writes       []string // the start of each write, in order
 		says         []string // what the only write says
@@ -127,11 +205,12 @@ func TestAScheduledFailureKeepsOneIssue(t *testing.T) {
 	}{
 		{
 			name: "a first failure opens one", conclusion: "failure", issues: others, jobs: jobs,
-			writes: []string{"[issue][create][--repo][o/r][--title][" + title + "]"},
+			writes: []string{"[issue][create][--repo][o/r][--title][" + title + "][--label][bug][--body]["},
 			says: []string{
 				run + " ended **failure**, at `012345678`.",
 				// Those two alone: a job that passed or was skipped is not listed.
-				"at `012345678`. |  | - **lane (ec2)** (failure): The one | - **late** (timed_out) |  | A comment",
+				"at `012345678`. |  | - **lane (ec2)** (failure): The one; Its wait | - **late** (timed_out) | " +
+					"- **lost** (not finished) |  | A comment",
 			},
 		},
 		{
@@ -146,9 +225,36 @@ func TestAScheduledFailureKeepsOneIssue(t *testing.T) {
 			writes: []string{"[issue][comment][3]"},
 		},
 		{
-			name: "a cancelled run is a failure", conclusion: "cancelled", issues: `[]`, jobs: `{"jobs":[]}`,
+			name: "a cancelled run is a failure", conclusion: "cancelled", issues: `[]`,
+			jobs:   `{"jobs":[{"name":"lane","conclusion":"cancelled"}]}`,
 			writes: []string{"[issue][create]"},
-			says:   []string{"ended **cancelled**", "the run ended before one could"},
+			says:   []string{"ended **cancelled**", "- **lane** (cancelled) | "},
+		},
+		{
+			name: "a run cancelled before it had a job says nothing", conclusion: "cancelled",
+			issues: ours, jobs: `{"jobs":[]}`,
+		},
+		{
+			name: "a run that failed before it had a job is a failure", conclusion: "startup_failure",
+			issues: `[]`, jobs: `{"jobs":[]}`,
+			writes: []string{"[issue][create]"},
+			says:   []string{"ended **startup_failure**", "the run ended before one could"},
+		},
+		{
+			name: "an older run that passes closes nothing", conclusion: "success", issues: ours, jobs: jobs,
+			runs: `{"workflow_runs":[{"id":78,"event":"schedule","conclusion":"timed_out"}]}`,
+		},
+		{
+			name: "an older run that fails opens nothing", conclusion: "failure", issues: `[]`, jobs: jobs,
+			runs: `{"workflow_runs":[{"id":78,"event":"push","conclusion":"success"}]}`,
+		},
+		{
+			name: "a run that may not be the newest closes nothing", conclusion: "success", issues: ours, jobs: jobs,
+			runs: none, fails: true,
+		},
+		{
+			name: "GitHub is asked again", conclusion: "failure", issues: ours, jobs: jobs, flaky: true,
+			writes: []string{"[issue][comment][9]"}, says: []string{"The one"},
 		},
 		{
 			name: "a failure whose jobs cannot be read is still reported", conclusion: "failure", issues: `[]`,
@@ -158,14 +264,27 @@ func TestAScheduledFailureKeepsOneIssue(t *testing.T) {
 		{
 			name: "a success closes every one of ours", conclusion: "success",
 			issues: ours + `[{"number":3,"title":"` + title + `",` + bot + `}]`,
-			writes: []string{"[issue][close][3]", "[issue][close][9]"},
+			writes: []string{
+				"[issue][close][3][--repo][o/r][--comment][" + run + " passed, at `012345678`.]",
+				"[issue][close][9][--repo][o/r][--comment][" + run + " passed, at `012345678`.]",
+			},
 		},
 		{name: "a success with none open writes nothing", conclusion: "success", issues: others},
 		{name: "a skipped run says nothing", conclusion: "skipped", issues: ours},
-		{name: "issues that cannot be read open no second one", conclusion: "failure", jobs: jobs, fails: true},
+		{name: "a neutral run says nothing", conclusion: "neutral", issues: ours},
+		{name: "issues GitHub refuses open no second one", conclusion: "failure", jobs: jobs, fails: true},
+		{name: "issues nothing answers for open no second one", conclusion: "failure", jobs: jobs, silent: true, fails: true},
 		{
 			name: "an issue that cannot be written fails the run", conclusion: "failure", issues: `[]`, jobs: jobs,
 			writeFails: true, writes: []string{"[issue][create]"}, fails: true,
+		},
+		{
+			name: "a comment that cannot be written fails the run", conclusion: "failure", issues: ours, jobs: jobs,
+			writeFails: true, writes: []string{"[issue][comment][9]"}, fails: true,
+		},
+		{
+			name: "an issue that cannot be closed fails the run", conclusion: "success", issues: ours,
+			writeFails: true, writes: []string{"[issue][close][9]"}, fails: true,
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -174,8 +293,12 @@ func TestAScheduledFailureKeepsOneIssue(t *testing.T) {
 			fake := t.TempDir()
 			writeExecutable(t, filepath.Join(fake, "gh"), fakeIssuesGH)
 
-			for name, body := range map[string]string{"issues": tc.issues, "jobs": tc.jobs} {
-				if body == "" {
+			if tc.runs == "" {
+				tc.runs = runs
+			}
+
+			for name, body := range map[string]string{"issues": tc.issues, "jobs": tc.jobs, "runs": tc.runs} {
+				if body == "" || body == none {
 					continue
 				}
 
@@ -184,16 +307,20 @@ func TestAScheduledFailureKeepsOneIssue(t *testing.T) {
 				}
 			}
 
-			if tc.writeFails {
-				if err := os.WriteFile(filepath.Join(fake, "write-fails"), nil, 0o600); err != nil {
-					t.Fatalf("write write-fails: %v", err)
+			for name, set := range map[string]bool{"write-fails": tc.writeFails, "silent": tc.silent, "flaky": tc.flaky} {
+				if !set {
+					continue
+				}
+
+				if err := os.WriteFile(filepath.Join(fake, name), nil, 0o600); err != nil {
+					t.Fatalf("write %s: %v", name, err)
 				}
 			}
 
 			cmd := exec.CommandContext(t.Context(), "bash", "scheduled-failure.sh")
 			cmd.Env = []string{
 				"PATH=" + fake + ":" + os.Getenv("PATH"), "FAKE=" + fake,
-				"REPOSITORY=o/r", "WORKFLOW=Fuzz", "CONCLUSION=" + tc.conclusion, "RUN_ID=77", "RUN_ATTEMPT=2",
+				"REPOSITORY=o/r", "WORKFLOW=Fuzz", "WORKFLOW_ID=5", "RETRY_SECONDS=0", "CONCLUSION=" + tc.conclusion, "RUN_ID=77", "RUN_ATTEMPT=2",
 				"RUN_URL=https://example.invalid/77", "HEAD_SHA=0123456789abcdef0123456789abcdef01234567",
 			}
 

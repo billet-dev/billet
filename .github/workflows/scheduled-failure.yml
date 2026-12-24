@@ -24,11 +24,6 @@ on:
 
 permissions: {}
 
-# ONE AT A TIME FOR A WORKFLOW: two runs that both found no issue would both open one.
-concurrency:
-  group: scheduled-failure-${{ github.event.workflow_run.workflow_id }}
-  cancel-in-progress: false
-
 jobs:
   report:
     # THE RUNS NOBODY IS WATCHING: a schedule's, and a push's to main. One a person
@@ -38,6 +33,12 @@ jobs:
       (github.event.workflow_run.event == 'schedule' || github.event.workflow_run.event == 'push')
       && github.event.workflow_run.head_branch == 'main'
       && github.event.workflow_run.head_repository.full_name == github.repository
+    # ONE AT A TIME FOR A WORKFLOW: two runs that both found no issue would both open one.
+    # The job's and not the workflow's, since GitHub keeps one run waiting and a run this
+    # job skips would otherwise take that place from one it reports.
+    concurrency:
+      group: scheduled-failure-${{ github.event.workflow_run.workflow_id }}
+      cancel-in-progress: false
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
@@ -53,6 +54,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           REPOSITORY: ${{ github.repository }}
           WORKFLOW: ${{ github.event.workflow_run.name }}
+          WORKFLOW_ID: ${{ github.event.workflow_run.workflow_id }}
           CONCLUSION: ${{ github.event.workflow_run.conclusion }}
           RUN_ID: ${{ github.event.workflow_run.id }}
           RUN_ATTEMPT: ${{ github.event.workflow_run.run_attempt }}
