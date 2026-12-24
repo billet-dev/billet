@@ -323,10 +323,15 @@ func TestAListedSessionWaitsForItsHostAfterARestart(t *testing.T) {
 // it says nothing of goldens, workspaces or browser sessions, and its fingerprint is asked of nobody.
 func registerNothingYet(t *testing.T, a *Allocator) {
 	t.Helper()
+	registerNothingYetAt(t, a, BrowserHostsWireVersion)
+}
+
+func registerNothingYetAt(t *testing.T, a *Allocator, wire int) {
+	t.Helper()
 
 	reg := testRegistration(wsHost, config.ProviderFirecracker)
 	reg.VCPU, reg.Memory = 8, 16*config.GiB
-	reg.WireMax, reg.WireVersion = BrowserHostsWireVersion, BrowserHostsWireVersion
+	reg.WireMax, reg.WireVersion = wire, wire
 
 	if _, err := a.RegisterNode(t.Context(), reg); err != nil {
 		t.Fatalf("RegisterNode: %v", err)
@@ -438,6 +443,7 @@ func TestASessionWaitsForItsGoldensHostStartingAgainBesideAnother(t *testing.T) 
 		"beside another fingerprint":     {wsStore, wsStore, "", true, false},
 		"cordoned beside another":        {wsStore, wsStore, "cordoned", true, false},
 		"beside another, past the bound": {wsStore, wsStore, "waited for", false, true},
+		"below the wire of lists":        {wsStore, wsStore, "below", false, false},
 		"another store":                  {"fourth-store", "third-store", "", false, false},
 		"another store beside another":   {"fourth-store", wsStore, "", false, true},
 	} {
@@ -452,7 +458,12 @@ func TestASessionWaitsForItsGoldensHostStartingAgainBesideAnother(t *testing.T) 
 			registerFingerprintedOn(t, a, wsHost, tc.store, browserImage, wsFingerprint, BrowserHostsWireVersion, 8)
 			registerFingerprintedOn(t, a, "elsewhere", tc.otherStore, browserImage, "sha256:another",
 				BrowserHostsWireVersion, 8)
-			registerNothingYet(t, a)
+
+			if tc.how == "below" {
+				registerNothingYetAt(t, a, BrowserHostsWireVersion-1)
+			} else {
+				registerNothingYet(t, a)
+			}
 
 			switch tc.how {
 			case "cordoned":

@@ -2762,9 +2762,9 @@ func (a *Allocator) RegisterNode(ctx context.Context, reg NodeRegistration) (int
 
 	var epoch int64
 
-	// notStarting says nothing the host ran before is waited for: it runs browser sessions now, or what ran
-	// them was not this host, its name taken out of the fleet since or moved to another backend or site.
-	notStarting := reg.RunsBrowsers
+	// another says what the registration before this one said was not this host's: its name was taken out of
+	// the fleet since, or moved to another backend or site.
+	another := false
 
 	err = a.db.Tx(ctx, func(tx *sql.Tx) error {
 		now := ts(a.now().UTC())
@@ -2833,8 +2833,7 @@ func (a *Allocator) RegisterNode(ctx context.Context, reg NodeRegistration) (int
 		current, currentSite := existing.Provider, existing.Site
 		currentShapes, currentFleet := existing.Ec2Shapes, existing.CodebuildFleet
 		existed := true
-		notStarting = notStarting || existing.DecommissionedAt != "" || existing.Provider != string(kind) ||
-			existing.Site != reg.Site
+		another = existing.DecommissionedAt != "" || existing.Provider != string(kind) || existing.Site != reg.Site
 
 		switch {
 		case errors.Is(err, sql.ErrNoRows):
@@ -3271,7 +3270,7 @@ func (a *Allocator) RegisterNode(ctx context.Context, reg NodeRegistration) (int
 		// REMEMBERED BEFORE THE WRITE COMMITS, so no session reads the write without it, a write whose answer
 		// was lost included. One that rolls back leaves a memory nothing reads: the ledger still says the
 		// host runs them.
-		if existing.RunsBrowsers == 1 && !notStarting {
+		if existing.RunsBrowsers == 1 && !reg.RunsBrowsers && !another {
 			a.restarted.remember(name, existing.GoldenStore, a.now())
 		}
 
@@ -3281,7 +3280,9 @@ func (a *Allocator) RegisterNode(ctx context.Context, reg NodeRegistration) (int
 		return 0, err
 	}
 
-	if notStarting {
+	// NOT FORGOTTEN BECAUSE IT RUNS THEM NOW: a session judged on the ledger as it was before this write asks
+	// the memory after it, and nothing asks it of a host that says it runs them.
+	if another {
 		a.restarted.forget(name)
 	}
 
