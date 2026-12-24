@@ -75,3 +75,49 @@ func TestOnlyAPlaneThatKnowsIsAskedWhichPullRequestsClosed(t *testing.T) {
 		}
 	}
 }
+
+// THE PLANE'S READ OF GITHUB'S LIST OUTLASTS AN ORDINARY REQUEST'S BOUND, AND IS WAITED FOR (#1733):
+// a busy repository's list is a dozen pages, and a node that gave up at the ordinary bound would
+// ask again only hours later, of a plane that had forgotten the answer.
+func TestTheClosedListIsWaitedForPastAnOrdinaryRequest(t *testing.T) {
+	t.Parallel()
+
+	const bound = 200 * time.Millisecond
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+
+		var answer any = nodeapi.RegisterResponse{Version: nodeapi.VersionClosedPullRequests, LeaseTTLSeconds: 60,
+			PollSeconds: 30}
+		if r.URL.Path != "/v1/register" {
+			time.Sleep(3 * bound)
+
+			answer = nodeapi.ClosedPullRequestsResponse{Numbers: []int64{7}, Whole: true}
+		}
+
+		if err := json.NewEncoder(w).Encode(answer); err != nil {
+			t.Errorf("answer %s: %v", r.URL, err)
+		}
+	}))
+	t.Cleanup(srv.Close)
+
+	c, err := nodeclient.New(nodeclient.Options{Base: srv.URL, Node: "n1", RequestTimeout: bound})
+	if err != nil {
+		t.Fatalf("new client: %v", err)
+	}
+
+	for deadline := time.Now().Add(30 * time.Second); ; {
+		// A SLOW MACHINE'S REGISTRATION may itself pass the short bound.
+		if err = c.Register(t.Context(), testRegistration()); err == nil || time.Now().After(deadline) {
+			break
+		}
+	}
+
+	if err != nil {
+		t.Fatalf("register: %v", err)
+	}
+
+	if answer, err := c.ClosedPullRequests(t.Context(), "acme", "api"); err != nil || len(answer.Numbers) != 1 {
+		t.Errorf("a list answered after an ordinary request's bound = %+v, %v; want it", answer, err)
+	}
+}

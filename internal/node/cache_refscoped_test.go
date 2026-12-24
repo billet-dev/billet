@@ -543,7 +543,7 @@ func TestAPullRequestsRefKeysAreKnownByItsNumber(t *testing.T) {
 	scope := RefQuotaScope("test-deployment", "untrusted", "acme", "api")
 
 	for _, key := range []string{storage.publishedKeys[0], goRefKeyOf(t, service, "", pr7Ref)} {
-		gotScope, digest, ok := CacheKeyPullRequest("test-deployment", key)
+		gotScope, digest, ok := CacheKeyRef("test-deployment", key)
 		if !ok || gotScope != scope || digest != PullRequestDigest(7) {
 			t.Errorf("%s: scope %q, digest %q, %v; want %q and pull request 7's", key, gotScope, digest, ok, scope)
 		}
@@ -555,7 +555,7 @@ func TestAPullRequestsRefKeysAreKnownByItsNumber(t *testing.T) {
 
 	for _, key := range []string{defaultKey, "test-deployment.scoped/untrusted/acme/api/amd64/sticky-ref/nothex/npm",
 		"other.scoped/untrusted/acme/api/amd64/sticky-ref/" + PullRequestDigest(7) + "/npm"} {
-		if _, _, ok := CacheKeyPullRequest("test-deployment", key); ok {
+		if _, _, ok := CacheKeyRef("test-deployment", key); ok {
 			t.Errorf("%s was read as a pull request's key", key)
 		}
 	}

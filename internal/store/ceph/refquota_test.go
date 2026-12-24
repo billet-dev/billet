@@ -1,6 +1,7 @@
 package ceph
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -707,5 +708,100 @@ func TestAFailedWithdrawalLeavesTheLineageMarked(t *testing.T) {
 
 	if !record.Expired {
 		t.Fatal("a generation record was withdrawn under a pointer still marked")
+	}
+}
+
+// A KEY THE PLAN COULD NOT JUDGE KEEPS THE MARK IT HAS, AND IS GIVEN NONE (#1733), while another
+// the plan no longer takes loses its own.
+func TestAKeyLeftUnjudgedKeepsItsMark(t *testing.T) {
+	t.Parallel()
+
+	f := newCacheFake()
+	c := evictingClient(t, f, f.run)
+	idle := time.Now().UTC().Add(-3 * time.Hour)
+	marked, unmarked, withdrawn := "acme/api/marked", "acme/api/unmarked", "acme/api/withdrawn"
+
+	for i, key := range []string{marked, unmarked, withdrawn} {
+		handle := expiredGeneration(idle, byte('a'+i))
+		f.addVolume(handle)
+
+		record := cachePointer{Key: key, Generation: handle, Handle: handle, UsedAt: idle, Expired: key != unmarked}
+		setIndexRecord(t, f, c, pointerKey(key), record)
+		setIndexRecord(t, f, c, generationKey(key, handle), record)
+	}
+
+	// AN EARLIER PASS CUT SHORT between a generation's mark and its pointer's.
+	half := "acme/api/half"
+	handle := expiredGeneration(idle, 'd')
+	f.addVolume(handle)
+	setIndexRecord(t, f, c, pointerKey(half), cachePointer{Key: half, Generation: handle, Handle: handle, UsedAt: idle})
+	setIndexRecord(t, f, c, generationKey(half, handle),
+		cachePointer{Key: half, Generation: handle, Handle: handle, UsedAt: idle, Expired: true})
+
+	answered, err := c.SetQuotaMarks(t.Context(), []string{"acme/api/"}, []QuotaMark{
+		{Key: marked, Leave: true}, {Key: unmarked, LastUsed: idle, Leave: true}, {Key: half, Leave: true},
+	})
+	if err != nil || len(answered) != 0 {
+		t.Fatalf("SetQuotaMarks = %v, %v; want no key answered as marked", answered, err)
+	}
+
+	if quotaMarked(t, f, c, pointerKey(half)) || !quotaMarked(t, f, c, generationKey(half, handle)) {
+		t.Error("a half-marked key left unjudged was changed")
+	}
+
+	for key, want := range map[string]bool{marked: true, unmarked: false, withdrawn: false} {
+		if got := quotaMarked(t, f, c, pointerKey(key)); got != want {
+			t.Errorf("%s is marked %t, want %t", key, got, want)
+		}
+	}
+}
+
+// THE SWEEP TAKES WHAT IS SUPERSEDED BEFORE WHAT ONLY A MARK TOOK (#1733), so hundreds of closed
+// pull requests' caches never stand between it and a key every job publishes.
+func TestTheSweepTakesTheSupersededBeforeTheMarked(t *testing.T) {
+	t.Parallel()
+
+	f := newCacheFake()
+
+	var removed []string
+
+	c := evictingClient(t, f, func(ctx context.Context, bin string, args []string) ([]byte, error) {
+		if i := slices.IndexFunc(args, func(a string) bool { return strings.Contains(a, "/cache-g-") }); i > 0 &&
+			slices.Contains(args, "rm") && !slices.Contains(args, "snap") {
+			removed = append(removed, args[i])
+		}
+
+		return f.run(ctx, bin, args)
+	})
+	now := time.Now().UTC()
+	record := func(key, handle string, expired bool) cachePointer {
+		return cachePointer{Key: key, Generation: handle, Handle: handle, UsedAt: now.Add(-2 * time.Hour), Expired: expired}
+	}
+
+	// THE MARKED ONES ARE THE OLDEST, so first by name.
+	var marked []string
+	for i := range 3 {
+		key, handle := fmt.Sprintf("acme/api/closed-%d", i), expiredGeneration(now.Add(time.Duration(i-9)*time.Hour), 'a')
+		marked = append(marked, handle)
+		f.addVolume(handle)
+		setIndexRecord(t, f, c, pointerKey(key), record(key, handle, true))
+		setIndexRecord(t, f, c, generationKey(key, handle), record(key, handle, true))
+	}
+
+	const hot = "acme/api/go"
+
+	old, current := expiredGeneration(now.Add(-3*time.Hour), 'b'), expiredGeneration(now.Add(-2*time.Hour), 'c')
+	f.addVolume(old)
+	f.addVolume(current)
+	setIndexRecord(t, f, c, pointerKey(hot), record(hot, current, false))
+	setIndexRecord(t, f, c, generationKey(hot, old), record(hot, old, false))
+	setIndexRecord(t, f, c, generationKey(hot, current), record(hot, current, false))
+
+	if err := c.EvictSuperseded(t.Context()); err != nil {
+		t.Fatalf("EvictSuperseded: %v", err)
+	}
+
+	if want := append([]string{old}, marked...); !slices.Equal(removed, want) {
+		t.Errorf("removed %v, want %v", removed, want)
 	}
 }

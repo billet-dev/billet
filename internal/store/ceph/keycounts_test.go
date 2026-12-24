@@ -32,6 +32,7 @@ func TestEachKeysGenerationsAreCountedFromTheIndex(t *testing.T) {
 		f.metadata[index][name] = string(encoded)
 	}
 
+	three, four := int64(3), int64(4)
 	gens := map[string]string{}
 	for i, nonce := range []byte{'a', 'b', 'c', 'd', 'x', 'y'} {
 		gens[string(nonce)] = expiredGeneration(now.Add(time.Duration(i)*time.Minute), nonce)
@@ -49,14 +50,14 @@ func TestEachKeysGenerationsAreCountedFromTheIndex(t *testing.T) {
 	)
 
 	record(pointerKey(goKey), cachePointer{Key: goKey, Handle: gens["c"], UsedAt: now.Add(-time.Hour)})
-	record(generationKey(goKey, gens["a"]), cachePointer{Key: goKey, Handle: gens["a"], UsedAt: now.Add(-3 * time.Hour)})
+	record(generationKey(goKey, gens["a"]), cachePointer{Key: goKey, Handle: gens["a"], UsedAt: now.Add(-3 * time.Hour), OwnBytes: &three})
 	record(generationKey(goKey, gens["b"]), cachePointer{Key: goKey, Handle: gens["b"], UsedAt: now.Add(-2 * time.Hour)})
 	// A RESTORE OF A NAMED GENERATION refreshes its record alone, after the pointer.
-	record(generationKey(goKey, gens["c"]), cachePointer{Key: goKey, Handle: gens["c"], UsedAt: now})
-	// EVICTED: its image is gone and its record not yet.
-	record(generationKey(goKey, gens["d"]), cachePointer{Key: goKey, Handle: gens["d"], UsedAt: now})
+	record(generationKey(goKey, gens["c"]), cachePointer{Key: goKey, Handle: gens["c"], UsedAt: now, OwnBytes: &four})
+	// EVICTED: its image is gone and its record not yet, whose bytes are gone with it.
+	record(generationKey(goKey, gens["d"]), cachePointer{Key: goKey, Handle: gens["d"], UsedAt: now, OwnBytes: &four})
 	// THE SAME GENERATION RECORDED TWICE, under another record name, counts once.
-	record(cacheMetaPrefix+"generation.duplicate", cachePointer{Key: goKey, Handle: gens["a"]})
+	record(cacheMetaPrefix+"generation.duplicate", cachePointer{Key: goKey, Handle: gens["a"], OwnBytes: &three})
 
 	// ONE GENERATION, TWO KEYS: once in each row, once in the pool.
 	record(pointerKey(npmKey), cachePointer{Key: npmKey, Handle: gens["x"], UsedAt: now.Add(-3 * time.Hour)})
@@ -81,7 +82,7 @@ func TestEachKeysGenerationsAreCountedFromTheIndex(t *testing.T) {
 	}
 
 	want := []KeyGenerations{
-		{Key: goKey, Generations: 3, Superseded: 2, Current: gens["c"], LastUsed: now},
+		{Key: goKey, Generations: 3, Superseded: 2, Current: gens["c"], LastUsed: now, RecordedBytes: 7},
 		{Key: aliasKey, Generations: 1, Superseded: 0, Current: gens["x"], LastUsed: now.Add(-4 * time.Hour)},
 		{Key: npmKey, Generations: 1, Superseded: 0, Current: gens["x"], LastUsed: now.Add(-3 * time.Hour)},
 		{Key: unpointed, Generations: 1, Superseded: 0},
