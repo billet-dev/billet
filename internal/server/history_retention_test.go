@@ -2,11 +2,14 @@ package server
 
 import (
 	"bytes"
+	"context"
 	"database/sql"
 	"errors"
 	"log/slog"
+	"slices"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/billet-dev/billet/internal/alloc"
@@ -136,7 +139,19 @@ func TestAPassDeletesJobsPastTheConfiguredHistoryRetention(t *testing.T) {
 		t.Fatalf("seed runs' records and ids: %v", err)
 	}
 	set, log := build(config.ServerConfig{JobHistoryRetention: "2160h", JobHistoryExported: &off})
+	// THE WRITER IS LEFT ALONE between two batches of jobs, before the runs' records, and
+	// between two batches of those.
+	pauses, left := 0, []int{}
+	set.betweenHistoryBatches = func(context.Context) bool {
+		pauses++
+		left = append(left, kept(t, a, ids))
+
+		return true
+	}
 	set.retirePass(t.Context(), *now)
+	if want := []int{3, 0, 0}; pauses != 3 || !slices.Equal(left, want) {
+		t.Errorf("the pass paused %d times with %v jobs left, want after each batch, with %v", pauses, left, want)
+	}
 	if n := kept(t, a, ids); n != 0 {
 		t.Errorf("a pass left %d of %d jobs", n, len(ids))
 	}
@@ -148,9 +163,9 @@ func TestAPassDeletesJobsPastTheConfiguredHistoryRetention(t *testing.T) {
 	}
 	said := log.String()
 	first, last := strings.Index(said, "deleting jobs past"), strings.Index(said, "deleted jobs past")
-	const span = "finished_from=2026-06-01T00:00:00.000Z finished_to=2026-06-01T00:52:00.000Z"
-	if first < 0 || last < first || strings.Count(said, "jobs=53 "+span) != 1 ||
-		!strings.Contains(said, "jobs=53 scheduler_ids=2 "+span) {
+	const span = "finished_from=2026-06-01T00:00:00.000Z finished_to=2026-06-01T00:12:00.000Z"
+	if first < 0 || last < first || strings.Count(said, "jobs=13 "+span) != 1 ||
+		!strings.Contains(said, "jobs=13 scheduler_ids=2 "+span) {
 		t.Errorf("the pass did not say what it would delete, and then what it did:\n%s", said)
 	}
 }
@@ -226,4 +241,40 @@ func TestTheFirstDeleteIsAnnouncedWheneverItComes(t *testing.T) {
 	if n := strings.Count(log.String(), "/a in r stopped on an error"); n != 1 {
 		t.Errorf("what holds CodeBuild jobs was logged %d times, want once:\n%s", n, &log)
 	}
+}
+
+// A PASS STOPPED IN A PAUSE DELETES NO MORE, and says what it deleted.
+func TestAHistoryPassStopsAtItsPause(t *testing.T) {
+	t.Parallel()
+
+	a, _, ids, now := historyLedger(t, historyBatchJobs+3)
+	*now = now.Add(100 * 24 * time.Hour)
+	var log bytes.Buffer
+	s := New(a, &fakeProvisioner{}, nil, "test", slog.New(slog.NewTextHandler(&log, nil)),
+		WithJobHistoryRetention(config.JobHistoryPolicy{Retention: 90 * 24 * time.Hour}))
+	s.betweenHistoryBatches = func(context.Context) bool { return false }
+
+	s.retirePass(t.Context(), *now)
+	if n := kept(t, a, ids); n != 3 || !strings.Contains(log.String(), "deleted jobs past their history's retention\" jobs=10 ") {
+		t.Errorf("a pass stopped after its first batch left %d jobs, want 3, and logged:\n%s", n, &log)
+	}
+}
+
+// THE PAUSE A SERVER IS BUILT WITH LASTS historyPause, and ends at once with its context.
+func TestTheHistorysPauseLastsAndEndsWithItsContext(t *testing.T) {
+	t.Parallel()
+
+	synctest.Test(t, func(t *testing.T) {
+		s := New(nil, &fakeProvisioner{}, nil, "test", slog.New(slog.DiscardHandler))
+		began := time.Now()
+		if !s.betweenHistoryBatches(t.Context()) || time.Since(began) != 50*time.Millisecond {
+			t.Errorf("the pause took %s, want 50ms and to go on", time.Since(began))
+		}
+		ctx, stop := context.WithCancel(t.Context())
+		stop()
+		began = time.Now()
+		if s.betweenHistoryBatches(ctx) || time.Since(began) != 0 {
+			t.Errorf("a stopped pass's pause took %s, want it to end at once and say so", time.Since(began))
+		}
+	})
 }

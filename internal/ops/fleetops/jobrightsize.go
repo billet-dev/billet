@@ -41,7 +41,30 @@ func buildRightsize(ctx context.Context, a *alloc.Allocator, tiers []config.Tier
 		return rightsizeReport{}, err
 	}
 
-	return rightsize.Build(ctx, a, tiers, facts, partial, from, until, progress)
+	report, err := rightsize.Build(ctx, a, tiers, facts, partial, from, until, progress)
+	if err != nil {
+		return rightsizeReport{}, err
+	}
+	// AFTER THE JOBS ARE READ, so a delete made while they were is said.
+	deleted, err := a.HistoryDeletedThrough(ctx)
+	if err != nil {
+		return rightsizeReport{}, err
+	}
+	if deleted.After(from) {
+		report.DeletedThrough = deleted
+	}
+
+	return report, nil
+}
+
+// rightsizeDeleted says a window the history's retention shortened, empty for another.
+func rightsizeDeleted(r *rightsizeReport) string {
+	if r.DeletedThrough.IsZero() {
+		return ""
+	}
+
+	return "PARTIAL: server.job_history_retention deleted jobs that finished up to " +
+		statsTime(r.DeletedThrough) + ", so every suggestion rests on fewer runs than the window held; shorten --since"
 }
 
 // rightsizeSchema is the version of the JSON report, which another command reads
@@ -121,6 +144,9 @@ func renderRightsize(w io.Writer, r rightsizeReport) {
 		fmt.Fprintln(w, "PARTIAL: the window holds more jobs than one report reads, and its oldest were left out; "+
 			"shorten --since")
 	}
+	if deleted := rightsizeDeleted(&r); deleted != "" {
+		fmt.Fprintln(w, deleted)
+	}
 	if len(r.Jobs) == 0 {
 		fmt.Fprintln(w, "\nno job started in the window")
 	}
@@ -191,13 +217,15 @@ func recommendationText(job *rightsizeJob) string {
 // rightsizeJSON is the report for a program, and what `billet migrate workflows
 // --rightsize` reads back. A figure with nothing behind it is null, never zero.
 type rightsizeJSON struct {
-	Schema     int                `json:"schema"`
-	From       string             `json:"from"`
-	Until      string             `json:"until"`
-	Partial    bool               `json:"partial"`
-	Covers     string             `json:"covers"`
-	Thresholds string             `json:"thresholds"`
-	Jobs       []rightsizeJobJSON `json:"jobs"`
+	Schema  int    `json:"schema"`
+	From    string `json:"from"`
+	Until   string `json:"until"`
+	Partial bool   `json:"partial"`
+	// DeletedThrough is empty where no job the window would hold was deleted.
+	DeletedThrough string             `json:"deleted_through,omitempty"`
+	Covers         string             `json:"covers"`
+	Thresholds     string             `json:"thresholds"`
+	Jobs           []rightsizeJobJSON `json:"jobs"`
 }
 
 type rightsizeJobJSON struct {
@@ -263,6 +291,9 @@ func renderRightsizeJSON(w io.Writer, r rightsizeReport) error {
 		Schema: rightsizeSchema, From: r.From.UTC().Format(time.RFC3339Nano),
 		Until: r.Until.UTC().Format(time.RFC3339Nano), Partial: r.Partial, Covers: rightsizeCovers,
 		Thresholds: rightsizeThresholds(), Jobs: []rightsizeJobJSON{},
+	}
+	if !r.DeletedThrough.IsZero() {
+		out.DeletedThrough = r.DeletedThrough.UTC().Format(time.RFC3339Nano)
 	}
 	for i := range r.Jobs {
 		job := &r.Jobs[i]

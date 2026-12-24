@@ -319,7 +319,7 @@ func TestASiteSaysTheRetentionShortenedItsWindow(t *testing.T) {
 	if err != nil {
 		t.Fatalf("writeJobSite: %v", err)
 	}
-	for _, page := range []string{"index.html", "nodes.html"} {
+	for _, page := range []string{"index.html", "nodes.html", "sizing.html"} {
 		if !strings.Contains(files[page], said) {
 			t.Errorf("%s does not say what the retention deleted", page)
 		}
@@ -331,7 +331,8 @@ func TestASiteSaysTheRetentionShortenedItsWindow(t *testing.T) {
 		!strings.Contains(err.Error(), said) {
 		t.Errorf("a lease that may be deleted: %v, want could-not-tell", err)
 	}
-	if files, err = site(24 * time.Hour); err != nil || strings.Contains(files["index.html"], said) {
+	if files, err = site(24 * time.Hour); err != nil || strings.Contains(files["index.html"], said) ||
+		strings.Contains(files["sizing.html"], said) {
 		t.Errorf("a window the retention left whole says it is short (%v)", err)
 	}
 }
@@ -349,6 +350,60 @@ func TestTheTextPreviewSaysWhyNothingGoes(t *testing.T) {
 			Confirmed: state.UsageConfirmed{ConfirmedAt: at}}}, state.JobHistoryTrims{Jobs: 7, LastAt: at})
 		if !strings.Contains(out.String(), want) || !strings.Contains(out.String(), "7 so far, the last on 2026-06-01") {
 			t.Errorf("held as %s, the preview says:\n%s", hold, out)
+		}
+	}
+}
+
+// A SUGGESTION OVER A WINDOW THE RETENTION SHORTENED SAYS SO, in the text and in the JSON,
+// and one over a window it left whole says nothing of it.
+func TestRightsizeSaysTheRetentionShortenedItsWindow(t *testing.T) {
+	stateDir := t.TempDir()
+	seedLedger(t, stateDir)
+	db, err := state.Open(t.Context(), stateDir)
+	if err != nil {
+		t.Fatalf("state.Open: %v", err)
+	}
+	t.Cleanup(func() { _ = db.Close() })
+	writeFixedJobs(t, db, []fixedJob{siteJob("a", time.Hour)})
+	deleted := reportNow.Add(-48 * time.Hour)
+	through := deleted.UTC().Format(time.RFC3339Nano)
+	execLedger(t, db, `INSERT INTO job_history_trims (id, jobs, first_at, last_at, finished_through, usage_through)
+		VALUES (1, 7, $1, $1, $1, 7)`, through)
+	a, err := alloc.New(db, alloc.Limits{MaxVCPU: 8, MaxMemory: 32 * config.GiB}, []config.Tier{waitTier})
+	if err != nil {
+		t.Fatalf("alloc.New: %v", err)
+	}
+
+	for _, tc := range []struct {
+		name  string
+		from  time.Time
+		short bool
+	}{
+		{name: "begins before the last deleted job finished", from: deleted.Add(-time.Second), short: true},
+		{name: "begins as it finished", from: deleted},
+		{name: "begins after it", from: deleted.Add(time.Hour)},
+	} {
+		r, err := buildRightsize(t.Context(), a, []config.Tier{waitTier}, tc.from, reportNow, newRightsizeProgress(reportNow))
+		if err != nil {
+			t.Fatalf("%s: buildRightsize: %v", tc.name, err)
+		}
+		if len(r.Jobs) != 1 {
+			t.Fatalf("%s: jobs = %+v, want the one kept", tc.name, r.Jobs)
+		}
+		var text, asJSON bytes.Buffer
+		renderRightsize(&text, r)
+		if err := renderRightsizeJSON(&asJSON, r); err != nil {
+			t.Fatalf("%s: renderRightsizeJSON: %v", tc.name, err)
+		}
+		said := "deleted jobs that finished up to " + statsTime(deleted) + ", so every suggestion rests on fewer runs"
+		if got := strings.Contains(text.String(), said); got != tc.short {
+			t.Errorf("%s: the text says it is short: %v, want %v:\n%s", tc.name, got, tc.short, text.String())
+		}
+		if got := strings.Contains(asJSON.String(), `"deleted_through": "`+through+`"`); got != tc.short {
+			t.Errorf("%s: the JSON says it is short: %v, want %v:\n%s", tc.name, got, tc.short, asJSON.String())
+		}
+		if !tc.short && strings.Contains(asJSON.String(), "deleted_through") {
+			t.Errorf("%s: the JSON names a deletion:\n%s", tc.name, asJSON.String())
 		}
 	}
 }

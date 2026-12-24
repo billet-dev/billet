@@ -87,6 +87,8 @@ type Server struct {
 	historyHold          alloc.JobHistoryHold
 	historyCodeBuildHeld string
 	historyAnnounced     bool
+	// betweenHistoryBatches is pauseHistory; a test counts it.
+	betweenHistoryBatches func(context.Context) bool
 	// testRetention and testBound are how long a job's test results are kept and how
 	// many bytes of them in all; zero is config's default for each.
 	testRetention time.Duration
@@ -493,7 +495,7 @@ func New(
 
 	s := &Server{
 		alloc: a, prov: prov, tiers: tiers, log: log, owner: owner,
-		reapEvery: defaultReapInterval, handoffs: newHandoffs(),
+		reapEvery: defaultReapInterval, handoffs: newHandoffs(), betweenHistoryBatches: pauseHistory,
 	}
 
 	for _, opt := range opts {

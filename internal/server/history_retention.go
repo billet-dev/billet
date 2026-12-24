@@ -2,6 +2,7 @@ package server
 
 import (
 	"context"
+	"time"
 
 	"github.com/billet-dev/billet/internal/alloc"
 	"github.com/billet-dev/billet/internal/config"
@@ -10,11 +11,32 @@ import (
 const (
 	// historyBatchJobs is how many jobs one transaction deletes whole, and
 	// historyBatches how many of those a pass takes.
-	historyBatchJobs = 50
-	historyBatches   = 100
-	// runBatchRecords is how many of each record kept by run one transaction deletes.
+	historyBatchJobs = 10
+	historyBatches   = 500
+	// runBatchRecords is how many of each record kept by run one transaction deletes,
+	// and runBatches how many of those a pass takes.
 	runBatchRecords = 500
+	runBatches      = 100
+	// historyPause is how long the writer is left alone after each of either. A commit now
+	// and then folds SQLite's log into the ledger, and pays for every page written since
+	// the last did: on a disk of 3,000 writes a second that commit held the writer for over
+	// 50 ms in 24 of 33 with no pause between batches of 10, and for 309 ms at worst with
+	// batches of 50 (2026-12-23).
+	historyPause = 50 * time.Millisecond
 )
+
+// pauseHistory waits out historyPause, and answers false once ctx ends.
+func pauseHistory(ctx context.Context) bool {
+	wait := time.NewTimer(historyPause)
+	defer wait.Stop()
+
+	select {
+	case <-ctx.Done():
+		return false
+	case <-wait.C:
+		return true
+	}
+}
 
 // WithJobHistoryRetention is server.job_history_retention and
 // server.job_history_exported reaching the loop that deletes old jobs (#2519). The zero
@@ -65,7 +87,10 @@ func (s *Server) trimJobHistoryOnce(ctx context.Context) {
 	}
 
 	var total alloc.TrimmedJobs
-	for start := 0; start < len(ids) && ctx.Err() == nil; start += historyBatchJobs {
+	for start := 0; start < len(ids); start += historyBatchJobs {
+		if start > 0 && !s.betweenHistoryBatches(ctx) {
+			break
+		}
 		batch, err := s.alloc.TrimJobs(ctx, limits, ids[start:min(start+historyBatchJobs, len(ids))])
 		if err != nil {
 			s.log.Warn("could not delete jobs past their history's retention; trying again", "error", err)
@@ -85,7 +110,11 @@ func (s *Server) trimJobHistoryOnce(ctx context.Context) {
 	s.log.Info("deleted jobs past their history's retention", "jobs", total.Jobs, "scheduler_ids", total.Identities,
 		"finished_from", total.Oldest, "finished_to", total.Newest, "retention", s.historyPolicy.Retention)
 
-	for range historyBatches {
+	for range runBatches {
+		// BEFORE THE FIRST TOO, which follows the last batch of jobs.
+		if !s.betweenHistoryBatches(ctx) {
+			return
+		}
 		more, err := s.alloc.TrimRunRecords(ctx, limits, runBatchRecords)
 		if err != nil {
 			s.log.Warn("could not delete old runs' records; trying again", "error", err)
