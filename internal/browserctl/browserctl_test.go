@@ -949,6 +949,23 @@ func TestActivityMovesTheIdleTimeout(t *testing.T) {
 	}
 }
 
+// newController replaces the harness's controller with one that has seen nothing.
+func (h *harness) newController(t *testing.T) {
+	t.Helper()
+
+	if err := h.c.Wait(); err != nil {
+		t.Fatalf("Wait: %v", err)
+	}
+
+	c, err := New(h.a, h.wire, &config.BrowsersConfig{GoldenImages: []string{image}}, nil, WithClock(h.clock),
+		WithAbsence(time.Minute, 2*time.Minute), WithDeny(harnessDeny))
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+
+	h.c = c
+}
+
 // registerAgain is the harness's host registering under another process, as it does once it is back.
 func (h *harness) registerAgain(t *testing.T, process string) int64 {
 	t.Helper()
@@ -975,15 +992,15 @@ func TestANodesRestartGivesASessionItsIdleTimeoutAgain(t *testing.T) {
 
 	const idle = config.DefaultBrowserIdleTimeout
 
-	aways := map[string]func(*testing.T, *harness, int64) error{
-		"its node stopped": func(t *testing.T, h *harness, epoch int64) error {
-			return h.a.NodeWithdrawn(t.Context(), host, epoch, "first")
+	aways := map[string]func(context.Context, *harness, int64) error{
+		"its node stopped": func(ctx context.Context, h *harness, epoch int64) error {
+			return h.a.NodeWithdrawn(ctx, host, epoch, "first")
 		},
-		"its node went silent": func(t *testing.T, h *harness, epoch int64) error {
-			return h.a.NodeGone(t.Context(), host, epoch)
+		"its node went silent": func(ctx context.Context, h *harness, epoch int64) error {
+			return h.a.NodeGone(ctx, host, epoch)
 		},
-		"its control plane restarted": func(t *testing.T, h *harness, _ int64) error {
-			return h.a.ForgetEveryNode(t.Context())
+		"its control plane restarted": func(ctx context.Context, h *harness, _ int64) error {
+			return h.a.ForgetEveryNode(ctx)
 		},
 	}
 
@@ -1018,7 +1035,7 @@ func TestANodesRestartGivesASessionItsIdleTimeoutAgain(t *testing.T) {
 			epoch := h.registerAgain(t, "first")
 
 			for _, restart := range []string{"the first restart", "a second right after"} {
-				if err := away(t, h, epoch); err != nil {
+				if err := away(t.Context(), h, epoch); err != nil {
 					t.Fatalf("away: %v", err)
 				}
 
@@ -1026,6 +1043,7 @@ func TestANodesRestartGivesASessionItsIdleTimeoutAgain(t *testing.T) {
 				held("away in " + restart)
 
 				epoch = h.registerAgain(t, "first")
+				h.newController(t)
 				held("just back from " + restart)
 
 				h.advance(idle - time.Second)

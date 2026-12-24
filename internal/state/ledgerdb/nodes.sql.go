@@ -1158,8 +1158,8 @@ type ReadComputeNodeContactRow struct {
 // Whether the deployment can currently reach the host a workspace compute was placed on, and
 // when that host last registered, which only a registration writes.
 //
-// A host registers again only after contact was lost: its process or its control plane
-// restarted, or it was silent. sql.ErrNoRows means no such compute, or no such host.
+// A host registers again after contact was lost (its process or its control plane restarted, or
+// it was given up as silent), and when it can do more than it had said. sql.ErrNoRows means no such compute, or no such host.
 func (q *Queries) ReadComputeNodeContact(ctx context.Context, computeID string) (ReadComputeNodeContactRow, error) {
 	row := q.db.QueryRowContext(ctx, readComputeNodeContact, computeID)
 	var i ReadComputeNodeContactRow

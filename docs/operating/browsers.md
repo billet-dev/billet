@@ -96,13 +96,13 @@ Deleting a context ends what its saved versions can give: a session admitted to 
 
 ### While its node restarts
 
-A running session's browser runs on while its node, or the control plane, restarts, but nobody can reach it: its connections and live views close, and open again once the node is back. What its deadlines do meanwhile ([#2318](https://github.com/billet-dev/billet/issues/2318)):
+A running session's browser runs on while its node's process, or the control plane, restarts (a Firecracker host's own reboot ends it), but nobody can reach it: its connections and live views close, and can be opened again once the node is back. What its deadlines do meanwhile ([#2318](https://github.com/billet-dev/billet/issues/2318)):
 
-- **Its idle timeout** never passes while the control plane is out of contact with its node, and starts again, whole, when the node registers: after its own restart, the control plane's, or a silence. A session nobody comes back to is released one idle timeout after the last return, so it holds a host that sleeps when idle no longer than that.
+- **Its idle timeout** never passes while the control plane holds its node out of contact, and starts again, whole, when the node registers: after its own restart, the control plane's, or a silence, or to say it can do more than before. A session nobody comes back to is asked to release one idle timeout after that, and a host that sleeps when idle may sleep once it has saved and stopped. A node that goes silent without saying it stops (its network lost) is held in contact until the control plane gives it up, after three to five minutes, and a session's idle timeout may still pass in that time.
 - **Its lifetime** runs on. A session that reaches it while its node is away is asked to release then, and ends once its node is back to prove it.
 - **A release's save** has `save_timeout` from when the release was asked, and that runs on too. A persisting session whose node stays away longer loses that save (`save_lost`), and its context keeps the version it had.
 
-So before a planned upgrade, restart or reboot, end the persisting sessions whose sign-ins matter and wait until each reads `released` and its context's new version is ready. `billet drain --node NAME` stops new sessions being placed there meanwhile, but a drain asks no session to release and does not wait for a save under way: with `--wait` it names the sessions still on the host and exits 3.
+So before a planned upgrade, restart or reboot, end the persisting sessions whose sign-ins matter and wait until each reads `released` and its context's new version is ready. `billet drain --node NAME` stops new sessions being placed there meanwhile, but a drain asks no session to release and does not wait for a save under way: with `--wait` it waits for the host's jobs, then names the sessions still there and exits 3.
 
 Its application is told each of these as an event, in the transaction that records it: its start, a release its idle timeout asked for, its end (`session.ended`, or `session.failed` for one that never ran), a save made ready or lost, and a live view opened ([Events and webhooks](applications.md#events-and-webhooks)).
 

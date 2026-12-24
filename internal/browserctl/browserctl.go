@@ -1068,9 +1068,14 @@ func (c *Controller) askForRelease(ctx context.Context, s browser.Session, cmp w
 
 	// READ AT EVERY PASS FROM THE LEDGER, never kept: a node or a control plane that restarts again
 	// gives its sessions their idle timeout again (#2318).
+	//
+	// A CONTACT THAT COULD NOT BE READ IS NEVER IDLE, and holds back nothing else due.
 	node, err := c.alloc.SessionNodeContact(ctx, s)
 	if err != nil {
-		return s, err
+		c.log.Warn("could not read whether a browser session's node is in contact, so it is not judged idle",
+			"session", s.ID, "error", err)
+
+		node = browser.NodeContact{}
 	}
 
 	reason, due := c.dueWithoutAsking(s, cmp, node)

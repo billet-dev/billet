@@ -199,10 +199,12 @@ func (s *Session) IdleSince() time.Time {
 // NodeContact is what the ledger holds of whether a session's node can be reached. The zero
 // value is a node out of contact.
 type NodeContact struct {
-	// Live is whether the control plane is in contact with the node.
+	// Live is whether the control plane holds the node in contact: not from when the node says it
+	// stops, nor from the control plane's own start, but after a silence only from when the plane
+	// gives the node up, minutes later.
 	Live bool
-	// Since is when the node last registered, which it does each time contact was lost: its own
-	// restart, its control plane's, or a silence.
+	// Since is when the node last registered: each time contact was lost (its own restart, its
+	// control plane's, a silence it was given up for), and when it can do more than it had said.
 	Since time.Time
 }
 
