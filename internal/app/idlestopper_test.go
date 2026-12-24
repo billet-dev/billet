@@ -1854,6 +1854,12 @@ func TestARebuiltRecordHoldsItsStop(t *testing.T) {
 		for pass := range 3 {
 			r.s.once(t.Context())
 
+			// THIS BOOT'S, not the ledger's: the converge guard refuses beside a record of this boot however
+			// long its host has been up, and takes an earlier one's for spent (#2536).
+			if !r.mark.Names("boot-2", "i-0123456789abcdef0") {
+				t.Errorf("%s, pass %d: the rebuilt record is %+v, want one of this boot", phase, pass, r.mark)
+			}
+
 			if !r.marked || r.mark.EC2StartedAt != "" || len(r.idle.l.Cordons) != 1 || r.schedule == nil {
 				t.Errorf("%s, pass %d: the record %+v (there %t), cordons %v and wake %v; want a record naming no "+
 					"start, the cordon held and the wake kept", phase, pass, r.mark, r.marked, r.idle.l.Cordons, r.schedule)
@@ -1886,6 +1892,27 @@ func TestAStopRecordsWhenItsHostWasStarted(t *testing.T) {
 		if !r.marked || r.mark.EC2StartedAt != c.want || r.stoppedAt.IsZero() {
 			t.Errorf("%s: the stop did %q and left the record %+v; want it to name %q", name, r.said(), r.mark, c.want)
 		}
+	}
+}
+
+// A RECORD REBUILT WHERE THIS BOOT CANNOT BE READ names the ledger's, and says so: a converge waits for
+// it for a while, where beside no record it would not wait at all.
+func TestARecordRebuiltOnAnUnreadBootNamesTheLedgers(t *testing.T) {
+	t.Parallel()
+
+	r := newStopRig(t)
+	r.s.started = r.now
+	r.s.bootID = func() (string, error) { return "", errors.New("no /proc") }
+	r.record = &alloc.IdleStop{Phase: alloc.IdleStopStopAsked, Node: "host", CordonedAt: "c", BeganAt: "c",
+		BootID: "boot-0", Instance: "i-0123456789abcdef0", Schedule: "dev-wake-1"}
+	r.idle.l.Cordons = []alloc.IdleCordon{{Node: "host", CordonedAt: "c", Actor: alloc.IdleStopActor}}
+
+	r.s.once(t.Context())
+
+	if !r.marked || !r.mark.Names("boot-0", "i-0123456789abcdef0") || len(r.idle.l.Cordons) != 1 ||
+		!strings.Contains(r.log.String(), "this boot's id could not be read") {
+		t.Errorf("the rebuilt record is %+v (there %t), cordons %v; want the ledger's boot, the cordon held, said:\n%s",
+			r.mark, r.marked, r.idle.l.Cordons, r.log.String())
 	}
 }
 
