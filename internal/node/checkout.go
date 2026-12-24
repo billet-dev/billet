@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"sync"
+	"time"
 
 	"github.com/billet-dev/billet/internal/nodeapi"
 	"github.com/billet-dev/billet/internal/provider"
@@ -137,10 +138,16 @@ func (r *Runner) resumeAgent(ctx context.Context, cmd nodeapi.WorkspaceCommand, 
 	// THE REFUSED REMOVAL STOPPED NOTHING: what the settle said is not a stop's.
 	out.HomeSettled, out.HomeUnsettled = false, ""
 
-	if !ended {
-		return
+	if ended {
+		r.startAgentAgain(ctx, cmd, instance, out)
 	}
+}
 
+// startAgentAgain asks instance's guest to start the coding agent a settle ended, which its guest
+// knows, and says in out what became of it: nothing where none was owed.
+func (r *Runner) startAgentAgain(ctx context.Context, cmd nodeapi.WorkspaceCommand, instance string,
+	out *nodeapi.WorkspaceResult,
+) {
 	settler, ok := r.provider.(provider.HomeSettler)
 	if !ok {
 		out.AgentNotRestarted = true
@@ -229,13 +236,61 @@ func (r *Runner) workspaceDestroySaved(ctx context.Context, cmd nodeapi.Workspac
 		return nil
 	}
 
+	// A REMOVAL THAT KEEPS ITS HOME PROVES IT CAN BE WRITTEN BACK FIRST (#1182), nothing of the
+	// guest's ended, so one whose storage does not answer is refused with nothing touched.
+	//
+	// WHAT AN EARLIER REMOVAL OF IT LEFT IS SETTLED FIRST: a guest it left paused answers nothing
+	// until it is resumed, and one it proved stopped has nothing left to ask.
+	if cmd.KeepHome != nil {
+		proved, err := keeper.SettleSaved(ctx, name)
+		if err != nil {
+			return fmt.Errorf("settle an earlier removal of %s: %w", name, err)
+		}
+
+		// PROVED STOPPED, ITS HOME WRITTEN BACK FIRST THEN: only finished, never by a teardown that
+		// would stop a VMM found running since.
+		if proved {
+			// REMEMBERED THOUGH ITS FINISH FAILS, which may take the proof with it: asked again, it is
+			// finished again, never read as a checkout nobody can ask.
+			r.savedStops.add(cmd.Compute)
+
+			if err := keeper.FinishSaved(ctx, name); err != nil {
+				return fmt.Errorf("finish the teardown of %s, proved stopped on its saved checkout: %w", name, err)
+			}
+
+			out.Stopped = true
+
+			return r.releaseStoppedHome(ctx, cmd, out)
+		}
+
+		if !r.keepHome(ctx, cmd, name, out) {
+			return nil
+		}
+	}
+
 	// ITS OWNER'S HOME SETTLED BEFORE THE FREEZE (#1316), which must reach the kill within
 	// its bound: the agent ended, the home written back. A removal then refused starts the
 	// agent again.
 	asked := r.settleHome(ctx, cmd, name, false, out)
 
-	teardown, err := keeper.DestroySaved(ctx, name)
-	if teardown == provider.TeardownStopped {
+	// WHAT THE AGENT WROTE AS IT ENDED DID NOT REACH THE HOME: refused at once, never held with
+	// the agent stopped, and the agent started again.
+	if cmd.KeepHome != nil && unwritten(out.HomeUnsettled) {
+		r.resumeAgent(ctx, cmd, name, out)
+		r.homeKept(ctx, cmd, name, out)
+
+		return nil
+	}
+
+	// AND STOPPED WHILE THAT HOLDS, or the agent may have started again and written since.
+	var by time.Time
+	if cmd.KeepHome != nil && !asked.IsZero() {
+		by = asked.Add(r.settleHeld())
+	}
+
+	teardown, err := keeper.DestroySaved(ctx, name, by)
+	if teardown == provider.TeardownStopped && by.IsZero() {
+		// ONE GIVEN ITS SETTLE'S END was paused before it, however long its cleanup took.
 		r.settleOutlived(asked, out)
 	}
 
@@ -252,6 +307,10 @@ func (r *Runner) workspaceDestroySaved(ctx context.Context, cmd nodeapi.Workspac
 	}
 
 	switch {
+	case errors.Is(err, provider.ErrSettleLapsed):
+		r.homeKept(ctx, cmd, name, out)
+
+		return nil
 	case errors.Is(err, provider.ErrCheckoutUnsaved):
 		r.log.Info("a removal was refused: its guest reported its checkout holds work that is nowhere else",
 			"compute", cmd.Compute, "workspace", cmd.Workspace)

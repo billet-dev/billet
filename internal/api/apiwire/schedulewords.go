@@ -236,6 +236,13 @@ const (
 	RemovalDetailUnreadAgentRestarted  RemovalDetail = "unread_agent_restarted"
 	RemovalDetailUnsavedAgentStopped   RemovalDetail = "unsaved_agent_stopped"
 	RemovalDetailUnreadAgentStopped    RemovalDetail = "unread_agent_stopped"
+
+	RemovalDetailHomeUnreachable               RemovalDetail = "home_unreachable"
+	RemovalDetailHomeUnsettled                 RemovalDetail = "home_unsettled"
+	RemovalDetailHomeUnreachableAgentRestarted RemovalDetail = "home_unreachable_agent_restarted"
+	RemovalDetailHomeUnsettledAgentRestarted   RemovalDetail = "home_unsettled_agent_restarted"
+	RemovalDetailHomeUnreachableAgentStopped   RemovalDetail = "home_unreachable_agent_stopped"
+	RemovalDetailHomeUnsettledAgentStopped     RemovalDetail = "home_unsettled_agent_stopped"
 )
 
 // Suspension is what became of the suspend that stops a run's agent.

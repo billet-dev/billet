@@ -3,6 +3,7 @@ package workspacectl
 import (
 	"context"
 	"fmt"
+	"time"
 
 	"github.com/billet-dev/billet/internal/nodeapi"
 	"github.com/billet-dev/billet/internal/nodeplane"
@@ -73,12 +74,16 @@ func (c *Controller) removeSaved(ctx context.Context, ws workspace.Workspace) er
 	// THE HOME ITS NODE LETS GO OF, named as a destroy names it (#513): a removal answered
 	// stopped releases the compute too, and a node whose record of it was lost lets go of
 	// this. A hint, so a removal is never held for it: one that cannot be read goes without.
+	//
+	// WHETHER ONE IS OWED IS THE WORKSPACE'S OWN RECORD TOO (#1182), and could-not-tell is owed.
+	owed := ws.ConversationHome != "" || ws.ResumeHome != ""
+
 	home, err := c.namedHome(ctx, cmp, target.Wire)
 	if err != nil {
 		c.log.Warn("a removal goes without naming its home, which could not be read", "compute", cmp.ID,
 			"error", err)
 
-		home = nil
+		home, owed = nil, true
 
 		// AND WHAT BECOMES OF IT IS COULD-NOT-TELL (#1316), as a destroy's is.
 		c.setHome(ctx, ws.ID, cmp, nodeapi.HomeUnanswered)
@@ -89,9 +94,18 @@ func (c *Controller) removeSaved(ctx context.Context, ws workspace.Workspace) er
 	// what the node answers changes it.
 	c.homeUnanswered(ctx, ws.ID, cmp, home)
 
+	// AND ITS HOME AS ITS CHECKOUT (#1182), where its node can: below that the removal goes ahead on
+	// the checkout alone, and what became of the home is recorded.
+	var keep *nodeapi.KeepHome
+	if target.Wire >= nodeapi.VersionHomeKept {
+		keep = &nodeapi.KeepHome{Owed: owed || home != nil, Last: homeWaited(ws, c.now())}
+	}
+
 	res, _, err := c.Ask(ctx, cmp.Node, nodeapi.CommandWorkspaceDestroySaved,
-		nodeapi.WorkspaceCommand{Compute: cmp.ID, Provider: cmp.Provider, Workspace: ws.ID, Home: home},
-		nodeplane.WorkspaceDispatch{Provider: cmp.Provider, MinWire: nodeapi.VersionWorkspaceCheckout})
+		nodeapi.WorkspaceCommand{Compute: cmp.ID, Provider: cmp.Provider, Workspace: ws.ID, Home: home,
+			KeepHome: keep},
+		// ONLY THE PROCESS THIS WAS DECIDED FOR, which a newer one's wire would change.
+		nodeplane.WorkspaceDispatch{Incarnation: target.Incarnation, Provider: cmp.Provider, MinWire: nodeapi.VersionWorkspaceCheckout})
 	if err != nil {
 		return err
 	}
@@ -109,6 +123,16 @@ func (c *Controller) removeSaved(ctx context.Context, ws workspace.Workspace) er
 		return refuse(agentRefusal(workspace.RemovalUnsaved, res.Workspace))
 	case res.Workspace.CheckoutUnread:
 		return refuse(agentRefusal(workspace.RemovalUnread, res.Workspace))
+	case res.Workspace.HomeKept == nodeapi.HomeKeptUnreachable:
+		return refuse(agentRefusal(workspace.RemovalHomeUnreachable, res.Workspace))
+	case res.Workspace.HomeKept != "":
+		return refuse(agentRefusal(workspace.RemovalHomeUnsettled, res.Workspace))
+	case res.Workspace.HomeWaiting:
+		// WAITING FOR ITS HOME, NOTHING STOPPED: asked again next pass, what the home held before
+		// put back, or a later refusal would read this ask's placeholder.
+		c.keepHome(ctx, ws)
+
+		return nil
 	case !res.Workspace.Stopped:
 		// A STOP REQUESTED IS NOT A STOP PROVED: asked again, which finds the VMM and
 		// freezes its checkout afresh, or finds it gone on this node's own stop.
@@ -127,18 +151,27 @@ func (c *Controller) removeSaved(ctx context.Context, ws workspace.Workspace) er
 	return c.alloc.DestroySavedStopped(recordCtx, ws.ID, ws.Epoch, cmp.ID, cmp.Epoch)
 }
 
+// homeWaitsFor is how long a removal waits, from its request, for its owner's home to be written
+// back (#1182), asked again each pass, so no other workspace waits on it.
+const homeWaitsFor = 30 * time.Second
+
+// homeWaited says whether ws's removal has waited as long as it may for its home. By the request's
+// own time in the ledger, so neither a restart nor a slow pass begins it again; a time that cannot
+// be read has waited.
+func homeWaited(ws workspace.Workspace, now time.Time) bool {
+	at, err := time.Parse(time.RFC3339Nano, ws.RequestedAt)
+
+	return err != nil || now.Sub(at) >= homeWaitsFor
+}
+
 // agentRefusal is refused as its node answered it: its coding agent, which the removal's
 // settle may have ended, started again, or left stopped, or never ended (#1316).
 func agentRefusal(refused workspace.RemovalRefusal, res *nodeapi.WorkspaceResult) workspace.RemovalRefusal {
 	switch {
-	case refused == workspace.RemovalUnsaved && res.AgentNotRestarted:
-		return workspace.RemovalUnsavedAgentStopped
-	case refused == workspace.RemovalUnsaved && res.AgentRestarted:
-		return workspace.RemovalUnsavedAgentRestarted
-	case refused == workspace.RemovalUnread && res.AgentNotRestarted:
-		return workspace.RemovalUnreadAgentStopped
-	case refused == workspace.RemovalUnread && res.AgentRestarted:
-		return workspace.RemovalUnreadAgentRestarted
+	case res.AgentNotRestarted:
+		return refused.AgentStopped()
+	case res.AgentRestarted:
+		return refused.AgentRestarted()
 	default:
 		return refused
 	}

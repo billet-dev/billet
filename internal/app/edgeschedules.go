@@ -182,6 +182,17 @@ func (e *edgeSchedules) Run(ctx context.Context, id string) (schedule.Run, error
 
 func (e *edgeSchedules) Timezone() string { return e.settings.Timezone }
 
+// Held is the names of the workspaces s's runs hold against its cap, none where the ledger could
+// not be read, which only leaves the note unsaid: a firing counts them itself.
+func (e *edgeSchedules) Held(ctx context.Context, s *schedule.Schedule) []string {
+	names, err := e.a.WorkspacesHeldBySchedule(ctx, *s)
+	if err != nil {
+		return nil
+	}
+
+	return names
+}
+
 // GoldenTooOld reads the golden s's next run would start from, chosen as the schedule controller
 // chooses it (workspacectl.Requests.RunGolden), and reports whether its recorded revision is too
 // old for a scheduled run. A golden that cannot be read, or none, is could-not-tell: false.

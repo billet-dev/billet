@@ -11,6 +11,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/billet-dev/billet/internal/agentauth"
 	"github.com/billet-dev/billet/internal/config"
@@ -56,7 +57,7 @@ func (p *checkoutProvider) OpenCheckoutReport(_ context.Context, instance string
 	return near, nil
 }
 
-func (p *checkoutProvider) DestroySaved(_ context.Context, instance string) (provider.Teardown, error) {
+func (p *checkoutProvider) DestroySaved(_ context.Context, instance string, _ time.Time) (provider.Teardown, error) {
 	p.mu.Lock()
 	p.destroys = append(p.destroys, instance)
 	p.inside++
@@ -92,6 +93,8 @@ func (p *checkoutProvider) DestroySaved(_ context.Context, instance string) (pro
 
 	return provider.TeardownStopped, nil
 }
+
+func (p *checkoutProvider) SettleSaved(context.Context, string) (bool, error) { return false, nil }
 
 // FinishSaved records what it finished, and tears it down as the fake does.
 func (p *checkoutProvider) FinishSaved(ctx context.Context, instance string) error {

@@ -72,6 +72,9 @@ type Schedules interface {
 	// GoldenTooOld reports whether the golden s's next run would start from is recorded too old
 	// for a scheduled run (#1321); false where it cannot tell, or s names no golden there is.
 	GoldenTooOld(ctx context.Context, s *schedule.Schedule) bool
+	// Held is the names of the workspaces s's runs hold against its cap (#1429, #1182), none where it
+	// cannot tell.
+	Held(ctx context.Context, s *schedule.Schedule) []string
 	// NoSealingKey reports whether the ledger holds no current sealing key (#1459), with which
 	// every suspend is refused; false where it cannot tell.
 	NoSealingKey(ctx context.Context) bool
@@ -520,6 +523,13 @@ func (o *ScheduleOps) response(ctx context.Context, s *schedule.Schedule) Schedu
 		out.GoldenNote = schedule.GoldenTooOldNote
 		if s.GoldenID != "" {
 			out.GoldenNote = schedule.OwnGoldenTooOldNote
+		}
+	}
+
+	// ITS CAP HELD, said with the workspaces to look at, for as long as its next run would be refused.
+	if !s.Deleted() {
+		if held := o.s.Held(ctx, s); len(held) > 0 && len(held) >= s.MaxSuspended {
+			out.HeldNote = schedule.HeldNote(held)
 		}
 	}
 

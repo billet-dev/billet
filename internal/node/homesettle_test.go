@@ -64,10 +64,10 @@ func (p *settlingProvider) ResumeAgent(ctx context.Context, _ string) error {
 	return p.startErr
 }
 
-func (p *settlingProvider) DestroySaved(ctx context.Context, instance string) (provider.Teardown, error) {
+func (p *settlingProvider) DestroySaved(ctx context.Context, instance string, by time.Time) (provider.Teardown, error) {
 	p.note("destroy-saved")
 
-	teardown, err := p.checkoutProvider.DestroySaved(ctx, instance)
+	teardown, err := p.checkoutProvider.DestroySaved(ctx, instance, by)
 	if p.afterSaved != nil {
 		p.afterSaved()
 	}

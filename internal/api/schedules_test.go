@@ -31,6 +31,8 @@ type fakeSchedules struct {
 	full  bool
 	// goldenTooOld is what GoldenTooOld answers of every schedule.
 	goldenTooOld bool
+	// held is what Held answers of every schedule.
+	held []string
 	// noSealingKey is what NoSealingKey answers, and sealingAsked how often it was asked.
 	noSealingKey bool
 	sealingAsked int
@@ -182,6 +184,8 @@ func (f *fakeSchedules) Run(_ context.Context, id string) (schedule.Run, error) 
 }
 
 func (f *fakeSchedules) Timezone() string { return "UTC" }
+
+func (f *fakeSchedules) Held(context.Context, *schedule.Schedule) []string { return f.held }
 
 func (f *fakeSchedules) GoldenTooOld(context.Context, *schedule.Schedule) bool { return f.goldenTooOld }
 

@@ -707,6 +707,9 @@ var (
 	// could not be read with its writes held (no VMM to ask, a guest that did not answer,
 	// could not freeze or answered what cannot be read): its VMM was not touched.
 	ErrCheckoutUnread = errors.New("provider: what the workspace's checkout holds could not be read")
+	// ErrSettleLapsed is a removal refused because its VMM could not be paused before the settle of
+	// its home lapsed, after which its coding agent may write again (#1182): its VMM was not touched.
+	ErrSettleLapsed = errors.New("provider: the settle of the workspace's home lapsed before its VMM was stopped")
 )
 
 // CheckoutKeeper is a backend that asks a running workspace's guest what its checkout
@@ -725,7 +728,14 @@ type CheckoutKeeper interface {
 	// TeardownStopped and nil is a VMM proved gone on that report. ErrCheckoutUnsaved and
 	// ErrCheckoutUnread leave the VMM running and untouched; any other error is
 	// could-not-tell, the guest's writes let go and its VMM perhaps stopped.
-	DestroySaved(ctx context.Context, instance string) (Teardown, error)
+	//
+	// by, where it is set, is when the settle of its home lapses: a VMM that may not be paused before
+	// it is ErrSettleLapsed, left running and untouched.
+	DestroySaved(ctx context.Context, instance string, by time.Time) (Teardown, error)
+	// SettleSaved settles what an earlier DestroySaved of instance left, its caller gone: a VMM it
+	// left paused is resumed, so its guest can be asked, and one it proved stopped is answered
+	// true, which DestroySaved finishes. False and nil is nothing left to settle.
+	SettleSaved(ctx context.Context, instance string) (bool, error)
 	// FinishSaved finishes the teardown of instance, whose VMM the caller proved stopped
 	// on a saved checkout, whatever of it is left: nil once nothing of it remains. A VMM
 	// it finds executing is never stopped, and is an error.

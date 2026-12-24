@@ -77,7 +77,7 @@ func TestAScheduleIsShownAsTheEditorReadsIt(t *testing.T) {
 		Description: "Every 1 day on weekdays at 9:00 AM", NextRunAt: "2026-12-04T09:00:00Z",
 		NextRunIn: "in 14 hours", Timezone: "UTC", Agent: "claude-code", PermissionMode: "default",
 		TimeLimit: "1h0m0s", End: "keep_hours", KeepHours: 4, PermissionNote: "waits for approval",
-		Confirmation: "awaiting your confirmation", GoldenNote: "the golden is too old",
+		Confirmation: "awaiting your confirmation", GoldenNote: "the golden is too old", HeldNote: "it holds a, b",
 		Prompt:    "Fix it.\nThen open a PR.",
 		MadeBy:    apiwire.ScheduleAttribution{Recorded: true, Description: "through a browser session, your own hand"},
 		ChangedBy: apiwire.ScheduleAttribution{Description: "not recorded: the schedule was changed before billet"}}
@@ -96,7 +96,9 @@ func TestAScheduleIsShownAsTheEditorReadsIt(t *testing.T) {
 		{Slot: "2026-11-30T09:00:00Z", State: "ended", Outcome: "failed", WorkspaceName: "nightly-20261130-0900",
 			Suspension: "requested"},
 		{Slot: "2026-11-29T09:00:00Z", State: "ended", Outcome: "timed_out", WorkspaceName: "nightly-20261129-0900",
-			Suspension: "refused", SuspensionDetail: "no_sealing_key"}}
+			Suspension: "refused", SuspensionDetail: "no_sealing_key"},
+		{Slot: "2026-11-28T09:00:00Z", State: "ended", Outcome: "finished", WorkspaceName: "nightly-20261128-0900",
+			RemovalDetail: "home_unreachable", RemoveAfter: "2026-11-28T11:00:00Z"}}
 
 	if err := printSchedule(&out, &s, runs); err != nil {
 		t.Fatal(err)
@@ -105,6 +107,8 @@ func TestAScheduleIsShownAsTheEditorReadsIt(t *testing.T) {
 	for _, want := range []string{"Every 1 day on weekdays at 9:00 AM", "Approximately in 14 hours",
 		"deployment's timezone (UTC)", "keep 4h, then remove", "note:        waits for approval",
 		"confirm:     awaiting your confirmation", "golden:      the golden is too old",
+		"held:        it holds a, b", "nightly-20261128-0900 (kept for now: your home could not be written back; its removal is " +
+			"asked again at 2026-11-28T11:00:00Z)",
 		"Then open a PR.", "https://github.com/acme/test/pull/42",
 		`"nightly-20261203-0900" at https://claude.ai/code`,
 		// THE WORKSPACES ITS RUNS SUSPENDED ARE LISTED, each counted against the cap.

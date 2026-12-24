@@ -157,19 +157,25 @@ SELECT id, schedule_id, owner_id, slot, manual, admitted, state, outcome, reason
  WHERE removal = 'requested'
  ORDER BY created_at, id;
 
--- name: CountSuspendedWorkspacesOfSchedule :one
--- How many of an owner's workspaces a schedule's runs made are held suspended, which its cap counts
--- (#1429): suspended or being suspended now, or owed a suspend its run's end recorded and has not
--- carried (due, asked, or refused now and asked again, its agent stopped by nothing meanwhile),
--- unless it is being removed or gone. By the owner's index, the schedule by the creator its runs
--- record, its runs by the schedule's index.
-SELECT CAST(COUNT(*) AS BIGINT) FROM workspaces w
+-- name: ListHeldWorkspacesOfSchedule :many
+-- The names of an owner's workspaces a schedule's runs made and hold, which its cap counts (#1429):
+-- suspended or being suspended now, owed a suspend its run's end recorded and has not carried (due,
+-- asked, or refused now and asked again, its agent stopped by nothing meanwhile), or kept running
+-- while the removal its run owes is refused for its owner's home and asked again (#1182), its owner
+-- not having used it since the run ended; never one being removed or gone. By the owner's index, the schedule by the creator its runs record, its
+-- runs by the schedule's index.
+SELECT w.name FROM workspaces w
  WHERE w.owner_id = @owner_id AND w.created_by = @created_by
    AND (w.state IN ('suspended', 'suspending')
         OR (w.state NOT IN ('destroying', 'destroyed', 'failed') AND EXISTS (
             SELECT 1 FROM workspace_schedule_runs r
              WHERE r.schedule_id = @schedule_id AND r.workspace_id = w.id
-               AND r.suspension IN ('due', 'requested', 'refused'))));
+               AND (r.suspension IN ('due', 'requested', 'refused')
+                    OR (r.removal IN ('', 'requested') AND w.last_activity_at <= r.ended_at
+                        AND (substr(r.removal_detail, 1, 5) = 'home_'
+                             OR (r.remove_after <> '' AND r.remove_after <= @now
+                                 AND substr(w.removal_refusal, 1, 5) = 'home_')))))))
+ ORDER BY w.created_at, w.id;
 
 -- name: CountOpenRunsOfSchedule :one
 -- A schedule's runs not yet ended, which a slot it overlaps is skipped for.

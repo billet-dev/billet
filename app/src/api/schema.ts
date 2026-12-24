@@ -2671,7 +2671,7 @@ export interface components {
              */
             removal?: "requested" | "removed" | "refused" | "unread" | "kept";
             /** @enum {string} */
-            removal_detail?: "unsaved" | "unread" | "not_running" | "unsaved_agent_restarted" | "unread_agent_restarted" | "unsaved_agent_stopped" | "unread_agent_stopped";
+            removal_detail?: "unsaved" | "unread" | "not_running" | "unsaved_agent_restarted" | "unread_agent_restarted" | "unsaved_agent_stopped" | "unread_agent_stopped" | "home_unreachable" | "home_unsettled" | "home_unreachable_agent_restarted" | "home_unsettled_agent_restarted" | "home_unreachable_agent_stopped" | "home_unsettled_agent_stopped";
             remove_after?: string;
             renamed?: boolean;
             schedule_id: string;
@@ -2765,6 +2765,8 @@ export interface components {
             golden?: string;
             /** @description GoldenNote is said beside a schedule whose next run's golden is recorded too old for a scheduled run (#1321): its runs end golden_too_old until the golden is built again. Said only on a recorded revision, never on could-not-tell. */
             golden_note?: string;
+            /** @description HeldNote is said beside a schedule whose runs hold its cap of workspaces (max_suspended), each suspended or kept because its owner's home could not be written back, naming them: its next run is refused suspended_held until its owner resumes or removes one. */
+            held_note?: string;
             id: string;
             /** Format: int64 */
             keep_hours?: number;
@@ -2979,7 +2981,7 @@ export interface components {
             ref: string;
             /** @description RemovalGuarded says the removal Request names is carried out only once its guest, its checkout's writes held, reports nothing unsaved, and is refused otherwise (#1039). False for a removal asked with discard, or of a workspace with nothing to lose. */
             removal_guarded: boolean;
-            /** @description RemovalRefusal says why the last removal asked without discard was refused when it was carried out: its checkout held work that is nowhere else, or could not be read with its writes held, or it was not running (#1039). The workspace runs on. Empty when none was refused, or a removal was asked since. */
+            /** @description RemovalRefusal says why the last removal asked without discard was refused when it was carried out: its checkout held work that is nowhere else, or could not be read with its writes held, or it was not running (#1039), or what it last wrote to its owner's home could not be written back (#1182). The workspace runs on. Empty when none was refused, or a removal was asked since. */
             removal_refusal: string;
             /** @description Repository is owner/name, and Organisation its owner. */
             repository: string;

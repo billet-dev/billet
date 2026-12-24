@@ -78,8 +78,12 @@ function RunView({ run }: { run: Run }) {
         <Text style={styles.muted}>{`Pull request: ${run.publish}${run.publish_detail ? ` (${words(run.publish_detail)})` : ""}`}</Text>
       ) : null}
       {run.session_url ? <OutLink href={run.session_url}>Its agent&apos;s session on claude.ai</OutLink> : null}
-      {run.removal ? (
-        <Text style={styles.muted}>{`Workspace removal: ${run.removal}${run.removal_detail ? ` (${words(run.removal_detail)})` : ""}`}</Text>
+      {run.removal || run.removal_detail ? (
+        <Text style={styles.muted}>
+          {`Workspace removal: ${run.removal || "refused for now"}${run.removal_detail ? ` (${words(run.removal_detail)})` : ""}${
+            !run.removal && run.remove_after ? `, asked again ${when(run.remove_after)}` : ""
+          }`}
+        </Text>
       ) : null}
       {run.suspension ? (
         <Text style={styles.muted}>
@@ -129,6 +133,7 @@ export function ScheduleView({
       )}
       <Field label="Permission mode">{s.permission_mode}</Field>
       {s.permission_note ? <Body muted>{s.permission_note}</Body> : null}
+      {s.held_note ? <Body muted>{s.held_note}</Body> : null}
       {s.revocation_note ? <Body muted>{s.revocation_note}</Body> : null}
       {s.confirmation ? <Body muted>{s.confirmation}</Body> : null}
       <Field label="Time limit">{s.time_limit}</Field>

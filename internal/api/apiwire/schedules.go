@@ -89,6 +89,10 @@ type ScheduleResponse struct {
 	// scheduled run (#1321): its runs end golden_too_old until the golden is built again. Said
 	// only on a recorded revision, never on could-not-tell.
 	GoldenNote string `json:"golden_note,omitempty"`
+	// HeldNote is said beside a schedule whose runs hold its cap of workspaces (max_suspended), each
+	// suspended or kept because its owner's home could not be written back, naming them: its next run
+	// is refused suspended_held until its owner resumes or removes one.
+	HeldNote string `json:"held_note,omitempty"`
 	// RevocationNote is said beside a schedule billet paused when the session or token that made or
 	// last changed it was revoked (#1421), naming that credential: it runs nothing until its owner
 	// resumes it by their own hand.
