@@ -1895,8 +1895,8 @@ func TestAStopRecordsWhenItsHostWasStarted(t *testing.T) {
 	}
 }
 
-// A RECORD REBUILT WHERE THIS BOOT CANNOT BE READ names the ledger's, and says so: a converge waits for
-// it for a while, where beside no record it would not wait at all.
+// A RECORD REBUILT WHERE THIS BOOT CANNOT BE READ names the ledger's, and says so: a converge waits
+// beside it until its host has been up a landing, where beside no record it would not wait at all.
 func TestARecordRebuiltOnAnUnreadBootNamesTheLedgers(t *testing.T) {
 	t.Parallel()
 

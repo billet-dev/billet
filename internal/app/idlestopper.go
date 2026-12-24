@@ -938,7 +938,7 @@ func (s *idleStopper) startedSince(ctx context.Context, st alloc.IdleStop, mark 
 // ledger may be recovered from before a later stop, asked for on this boot, whose record is lost, and
 // the converge guard takes an earlier boot's record for spent once its host has been up a landing, which
 // a controller's restart does not begin again (#2536). Where this boot cannot be read, the ledger's
-// keeps a converge out for at least that long.
+// is named, which keeps a converge out only until this host has been up a landing.
 func (s *idleStopper) rebuiltBoot(st alloc.IdleStop) string {
 	boot, err := s.bootID()
 	if err != nil {
