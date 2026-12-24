@@ -1,6 +1,15 @@
 package a
 
-import "net/http"
+import (
+	"net/http"
+	"time"
+)
 
-// NOT A TEST FILE, so the shared client here is not this rule's to judge.
-var Client = http.DefaultClient
+// THE PACKAGE'S OWN CODE RUNS IN ITS TESTS' BINARY, so it is judged as they are.
+var Client = http.DefaultClient // want `http.DefaultClient uses net/http's shared transport`
+
+func read() *http.Client {
+	return &http.Client{Timeout: time.Second} // want `an http.Client with no Transport`
+}
+
+var own = &http.Client{Transport: http.DefaultTransport.(*http.Transport).Clone()}

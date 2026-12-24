@@ -14,6 +14,7 @@ import (
 
 	"github.com/billet-dev/billet/internal/awscreds"
 	"github.com/billet-dev/billet/internal/config"
+	"github.com/billet-dev/billet/internal/httptransport"
 )
 
 // The preflight probes `billet check` runs beyond the describes in
@@ -154,7 +155,7 @@ func CheckInstanceProfile(
 		return ProfileUnknown, "", err
 	}
 
-	httpClient := &http.Client{Timeout: apiTimeout}
+	httpClient := &http.Client{Transport: httptransport.Shared(), Timeout: apiTimeout}
 	httpClient.CheckRedirect = func(r *http.Request, _ []*http.Request) error {
 		return fmt.Errorf("%w to host %q", errRedirected, r.URL.Hostname())
 	}

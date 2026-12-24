@@ -11,6 +11,7 @@ import (
 	"github.com/billet-dev/billet/internal/app"
 	"github.com/billet-dev/billet/internal/cli"
 	"github.com/billet-dev/billet/internal/config"
+	"github.com/billet-dev/billet/internal/httptransport"
 	"github.com/billet-dev/billet/internal/lifeops"
 	"github.com/billet-dev/billet/internal/lifeops/launchd"
 	"github.com/billet-dev/billet/internal/provider/tart"
@@ -87,7 +88,7 @@ var tartNodeRunning = func(ctx context.Context) (lifeops.Tristate, error) {
 // tell, and a release newer than this one with no ordinary window has no date to store.
 func TartRunnerWindow(now func() time.Time) tart.RunnerWindow {
 	return func(ctx context.Context, runner string) (tart.RunnerAnswer, error) {
-		fresh, err := resolveRunnerFreshness(ctx, &http.Client{Timeout: time.Minute}, runner)
+		fresh, err := resolveRunnerFreshness(ctx, &http.Client{Transport: httptransport.Shared(), Timeout: time.Minute}, runner)
 		if err != nil {
 			return tart.RunnerAnswer{}, err
 		}

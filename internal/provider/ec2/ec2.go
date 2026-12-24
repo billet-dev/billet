@@ -44,6 +44,7 @@ import (
 	"github.com/billet-dev/billet/internal/awscreds"
 	"github.com/billet-dev/billet/internal/awsjson"
 	"github.com/billet-dev/billet/internal/config"
+	"github.com/billet-dev/billet/internal/httptransport"
 	"github.com/billet-dev/billet/internal/provider"
 )
 
@@ -279,7 +280,7 @@ func build(owner string, cfg config.EC2Config, launches bool, opts ...Option) (*
 		cfg:   cfg,
 		sleep: sleepFor,
 		api: &client{
-			http:     &http.Client{Timeout: apiTimeout},
+			http:     &http.Client{Transport: httptransport.Shared(), Timeout: apiTimeout},
 			endpoint: endpoint,
 			region:   cfg.Region,
 			creds:    awscreds.Default(),

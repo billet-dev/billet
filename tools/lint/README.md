@@ -94,15 +94,17 @@ In a package with a `forkSafeWriteFile`, a helper that takes the mode from its c
 
 ### `defaulthttp`
 
-Reports a test's use of **net/http's shared client or transport** in a test binary that also serves through `net/http/httptest` (#1763).
+Reports a use of **net/http's shared client or transport**, in billet's own code anywhere and in a test whose binary also serves through `net/http/httptest` (#1763).
 
 Every `httptest.Server`'s `Close` calls `http.DefaultTransport.CloseIdleConnections()`. A test that posts with `http.DefaultClient`, through `http.DefaultTransport`, with `http.Get`, `Post`, `Head` or `PostForm`, or with an `http.Client` that names no `Transport`, takes its connection from that one pool, and loses a request it has just taken a pooled connection for whenever another test's server in the binary ends: `net/http: HTTP/1.x transport connection broken: http: CloseIdleConnections called`. Main's CI failed that way on 2026-12-07 (#1762), and the rate grows with a package's parallelism and the runner's load.
 
 The fix is a transport of the test's own, or the server's own `Client()`: each test package that needed one holds `ownTransport` and `ownClient` in an `owntransport_helpers_test.go`, a pool no server's `Close` empties. A package whose code under test closes a client's idle connections itself (`internal/nodeclient`) gives each test a transport of its own instead, since a shared one would be emptied the same way.
 
-**Which packages.** A package's `_test.go` files, when the package imports `net/http/httptest` anywhere in its imports, directly or through a helper such as `internal/fakeactions`, because the hazard is the binary's. An internal test file's binary also holds the external test package's files, which its pass does not see; that gap is written in the analyzer rather than closed with a fact.
+**billet's own code** takes `internal/httptransport`'s `Shared` instead, one pool for the process with the default's settings, or a `Clone` of it where it needs others. This rule read test files alone until `internal/awscreds`' own IMDS clients failed CI the same way (#2590): a package's code runs in its tests' binary and in those of every package that imports it.
 
-**Not reported:** a comparison with the shared client or transport (a test asking which one something runs on), and `http.DefaultTransport.(*http.Transport).Clone()`, a transport of its own with the default's settings.
+**Which files.** Every file that is not a test's. A package's `_test.go` files, when the package imports `net/http/httptest` anywhere in its imports, directly or through a helper such as `internal/fakeactions`, because the hazard is the binary's. An internal test file's binary also holds the external test package's files, which its pass does not see; that gap is written in the analyzer rather than closed with a fact.
+
+**Not reported:** a client a library makes where billet hands it none, a comparison with the shared client or transport (a test asking which one something runs on), and `http.DefaultTransport.(*http.Transport).Clone()`, a transport of its own with the default's settings.
 
 ### `rawsql`
 

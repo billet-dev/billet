@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"github.com/billet-dev/billet/internal/cli"
+	"github.com/billet-dev/billet/internal/httptransport"
 	"github.com/billet-dev/billet/internal/regularfile"
 	"github.com/billet-dev/billet/internal/webauth"
 )
@@ -89,11 +90,7 @@ func isLoopback(host string) bool {
 // and follows no redirect: a redirect from the edge is either Access's sign-in or
 // nothing a program should follow with a token on it.
 func httpClient(caFile string) (*http.Client, error) {
-	base, ok := http.DefaultTransport.(*http.Transport)
-	if !ok {
-		return nil, errors.New("the default HTTP transport is not the standard library's")
-	}
-	transport := base.Clone()
+	transport := httptransport.Shared().Clone()
 
 	if caFile != "" {
 		pem, err := regularfile.ReadFile(caFile, 1<<20, regularfile.Options{})

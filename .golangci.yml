@@ -243,6 +243,7 @@ linters:
             - "!$test"
           allow:
             - $gostd
+            - github.com/billet-dev/billet/internal/httptransport$
             - golang.org/x/sys/unix$
             - github.com/billet-dev/billet/internal/api/apiwire$
             - github.com/billet-dev/billet/internal/cli$
@@ -271,6 +272,7 @@ linters:
             - "!$test"
           allow:
             - $gostd
+            - github.com/billet-dev/billet/internal/httptransport$
             - github.com/coder/websocket$
         relayterm:
           list-mode: strict
@@ -729,6 +731,15 @@ linters:
             - github.com/billet-dev/billet/internal/regularfile$
             - github.com/billet-dev/billet/internal/usage$
 
+        # THE TRANSPORT BILLET'S CLIENTS SHARE IS A LEAF (#2590), so every package with a
+        # client can take it.
+        httptransport:
+          list-mode: strict
+          files:
+            - "${config-path}/internal/httptransport/**"
+          allow:
+            - $gostd
+
         # THE WALL METER IS A LEAF. The node reads it and nothing else does, and
         # it talks to a plug on the network, so it imports nothing of billet's:
         # the standard library only.
@@ -738,6 +749,7 @@ linters:
             - "${config-path}/internal/wallmeter/**"
           allow:
             - $gostd
+            - github.com/billet-dev/billet/internal/httptransport$
 
         # THE DEPLOYMENT'S IMAGE ACCEPTANCE RECORD IS A LEAF. The node writes it and
         # the image commands read it, and neither may import the other. The
@@ -1703,6 +1715,7 @@ linters:
             - "!$test"
           allow:
             - $gostd
+            - github.com/billet-dev/billet/internal/httptransport$
             - github.com/billet-dev/billet/internal/websocket$
             - github.com/billet-dev/billet/internal/relay/mux$
 
