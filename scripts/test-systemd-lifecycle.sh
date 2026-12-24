@@ -104,8 +104,8 @@ exec /lib/systemd/systemd
 ' >/dev/null
 
 # LONGER THAN THE BOOTSTRAP IT WAITS FOR: 300s of an update, 600s of a download and 300s of
-# an install, and the 10s each of their eight turns at most may take to be killed, are
-# 1280s before systemd starts, so 450 x 3s = 1350s. A container that has exited ends the
+# an install, and the 10s each of their turns (two, four and one at most) may take to be
+# killed, are 1270s before systemd starts, so 450 x 3s = 1350s. A container that has exited ends the
 # wait as a verdict rather than being polled.
 printf 'waiting for systemd in the container'
 state=
