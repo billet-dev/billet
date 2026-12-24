@@ -525,6 +525,9 @@ type Provider interface {
 	// The input to reconciliation: anything here whose lease is no longer open is
 	// an orphan, and orphans are the residue of every crash between starting an
 	// instance and recording it.
+	//
+	// An *UnprovedError comes with the instances it did read, and names those it could not prove ended;
+	// under any other error it says nothing.
 	List(ctx context.Context) ([]*Instance, error)
 
 	// Destroy removes an instance and everything it owns.

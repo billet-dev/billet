@@ -66,6 +66,8 @@ func TestNodeRunWiresTheIdlePowerPolicy(t *testing.T) {
 			"node.WithGenerationSealers(NodeGenerationSealers(n.deployment)))",
 		"if powerCtl != nil { runnerOpts = append(runnerOpts, node.WithPower(powerCtl)) }",
 		"runner := NewNodeRunner(n.client, cfg.Node.Name, p, slog.Default(), runnerOpts...)",
+		// THE INVENTORY'S GAUGES READ THIS RUNNER (#2574), or they are absent for ever.
+		"n.runner.Store(runner)",
 		"if powerCtl != nil { stopPower := runNodePower(ctx, powerCtl, runner.Idle, closePower); defer stopPower() }",
 		// THE LOOP RUNS THE RUNNER THE POLICY ASKS, or Idle never sees a recovery.
 		"err = RunNodeLoop(ctx, n.client, runner,",

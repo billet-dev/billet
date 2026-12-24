@@ -1686,6 +1686,10 @@ func withoutJailSummary(cgroups []string, err error) string {
 	}
 
 	return fmt.Sprintf("WARNING: microVMs without a jail: %d still run with none under this node's chroot base, so "+
-		"what they hold stays charged until they end (another deployment's on this host has its jail under its own "+
-		"base): %s; docs/operating/workspaces.md, \"A VMM whose jail is gone\"", len(cgroups), strings.Join(cgroups, ", "))
+		"what they hold stays charged until they end, and a drained stop or an upgrade of this node waits for a job's, "+
+		"never for a workspace's (another "+
+		"deployment's on this host has its jail under its own base): %s; if the chroot base was unmounted, mount it "+
+		"again; if a jail was removed, end its microVM as root with `echo 1 > <cgroup>/cgroup.kill`, which its guest "+
+		"loses unwritten work to (docs/operating/workspaces.md, \"A VMM whose jail is gone\")",
+		len(cgroups), strings.Join(cgroups, ", "))
 }

@@ -4123,8 +4123,15 @@ func (p *Provider) List(ctx context.Context) ([]*Instance, error) {
 		}
 	}
 
-	if err := p.reconcileLifecycleOnly(ctx, jails); err != nil {
+	unproved, err := p.reconcileLifecycleOnly(ctx, jails)
+	if err != nil {
 		return nil, err
+	}
+
+	// WITH WHAT WAS READ, NOT INSTEAD OF IT: one microVM whose jail is gone fails no sweep (#2574), and a
+	// caller that does not ask what was passed over reads a failed List.
+	if len(unproved) > 0 {
+		return instances, &provider.UnprovedError{Why: unproved}
 	}
 
 	return instances, nil

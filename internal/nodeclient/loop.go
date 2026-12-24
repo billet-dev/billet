@@ -80,6 +80,13 @@ type Compute interface {
 	// fires for a container that still exists. A host that rebooted has none, so
 	// without this its quarantined capacity would never come back.
 	Instances(ctx context.Context) ([]string, error)
+	// Inventory is Instances and everything the ledger charges this node that its provider does not
+	// list and that is not proved gone (#2574), which is what a barrier asks for.
+	//
+	// ON THE INTERFACE, not an optional one: compute that could not answer it would be read as
+	// running nothing beyond its list. A registration sends Instances instead, since the plane
+	// answers what it charges only once it is accepted, and frees nothing on that list.
+	Inventory(ctx context.Context) ([]string, error)
 	Sweep(ctx context.Context) error
 
 	// KeepAlive renews held leases on its own clock until the context ends.
@@ -3323,8 +3330,9 @@ func execute(
 		//
 		// FROM THE PROVIDER, never from anything the control plane said: the whole
 		// point is to report compute the ledger has lost sight of, which by
-		// definition is compute the control plane cannot enumerate for itself.
-		ids, err := compute.Instances(ctx)
+		// definition is compute the control plane cannot enumerate for itself, and with
+		// it what the ledger charges here that the provider lost sight of (#2574).
+		ids, err := compute.Inventory(ctx)
 		if err != nil {
 			// NOT OK, AND THAT IS THE ANSWER. "I could not read my provider" and "I
 			// am running nothing" must never arrive as the same message; the plane

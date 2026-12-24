@@ -99,6 +99,8 @@ type Node struct {
 	egressObserved *metrics.EgressObserver
 	// cacheService is what the store breaker's gauge reads, once there is one.
 	cacheService atomic.Pointer[node.CacheService]
+	// runner is what the inventory's gauges read (#2574), once there is one.
+	runner atomic.Pointer[node.Runner]
 	// powered is what the idle power policy reports to, set by PowerMetrics'
 	// source when the node serves metrics and nil, which reports nowhere, when
 	// not.
@@ -548,6 +550,7 @@ func (n *Node) Run(ctx context.Context, host NodeHost) error {
 	}
 
 	runner := NewNodeRunner(n.client, cfg.Node.Name, p, slog.Default(), runnerOpts...)
+	n.runner.Store(runner)
 
 	// RESTORED ON EVERY RETURN FROM HERE, a drain, a handoff and a failure alike.
 	if powerCtl != nil {

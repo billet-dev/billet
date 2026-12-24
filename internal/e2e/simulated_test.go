@@ -56,6 +56,10 @@ type gatedProvider struct {
 	// them as orphans, which no real host sees, since its provider lists only what runs on it.
 	elsewhere func(ctx context.Context, name string) (bool, error)
 
+	// lost is an instance whose jail is gone (loseJail), and lostAsked how often it was asked about.
+	lost      string
+	lostAsked atomic.Int64
+
 	// requestOnlyOn makes every Destroy answer TeardownRequested and remove
 	// nothing, a backend that accepted the request and proved nothing, and
 	// requested counts those answers.
@@ -155,6 +159,55 @@ func (g *gatedProvider) holdDestroys() (entered <-chan struct{}, release func())
 	return g.entered, sync.OnceFunc(func() { close(hold) })
 }
 
+// loseJail makes the instance of that name one whose jail was taken from under it (#2574): no List shows
+// it, and a Find of it cannot tell it gone, until its process ends (endLost).
+func (g *gatedProvider) loseJail(name string) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+
+	g.lost = name
+}
+
+// endLost ends the instance loseJail took the jail of, as its process ending would.
+func (g *gatedProvider) endLost(t *testing.T) {
+	t.Helper()
+
+	g.mu.Lock()
+	name := g.lost
+	g.mu.Unlock()
+
+	inst, found, err := g.Provider.Find(t.Context(), name)
+	if err != nil || !found {
+		t.Fatalf("the instance whose jail was lost is not on the host: found=%v err=%v", found, err)
+	}
+
+	if _, err := g.Provider.Destroy(t.Context(), inst.ID); err != nil {
+		t.Fatalf("end %s: %v", name, err)
+	}
+
+	// ONLY NOW, so no look finds it running with its jail back and adopts it.
+	g.mu.Lock()
+	g.lost = ""
+	g.mu.Unlock()
+}
+
+func (g *gatedProvider) lostJail(name string) bool {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+
+	return g.lost != "" && g.lost == name
+}
+
+func (g *gatedProvider) Find(ctx context.Context, name string) (*provider.Instance, bool, error) {
+	if g.lostJail(name) {
+		g.lostAsked.Add(1)
+
+		return nil, false, errors.New("its jail is gone and its cgroup still holds a process")
+	}
+
+	return g.Provider.Find(ctx, name)
+}
+
 func (g *gatedProvider) List(ctx context.Context) ([]*provider.Instance, error) {
 	for n := g.failLists.Load(); n > 0; n = g.failLists.Load() {
 		if g.failLists.CompareAndSwap(n, n-1) {
@@ -168,6 +221,8 @@ func (g *gatedProvider) List(ctx context.Context) ([]*provider.Instance, error) 
 	if err != nil {
 		return nil, err
 	}
+
+	instances = slices.DeleteFunc(instances, func(inst *provider.Instance) bool { return g.lostJail(inst.Name) })
 
 	g.inventoryReads.Add(1)
 
