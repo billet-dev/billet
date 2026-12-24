@@ -50,8 +50,9 @@ type browserStart struct {
 	launch string
 	answer nodeapi.BrowserStarted
 	// passkeysAsked is whether its engine was asked of its passkeys (#2452), so an answer saying
-	// nothing of them is could-not-tell.
+	// nothing of them is could-not-tell, and passkeysRound the round of its golden's it was asked in.
 	passkeysAsked bool
+	passkeysRound int64
 }
 
 // browserStarts are the browser sessions' starts this process answered, by compute.
@@ -601,8 +602,8 @@ func (r *Runner) logLaunchMode(ctx context.Context, host provider.BrowserHost, n
 }
 
 // passkeysAnswered is start's answer with what cmd asks of its passkeys (#2452): asked of its engine
-// once, before the plane records the start and so while nobody reaches the session, and kept with
-// the start; nothing where cmd does not ask, since its plane may not read it.
+// once a round of its golden's, before the plane records the start and so while nobody reaches the
+// session, and kept with the start; nothing where cmd does not ask, since its plane may not read it.
 func (r *Runner) passkeysAnswered(ctx context.Context, host provider.BrowserHost, name string,
 	cmd nodeapi.WorkspaceCommand, start browserStart, listed bool,
 ) nodeapi.BrowserStarted {
@@ -612,9 +613,10 @@ func (r *Runner) passkeysAnswered(ctx context.Context, host provider.BrowserHost
 		return start.answer
 	}
 
-	if !start.passkeysAsked {
+	// AN ANSWER FROM BEFORE AN OPERATOR'S RECHECK IS NOT THE RECHECK'S: the plane would record it as one.
+	if !start.passkeysAsked || start.passkeysRound != cmd.Browser.PasskeysRound {
 		start.answer.Passkeys = r.passkeysOf(ctx, host, name, cmd.Browser.Session, start.launch, listed)
-		start.passkeysAsked = true
+		start.passkeysAsked, start.passkeysRound = true, cmd.Browser.PasskeysRound
 		r.browsers.put(cmd.Compute, start)
 	}
 

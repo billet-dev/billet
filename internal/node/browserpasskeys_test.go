@@ -142,3 +142,37 @@ func TestNotRefusedSaidOnceIsNotBelieved(t *testing.T) {
 		t.Errorf("the two asks were %s apart at most, want at least %s", took, passkeysPause)
 	}
 }
+
+// AN ANSWER IS REPEATED ONLY WITHIN ITS ROUND: a start asked again since an operator had its golden asked again
+// asks its engine afresh, and answers that.
+func TestAStartAskedInAnotherRoundAsksItsEngineAgain(t *testing.T) {
+	t.Parallel()
+
+	engine := &fakeEngine{passkeysErr: errors.New("the page did not load")}
+	r := browsingRunner(t, newBrowsingHost(t, engine))
+	launch := aBrowserLaunch(t)
+	launch.Browser.Passkeys = true
+
+	res := r.WorkspaceCommand(t.Context(), nodeapi.CommandBrowserLaunch, launch, false)
+	if !res.OK || res.Workspace.Browser.Passkeys != "" {
+		t.Fatalf("the start answered %+v (%s), want could-not-tell", res.Workspace, res.Error)
+	}
+
+	engine.passkeys, engine.passkeysErr = guestbrowser.PasskeysRefused, nil
+
+	next := *launch.Browser
+	next.PasskeysRound = 1
+	launch.Browser = &next
+
+	for range 2 {
+		again := r.WorkspaceCommand(t.Context(), nodeapi.CommandBrowserLaunch, launch, false)
+		if !again.OK || again.Workspace.Browser.Passkeys != nodeapi.BrowserPasskeysRefused {
+			t.Errorf("asked in the next round it answered %+v (%s), want refused", again.Workspace, again.Error)
+		}
+	}
+
+	if len(engine.passkeysOf) != 2 || len(engine.started) != 1 {
+		t.Errorf("the engine was asked %d times and started %d, want once a round of its one launch",
+			len(engine.passkeysOf), len(engine.started))
+	}
+}

@@ -545,8 +545,12 @@ func (e *EgressUnavailable) Error() string {
 }
 
 // PasskeysNotRefused is an interactive session, or a live view of any, on a browser golden whose
-// Chrome does not refuse passkeys (#2452), named with that Chrome, empty where it named no build.
-type PasskeysNotRefused struct{ GoldenID, Product string }
+// Chrome does not refuse passkeys (#2452), named with that Chrome, empty where it named no build. Rechecked says
+// the golden has been asked again since, and only the session, which began before, is refused.
+type PasskeysNotRefused struct {
+	GoldenID, Product string
+	Rechecked         bool
+}
 
 func (e *PasskeysNotRefused) Error() string {
 	return "api: the browser golden's Chrome does not refuse passkeys"
@@ -557,6 +561,12 @@ func (e *PasskeysNotRefused) refusal() *Refusal {
 	chrome := "a Chrome"
 	if e.Product != "" {
 		chrome = e.Product + ", a Chrome"
+	}
+
+	if e.Rechecked {
+		return &Refusal{http.StatusConflict, CodeConflict, "this session began while its browser golden " + e.GoldenID +
+			" was found to run " + chrome + " that does not refuse passkeys, so no live view of it opens; the golden " +
+			"is being asked again, or was, so start another session"}
 	}
 
 	return &Refusal{http.StatusConflict, CodeConflict, "browser golden " + e.GoldenID + " runs " + chrome +

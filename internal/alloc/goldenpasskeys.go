@@ -19,8 +19,12 @@ import (
 var ErrPasskeysNotRefused = errors.New("alloc: the browser golden's Chrome does not refuse passkeys")
 
 // PasskeysNotRefused is ErrPasskeysNotRefused naming the golden and the Chrome that answered, empty
-// where it named no build.
-type PasskeysNotRefused struct{ GoldenID, Product string }
+// where it named no build. Rechecked says the golden has been asked again since and records it no more,
+// and the session refused is one that began running while it did.
+type PasskeysNotRefused struct {
+	GoldenID, Product string
+	Rechecked         bool
+}
 
 func (e *PasskeysNotRefused) Error() string {
 	chrome := e.Product

@@ -587,6 +587,9 @@ type BrowserStart struct {
 	// once its engine has started it; only a start carries it. Its golden's other forks run the same
 	// Chrome, so the plane asks only while the golden records no answer.
 	Passkeys bool `json:"passkeys,omitempty"`
+	// PasskeysRound is the golden's round Passkeys is asked in, which an operator's recheck moves: a
+	// node repeats the answer it gave only within its round, and asks its engine again in another.
+	PasskeysRound int64 `json:"passkeys_round,omitempty"`
 }
 
 // EgressProbe is where a session's start measures its egress (#1565): the edge's probe URL,

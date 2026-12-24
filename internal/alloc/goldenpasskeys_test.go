@@ -390,22 +390,24 @@ func TestARecheckGivesNoViewToASessionThatWasRefusedThem(t *testing.T) {
 
 	s := r.startOf(t, false, workspace.GoldenPasskeysNotRefused, "Chrome/160")
 
-	refused := func(when, token string) {
+	refused := func(when, token string, rechecked bool) {
 		t.Helper()
 
 		var named *PasskeysNotRefused
 		if _, err := r.a.MintBrowserLiveView(t.Context(), NewBrowserLiveView{SessionID: s.ID, ApplicationID: r.app.ID,
 			KeyID: key.ID, Mode: browser.ViewInput, Hash: hashOf(token), TTL: time.Minute}); !errors.As(err, &named) ||
-			named.GoldenID != r.golden.ID || named.Product != "Chrome/160" {
-			t.Errorf("%s, a view answered %v, want it refused naming its golden and Chrome", when, err)
+			named.GoldenID != r.golden.ID || named.Product != "Chrome/160" || named.Rechecked != rechecked {
+			t.Errorf("%s, a view answered %+v, want it refused naming its golden and Chrome", when, named)
 		}
 	}
+
+	refused("while its golden is known so", "known", false)
 
 	if err := r.a.ForgetPasskeys(t.Context(), r.golden.ID); err != nil {
 		t.Fatalf("ForgetPasskeys: %v", err)
 	}
 
-	refused("once forgotten", "forgotten")
+	refused("once forgotten", "forgotten", true)
 	r.startOf(t, false, workspace.GoldenPasskeysNotRefused, "Chrome/160")
-	refused("once found again", "again")
+	refused("once found again", "again", false)
 }

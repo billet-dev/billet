@@ -125,7 +125,7 @@ func (a *Allocator) MintBrowserLiveView(ctx context.Context, n NewBrowserLiveVie
 
 			if s.PasskeysNotRefused {
 				// ITS GOLDEN ASKED AGAIN SINCE: the session still runs the Chrome that was found so.
-				return &PasskeysNotRefused{GoldenID: golden.ID, Product: s.Product}
+				return &PasskeysNotRefused{GoldenID: golden.ID, Product: s.Product, Rechecked: true}
 			}
 		}
 

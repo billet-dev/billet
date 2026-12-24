@@ -449,6 +449,8 @@ Command.workspace.browser.strict_egress tag omitempty
 Command.workspace.browser.strict_egress bool
 Command.workspace.browser.passkeys tag omitempty
 Command.workspace.browser.passkeys bool
+Command.workspace.browser.passkeys_round tag omitempty
+Command.workspace.browser.passkeys_round int64
 Command.workspace.home_probe tag omitempty
 Command.workspace.home_probe pointer
 Command.workspace.home_probe.efs pointer

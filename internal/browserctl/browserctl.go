@@ -1251,11 +1251,16 @@ const startRecordTries = 4
 func (c *Controller) launchBody(s browser.Session, g workspace.Golden, profile *nodeapi.BrowserProfile, record,
 	passkeys bool, probe *nodeapi.EgressProbe,
 ) nodeapi.WorkspaceCommand {
+	round := int64(0)
+	if passkeys {
+		round = g.PasskeysRound
+	}
+
 	return nodeapi.WorkspaceCommand{
 		Image: g.Image, VCPU: g.VCPU, Memory: g.Memory, Snapshot: g.Snapshot, Golden: workspacectl.GoldenEvidence(g),
 		Store: g.StoreID,
 		Browser: &nodeapi.BrowserStart{Session: s.ID, Identity: s.Asked, Learn: s.Learn, Profile: profile,
-			RecordHosts: record, EgressProbe: probe, StrictEgress: s.Strict, Passkeys: passkeys},
+			RecordHosts: record, EgressProbe: probe, StrictEgress: s.Strict, Passkeys: passkeys, PasskeysRound: round},
 		Network: sessionNetwork(s, c.deny),
 	}
 }

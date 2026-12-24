@@ -18,7 +18,8 @@
     "egress_probe": {
       "url": "BrowserStart.egress_probe.url",
       "probe": "BrowserStart.egress_probe.probe"
-    }
+    },
+    "passkeys_round": 486663396
   },
   "BrowserStart.open": {
     "session": "BrowserStart.session",
@@ -39,7 +40,8 @@
     "egress_probe": {
       "url": "BrowserStart.egress_probe.url",
       "probe": "BrowserStart.egress_probe.probe"
-    }
+    },
+    "passkeys_round": 486663396
   },
   "BrowserStart.passkeys": {
     "session": "BrowserStart.session",
@@ -60,7 +62,8 @@
       "url": "BrowserStart.egress_probe.url",
       "probe": "BrowserStart.egress_probe.probe"
     },
-    "passkeys": true
+    "passkeys": true,
+    "passkeys_round": 486663396
   },
   "BrowserStart.record_hosts": {
     "session": "BrowserStart.session",
@@ -81,7 +84,8 @@
     "egress_probe": {
       "url": "BrowserStart.egress_probe.url",
       "probe": "BrowserStart.egress_probe.probe"
-    }
+    },
+    "passkeys_round": 486663396
   },
   "BrowserStart.strict_egress": {
     "session": "BrowserStart.session",
@@ -102,6 +106,7 @@
       "url": "BrowserStart.egress_probe.url",
       "probe": "BrowserStart.egress_probe.probe"
     },
-    "strict_egress": true
+    "strict_egress": true,
+    "passkeys_round": 486663396
   }
 }

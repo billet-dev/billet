@@ -1456,11 +1456,13 @@ func TestAViewOfAStartingSessionWaits(t *testing.T) {
 func TestAPasskeysRefusalNamesItsGoldenAndChrome(t *testing.T) {
 	t.Parallel()
 
-	refused := fmt.Errorf("x: %w", &alloc.PasskeysNotRefused{GoldenID: "g1", Product: "Chrome/160.0.1.2"})
+	refused := fmt.Errorf("x: %w", &alloc.PasskeysNotRefused{GoldenID: "g1", Product: "Chrome/160.0.1.2",
+		Rechecked: true})
 
 	for name, got := range map[string]error{"a mint": mintRefusal(refused), "a start": startRefusal(refused)} {
 		var named *api.PasskeysNotRefused
-		if !errors.As(got, &named) || named.GoldenID != "g1" || named.Product != "Chrome/160.0.1.2" {
+		if !errors.As(got, &named) || named.GoldenID != "g1" || named.Product != "Chrome/160.0.1.2" ||
+			!named.Rechecked {
 			t.Errorf("%s refused as %v, want the golden and its Chrome named", name, got)
 		}
 	}

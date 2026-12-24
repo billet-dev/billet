@@ -258,6 +258,8 @@ WorkspaceCommand.browser.strict_egress tag omitempty
 WorkspaceCommand.browser.strict_egress bool
 WorkspaceCommand.browser.passkeys tag omitempty
 WorkspaceCommand.browser.passkeys bool
+WorkspaceCommand.browser.passkeys_round tag omitempty
+WorkspaceCommand.browser.passkeys_round int64
 WorkspaceCommand.home_probe tag omitempty
 WorkspaceCommand.home_probe pointer
 WorkspaceCommand.home_probe.efs pointer

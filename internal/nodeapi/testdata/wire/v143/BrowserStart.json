@@ -21,5 +21,6 @@
     "probe": "BrowserStart.egress_probe.probe"
   },
   "strict_egress": true,
-  "passkeys": true
+  "passkeys": true,
+  "passkeys_round": 486663396
 }

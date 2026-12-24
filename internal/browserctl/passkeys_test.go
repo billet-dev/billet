@@ -2,12 +2,15 @@ package browserctl
 
 import (
 	"database/sql"
+	"encoding/json"
 	"errors"
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/billet-dev/billet/internal/alloc"
 	"github.com/billet-dev/billet/internal/browser"
+	"github.com/billet-dev/billet/internal/guestbrowser"
 	"github.com/billet-dev/billet/internal/nodeapi"
 	"github.com/billet-dev/billet/internal/workspace"
 )
@@ -358,5 +361,92 @@ func TestARecheckIsAskedWithinTheHourOfACouldNotTell(t *testing.T) {
 
 	if _, asked, _ := h.startAndPass(t, StartRequest{}); asked {
 		t.Error("a start was asked within the hour of the recheck's own could-not-tell")
+	}
+}
+
+// WHAT A RECHECK FINDS IS RECORDED, asked and answered in the golden's new round: a start that named another
+// round would be asked for ever and never recorded.
+func TestARecheckRecordsWhatItFinds(t *testing.T) {
+	h := newHarness(t)
+	h.goldenPasskeys(t, h.golden, workspace.GoldenPasskeysNotRefused)
+
+	if err := h.a.ForgetPasskeys(t.Context(), h.golden); err != nil {
+		t.Fatalf("ForgetPasskeys: %v", err)
+	}
+
+	h.answersPasskeys(nodeapi.BrowserPasskeysRefused)
+
+	if _, asked, _ := h.startAndPass(t, StartRequest{}); !asked {
+		t.Fatal("the first start since the recheck was not asked")
+	}
+
+	if body, _, _ := h.wire.lastOf(nodeapi.CommandBrowserLaunch); body.Browser.PasskeysRound != 1 {
+		t.Errorf("the start was asked in round %d, want 1", body.Browser.PasskeysRound)
+	}
+
+	if got := h.goldenSays(t, h.golden); got != workspace.GoldenPasskeysRefused {
+		t.Errorf("the golden records %q, want what the recheck found", got)
+	}
+}
+
+// A SAVED SIGN-IN OUTLIVES ITS GOLDEN'S RETIREMENT, which is how an operator mends one whose Chrome takes
+// passkeys: with no newer golden a session waits for one, its READY version kept; with one, a person's session
+// and the keep-alive both start from the saved profile there, and the keep-alive's save moves the pin.
+func TestASavedSignInMovesToTheNewerGoldenOnceItsOwnIsRetired(t *testing.T) {
+	h := newKeepAliveHarness(t)
+	h.wire.answer[nodeapi.CommandBrowserProbe] = probedAs(browser.SignInSignedIn, "")
+	h.goldenPasskeys(t, h.golden, workspace.GoldenPasskeysNotRefused)
+
+	// A WHOLE IDENTITY, as a guest's start answers one: the harness's names only what was chosen.
+	whole, err := json.Marshal(guestbrowser.Identity{Chrome: "157.0.8103.78", UserAgent: "ua", Locale: "en-US",
+		Languages: []string{"en-US"}, Timezone: "UTC", Screen: guestbrowser.Size{Width: 1920, Height: 1080},
+		Window: guestbrowser.Size{Width: 1280, Height: 800}, Scale: 1, Device: guestbrowser.DeviceDesktop,
+		Mode: guestbrowser.ModeHeadful, Rendering: guestbrowser.RenderingSoftware, CPUs: 2, DeviceMemory: 4,
+		WebGLRenderer: "renderer", Fonts: "sha256:" + strings.Repeat("a", 64)})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if err := h.db.Tx(t.Context(), func(tx *sql.Tx) error {
+		_, err := tx.ExecContext(t.Context(), `UPDATE browser_contexts SET pinned = $1 WHERE id = $2`, string(whole),
+			h.context.ID)
+
+		return err
+	}); err != nil {
+		t.Fatalf("pin a whole identity: %v", err)
+	}
+
+	saved := h.view(t).Ready.ID
+	person := StartRequest{ApplicationID: h.app.ID, ContextID: h.context.ID, Interactive: true}
+
+	if err := h.a.RetireGolden(t.Context(), h.golden); err != nil {
+		t.Fatalf("RetireGolden: %v", err)
+	}
+
+	if _, err := h.c.Start(t.Context(), person); !errors.Is(err, ErrNoGolden) {
+		t.Errorf("with its golden retired and no newer one a session answered %v, want ErrNoGolden", err)
+	}
+
+	if v := h.view(t); v.Ready == nil || v.Ready.ID != saved {
+		t.Fatalf("its READY version reads %+v once its golden is retired, want %s", v.Ready, saved)
+	}
+
+	newer := h.publishNewerGolden(t, true)
+
+	s, err := h.c.Start(t.Context(), person)
+	if err != nil || s.GoldenID != newer.ID || s.FromVersion != saved {
+		t.Fatalf("a person's session is on golden %q from version %q, %v, want %s from %s", s.GoldenID, s.FromVersion,
+			err, newer.ID, saved)
+	}
+
+	kept := h.runSlot(t)
+	if kept.GoldenID != newer.ID || kept.FromVersion != saved {
+		t.Errorf("the keep-alive ran on golden %q from version %q, want %s from %s", kept.GoldenID, kept.FromVersion,
+			newer.ID, saved)
+	}
+
+	if v := h.view(t); v.Ready == nil || v.Ready.SessionID != kept.ID || v.Context.PinnedGoldenID != newer.ID {
+		t.Errorf("after the keep-alive the context is pinned to %q with %+v, want %s and its save",
+			v.Context.PinnedGoldenID, v.Ready, newer.ID)
 	}
 }

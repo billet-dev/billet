@@ -219,7 +219,8 @@
       "probe": "WorkspaceCommand.browser.egress_probe.probe"
     },
     "strict_egress": true,
-    "passkeys": true
+    "passkeys": true,
+    "passkeys_round": 239734752
   },
   "home_probe": {
     "efs": {

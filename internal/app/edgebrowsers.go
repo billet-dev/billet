@@ -185,7 +185,7 @@ func startRefusal(err error) error {
 func passkeysRefusal(err error) error {
 	out := &api.PasskeysNotRefused{}
 	if notRefused, ok := errors.AsType[*alloc.PasskeysNotRefused](err); ok {
-		out.GoldenID, out.Product = notRefused.GoldenID, notRefused.Product
+		out.GoldenID, out.Product, out.Rechecked = notRefused.GoldenID, notRefused.Product, notRefused.Rechecked
 	}
 
 	return out

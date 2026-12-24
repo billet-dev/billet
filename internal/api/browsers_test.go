@@ -420,3 +420,21 @@ func TestAPasskeysRefusalNamesTheGoldenToRebuild(t *testing.T) {
 		}
 	}
 }
+
+// A SESSION REFUSED BY AN ANSWER SINCE ASKED AGAIN is told to start another, never to mend a golden that may be
+// sound (#2452).
+func TestAPasskeysRefusalSinceRecheckedSaysToStartAnother(t *testing.T) {
+	t.Parallel()
+
+	got := (&api.PasskeysNotRefused{GoldenID: "g1", Product: "Chrome/160.0.1.2", Rechecked: true})
+
+	b := twoApplications()
+	b.err = fmt.Errorf("x: %w", got)
+
+	code, body := send(t, browsersAPI(t, b), keyGrant(t, wsID(7), wsID(8), webauth.ScopeBrowserSessions),
+		http.MethodPost, "/api/v1/browser/sessions", "/api/v1/browser/sessions", `{}`)
+	if code != http.StatusConflict || !strings.Contains(string(body), "start another session") ||
+		!strings.Contains(string(body), "g1") || strings.Contains(string(body), "to fix it") {
+		t.Errorf("it answered %d %s, want 409 saying to start another", code, body)
+	}
+}
