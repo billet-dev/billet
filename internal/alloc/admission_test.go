@@ -10,6 +10,37 @@ import (
 	"github.com/billet-dev/billet/internal/state"
 )
 
+// A SEALED DEPLOYMENT RECORDS NO BROWSER SESSION, whose caller is told nothing was started (#2317), and
+// starts one once it is resumed.
+func TestASealedDeploymentRecordsNoBrowserSession(t *testing.T) {
+	t.Parallel()
+
+	a, epoch := newBrowserAllocator(t, nil)
+	req := aSessionRequest(newApp(t, a), publishedBrowserGolden(t, a, epoch))
+
+	sealed, err := a.db.Seal(t.Context(), state.SealRequest{Provenance: state.ProvenanceOperator, Reason: "a drain",
+		Actor: "ops@example.com"})
+	if err != nil {
+		t.Fatalf("Seal: %v", err)
+	}
+
+	if _, _, err := a.CreateBrowserSession(t.Context(), req); !errors.Is(err, ErrAdmissionSealed) {
+		t.Fatalf("a sealed deployment's start = %v, want ErrAdmissionSealed", err)
+	}
+
+	if open, err := a.OpenBrowserSessions(t.Context()); err != nil || len(open) != 0 {
+		t.Fatalf("a sealed deployment holds %d sessions, %v; want none", len(open), err)
+	}
+
+	if _, err := a.db.Resume(t.Context(), state.ResumeRequest{Expect: sealed.Generation, Actor: "ops"}); err != nil {
+		t.Fatalf("Resume: %v", err)
+	}
+
+	if _, _, err := a.CreateBrowserSession(t.Context(), req); err != nil {
+		t.Errorf("once resumed, a start = %v, want it placed", err)
+	}
+}
+
 // A SEALED DEPLOYMENT ESCROWS NOTHING, THROUGH EITHER DOOR.
 //
 // Escrow and Reserve are separate write transactions, and the production

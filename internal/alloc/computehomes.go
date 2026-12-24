@@ -32,6 +32,15 @@ type ComputeHome struct {
 	Revoked    bool
 	RecordedAt string
 	RevokedAt  string
+	// RevokedBy is the operator who revoked it by hand (#1280), "" for the control plane's own revocation.
+	RevokedBy string
+}
+
+// OwedComputeHome is a key still owed its revocation, with what the ledger holds of its compute.
+type OwedComputeHome struct {
+	ComputeHome
+	// Phase is the compute's, "" where the ledger holds no such compute.
+	Phase workspace.Phase
 }
 
 // ErrComputeHomeRefused is an obligation refused before any key is given: its compute is
@@ -186,6 +195,49 @@ func (a *Allocator) OwedClosedComputeHomes(ctx context.Context) ([]ComputeHome, 
 	return out, err
 }
 
+// AllOwedComputeHomes is every key still owed its revocation, whatever its compute, oldest first (#1280).
+func (a *Allocator) AllOwedComputeHomes(ctx context.Context) ([]OwedComputeHome, error) {
+	var out []OwedComputeHome
+
+	err := a.db.View(ctx, func(tx querier) error {
+		rows, err := state.ReadQueries(tx).ListOwedComputeHomes(ctx)
+		if err != nil {
+			return fmt.Errorf("alloc: list the homes' keys owed their revocation: %w", err)
+		}
+
+		out = make([]OwedComputeHome, 0, len(rows))
+
+		for i := range rows {
+			r := &rows[i]
+			out = append(out, OwedComputeHome{Phase: workspace.Phase(r.Phase),
+				ComputeHome: ComputeHome{Compute: r.ComputeID, Place: r.Place, Workspace: r.WorkspaceID,
+					Backend: r.Backend, Org: r.OwnerOrg, User: r.OwnerUser, Entity: r.Entity, RecordedAt: r.RecordedAt}})
+		}
+
+		return nil
+	})
+
+	return out, err
+}
+
+// SettledComputeHomes is the newest limit keys an operator revoked by hand and had recorded (#1280).
+func (a *Allocator) SettledComputeHomes(ctx context.Context, limit int) ([]ComputeHome, error) {
+	var out []ComputeHome
+
+	err := a.db.View(ctx, func(tx querier) error {
+		rows, err := state.ReadQueries(tx).ListSettledComputeHomes(ctx, int64(limit))
+		if err != nil {
+			return fmt.Errorf("alloc: list the homes' keys settled by hand: %w", err)
+		}
+
+		out = computeHomesFrom(rows)
+
+		return nil
+	})
+
+	return out, err
+}
+
 // OwedComputeHomes counts the keys still owed their revocation, whatever their compute.
 func (a *Allocator) OwedComputeHomes(ctx context.Context) (int64, error) {
 	var n int64
@@ -227,7 +279,27 @@ func (a *Allocator) OwedComputeHomesOf(ctx context.Context, org, user int64) (in
 // while its compute is not proved gone: a revocation is the compute's proof's to follow. A key the
 // ledger forgot (RecordForgottenHomeKeys), whose row names no workspace, has no compute to ask.
 func (a *Allocator) MarkComputeHomeRevoked(ctx context.Context, compute, place string) error {
-	return a.db.Tx(ctx, func(tx *sql.Tx) error {
+	_, err := a.revokeComputeHome(ctx, compute, place, "")
+
+	return err
+}
+
+// SettleComputeHome is MarkComputeHomeRevoked for a key by revoked by hand where the control plane no longer reaches
+// (#1280), once its caller proved the key gone at place. It answers whether the key was still owed: one recorded
+// revoked meanwhile keeps who revoked it.
+func (a *Allocator) SettleComputeHome(ctx context.Context, compute, place, by string) (bool, error) {
+	if by = strings.TrimSpace(by); by == "" || len(by) > MaxHomeRemovalAsker {
+		return false, fmt.Errorf("alloc: a home's key settled by hand names who settled it, in at most %d bytes",
+			MaxHomeRemovalAsker)
+	}
+
+	return a.revokeComputeHome(ctx, compute, place, by)
+}
+
+func (a *Allocator) revokeComputeHome(ctx context.Context, compute, place, by string) (bool, error) {
+	var owed bool
+
+	err := a.db.Tx(ctx, func(tx *sql.Tx) error {
 		q := state.WriteQueries(tx)
 
 		c, err := readComputeTx(ctx, q, compute)
@@ -243,14 +315,19 @@ func (a *Allocator) MarkComputeHomeRevoked(ctx context.Context, compute, place s
 			return fmt.Errorf("%w: compute %s is %s, so its home's key is not revoked", ErrNoProof, compute, c.Phase)
 		}
 
-		if _, err := q.MarkComputeHomeRevoked(ctx, ledgerdb.MarkComputeHomeRevokedParams{
-			ComputeID: compute, Place: place, RevokedAt: ts(a.now()),
-		}); err != nil {
+		n, err := q.MarkComputeHomeRevoked(ctx, ledgerdb.MarkComputeHomeRevokedParams{
+			ComputeID: compute, Place: place, RevokedAt: ts(a.now()), RevokedBy: by,
+		})
+		if err != nil {
 			return fmt.Errorf("alloc: record compute %s's home revoked at %s: %w", compute, place, err)
 		}
 
+		owed = n > 0
+
 		return nil
 	})
+
+	return owed && err == nil, err
 }
 
 // provedForgotten is nil where compute's row at place names no workspace, as only a forgotten
@@ -277,7 +354,7 @@ func computeHomesFrom(rows []ledgerdb.WorkspaceComputeHome) []ComputeHome {
 		r := &rows[i]
 		out = append(out, ComputeHome{Compute: r.ComputeID, Place: r.Place, Workspace: r.WorkspaceID,
 			Backend: r.Backend, Org: r.OwnerOrg, User: r.OwnerUser, Entity: r.Entity, Revoked: r.State == "revoked",
-			RecordedAt: r.RecordedAt, RevokedAt: r.RevokedAt})
+			RecordedAt: r.RecordedAt, RevokedAt: r.RevokedAt, RevokedBy: r.RevokedBy})
 	}
 
 	return out
