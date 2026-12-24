@@ -149,7 +149,7 @@ say "remove the stray, then local down must stop both units"
 # ITS KEEPER FIRST, asked to end and waited for: killed, it could leave a start under way.
 rm -f "$keep"
 wait "$keeper"
-docker rm -f "$STRAY" >/dev/null 2>&1
+docker rm -f -v "$STRAY" >/dev/null 2>&1
 docker inspect "$STRAY" >/dev/null 2>&1 &&
     bad "the stray was not removed" || echo "stray removed"
 

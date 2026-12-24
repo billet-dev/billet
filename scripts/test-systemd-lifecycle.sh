@@ -73,7 +73,7 @@ name=billet-systemd-lifecycle
 storage=$(mktemp -d)
 
 cleanup() {
-    docker rm -f "${name}" >/dev/null 2>&1 || true
+    docker rm -f -v "${name}" >/dev/null 2>&1 || true
     # The container's own docker wrote these as root, so an unprivileged account removes
     # them through a container. A bind that must exist, so that none is made here as root.
     docker run --rm --pull never --mount "type=bind,src=${storage},dst=/storage" ubuntu:24.04 \
