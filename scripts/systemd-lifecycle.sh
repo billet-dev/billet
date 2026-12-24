@@ -103,7 +103,10 @@ server_before=$(active billet-server.service)
 node_before=$(active billet-node.service)
 echo "before: server=$server_before node=$node_before"
 
-down_out=$("$BILLET" local down --timeout 40s \
+# LONGER THAN THE 3 MINUTES A QUIET DRAIN MAY WAIT for every listener to count GitHub's
+# assigned work again (#140), which comes before the hosts are asked: at 40 s this ended
+# there, and never reached the barrier it is about (2026-12-24).
+down_out=$("$BILLET" local down --timeout 5m \
     --reason "systemd lifecycle: stray compute" --config "$CFG" 2>&1)
 down_status=$?
 echo "$down_out" | tail -12
