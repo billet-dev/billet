@@ -283,6 +283,12 @@ func (p *Plane) WorkspaceCommand(
 		if body.EndHolders {
 			pend.minWire = max(pend.minWire, nodeapi.VersionSuspendHolders)
 		}
+	case nodeapi.CommandWorkspaceDestroySaved:
+		// A REMOVAL THAT KEEPS ITS HOME ONLY TO A PROCESS THAT DOES (VersionHomeKept, #1182): an
+		// older one would drop the asking unread and stop the VMM.
+		if body.KeepHome != nil {
+			pend.minWire = max(pend.minWire, nodeapi.VersionHomeKept)
+		}
 	case nodeapi.CommandWorkspaceFork, nodeapi.CommandWorkspaceView, nodeapi.CommandWorkspaceReleaseView:
 		pend.minWire = max(pend.minWire, nodeapi.VersionWorkspaceSuspends)
 	case nodeapi.CommandLostRootDiscard:
@@ -610,6 +616,10 @@ func refusedHomeFields(kind nodeapi.CommandKind, body nodeapi.WorkspaceCommand) 
 	if (body.GenerationKey != nil || body.GenerationKeyID != "") && kind != nodeapi.CommandWorkspaceSuspend &&
 		kind != nodeapi.CommandWorkspaceResume {
 		return "carries a workspace's generation key, and only a suspend or a resume does"
+	}
+
+	if body.KeepHome != nil && kind != nodeapi.CommandWorkspaceDestroySaved {
+		return "keeps its home, and only a removal without discard does"
 	}
 
 	switch {

@@ -1,0 +1,21 @@
+WorkspaceCapability.runs tag omitempty
+WorkspaceCapability.runs bool
+WorkspaceCapability.builds tag omitempty
+WorkspaceCapability.builds bool
+WorkspaceCapability.store tag omitempty
+WorkspaceCapability.store string
+WorkspaceCapability.declared_fsid tag omitempty
+WorkspaceCapability.declared_fsid string
+WorkspaceCapability.suspends tag omitempty
+WorkspaceCapability.suspends bool
+WorkspaceCapability.forks tag omitempty
+WorkspaceCapability.forks bool
+WorkspaceCapability.browsers tag omitempty
+WorkspaceCapability.browsers bool
+WorkspaceCapability.homes tag omitempty
+WorkspaceCapability.homes slice
+WorkspaceCapability.homes[].kind string
+WorkspaceCapability.own_address tag omitempty
+WorkspaceCapability.own_address string
+WorkspaceCapability.volume_bytes tag omitempty
+WorkspaceCapability.volume_bytes int64

@@ -475,7 +475,8 @@ func DescribeHomeUnsettled(why string) string {
 	case "":
 		return ""
 	case "too_old":
-		return "it was stopped by a node or an image too old to settle a home"
+		return "it was stopped by a node or an image too old to settle a home, so whether its home was written back " +
+			"was not checked"
 	case "agent":
 		return "its coding agent did not end in time"
 	case "sync":
@@ -616,7 +617,34 @@ const (
 	// not be started again: the workspace runs without it.
 	RemovalUnsavedAgentStopped RemovalRefusal = "unsaved_agent_stopped"
 	RemovalUnreadAgentStopped  RemovalRefusal = "unread_agent_stopped"
+	// RemovalHomeUnreachable is a home whose storage did not answer, so what the workspace last
+	// wrote there may be held in its guest alone (#1182).
+	RemovalHomeUnreachable RemovalRefusal = "home_unreachable"
+	// RemovalHomeUnsettled is a home its guest did not say was written back in the time a
+	// removal waits for it.
+	RemovalHomeUnsettled RemovalRefusal = "home_unsettled"
+	// The home's refusals of a workspace whose coding agent was ended for the removal, as the
+	// checkout's are.
+	RemovalHomeUnreachableAgentRestarted RemovalRefusal = "home_unreachable_agent_restarted"
+	RemovalHomeUnsettledAgentRestarted   RemovalRefusal = "home_unsettled_agent_restarted"
+	RemovalHomeUnreachableAgentStopped   RemovalRefusal = "home_unreachable_agent_stopped"
+	RemovalHomeUnsettledAgentStopped     RemovalRefusal = "home_unsettled_agent_stopped"
 )
+
+// What a refusal's word ends with when the removal ended the workspace's coding agent.
+const (
+	agentRestartedSuffix = "_agent_restarted"
+	agentStoppedSuffix   = "_agent_stopped"
+)
+
+// AgentRestarted is r of a workspace whose agent, ended for the removal, was started again.
+func (r RemovalRefusal) AgentRestarted() RemovalRefusal { return r + agentRestartedSuffix }
+
+// AgentStopped is r of a workspace whose agent, ended for the removal, could not be.
+func (r RemovalRefusal) AgentStopped() RemovalRefusal { return r + agentStoppedSuffix }
+
+// OfHome says whether the removal was refused for its owner's home.
+func (r RemovalRefusal) OfHome() bool { return strings.HasPrefix(string(r), "home_") }
 
 // agentStartHint is how the owner starts a workspace's coding agent again by hand.
 const agentStartHint = "start it again from the workspace's terminal with " +
@@ -628,11 +656,27 @@ func (r RemovalRefusal) Valid() bool { return slices.Contains(RemovalRefusals(),
 // RemovalRefusals are why a removal may be refused (#2111), the one list Valid and the API read.
 func RemovalRefusals() []RemovalRefusal {
 	return []RemovalRefusal{RemovalUnsaved, RemovalUnread, RemovalNotRunning, RemovalUnsavedAgentRestarted,
-		RemovalUnreadAgentRestarted, RemovalUnsavedAgentStopped, RemovalUnreadAgentStopped}
+		RemovalUnreadAgentRestarted, RemovalUnsavedAgentStopped, RemovalUnreadAgentStopped,
+		RemovalHomeUnreachable, RemovalHomeUnsettled, RemovalHomeUnreachableAgentRestarted,
+		RemovalHomeUnsettledAgentRestarted, RemovalHomeUnreachableAgentStopped, RemovalHomeUnsettledAgentStopped}
 }
 
 // Describe is how a refusal is shown to the owner and an operator, or "" for none.
 func (r RemovalRefusal) Describe() string {
+	if !r.Valid() {
+		return ""
+	}
+
+	if why, ok := strings.CutSuffix(string(r), agentRestartedSuffix); ok {
+		return RemovalRefusal(why).Describe() + "; its coding agent, ended for the removal, was started again on its " +
+			"conversation"
+	}
+
+	if why, ok := strings.CutSuffix(string(r), agentStoppedSuffix); ok {
+		return RemovalRefusal(why).Describe() + "; billet could not start its coding agent again and cannot tell " +
+			"whether it runs: where it does not, " + agentStartHint
+	}
+
 	switch r {
 	case RemovalUnsaved:
 		return "removal refused: when it was carried out, its checkout held work that is nowhere else; asking " +
@@ -643,18 +687,14 @@ func (r RemovalRefusal) Describe() string {
 	case RemovalNotRunning:
 		return "removal refused: the workspace was not running when its removal was carried out, so its " +
 			"checkout could not be read; resume it, or remove it with discard"
-	case RemovalUnsavedAgentRestarted:
-		return RemovalUnsaved.Describe() + "; its coding agent, ended for the removal, was started again on its " +
-			"conversation"
-	case RemovalUnreadAgentRestarted:
-		return RemovalUnread.Describe() + "; its coding agent, ended for the removal, was started again on its " +
-			"conversation"
-	case RemovalUnsavedAgentStopped:
-		return RemovalUnsaved.Describe() + "; its coding agent, ended for the removal, could not be started again, " +
-			"so it is stopped: " + agentStartHint
-	case RemovalUnreadAgentStopped:
-		return RemovalUnread.Describe() + "; its coding agent, ended for the removal, could not be started again, " +
-			"so it is stopped: " + agentStartHint
+	case RemovalHomeUnreachable:
+		return "removal refused: your home's storage is not answering, so what this workspace last wrote there, " +
+			"its agent's conversation included, may be nowhere else; ask again once the storage answers, or " +
+			"remove it with discard, which gives those writes up"
+	case RemovalHomeUnsettled:
+		return "removal refused: billet could not confirm in time that what this workspace last wrote to your " +
+			"home was written back, its agent's conversation included; ask again in a moment, or remove it with discard, which gives those " +
+			"writes up"
 	}
 
 	return ""

@@ -226,7 +226,13 @@ const (
 	// unreadFor bounds how long after its run's end a removal whose checkout could not be read
 	// is asked again: each ask freezes a checkout its owner may be working in, so past it the
 	// refusal is recorded, and a run that stops its agent suspends it.
+	//
+	// ONE REFUSED FOR ITS OWNER'S HOME IS ASKED ON, each homeAskAgainEvery (#1182): its storage
+	// answering again is all it waits for, and its owner asked for the removal. It ends once its
+	// owner uses the workspace or acts on it, and its schedule's cap counts it until then.
 	unreadFor = time.Hour
+	// homeAskAgainEvery is how often such a removal is asked once unreadFor has passed.
+	homeAskAgainEvery = time.Hour
 )
 
 // New is a schedule controller over d.
@@ -1135,6 +1141,15 @@ func (c *Controller) carryRemoval(ctx context.Context, run schedule.Run) {
 		return
 	}
 
+	// A REFUSAL FOR ITS HOME THIS RUN NEVER RECORDED, the write that says it was asked lost: read as
+	// one it asked, so its owner's use since, and its wait, are judged before anything is asked again.
+	if err == nil && !keptForHome(run) && ws.State == workspace.StateRunning &&
+		ws.Request == workspace.RequestNone && ws.RemovalRefusal.OfHome() {
+		c.observeRemoval(ctx, run)
+
+		return
+	}
+
 	by := "schedule:" + run.ScheduleID
 
 	var (
@@ -1146,7 +1161,13 @@ func (c *Controller) carryRemoval(ctx context.Context, run schedule.Run) {
 	case errors.Is(err, alloc.ErrWorkspaceNotFound), ws.State == workspace.StateDestroyed:
 		removal = schedule.RemovalRemoved
 	case ws.Request == workspace.RequestDestroy && ws.RequestedBy == by:
-		removal = schedule.RemovalRequested
+		// ASKED, AND ITS RECORD LOST: why it was refused before stays beside it, as below.
+		if removal = schedule.RemovalRequested; keptForHome(run) {
+			detail = run.RemovalDetail
+		}
+	case keptForHome(run) && usedSince(ws, run.EndedAt):
+		// ITS OWNER HAS USED IT SINCE: theirs now, and never asked again, whatever refused it last.
+		removal, detail = schedule.RemovalKept, run.RemovalDetail
 	case ws.RemovalRefusal != "" && definite(ws.RemovalRefusal):
 		removal, detail = schedule.RemovalRefused, string(ws.RemovalRefusal)
 	case ws.State == workspace.StateSuspended && run.Suspension != "":
@@ -1154,7 +1175,7 @@ func (c *Controller) carryRemoval(ctx context.Context, run schedule.Run) {
 		// never resumed to be removed, since that would start its agent again; its schedule's cap
 		// counts it, and why an earlier removal could not read its checkout is kept beside it.
 		removal, detail = schedule.RemovalKept, run.RemovalDetail
-	case run.RemovalDetail != "" && c.now().Sub(run.EndedAt) >= unreadFor:
+	case run.RemovalDetail != "" && !keptForHome(run) && c.now().Sub(run.EndedAt) >= unreadFor:
 		// A RETRY OF AN UNREAD REFUSAL PAST ITS HOUR IS NEVER ASKED: the refusal is recorded.
 		removal, detail = schedule.RemovalRefused, run.RemovalDetail
 	case run.ComputeID != "" && ws.CurrentCompute != "" && ws.CurrentCompute != run.ComputeID:
@@ -1194,7 +1215,10 @@ func (c *Controller) carryRemoval(ctx context.Context, run schedule.Run) {
 
 			return
 		default:
-			removal = schedule.RemovalRequested
+			// ASKED AGAIN FOR ITS HOME, its refusal stays beside it, by which its schedule's cap counts it.
+			if removal = schedule.RemovalRequested; keptForHome(run) {
+				detail = run.RemovalDetail
+			}
 		}
 	}
 
@@ -1216,13 +1240,22 @@ func (c *Controller) observeRemoval(ctx context.Context, run schedule.Run) {
 		removal = schedule.RemovalRemoved
 	case err != nil:
 		return
-	case ws.RemovalRefusal != "" && !definite(ws.RemovalRefusal) && c.now().Sub(run.EndedAt) < unreadFor:
-		// ITS CHECKOUT COULD NOT BE READ: could-not-tell, asked again once askAgainEvery has
-		// passed, never recorded as a refusal.
+	case ws.RemovalRefusal != "" && (ws.RemovalRefusal.OfHome() || keptForHome(run)) && usedSince(ws, run.EndedAt):
+		// WHATEVER REFUSED ONE KEPT FOR ITS HOME THIS TIME, its owner's use since ends its asking.
+		removal, detail = schedule.RemovalKept, string(ws.RemovalRefusal)
+	case ws.RemovalRefusal != "" && !definite(ws.RemovalRefusal) &&
+		(ws.RemovalRefusal.OfHome() || c.now().Sub(run.EndedAt) < unreadFor):
+		// ITS CHECKOUT COULD NOT BE READ, OR ITS HOME NOT WRITTEN BACK: could-not-tell, asked again
+		// once askAgainEvery has passed, never recorded as a refusal.
+		again := askAgainEvery
+		if c.now().Sub(run.EndedAt) >= unreadFor {
+			again = homeAskAgainEvery
+		}
+
 		// AND A RUN BILLET ENDED BEFORE ITS AGENT FINISHED STOPS ITS AGENT MEANWHILE, in the
 		// same write: the guest may have started it again to settle the removal.
 		if _, err := c.alloc.MoveRun(ctx, run.ID, run.Epoch, func(r *schedule.Run) error {
-			r.Removal, r.RemovalDetail, r.RemoveAfter = "", string(ws.RemovalRefusal), c.now().Add(askAgainEvery)
+			r.Removal, r.RemovalDetail, r.RemoveAfter = "", string(ws.RemovalRefusal), c.now().Add(again)
 
 			if stopsItsAgent(r.Outcome) && r.Suspension == "" {
 				r.Suspension = schedule.SuspensionDue
@@ -1246,12 +1279,14 @@ func (c *Controller) observeRemoval(ctx context.Context, run schedule.Run) {
 }
 
 // recordRemoval records what became of run's removal, and, for a run its time limit ended
-// whose removal was refused, its workspace's suspend due in the same write.
+// whose removal was refused, or not asked again, its workspace's suspend due in the same write.
 func (c *Controller) recordRemoval(ctx context.Context, run schedule.Run, removal schedule.Removal, detail string) {
 	if _, err := c.alloc.MoveRun(ctx, run.ID, run.Epoch, func(r *schedule.Run) error {
 		r.Removal, r.RemovalDetail = removal, detail
 
-		if removal == schedule.RemovalRefused && stopsItsAgent(r.Outcome) && r.Suspension == "" {
+		// ONE KEPT TOO: its time limit stops its agent whoever has used the workspace since.
+		if (removal == schedule.RemovalRefused || removal == schedule.RemovalKept) && stopsItsAgent(r.Outcome) &&
+			r.Suspension == "" {
 			r.Suspension = schedule.SuspensionDue
 		}
 
@@ -1265,6 +1300,16 @@ func (c *Controller) recordRemoval(ctx context.Context, run schedule.Run, remova
 // made before the agent finished.
 func stopsItsAgent(o schedule.Outcome) bool {
 	return o == schedule.OutcomeTimedOut || o == schedule.OutcomeFailed
+}
+
+// keptForHome says run's workspace runs on because its removal was refused for its owner's home.
+func keptForHome(run schedule.Run) bool { return workspace.RemovalRefusal(run.RemovalDetail).OfHome() }
+
+// usedSince says ws was last seen used after at: a terminal, a preview or its agent's start.
+func usedSince(ws workspace.Workspace, at time.Time) bool {
+	used, err := time.Parse(time.RFC3339Nano, ws.LastActivityAt)
+
+	return err == nil && used.After(at)
 }
 
 // definite says a guarded removal's refusal is its guest's answer that the checkout holds

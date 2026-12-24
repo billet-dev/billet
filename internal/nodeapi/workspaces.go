@@ -275,6 +275,9 @@ type WorkspaceCommand struct {
 	// EndHolders, from VersionSuspendHolders, asks a suspend to end the processes holding its
 	// owner's home rather than be refused for them (#514 (d)): its owner's asking, or an operator's.
 	EndHolders bool `json:"end_holders,omitempty"`
+	// KeepHome, from VersionHomeKept, asks a removal without discard to stop nothing while its
+	// owner's home could not be written back (#1182). Only CommandWorkspaceDestroySaved carries it.
+	KeepHome *KeepHome `json:"keep_home,omitempty"`
 	// View, ViewWorkspace and ViewSnap name a fork's source view, and Branch the
 	// branch the fork is left on.
 	View          string `json:"view,omitempty"`
@@ -1536,6 +1539,13 @@ type WorkspaceResult struct {
 	// did not answer, could not freeze or answered what cannot be read. Nothing was
 	// stopped, and the removal is refused. Only that command answers it.
 	CheckoutUnread bool `json:"checkout_unread,omitempty"`
+	// HomeKept, from VersionHomeKept, is a removal that asked for its home to be kept
+	// (WorkspaceCommand.KeepHome) and whose guest did not write it back: one of the HomeKept
+	// reasons. Nothing was stopped, and the removal is refused.
+	HomeKept string `json:"home_kept,omitempty"`
+	// HomeWaiting is such a removal still waiting for its home, nothing of its guest's ended and
+	// nothing stopped: asked again.
+	HomeWaiting bool `json:"home_waiting,omitempty"`
 	// Clone, from VersionWorkspaceClone, is what became of a workspace's clone, which
 	// only CommandWorkspaceClone answers.
 	Clone *CloneOutcome `json:"clone,omitempty"`
@@ -1574,6 +1584,24 @@ const (
 	// HomePending is the control plane's own: a stop naming a home asked, whose answer has
 	// not been read. Never a node's.
 	HomePending = "pending"
+)
+
+// KeepHome is how a removal keeps its owner's home (WorkspaceCommand.KeepHome).
+type KeepHome struct {
+	// Owed says the control plane's ledger holds the workspace to a home, or could not tell,
+	// whatever the command names and the node recorded.
+	Owed bool `json:"owed,omitempty"`
+	// Last says the removal has waited as long as it may, by its request's own time: a home still
+	// not written back, asked a second time by the process, refuses it.
+	Last bool `json:"last,omitempty"`
+}
+
+// Why a removal kept a workspace for its owner's home (WorkspaceResult.HomeKept).
+const (
+	// HomeKeptUnreachable is a home whose storage does not answer, as its guest's kernel says.
+	HomeKeptUnreachable = "unreachable"
+	// HomeKeptUnsettled is a home its guest did not say was written back in time.
+	HomeKeptUnsettled = "unsettled"
 )
 
 // HomeUnsettledReasons are the reasons a home is unsettled, provider's closed set.

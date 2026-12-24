@@ -48,6 +48,7 @@ var wireTypes = map[string]any{
 	"ProfileTransfer":               ProfileTransfer{},
 	"AgentTask":                     AgentTask{},
 	"CloneOutcome":                  CloneOutcome{},
+	"KeepHome":                      KeepHome{},
 	"CAResponse":                    CAResponse{},
 	"CacheAuthority":                CacheAuthority{},
 	"CacheAuthorityResponse":        CacheAuthorityResponse{},
@@ -1327,7 +1328,7 @@ func TestEveryTopLevelBodyHasADirection(t *testing.T) {
 		"SnapshotEvidence", "RunnerGolden", "StartReport", "GenerationEvidence", "GoldenDisk", "OpenWorkspaceCompute", "SSHAttachSpec", "MemoryGuard",
 		"WorkspaceNetwork", "WorkspaceDelivery", "PreviewURL", "BrowserStart", "BrowserStarted", "SecretSet",
 		"SecretEntry", "SecretSetIdentity", "BrowserProfile", "BrowserSaved", "ProfileTransfer", "HomeDelivery",
-		"HomeOwner", "EFSHomeDelivery", "CephHomeDelivery", "HomeBackend", "WorkspaceClone", "CloneOutcome", "HomeProbe",
+		"HomeOwner", "EFSHomeDelivery", "CephHomeDelivery", "HomeBackend", "WorkspaceClone", "CloneOutcome", "HomeProbe", "KeepHome",
 		"HomeProbeTarget", "GoldenApplication", "GoldenHold", "PushedToken", "ClearedToken",
 		"BrowserProbe", "BrowserProbed", "BrowserHosts", "BrowserHost", "AgentTask", "WorkspaceHolders", "WorkspaceHolder", "StorageDenial",
 		"WorkspaceEgressClosed", "EgressProbe", "HomeEmpty", "HomeEmptiedAnswer"}
