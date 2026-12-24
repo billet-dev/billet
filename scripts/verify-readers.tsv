@@ -92,6 +92,7 @@ internal/guestassets/exec-env.sh	internal/provider/firecracker
 internal/guestassets/exec-env.sh	scripts
 internal/guestassets/job-completed-hook.sh	scripts
 internal/guestassets/runner-service.sh	scripts
+internal/imagesource/	scripts
 internal/imagesource/testdata/signed-manifest.json	scripts/verifyguestset
 internal/imagesource/testdata/signed-manifest.sigstore.json	scripts/verifyguestset
 internal/imagesource/trustedroot/LICENSE	scripts/mknotices

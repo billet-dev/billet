@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 )
@@ -17,17 +18,17 @@ func TestASlowDeletionHoldsNoSweep(t *testing.T) {
 	t.Parallel()
 
 	now := time.Now().UTC()
-	clock := now
+	clock := &steppedClock{at: now}
 	f := newCacheFake()
 	c := evictingClient(t, f, func(ctx context.Context, bin string, args []string) ([]byte, error) {
 		// WHAT DELETES DATA, WHICHEVER COMMAND: `rbd rm` too, which nothing runs.
 		if slices.Contains(args, "rm") && !slices.Contains(args, "lock") && !slices.Contains(args, "snap") {
-			clock = clock.Add(supersededSweepBudget)
+			clock.advance(supersededSweepBudget)
 		}
 
 		return f.run(ctx, bin, args)
 	})
-	c.clock = func() time.Time { return clock }
+	c.clock = clock.now
 	c.sweepOnward = supersededSweepBudget
 
 	const key = "acme/api/go"
@@ -62,8 +63,8 @@ func TestASlowDeletionHoldsNoSweep(t *testing.T) {
 	if call := trashDeletedUnderLock(f); call != "" {
 		t.Errorf("%q ran under the cache lock", call)
 	}
-	if clock.Sub(now) < superseded*supersededSweepBudget {
-		t.Errorf("the deletions took %s, so the test timed fewer than %d", clock.Sub(now), superseded)
+	if clock.now().Sub(now) < superseded*supersededSweepBudget {
+		t.Errorf("the deletions took %s, so the test timed fewer than %d", clock.now().Sub(now), superseded)
 	}
 }
 
@@ -376,22 +377,22 @@ func TestPressureLetsAPurgeSettleBeforeItReadsTheFill(t *testing.T) {
 func TestAPurgeStopsStartingGenerationsAtItsBudget(t *testing.T) {
 	t.Parallel()
 
-	clock := time.Now()
+	clock := &steppedClock{at: time.Now()}
 	f := newCacheFake()
 	c := evictingClient(t, f, func(ctx context.Context, bin string, args []string) ([]byte, error) {
 		if slices.Contains(args, "billet-cache/id-0") || slices.Contains(args, "billet-cache/id-root") {
-			clock = clock.Add(generationPurgeBudget)
+			clock.advance(generationPurgeBudget)
 		}
 
 		return f.run(ctx, bin, args)
 	})
 	c.purgeWorkers = 1
-	c.clock = func() time.Time { return clock }
+	c.clock = clock.now
 	// THREE, since the feeder has handed the second over by the time the first has ended.
 	for i, nonce := range []byte{'a', 'b', 'c'} {
-		f.trash[fmt.Sprintf("id-%d", i)] = strings.TrimPrefix(expiredGeneration(clock, nonce), "billet-cache/")
+		f.trash[fmt.Sprintf("id-%d", i)] = strings.TrimPrefix(expiredGeneration(clock.now(), nonce), "billet-cache/")
 	}
-	f.trash["id-writer"] = strings.TrimPrefix(orphanVolume(clock, 'd'), "billet-cache/")
+	f.trash["id-writer"] = strings.TrimPrefix(orphanVolume(clock.now(), 'd'), "billet-cache/")
 	// THE BUDGET IS THE GENERATIONS' OWN: a root disk that takes as long leaves it whole.
 	f.trash["id-root"] = "billet-624131f5"
 
@@ -553,4 +554,25 @@ func TestAGenerationIsMovedOnlyOnProofNothingReadsIt(t *testing.T) {
 			}
 		})
 	}
+}
+
+// steppedClock is a clock a command's stand-in advances while the client under test reads it, which
+// its purge does from several goroutines.
+type steppedClock struct {
+	mu sync.Mutex
+	at time.Time
+}
+
+func (c *steppedClock) now() time.Time {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+
+	return c.at
+}
+
+func (c *steppedClock) advance(d time.Duration) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+
+	c.at = c.at.Add(d)
 }
