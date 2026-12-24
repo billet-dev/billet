@@ -282,7 +282,8 @@ func lambdaMicroVMImageBuilderStatements(partition, suffix, region, owner string
 	}, nil
 }
 
-// lambdaMicroVMBuildRoleStatements is the build role's one grant: reading the code artifacts.
+// lambdaMicroVMBuildRoleStatements is the build role's grant: reading the code artifacts, and
+// writing its images' logs.
 func lambdaMicroVMBuildRoleStatements(partition, region, owner string, r LambdaMicroVMBuildRole) ([]Statement,
 	error,
 ) {

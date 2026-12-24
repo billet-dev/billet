@@ -134,6 +134,35 @@ func TestAFailedImagesGoldenKeepsWhatItsBuildSaid(t *testing.T) {
 	}
 }
 
+// WHAT A BUILD SAID IS WITHHELD WHOLE FOR THE SHAPES BILLET KNOWS, and for nothing that only looks
+// like one: a region's name, a public key, a certificate.
+func TestAnOutputIsWithheldForTheShapesItKnows(t *testing.T) {
+	t.Parallel()
+
+	for text, withheld := range map[string]bool{
+		"id AKIA" + strings.Repeat("A", 16):                true,
+		"AWS_ACCESS_KEY_ID=ASIA" + strings.Repeat("7", 16): true,
+		"-----BEGIN PRIVATE KEY-----\nMII":                 true,
+		"-----BEGIN RSA PRIVATE KEY-----\nMII":             true,
+		"-----BEGIN PGP PRIVATE KEY BLOCK-----":            true,
+		"cut\n-----END OPENSSH PRIVATE KEY-----\n":         true,
+		"github_pat_1":                       true,
+		"pulled from asia-east1, ASIA-EAST1": false,
+		"ASIA" + strings.Repeat("A", 15):     false,
+		"-----BEGIN PUBLIC KEY-----":         false,
+		"-----BEGIN CERTIFICATE-----":        false,
+	} {
+		want := text
+		if withheld {
+			want = ""
+		}
+
+		if got, said := keptOutput(text, nil, false); got != want || said != withheld {
+			t.Errorf("%q is kept as %q, withheld %t; want withheld %t", text, got, said, withheld)
+		}
+	}
+}
+
 // ONLY A MICROVM IMAGE'S BUILD IS ASKED FOR A LOG, and one whose node is not reached says nothing.
 func TestOnlyAMicroVMBuildIsAskedWhatItSaid(t *testing.T) {
 	t.Parallel()

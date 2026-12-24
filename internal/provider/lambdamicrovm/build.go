@@ -48,8 +48,8 @@ type BuildConfig struct {
 }
 
 // ImageLogs keeps an image's own log group, named by its image: made before its build, so the
-// build role is granted no group it could make, and deleted with it. A build is never held, nor
-// failed, for its log.
+// build role is granted no group it could make, and deleted with the image of a golden that built. A
+// build is never held, nor failed, for its log.
 type ImageLogs interface {
 	Create(ctx context.Context, image string, tags map[string]string, days int) error
 	Tail(ctx context.Context, image string, limit int) ([]byte, error)
@@ -609,11 +609,8 @@ func (p *Provider) destroyBuild(ctx context.Context, b *build) (provider.Teardow
 			p.cfg.Log.Warn("a failed golden build's image is left for the reclaim", "build", b.Name, "error", err)
 		}
 
-		// ITS LOG ONLY ONCE IT WAS ANSWERED: one this process never read is left to expire, so a
-		// reason nobody was told is not deleted.
-		if p.answeredLog(b.Name) {
-			p.deleteLog(ctx, b.Name)
-		}
+		// ITS LOG IS LEFT, its lines to expire: nothing tells this node that the control plane kept
+		// what it was answered, and this is the only other copy of why.
 	}
 
 	return p.forgetBuild(b)
@@ -653,9 +650,12 @@ func (p *Provider) GoldenHold(ctx context.Context, instance string) (provider.Go
 	switch {
 	case state == awsmicrovm.VersionSuccessful:
 		return provider.GoldenHold{State: provider.HoldHeld}, nil
-	case isOver(state):
+	case state == awsmicrovm.VersionFailed && !b.Built:
 		return provider.GoldenHold{State: provider.HoldUnfit, Reason: guesthold.RefusedBuild,
 			Output: p.failedLog(ctx, b.Name)}, nil
+	case isOver(state):
+		// AN IMAGE GOING MAY HAVE BUILT, and its log would then be shown as why it did not.
+		return provider.GoldenHold{State: provider.HoldUnfit, Reason: guesthold.RefusedBuild}, nil
 	case state == awsmicrovm.VersionPending, state == awsmicrovm.VersionInProgress:
 		return provider.GoldenHold{State: provider.HoldNotYet}, nil
 	default:
@@ -698,7 +698,7 @@ func (p *Provider) deleteLog(ctx context.Context, image string) {
 
 // failedLog is what a failed build's log ends with, as the build wrote it: its own word, which
 // decides nothing and is never logged here. Nothing where it holds nothing or cannot be read,
-// which is logged. Its caller holds the name's lock.
+// which is logged; once read, answered again as it was. Its caller holds the name's lock.
 func (p *Provider) failedLog(ctx context.Context, name string) []byte {
 	if p.cfg.Build == nil || p.cfg.Build.Logs == nil {
 		return nil
@@ -717,10 +717,15 @@ func (p *Provider) failedLog(ctx context.Context, name string) []byte {
 		p.failedLogs[name] = f
 	}
 
+	seen, said := f.seen, f.said
 	p.mu.Unlock()
 
+	if len(said) > 0 {
+		return said
+	}
+
 	// ITS LAST LINES ARRIVE AFTER ITS FAILURE DOES, and the reason is among them.
-	settle := time.NewTimer(time.Until(f.seen.Add(logSettle)))
+	settle := time.NewTimer(time.Until(seen.Add(logSettle)))
 	defer settle.Stop()
 
 	select {
@@ -740,26 +745,16 @@ func (p *Provider) failedLog(ctx context.Context, name string) []byte {
 	}
 
 	p.mu.Lock()
-	f.read = len(out) > 0
+	f.said = out
 	p.mu.Unlock()
 
 	return out
 }
 
-// failedLog is a failed build this process saw: when it first did, and whether it answered what
-// its log ends with.
+// failedLog is a failed build this process saw: when it first did, and what its log ended with.
 type failedLog struct {
 	seen time.Time
-	read bool
-}
-
-func (p *Provider) answeredLog(name string) bool {
-	p.mu.Lock()
-	defer p.mu.Unlock()
-
-	f := p.failedLogs[name]
-
-	return f != nil && f.read
+	said []byte
 }
 
 // answeredBuild reads instance's build, asking its image again where it was asked and not answered

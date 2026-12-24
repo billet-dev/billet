@@ -125,6 +125,8 @@ const (
 	maxStreams = 8
 	// maxEvents bounds what a tail reads of each, its last.
 	maxEvents = 100
+	// maxPages bounds the empty pages it follows back in one.
+	maxPages = 5
 )
 
 type stream struct {
@@ -145,6 +147,7 @@ func (c *Client) Tail(ctx context.Context, image string, limit int) ([]byte, err
 
 	var streams struct {
 		LogStreams *[]stream `json:"logStreams"`
+		Next       string    `json:"nextToken"`
 	}
 
 	if err := c.call(ctx, "DescribeLogStreams", map[string]any{"logGroupName": group}, &streams,
@@ -157,6 +160,11 @@ func (c *Client) Tail(ctx context.Context, image string, limit int) ([]byte, err
 		return nil, fmt.Errorf("awslogs: list the streams of %s: %w", group, ErrBadAnswer)
 	}
 
+	// MORE THAN A PAGE OF STREAMS, whose newest may be on another, is no build's log billet knows.
+	if streams.Next != "" {
+		return nil, fmt.Errorf("awslogs: %s holds more streams than one build makes", group)
+	}
+
 	// THE NEWEST BY WHEN THEY WERE MADE, never by their last event, which AWS says may be an hour late.
 	named := *streams.LogStreams
 	slices.SortStableFunc(named, func(a, b stream) int { return cmp.Compare(b.Created, a.Created) })
@@ -164,20 +172,12 @@ func (c *Client) Tail(ctx context.Context, image string, limit int) ([]byte, err
 	var events []event
 
 	for _, s := range named[:min(len(named), maxStreams)] {
-		var out struct {
-			Events *[]event `json:"events"`
-		}
-
-		if err := c.call(ctx, "GetLogEvents", map[string]any{"logGroupName": group, "logStreamName": s.Name,
-			"startFromHead": false, "limit": maxEvents}, &out, awsjson.Retryable); err != nil {
+		last, err := c.lastEvents(ctx, group, s.Name)
+		if err != nil {
 			return nil, fmt.Errorf("awslogs: read %s: %w", group, err)
 		}
 
-		if out.Events == nil {
-			return nil, fmt.Errorf("awslogs: read %s: %w", group, ErrBadAnswer)
-		}
-
-		events = append(events, *out.Events...)
+		events = append(events, last...)
 	}
 
 	slices.SortStableFunc(events, func(a, b event) int { return cmp.Compare(a.Timestamp, b.Timestamp) })
@@ -192,6 +192,41 @@ func (c *Client) Tail(ctx context.Context, image string, limit int) ([]byte, err
 	}
 
 	return b.Bytes()[max(0, b.Len()-limit):], nil
+}
+
+// lastEvents is the last events of one stream. AN EMPTY PAGE IS NOT AN EMPTY STREAM: AWS documents
+// that one may come before events, and that the end answers the token it was asked with, so an empty
+// page is followed back until that, or is could-not-tell after maxPages.
+func (c *Client) lastEvents(ctx context.Context, group, stream string) ([]event, error) {
+	token := ""
+
+	for range maxPages {
+		in := map[string]any{"logGroupName": group, "logStreamName": stream, "startFromHead": false, "limit": maxEvents}
+		if token != "" {
+			in["nextToken"] = token
+		}
+
+		var out struct {
+			Events *[]event `json:"events"`
+			Back   string   `json:"nextBackwardToken"`
+		}
+
+		if err := c.call(ctx, "GetLogEvents", in, &out, awsjson.Retryable); err != nil {
+			return nil, err
+		}
+
+		if out.Events == nil {
+			return nil, ErrBadAnswer
+		}
+
+		if len(*out.Events) > 0 || out.Back == "" || out.Back == token {
+			return *out.Events, nil
+		}
+
+		token = out.Back
+	}
+
+	return nil, errors.New("CloudWatch Logs answered only empty pages, and not that they were the last")
 }
 
 // errExists is a group already there, which Create takes.

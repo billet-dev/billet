@@ -155,7 +155,7 @@ A session's way out is proved at its start: the agent in its MicroVM proves the 
 
 ### When an image does not build
 
-The golden fails, and any golden already published keeps serving. Since AWS writes each build's log to CloudWatch, billet keeps the end of it: `billet workspaces goldens show <golden>` prints its last lines (at most 8 KiB) as the build's own report, not billet's words, with control characters replaced, and nothing at all of a log that holds something shaped like a GitHub token. The reason is usually in the last few lines: the Dockerfile step that failed, or the agent's `refused a hook` line with `hook=validate`.
+The golden fails, and any golden already published keeps serving. Since AWS writes each build's log to CloudWatch, billet keeps the end of it: `billet workspaces goldens show <golden>` prints its last lines (at most 8 KiB) as the build's own report, not billet's words, with control characters replaced. billet withholds all of it when it holds one of three shapes: a GitHub token's prefix (`ghp_`, `gho_`, `ghu_`, `ghs_`, `ghr_`, `github_pat_`), an AWS access key id (`AKIA` or `ASIA` and sixteen more), or either end of a PEM private key. That is a net, not a guarantee: any other secret a build prints is shown. The reason is usually in the last few lines: the Dockerfile step that failed, or the agent's `refused a hook` line with `hook=validate`.
 
 The likeliest causes:
 
@@ -170,7 +170,7 @@ The likeliest causes:
 - **AWS ended the build before it wrote anything** (measured 2026-12-12, for one through a network connector). Look at the image version's state and its `CreateMicrovmImage` event in CloudTrail.
 - **The image was deleted**, not failed.
 
-billet makes each image's log group itself, `/aws/lambda-microvms/<image>`, tagged with the deployment's `sh.billet.owner`, before it asks for the image, and has its lines expire after seven days. The build role can write only to a group with that tag and can make none. The group is deleted with its golden's image, or at a failed build's end once billet has read it. A log billet could not read is left for you: its lines expire, and the empty group stays until you delete it.
+billet makes each image's log group itself, `/aws/lambda-microvms/<image>`, tagged with the deployment's `sh.billet.owner`, before it asks for the image, and has its lines expire after seven days. The build role can write only to a group with that tag and can make none. When billet deletes a golden's image it deletes the image's group too, trying once. A failed build's group is always left, so its reason is never lost with it: its lines expire, and the empty group stays until you delete it, as does the group of an image you deleted yourself.
 
 ## What was measured
 

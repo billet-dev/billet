@@ -86,21 +86,20 @@ func TestAnImagesLogGroupIsMadeBeforeItsImage(t *testing.T) {
 }
 
 // A FAILED BUILD'S HOLD ANSWERS HOW ITS LOG ENDS, read once its last lines have had time to arrive,
-// that wait spent once; its log goes with its image only once it was answered, so a reason nobody
-// was told is left to expire.
+// that wait spent once, and answered again as it was read, whatever AWS says after; one empty or
+// unreadable is asked again. Its end leaves its log, which nothing says was kept.
 func TestAFailedBuildAnswersHowItsLogEnds(t *testing.T) {
 	t.Parallel()
 
 	const said = "error: failed to solve: exit code: 7\n"
 
+	denied := errors.New("denied")
+
 	for name, tc := range map[string]struct {
 		tail    string
 		tailErr error
-		deleted bool
 	}{
-		"read":       {said, nil, true},
-		"empty":      {"", nil, false},
-		"unreadable": {"", errors.New("denied"), false},
+		"read": {said, nil}, "empty": {"", nil}, "unreadable": {"", denied},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
@@ -114,29 +113,50 @@ func TestAFailedBuildAnswersHowItsLogEnds(t *testing.T) {
 					t.Fatal(err)
 				}
 
-				if _, err := br.p.GoldenHold(t.Context(), testBuilder); err != nil {
-					t.Fatal(err)
-				}
-
-				br.order, logs.tailedAt = nil, nil
-				began := time.Now()
-
+				// STILL BUILDING AT THE FIRST, failed at the second.
 				for range 2 {
-					hold, err := br.p.GoldenHold(t.Context(), testBuilder)
-					if err != nil || hold.State != provider.HoldUnfit || hold.Reason != guesthold.RefusedBuild ||
-						string(hold.Output) != tc.tail {
-						t.Fatalf("a failed build's hold: %+v %v, want unfit saying %q", hold, err, tc.tail)
+					if _, err := br.p.GoldenHold(t.Context(), testBuilder); err != nil {
+						t.Fatal(err)
 					}
 				}
 
-				read := fmt.Sprintf("read-log %s %d", testBuilder, guesthold.MaxOutput)
-				if !slices.Equal(br.order, []string{read, read}) {
-					t.Errorf("two holds asked %q", br.order)
+				if len(logs.tailedAt) != 1 {
+					t.Fatalf("a failed build's first hold read its log %d times", len(logs.tailedAt))
 				}
 
-				if waited := logs.tailedAt[1].Sub(began); waited > logSettle {
-					t.Errorf("the second read waited again, until %s", waited)
+				br.order, logs.tailedAt = nil, nil
+
+				hold := func() {
+					t.Helper()
+
+					got, err := br.p.GoldenHold(t.Context(), testBuilder)
+					if err != nil || got.State != provider.HoldUnfit || got.Reason != guesthold.RefusedBuild ||
+						string(got.Output) != tc.tail {
+						t.Fatalf("a failed build's hold: %+v %v, want unfit saying %q", got, err, tc.tail)
+					}
 				}
+
+				began := time.Now()
+
+				hold()
+
+				if waited := time.Since(began); waited >= logSettle {
+					t.Errorf("a later hold waited %s again", waited)
+				}
+
+				want := 1
+				if tc.tail != "" {
+					want = 0
+				}
+
+				if n := len(logs.tailedAt); n != want {
+					t.Errorf("a later hold read the log %d times, want %d", n, want)
+				}
+
+				// AWS NO LONGER ANSWERS, and what was read is still said.
+				logs.tail, logs.tailErr = nil, denied
+
+				hold()
 
 				br.order = nil
 
@@ -144,16 +164,30 @@ func TestAFailedBuildAnswersHowItsLogEnds(t *testing.T) {
 					t.Fatalf("its end: %v %v", td, err)
 				}
 
-				want := []string{"delete-image"}
-				if tc.deleted {
-					want = append(want, "delete-log "+testBuilder)
-				}
-
-				if !slices.Equal(br.order, want) {
+				if want := []string{"delete-image"}; !slices.Equal(br.order, want) {
 					t.Errorf("its end asked %q, want %q", br.order, want)
 				}
 			})
 		})
+	}
+}
+
+// AN IMAGE DELETED BEFORE ITS CAPTURE MAY HAVE BUILT, so its log is never answered as why it did not.
+func TestADeletedImagesLogIsNotItsReason(t *testing.T) {
+	t.Parallel()
+
+	br, logs := logRig(t)
+	logs.tail = []byte("built")
+
+	if _, err := br.launchBuild(t); err != nil {
+		t.Fatal(err)
+	}
+
+	br.images.deleted = true
+
+	hold, err := br.p.GoldenHold(t.Context(), testBuilder)
+	if err != nil || hold.State != provider.HoldUnfit || hold.Output != nil || len(logs.tailedAt) != 0 {
+		t.Errorf("a deleted image's hold: %+v %v, its log read %d times", hold, err, len(logs.tailedAt))
 	}
 }
 
@@ -213,6 +247,14 @@ func TestAReclaimDeletesTheImagesLog(t *testing.T) {
 		if want := []string{"delete-image", "delete-log " + name}; !slices.Equal(br.order, want) {
 			t.Errorf("a reclaim asked %q, want %q", br.order, want)
 		}
+	}
+
+	failed, _ := logRig(t)
+	failed.images.plant(provider.InstanceName(otherBuilder), ownerTags("deployment-1"), awsmicrovm.VersionFailed)
+
+	if err := failed.p.ReclaimGolden(t.Context(), otherBuilder); err != nil ||
+		!slices.Equal(failed.order, []string{"delete-image"}) {
+		t.Errorf("a failed image's reclaim: %v, asked %q, want its log left", err, failed.order)
 	}
 
 	br, _ := logRig(t)

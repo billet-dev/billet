@@ -58,6 +58,10 @@ func newFake(t *testing.T, replies map[string]reply) (*Client, *[]string) {
 			action += " " + s
 		}
 
+		if s, ok := body["nextToken"].(string); ok {
+			action += " " + s
+		}
+
 		a, ok := replies[action]
 		if !ok {
 			a = reply{http.StatusOK, "{}"}
@@ -179,6 +183,31 @@ func TestATailReadsTheNewestStreams(t *testing.T) {
 	}
 }
 
+// page is a page of no events, and the token before it.
+func page(back string) reply { return reply{200, `{"events":[],"nextBackwardToken":"` + back + `"}`} }
+
+// AN EMPTY PAGE IS NOT AN EMPTY STREAM: it is followed back to the events before it, and is the end
+// only where AWS answers the token it was asked with.
+func TestATailFollowsAnEmptyPageBack(t *testing.T) {
+	for name, tc := range map[string]struct {
+		second reply
+		want   string
+	}{
+		"events before it": {reply{200, `{"events":[{"timestamp":1,"message":"why"}],"nextBackwardToken":"b"}`}, "why\n"},
+		"the end":          {page("a"), ""},
+	} {
+		c, got := newFake(t, map[string]reply{
+			"DescribeLogStreams": {200, `{"logStreams":[{"logStreamName":"s","creationTime":1}]}`},
+			"GetLogEvents s":     page("a"), "GetLogEvents s a": tc.second,
+		})
+
+		out, err := c.Tail(t.Context(), theImage, 10)
+		if err != nil || string(out) != tc.want || len(*got) != 3 {
+			t.Errorf("%s: %q, %v after asking %q; want %q", name, out, err, *got, tc.want)
+		}
+	}
+}
+
 // A GROUP THAT CANNOT BE READ IS NOT AN EMPTY ONE, and what went wrong quotes nothing of the answer.
 func TestAGroupThatCannotBeReadIsNotEmpty(t *testing.T) {
 	one := reply{200, `{"logStreams":[{"logStreamName":"s","creationTime":1}]}`}
@@ -187,10 +216,14 @@ func TestAGroupThatCannotBeReadIsNotEmpty(t *testing.T) {
 		replies map[string]reply
 		want    error
 	}{
-		"no body":     {map[string]reply{"DescribeLogStreams": {200, ""}}, nil},
-		"null":        {map[string]reply{"DescribeLogStreams": {200, "null"}}, ErrBadAnswer},
-		"no streams":  {map[string]reply{"DescribeLogStreams": {200, "{}"}}, ErrBadAnswer},
-		"no events":   {map[string]reply{"DescribeLogStreams": one}, ErrBadAnswer},
+		"no body":      {map[string]reply{"DescribeLogStreams": {200, ""}}, nil},
+		"null":         {map[string]reply{"DescribeLogStreams": {200, "null"}}, ErrBadAnswer},
+		"no streams":   {map[string]reply{"DescribeLogStreams": {200, "{}"}}, ErrBadAnswer},
+		"no events":    {map[string]reply{"DescribeLogStreams": one}, ErrBadAnswer},
+		"more streams": {map[string]reply{"DescribeLogStreams": {200, `{"logStreams":[],"nextToken":"n"}`}}, nil},
+		"only empty pages": {map[string]reply{"DescribeLogStreams": one, "GetLogEvents s": page("a"),
+			"GetLogEvents s a": page("b"), "GetLogEvents s b": page("c"), "GetLogEvents s c": page("d"),
+			"GetLogEvents s d": page("e")}, nil},
 		"not there":   {map[string]reply{"DescribeLogStreams": refusal("ResourceNotFoundException")}, ErrNotFound},
 		"refused":     {map[string]reply{"DescribeLogStreams": one, "GetLogEvents s": refusal("AccessDeniedException")}, ErrRefused},
 		"another":     {map[string]reply{"DescribeLogStreams": refusal("InvalidParameterException")}, nil},
