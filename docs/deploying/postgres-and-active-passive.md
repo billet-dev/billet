@@ -51,6 +51,21 @@ BILLET_STATE_DSN=postgres://billet:...@db.internal:5432/billet?sslmode=verify-fu
 
 **The DSN is named, not written.** billet reads the connection string from the environment variable you name here, because it carries a password and a secret written into a config file ends up in a backup, a paste buffer, and eventually a support thread. It is the same rule the GitHub App private key follows.
 
+**On AWS the DSN can stay in Parameter Store.** Name the parameter in place of the variable, and billet reads it with the host's own role each time it opens the ledger:
+
+```yaml
+    postgres:
+      dsn_ssm_parameter:
+        region: us-west-2
+        name: /billet/prod/ledger-dsn
+```
+
+**A restart then needs AWS to answer.** billet reads the parameter each time the server starts. If it cannot, the server exits and systemd starts it again, 5 seconds after a refusal or about every 35 seconds while AWS does not answer, until a read works. The control plane is down until then. A server that is already running is not affected. With `dsn_env` the DSN is on the host, and a restart does not depend on AWS for it.
+
+Nothing that configures the host then carries the DSN, and a new password is a parameter write and a restart of the server. The host's role needs `ssm:GetParameter` on that parameter, and `kms:Decrypt` on its key if you chose the key yourself. It must be the host's role: AWS credentials set only in `billet_server_environment` reach the server but not the commands the role runs as root, and the next converge is then refused because it cannot read the ledger. The parameter must be a `SecureString`; billet refuses one kept in plain text. If the host cannot read it, `billet check` fails too, and both name the parameter and never its value. A backup does not record which parameter it was, so keep the configuration with your infrastructure. A host already running billet needs a release that knows this setting before its configuration names a parameter, so upgrade first and change the configuration after.
+
+With the `billet_dev.billet.host` role, move in two converges: name the parameter and leave the variable in `billet_server_environment`, then remove the variable once that converge has succeeded. Until you do, the role keeps writing the old password to the host. `billet init` does not write this form yet.
+
 ### Generating it, and getting it onto a host
 
 `billet init --state-backend postgres --state-dsn-env BILLET_STATE_DSN` writes the shape above rather than `state_dir`. The two spellings are mutually exclusive at load, so this is a choice the generator makes rather than a value it can add beside the default — and `--state-dsn-env` is required, because a postgres config with nothing to read the connection string from is a control plane that starts and finds an empty data source.

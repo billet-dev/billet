@@ -132,14 +132,22 @@ func TestAComputesTunnelIsRenewedAndNeverRepointed(t *testing.T) {
 	// pointed elsewhere.
 	carryOn(t, first.Tunnel)
 
-	// A START ASKED AGAIN GIVES THE TUNNEL ITS CREDENTIAL AT ONCE.
+	// A START ASKED AGAIN STAGES ITS CREDENTIAL, which its backend may yet refuse.
 	again, err := e.Attach(t.Context(), "compute-1", efsRequest(apA, 1_000_000_001, "ASIAEXAMPLEEXAMPLE02"))
 	if err != nil {
 		t.Fatalf("a start asked again: %v", err)
 	}
 
-	if again.Tunnel != first.Tunnel || again.Made || again.Commit != nil {
-		t.Error("a start asked again made a second tunnel for one compute, says it did, or staged its credential")
+	if again.Tunnel != first.Tunnel || again.Made || again.Commit == nil {
+		t.Fatal("a start asked again made a second tunnel for one compute, says it did, or staged nothing")
+	}
+
+	if got := e.tunnels["compute-1"].tunnel.AccessKeyID(); got != "ASIAEXAMPLEEXAMPLE01" {
+		t.Errorf("a start asked again and not yet served gave the tunnel its credential %s", got)
+	}
+
+	if err := again.Commit(); err != nil {
+		t.Fatalf("Commit: %v", err)
 	}
 
 	if got := e.tunnels["compute-1"].tunnel.AccessKeyID(); got != "ASIAEXAMPLEEXAMPLE02" {
