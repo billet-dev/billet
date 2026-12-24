@@ -72,10 +72,6 @@ func (s *StartSteps) valid() bool {
 	return ok
 }
 
-// vmstatPath is the kernel's counters over the whole guest, which any account may read: a
-// process's own are its account's alone, and Chrome's is not the engine's.
-const vmstatPath = "/proc/vmstat"
-
 // readVMStat reads path's major faults and the KiB read from block devices, false where either
 // cannot be told.
 func readVMStat(path string) (int64, int64, bool) {

@@ -34,6 +34,10 @@ import (
 )
 
 // The engine's bounds.
+// vmstatPath is the kernel's counters over the whole guest, which any account may read: a
+// process's own are its account's alone, and Chrome's is not the engine's.
+const vmstatPath = "/proc/vmstat"
+
 const (
 	versionBound  = 30 * time.Second
 	portFileBound = 10 * time.Second
