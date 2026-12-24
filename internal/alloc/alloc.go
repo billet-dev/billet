@@ -3281,7 +3281,7 @@ func (a *Allocator) RegisterNode(ctx context.Context, reg NodeRegistration) (int
 	}
 
 	// NOT FORGOTTEN BECAUSE IT RUNS THEM NOW: a session judged on the ledger as it was before this write asks
-	// the memory after it, and nothing asks it of a host that says it runs them.
+	// the memory after it, and nothing uses it for a host that says it runs them.
 	if another {
 		a.restarted.forget(name)
 	}

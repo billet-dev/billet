@@ -392,6 +392,26 @@ func TestAListedSessionWaitsForAHostThatRanSessionsAndIsStartingAgain(t *testing
 	}
 }
 
+// A HOST THAT SAYS IT RUNS SESSIONS AGAIN IS STILL REMEMBERED: a session judged on the ledger as it was
+// just before asks the memory just after, and would otherwise be refused for good as the host became ready.
+func TestAHostThatRunsSessionsAgainIsStillRemembered(t *testing.T) {
+	t.Parallel()
+
+	a, _ := newBrowserAllocator(t, nil)
+	registerBrowserHost(t, a, wsHost, BrowserHostsWireVersion, 8, true)
+
+	if _, before := a.restarted.before(wsHost, a.now()); before {
+		t.Fatal("a host that never said it runs none is remembered")
+	}
+
+	registerNothingYet(t, a)
+	registerBrowserHost(t, a, wsHost, BrowserHostsWireVersion, 8, true)
+
+	if _, before := a.restarted.before(wsHost, a.now()); !before {
+		t.Error("a host that runs sessions again was forgotten")
+	}
+}
+
 // WHAT RAN SESSIONS WAS NOT THIS HOST where its name was taken out of the fleet since, or was on another
 // backend or at another site, so a host registering under it saying none is not waited for, remembered
 // already or not.
