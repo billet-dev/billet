@@ -1488,7 +1488,7 @@ const (
 	VersionRunnerGolden = 114
 
 	// VersionClosedPullRequests is the version from which a node may ask its plane which of a
-	// ref-scoped tier's repository's pull requests closed (#1733, GET closed-pull-requests), and
+	// repository's pull requests closed (#1733, GET closed-pull-requests), and
 	// retire the caches their merge refs published.
 	//
 	// NEVER ASKED BELOW IT: an older plane has no such route, and a node keeps those caches to
@@ -2741,7 +2741,7 @@ type ClosedPullRequestsResponse struct {
 }
 
 // ClosedPullRequestsOwnerParam and ClosedPullRequestsRepositoryParam are the closed pull
-// requests request's query parameters: the repository a ref-scoped tier caches for.
+// requests request's query parameters: the repository a tier caches for by proof.
 const (
 	ClosedPullRequestsOwnerParam      = "owner"
 	ClosedPullRequestsRepositoryParam = "repository"

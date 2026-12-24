@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"slices"
 	"strconv"
 	"strings"
@@ -258,6 +259,25 @@ func (f *cacheFake) run(ctx context.Context, _ string, args []string) ([]byte, e
 		return f.status(args[i+1])
 	}
 
+	// EVERY CLONE, whose snapshot's purge changes nothing of it, as `rbd children --all`
+	// answers (measured 2026-12-24, Ceph 20.2.3).
+	if i := slices.Index(args, "children"); i >= 0 {
+		image := args[len(args)-1]
+		if !f.images[image] {
+			return nil, errors.New("rbd: (2) No such file or directory")
+		}
+
+		children := []map[string]string{}
+		for child, parent := range f.parents {
+			// ONE IN THE TRASH IS NAMED ONLY WITH --all.
+			if strings.HasPrefix(parent, image+"@") && (f.images[child] || slices.Contains(args, "--all")) {
+				children = append(children, map[string]string{"image": child})
+			}
+		}
+
+		return json.Marshal(children)
+	}
+
 	// NO `cp`: a copy of a snapshot of an object-map clone loses what its parents
 	// hold (compactCacheImage), so a call to it is refused here as unknown.
 	for _, verb := range []string{"create", "clone", "flatten", "info", "rm", "ls", "du"} {
@@ -354,6 +374,12 @@ func (f *cacheFake) trashCommand(args []string) ([]byte, error) {
 		}
 
 		image := "billet-cache/" + name
+		// ONE HELD OPEN IS REFUSED BEFORE ANYTHING IS DELETED (measured 2026-12-24, Ceph 20.2.3).
+		if f.watchers[image] > 0 {
+			return nil, fmt.Errorf("exit status 16: %w", cacheExitError{
+				code: 16, message: "rbd: error: image still has watchers",
+			})
+		}
 		for snapshot := range f.snapshots {
 			if strings.HasPrefix(snapshot, image+"@") {
 				return nil, fmt.Errorf("exit status 39: %w", cacheExitError{
@@ -692,6 +718,8 @@ func (f *cacheFake) image(verb string, tail, all []string) ([]byte, error) {
 		f.images[tail[1]] = true
 		f.parents[tail[1]] = tail[0]
 		f.depths[tail[1]] = depth
+		// A CLONE TAKES ITS PARENT'S METADATA, as rbd's does.
+		f.metadata[tail[1]] = maps.Clone(f.metadata[parent])
 
 		return nil, nil
 	case "flatten":
@@ -710,6 +738,30 @@ func (f *cacheFake) image(verb string, tail, all []string) ([]byte, error) {
 
 		return nil, nil
 	case "info":
+		// ONE IN THE TRASH IS OPENED BY ITS ID, and says what it was cloned from by id too
+		// (measured 2026-12-24, Ceph 20.2.3).
+		if i := slices.Index(all, "--image-id"); i >= 0 {
+			if err, ok := f.infoFailures["billet-cache/"+all[i+1]]; ok {
+				return nil, err
+			}
+			name, ok := f.trash[all[i+1]]
+			if !ok {
+				return nil, cacheExitError{code: 2, message: "rbd: (2) No such file or directory"}
+			}
+			info := map[string]any{"name": name, "id": all[i+1]}
+			if parent, ok := f.parents["billet-cache/"+name]; ok {
+				parent, _, _ = strings.Cut(parent, "@")
+				id := fakeImageID(parent)
+				for trashed, was := range f.trash {
+					if "billet-cache/"+was == parent {
+						id = trashed
+					}
+				}
+				info["parent"] = map[string]any{"pool": "billet-cache", "image": parent, "id": id}
+			}
+
+			return json.Marshal(info)
+		}
 		if err, ok := f.infoFailures[tail[0]]; ok {
 			return nil, err
 		}
@@ -843,6 +895,7 @@ func cacheClient(t *testing.T, f *cacheFake, opts ...Option) *Client {
 	if err != nil {
 		t.Fatalf("New: %v", err)
 	}
+	c.evictSettle = time.Millisecond
 
 	return c
 }
@@ -2440,7 +2493,7 @@ func TestLineageCompactionLetsEvictionReclaimHistoryBehindAnActiveCache(t *testi
 	var previous string
 	var generations []storecontract.Candidate
 
-	for i := range 5 {
+	for i := range publicationsToCompact {
 		var volume storecontract.Volume
 		var err error
 		if i == 0 {
@@ -2900,8 +2953,8 @@ func TestPurgeTrashDeletesDiscardedRootDisksAndCacheVolumesUnderItsOwnBound(t *t
 		}
 	}
 
-	if n != 2 {
-		t.Errorf("purged %d, want the root disk and the cache volume that could be deleted", n)
+	if n != 3 {
+		t.Errorf("purged %d, want the root disk, the cache volume and the generation that could be deleted", n)
 	}
 
 	if _, ok := f.trash["id-b-root"]; ok {
@@ -2912,14 +2965,17 @@ func TestPurgeTrashDeletesDiscardedRootDisksAndCacheVolumesUnderItsOwnBound(t *t
 		t.Error("a discarded cache volume was left in the trash")
 	}
 
+	if _, ok := f.trash["id-f-generation"]; ok {
+		t.Error("a generation eviction moved there was left in the trash")
+	}
+
 	for id, why := range map[string]string{
-		"id-c-parent":     "a parent a child still reads",
-		"id-e-other":      "an image that is not billet's",
-		"id-f-generation": "a cache generation, which the purge never deletes",
-		"id-g-lookalike":  "a name shaped like a cache volume that billet did not give",
-		"id-h-padded":     "a zero-padded second, which billet never prints",
-		"id-0refused":     "the first refused image",
-		"id-1refused":     "the second refused image",
+		"id-c-parent":    "a parent a child still reads",
+		"id-e-other":     "an image that is not billet's",
+		"id-g-lookalike": "a name shaped like a cache volume that billet did not give",
+		"id-h-padded":    "a zero-padded second, which billet never prints",
+		"id-0refused":    "the first refused image",
+		"id-1refused":    "the second refused image",
 	} {
 		if _, ok := f.trash[id]; !ok {
 			t.Errorf("%s was deleted from the trash", why)
@@ -2960,6 +3016,24 @@ func TestPurgeTrashLeavesAReferencedParentWithoutAnError(t *testing.T) {
 	if _, ok := f.trash["id-parent"]; !ok {
 		t.Error("a parent a child still reads was deleted")
 	}
+}
+
+// removesGeneration reports whether an rbd call takes a generation out of the pool: its move
+// to the trash, or the `rbd rm` eviction no longer runs, never a purge's `trash rm`.
+func removesGeneration(call []string) bool {
+	if !slices.ContainsFunc(call, func(arg string) bool { return strings.HasPrefix(arg, "billet-cache/cache-g-") }) {
+		return false
+	}
+
+	return slices.Contains(call, "trash") && slices.Contains(call, "mv") ||
+		slices.Contains(call, "rm") && !slices.Contains(call, "trash") && !slices.Contains(call, "snap")
+}
+
+// generationRemoved reports whether any call took handle out of the pool.
+func generationRemoved(f *cacheFake, handle string) bool {
+	return slices.ContainsFunc(f.calls, func(call []string) bool {
+		return removesGeneration(call) && slices.Contains(call, handle)
+	})
 }
 
 // isRemoval reports whether an rbd call deletes an image's data: `rbd rm` or
@@ -3261,18 +3335,14 @@ func TestFailedCreateAndSnapshotCleanupTrashTheVolumeAndRemoveTheCandidate(t *te
 					continue
 				}
 
-				if slices.Contains(call, "trash") {
-					t.Errorf("the candidate generation went to the trash: %v", call)
-				}
-
-				if slices.Contains(call, "rm") {
+				if removesGeneration(call) {
 					candidates++
 				}
 			}
 		}
 
 		if candidates != 1 {
-			t.Errorf("the candidate generation was removed with rbd rm %d times, want 1", candidates)
+			t.Errorf("the candidate generation was removed %d times, want 1", candidates)
 		}
 
 		for snapshot := range f.snapshots {
@@ -3281,8 +3351,8 @@ func TestFailedCreateAndSnapshotCleanupTrashTheVolumeAndRemoveTheCandidate(t *te
 			}
 		}
 
-		if n, err := c.PurgeTrash(t.Context()); err != nil || n != 1 || len(f.trash) != 0 {
-			t.Errorf("PurgeTrash = %d, %v, trash %v; want the volume deleted", n, err, f.trash)
+		if n, err := c.PurgeTrash(t.Context()); err != nil || n != 2 || len(f.trash) != 0 {
+			t.Errorf("PurgeTrash = %d, %v, trash %v; want the volume and the candidate deleted", n, err, f.trash)
 		}
 
 		requireCacheImageRules(t, f.calls, "snap purge", "trash mv")
@@ -3351,8 +3421,8 @@ func TestFailedCreateAndSnapshotCleanupTrashTheVolumeAndRemoveTheCandidate(t *te
 			t.Fatalf("Discard once the snapshot could be purged: %v", err)
 		}
 
-		if n, err := c.PurgeTrash(t.Context()); err != nil || n != 1 || len(f.trash) != 0 {
-			t.Errorf("PurgeTrash = %d, %v, trash %v; want the volume deleted", n, err, f.trash)
+		if n, err := c.PurgeTrash(t.Context()); err != nil || n != 2 || len(f.trash) != 0 {
+			t.Errorf("PurgeTrash = %d, %v, trash %v; want the volume and the candidate deleted", n, err, f.trash)
 		}
 	})
 }

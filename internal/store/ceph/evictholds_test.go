@@ -51,7 +51,7 @@ func TestAnEvictionPassLetsTheLockGoEveryFewSeconds(t *testing.T) {
 	f := newCacheFake()
 	clock := time.Now()
 	run, holds := lockHolds(func(ctx context.Context, bin string, args []string) ([]byte, error) {
-		if slices.Contains(args, "rm") && !slices.Contains(args, "lock") && !slices.Contains(args, "trash") {
+		if removesGeneration(args) {
 			clock = clock.Add(removal)
 		}
 
@@ -98,7 +98,7 @@ func TestAnOperationTakesTheLockWhileAPassSpendsItsBudget(t *testing.T) {
 
 		var mu sync.Mutex
 		c := evictingClient(t, f, func(ctx context.Context, bin string, args []string) ([]byte, error) {
-			if slices.Contains(args, "rm") && !slices.Contains(args, "lock") && !slices.Contains(args, "trash") {
+			if removesGeneration(args) {
 				time.Sleep(2 * time.Second)
 			}
 			mu.Lock()
@@ -179,7 +179,7 @@ func TestAHoldGoesOnPastWhatItsRoundTried(t *testing.T) {
 	var handles []string
 	attempts := map[string]int{}
 	c := evictingClient(t, f, func(ctx context.Context, bin string, args []string) ([]byte, error) {
-		if slices.Contains(args, "rm") && !slices.Contains(args, "lock") && !slices.Contains(args, "trash") {
+		if removesGeneration(args) {
 			clock = clock.Add(evictionHoldLimit)
 			for _, handle := range handles {
 				if slices.Contains(args, handle) {
@@ -615,7 +615,7 @@ func budgetSpentIn(t *testing.T, where string, holds int) {
 			}
 		case slices.Contains(args, "image-meta") && slices.Contains(args, "list") && taken == 2:
 			clock = clock.Add(evictionLockBudget)
-		case slices.Contains(args, "rm") && !slices.Contains(args, "trash"):
+		case removesGeneration(args):
 			clock = clock.Add(evictionHoldLimit)
 		}
 
@@ -670,7 +670,7 @@ func cancelledInARelease(t *testing.T, release time.Duration) {
 		case slices.Contains(args, "lock") && slices.Contains(args, "rm"):
 			cancel()
 			clock = clock.Add(release)
-		case slices.Contains(args, "rm") && !slices.Contains(args, "trash"):
+		case removesGeneration(args):
 			clock = clock.Add(evictionHoldLimit)
 		}
 

@@ -1328,6 +1328,26 @@ func TestARecoveryOpensAReleasedForksNamespaceWhateverItsDHCP(t *testing.T) {
 	}
 }
 
+// ONE WITH NO JAIL MAY BE A WORKSPACE THAT STILL RUNS (#2574), so a sweep puts the host's rules back for it
+// as it does for one that has its jail, and for nothing at all it puts none.
+func TestKeepWorkspacesPutsTheRulesBackForOneWithNoJail(t *testing.T) {
+	t.Parallel()
+
+	h, w, _ := workspaceHarness(t)
+
+	h.p.KeepWorkspaces(t.Context(), nil)
+
+	if w.at("host rules") >= 0 {
+		t.Fatal("a sweep of nothing wrote the host's rules, so what follows proves nothing")
+	}
+
+	h.p.KeepWorkspaces(t.Context(), []*provider.Instance{{Name: theInstance, Running: true}})
+
+	if w.at("host rules") < 0 {
+		t.Error("a sweep left the host's rules off for a microVM with no jail")
+	}
+}
+
 // AN EARLIER PROCESS'S WORKSPACE IS SERVED AGAIN, through its VMM's namespace opened
 // between two proofs of the pid, and one already served is left alone.
 func TestKeepWorkspacesServesAnEarlierProcesssWorkspace(t *testing.T) {

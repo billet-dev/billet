@@ -7,6 +7,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 )
 
@@ -215,4 +216,25 @@ func TestAnAskerThatStopsWaitingEndsNoOnesRead(t *testing.T) {
 	if got := <-waiting; !slices.Equal(got.Numbers, []int64{5}) || l.reads.Load() != 1 {
 		t.Errorf("the asker still waiting got %v after %d reads, want the one read's answer", got.Numbers, l.reads.Load())
 	}
+}
+
+// A READ THAT TOOK TWO MINUTES TO FAIL IS STILL REMEMBERED AS IT ENDS (#1733), so another node, or
+// the same repository's next question, does not have GitHub read it all again at once.
+func TestASlowFailedReadIsRemembered(t *testing.T) {
+	t.Parallel()
+
+	synctest.Test(t, func(t *testing.T) {
+		c := NewClosedPulls(nil)
+		l := &pullLister{hold: make(chan struct{})}
+
+		for range 2 {
+			if _, err := c.Closed(t.Context(), l, nil, "acme", "api"); !errors.Is(err, context.DeadlineExceeded) {
+				t.Fatalf("Closed = %v, want the read's end", err)
+			}
+		}
+
+		if got := l.reads.Load(); got != 1 {
+			t.Errorf("read %d times, want once", got)
+		}
+	})
 }

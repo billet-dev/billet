@@ -2,8 +2,11 @@ package node
 
 import (
 	"context"
+	"crypto/sha256"
 	"encoding/base64"
+	"fmt"
 	"net/http"
+	"strings"
 	"sync"
 	"testing"
 	"testing/synctest"
@@ -225,5 +228,72 @@ func TestTheRunHintIsTheTokensRunIDClaim(t *testing.T) {
 				t.Fatalf("read run %d, want %d", got, tc.want)
 			}
 		})
+	}
+}
+
+// ONLY A PULL REQUEST'S OWN ACTIONS CACHE READS AS ITS (#1733): of the keys the node itself
+// makes for a job, the one its merge ref saves under carries that number's digest, and its
+// base's, the default branch's, and one of a branch named like a pull request's ref carry no
+// number's. A wrong match here would take the caches every job reads.
+func TestOnlyAPullRequestsOwnActionsCacheCarriesItsDigest(t *testing.T) {
+	t.Parallel()
+
+	service, session := defaultBranchActions(t, nil, &fakeCacheStore{})
+	service.SetAuthorityReader(&hintedPlane{run: 31})
+
+	keys, disposition := service.actionsKeysForCall(t.Context(), session, authorityCall{runHint: 31})
+	if disposition != "" {
+		t.Fatalf("the job's keys were %q", disposition)
+	}
+
+	prefixes := keys.read("v1")
+	if len(prefixes) != 3 {
+		t.Fatalf("read %d scopes, want the pull request's, its base's and the default branch's", len(prefixes))
+	}
+
+	numbers := map[string]int64{}
+	for n := range int64(5000) {
+		numbers[PullRequestDigest(n+1)] = n + 1
+	}
+
+	own := prefixes[0]
+	branch := strings.Replace(own, PullRequestDigest(7), strings.Split(refPrefix("refs/heads/pull/7/merge"), "/actions/")[1][:64], 1)
+
+	// THE REF GITHUB GIVES A PULL REQUEST'S RUN, SPELLED OUT: a digest of anything else, such as
+	// the branch of that name, would match no pull request's cache, or a branch's.
+	if want := fmt.Sprintf("%x", sha256.Sum256([]byte("refs/pull/7/merge"))); PullRequestDigest(7) != want ||
+		!strings.Contains(own, "/actions/"+want+"/") || branch == own {
+		t.Fatalf("pull request 7's digest is %s and its job's keys begin %s, want %s in both", PullRequestDigest(7), own, want)
+	}
+
+	for prefix, want := range map[string]int64{own: 7, prefixes[1]: 0, prefixes[2]: 0, branch: 0} {
+		scope, digest, ok := CacheKeyRef(service.namespace, prefix+"jest/pull/7/"+PullRequestDigest(7))
+		if !ok || !strings.HasPrefix(prefix, scope) || !strings.HasSuffix(scope, "/acme/api/") {
+			t.Fatalf("CacheKeyRef(%q) = %q, %q, %t; want its repository's scope", prefix, scope, digest, ok)
+		}
+
+		if numbers[digest] != want {
+			t.Errorf("%q reads as pull request %d's, want %d", prefix, numbers[digest], want)
+		}
+
+		// NOR IS IT ONE THE REPOSITORY'S SMALLER QUOTA COUNTS (#1720).
+		if CacheKeyIsRef(service.namespace, prefix+"jest") {
+			t.Errorf("%q is counted against the quota of ref-scoped disks", prefix)
+		}
+	}
+
+	// ANYTHING NOT SPELLED AS THE NODE SPELLS ONE names no ref.
+	digest := PullRequestDigest(7)
+	root := service.namespace + ".scoped/untrusted/acme/api/any/"
+	for _, key := range []string{
+		root + "actions/" + digest, root + "actions/" + digest + "/v1/jest", root + "actions/" + digest + "/" + digest,
+		root + "actions/" + digest[:63] + "/" + digest + "/jest", root + "sticky/" + digest + "/" + digest + "/jest",
+		root + "docker/" + digest + "/" + digest + "/jest", root + "go/" + digest,
+		service.namespace + "/actions/" + digest + "/" + digest + "/jest",
+		service.namespace + ".scoped/untrusted/-/-/any/actions/" + digest + "/" + digest + "/jest",
+	} {
+		if scope, got, ok := CacheKeyRef(service.namespace, key); ok {
+			t.Errorf("CacheKeyRef(%q) = %q, %q; want no ref", key, scope, got)
+		}
 	}
 }

@@ -25,6 +25,7 @@ func evictingClient(t *testing.T, f *cacheFake, run runner) *Client {
 	if err != nil {
 		t.Fatalf("New: %v", err)
 	}
+	c.evictSettle = time.Millisecond
 
 	return c
 }
@@ -54,11 +55,11 @@ func trashDeletedUnderLock(f *cacheFake) string {
 }
 
 // AN EXPIRED WRITABLE VOLUME GOES TO THE TRASH, AFTER THE LOCK, AND A GENERATION
-// IS REMOVED WITH `rbd rm`. The volume's `rbd rm` was cut short by the command's
+// UNDER IT. The volume's `rbd rm` was cut short by the command's
 // bound under the lock every writer waits on; `rbd trash mv` is metadata only and
 // the purge deletes the data. Eviction deletes from the trash only between its
 // rounds, with the lock released.
-func TestEvictionTrashesAnExpiredVolumeAndRemovesAGenerationWithRm(t *testing.T) {
+func TestEvictionTrashesAnExpiredVolumeAndAGeneration(t *testing.T) {
 	t.Parallel()
 
 	f := newCacheFake()
@@ -86,8 +87,8 @@ func TestEvictionTrashesAnExpiredVolumeAndRemovesAGenerationWithRm(t *testing.T)
 			moved, released)
 	}
 
-	if f.images[generation] || trashMoved(f, generation) || !f.ranWith("rm", generation) {
-		t.Errorf("the expired generation was not removed with rbd rm")
+	if f.images[generation] || !trashMoved(f, generation) || f.ranWith("rm", generation) {
+		t.Errorf("the expired generation was not moved to the trash, or was removed with rbd rm")
 	}
 
 	if _, ok := f.trash["id-discarded"]; ok || !f.ranWith("trash", "rm") {
@@ -103,7 +104,7 @@ func TestEvictionTrashesAnExpiredVolumeAndRemovesAGenerationWithRm(t *testing.T)
 			n, err, f.trash)
 	}
 
-	requireCacheImageRules(t, f.calls, "rm", "trash mv")
+	requireCacheImageRules(t, f.calls, "trash mv")
 }
 
 // A VOLUME ANOTHER NODE'S JOB HOLDS OPEN IS KEPT, AND SO IS ONE THIS NODE'S
@@ -132,7 +133,7 @@ func TestEvictionKeepsAVolumeInUse(t *testing.T) {
 	}
 
 	for _, kept := range []string{watched, inSession} {
-		if !f.images[kept] || trashMoved(f, kept) || f.ranWith("rm", kept) {
+		if !f.images[kept] || trashMoved(f, kept) || generationRemoved(f, kept) {
 			t.Errorf("eviction moved or removed %s, which is in use", kept)
 		}
 	}
@@ -178,7 +179,7 @@ func TestAnEvictionFailureOnOneImageDoesNotStopThePass(t *testing.T) {
 	f := newCacheFake()
 	run := func(ctx context.Context, bin string, args []string) ([]byte, error) {
 		switch {
-		case slices.Contains(args, "rm") && slices.Contains(args, stuckGeneration):
+		case removesGeneration(args) && slices.Contains(args, stuckGeneration):
 			f.calls = append(f.calls, slices.Clone(args))
 
 			return nil, errors.New("signal: killed")
@@ -216,10 +217,10 @@ func TestAnEvictionFailureOnOneImageDoesNotStopThePass(t *testing.T) {
 	}
 }
 
-// A GENERATION NEVER GOES TO THE TRASH. `rbd rm` refuses a generation a client on
-// another node holds open, which this host's mappings cannot show, and that
-// refusal is the guard; `rbd trash mv` would move it.
-func TestEvictionNeverMovesAGenerationToTheTrash(t *testing.T) {
+// A GENERATION A CLIENT ON ANOTHER NODE HOLDS OPEN STAYS, which this host's mappings
+// cannot show: `rbd trash mv` would move it, so its watchers are asked first. And one
+// nothing holds is never removed with `rbd rm`, which deletes its data under the lock.
+func TestEvictionKeepsAGenerationAnotherNodeHoldsOpen(t *testing.T) {
 	t.Parallel()
 
 	now := time.Now()
@@ -243,14 +244,12 @@ func TestEvictionNeverMovesAGenerationToTheTrash(t *testing.T) {
 		t.Error("eviction removed a generation another node holds open")
 	}
 
-	if f.images[free] || !f.ranWith("rm", free) {
-		t.Error("eviction kept an expired generation nothing holds")
+	if trashMoved(f, held) {
+		t.Error("eviction moved a generation another node holds open to the trash")
 	}
 
-	for _, generation := range []string{held, free} {
-		if trashMoved(f, generation) {
-			t.Errorf("eviction moved %s to the trash", generation)
-		}
+	if f.images[free] || !trashMoved(f, free) || f.ranWith("rm", free) {
+		t.Error("eviction kept an expired generation nothing holds, or deleted its data under the lock")
 	}
 }
 
@@ -269,7 +268,7 @@ func TestEvictionHoldsTheCacheLockForABoundedTime(t *testing.T) {
 	clock := time.Now()
 	slow := true
 	run := func(ctx context.Context, bin string, args []string) ([]byte, error) {
-		if slow && slices.Contains(args, "rm") && !slices.Contains(args, "lock") {
+		if slow && removesGeneration(args) {
 			clock = clock.Add(evictionLockBudget / 2)
 		}
 
@@ -290,7 +289,7 @@ func TestEvictionHoldsTheCacheLockForABoundedTime(t *testing.T) {
 		t.Error("eviction kept a generation inside its lock budget")
 	}
 
-	if !f.images[generations[2]] || f.ranWith("rm", generations[2]) {
+	if !f.images[generations[2]] || generationRemoved(f, generations[2]) {
 		t.Fatal("eviction went on removing generations past its lock budget")
 	}
 
@@ -313,7 +312,7 @@ func TestARoundThatSpendsItsBudgetOnItsLastGenerationEndsThePass(t *testing.T) {
 	f := newCacheFake()
 	clock := time.Now()
 	run := func(ctx context.Context, bin string, args []string) ([]byte, error) {
-		if slices.Contains(args, "rm") && !slices.Contains(args, "lock") && !slices.Contains(args, "trash") {
+		if removesGeneration(args) {
 			clock = clock.Add(evictionLockBudget / 2)
 		}
 
@@ -395,7 +394,7 @@ func TestEvictionResumesAfterTheGenerationsThatSpentItsBudget(t *testing.T) {
 			f := newCacheFake()
 			clock := time.Now()
 			run := func(ctx context.Context, bin string, args []string) ([]byte, error) {
-				if slices.Contains(args, "rm") && (slices.Contains(args, stuck[0]) || slices.Contains(args, stuck[1])) {
+				if removesGeneration(args) && (slices.Contains(args, stuck[0]) || slices.Contains(args, stuck[1])) {
 					f.calls = append(f.calls, slices.Clone(args))
 					clock = clock.Add(cost.removal)
 
@@ -463,7 +462,7 @@ func TestEvictionBudgetCoversTheIndexRecordsItRemoves(t *testing.T) {
 		t.Errorf("Evict = %v, want the work past the budget reported", err)
 	}
 
-	if len(f.metadata[c.cacheIndex()]) != 1 || !f.images[generation] || f.ranWith("rm", generation) {
+	if len(f.metadata[c.cacheIndex()]) != 1 || !f.images[generation] || generationRemoved(f, generation) {
 		t.Errorf("eviction went on past its budget: index %v, generation kept %v",
 			f.metadata[c.cacheIndex()], f.images[generation])
 	}
@@ -482,7 +481,7 @@ func TestEvictionReportsABoundedNumberOfFailures(t *testing.T) {
 	f.failRemove = true
 	clock := time.Now()
 	run := func(ctx context.Context, bin string, args []string) ([]byte, error) {
-		if slices.Contains(args, "rm") && !slices.Contains(args, "lock") {
+		if removesGeneration(args) {
 			clock = clock.Add(evictionLockBudget / time.Duration(attempted))
 		}
 
@@ -605,7 +604,7 @@ func TestASupersededGenerationLeavesAfterItsGraceNotItsRetention(t *testing.T) {
 		pointerless:  "a generation whose key has no pointer",
 		aliased:      "a generation one of whose records cannot say it is superseded",
 	} {
-		if !f.images[handle] || f.ranWith("rm", handle) {
+		if !f.images[handle] || generationRemoved(f, handle) {
 			t.Errorf("eviction removed %s (%s)", why, handle)
 		}
 	}
@@ -615,13 +614,14 @@ func TestASupersededGenerationLeavesAfterItsGraceNotItsRetention(t *testing.T) {
 // through the writer it was published from, so the history behind a compacted
 // current generation leaves a writer and a generation at a time, and the pass
 // alternates the purge and a round of eviction until a round removes nothing,
-// never deleting from the trash under the cache lock.
+// never deleting from the trash under the cache lock. The key's second chain is its longest:
+// it starts from a generation written whole, where the first starts from a writer.
 func TestOnePassUnwindsALineageACompactionCutOff(t *testing.T) {
 	t.Parallel()
 
 	f := newCacheFake()
 	c := cacheClient(t, f)
-	generations := cutOffLineage(t, f, c, "acme/api/go")
+	generations := publishLineage(t, f, c, "acme/api/go", 2*publicationsToCompact)
 	current := generations[len(generations)-1]
 
 	if err := c.Evict(t.Context(), 7*24*time.Hour); err != nil {
@@ -670,7 +670,7 @@ func TestAFailedLockReleaseEndsTheEvictionPass(t *testing.T) {
 		t.Errorf("eviction asked for the cache lock %d time(s) after a release failed, want once",
 			f.lockAdds-adds)
 	}
-	if f.images[generations[3].Handle] || !f.images[generations[2].Handle] {
+	if leaf := publicationsToCompact - 2; f.images[generations[leaf].Handle] || !f.images[generations[leaf-1].Handle] {
 		t.Error("want the one round before the failed release to have run, and no other")
 	}
 }
@@ -718,11 +718,18 @@ func TestEvictionLeavesTheCacheLockFreeBetweenRounds(t *testing.T) {
 	})
 }
 
-// cutOffLineage publishes five generations of one key, the fifth compacted, so the
-// four before it are a lineage nothing current reads, each used two hours ago:
+// cutOffLineage publishes generations of one key until one is compacted, so those
+// before it are a lineage nothing current reads, each used two hours ago:
 // past supersededGrace and far inside the retention. It returns the generations
 // oldest first.
 func cutOffLineage(t *testing.T, f *cacheFake, c *Client, key string) []storecontract.Candidate {
+	t.Helper()
+
+	return publishLineage(t, f, c, key, publicationsToCompact)
+}
+
+// publishLineage publishes n generations of one key, the last one compacted.
+func publishLineage(t *testing.T, f *cacheFake, c *Client, key string, n int) []storecontract.Candidate {
 	t.Helper()
 
 	now := time.Now().UTC()
@@ -730,7 +737,7 @@ func cutOffLineage(t *testing.T, f *cacheFake, c *Client, key string) []storecon
 	var previous string
 	var generations []storecontract.Candidate
 
-	for i := range 5 {
+	for i := range n {
 		var volume storecontract.Volume
 		var err error
 		if i == 0 {
@@ -841,10 +848,10 @@ func TestTheEvictionPassHoldsTheLockForItsBudgetInAll(t *testing.T) {
 			c.run = func(ctx context.Context, bin string, args []string) ([]byte, error) {
 				out, err := f.run(ctx, bin, args)
 				switch {
-				case err != nil || !slices.Contains(args, "rm") || slices.Contains(args, "trash"):
-				case slices.Contains(args, "lock"):
+				case err != nil:
+				case slices.Contains(args, "lock") && slices.Contains(args, "rm"):
 					clock = clock.Add(cost.release)
-				default:
+				case removesGeneration(args):
 					clock = clock.Add(cost.removal)
 				}
 
@@ -856,14 +863,15 @@ func TestTheEvictionPassHoldsTheLockForItsBudgetInAll(t *testing.T) {
 				t.Fatalf("Evict = %v, want no failure but the budget's stop", err)
 			}
 
-			if f.images[first[3].Handle] || f.images[second[3].Handle] {
+			leaf := publicationsToCompact - 2
+			if f.images[first[leaf].Handle] || f.images[second[leaf].Handle] {
 				t.Fatal("the first round kept a lineage's leaf, inside the budget, so the test proves nothing")
 			}
-			if kept := btoi(f.images[first[2].Handle]) + btoi(f.images[second[2].Handle]); kept != 1 {
+			if kept := btoi(f.images[first[leaf-1].Handle]) + btoi(f.images[second[leaf-1].Handle]); kept != 1 {
 				t.Errorf("the second round kept %d of the two generations it could reach, want 1: the "+
 					"rounds together hold the lock for the pass's budget, not each its own", kept)
 			}
-			for _, generation := range []storecontract.Candidate{first[0], first[1], second[0], second[1]} {
+			for _, generation := range slices.Concat(first[:leaf-1], second[:leaf-1]) {
 				if !f.images[generation.Handle] {
 					t.Errorf("eviction removed %s after the pass's budget was spent", generation.Handle)
 				}
@@ -947,7 +955,7 @@ func TestTheSupersededSweepTakesOnlySupersededGenerations(t *testing.T) {
 	if f.images[superseded] {
 		t.Error("the sweep kept a superseded generation past its grace")
 	}
-	if !f.images[current] || !f.images[expired] || f.ranWith("rm", expired) {
+	if !f.images[current] || !f.images[expired] || generationRemoved(f, expired) {
 		t.Error("the sweep removed the key's current generation or an expired one no key moved past")
 	}
 	if _, ok := f.metadata[c.cacheIndex()][activeKey("lease-gone")]; !ok {
@@ -976,7 +984,7 @@ func TestASweepCutShortResumesWhereItStopped(t *testing.T) {
 	f := newCacheFake()
 	clock := time.Now()
 	run := func(ctx context.Context, bin string, args []string) ([]byte, error) {
-		if slices.Contains(args, "rm") && (slices.Contains(args, stuck[0]) || slices.Contains(args, stuck[1])) {
+		if removesGeneration(args) && (slices.Contains(args, stuck[0]) || slices.Contains(args, stuck[1])) {
 			f.calls = append(f.calls, slices.Clone(args))
 			clock = clock.Add(supersededSweepBudget / 2)
 
@@ -1063,8 +1071,7 @@ func TestTheSupersededSweepHoldsTheLockForItsBudget(t *testing.T) {
 	c.clock = func() time.Time { return clock }
 	c.run = func(ctx context.Context, bin string, args []string) ([]byte, error) {
 		out, err := f.run(ctx, bin, args)
-		if err == nil && slices.Contains(args, "rm") && !slices.Contains(args, "lock") &&
-			!slices.Contains(args, "trash") {
+		if err == nil && removesGeneration(args) {
 			clock = clock.Add(supersededSweepBudget * 3 / 8)
 		}
 
@@ -1076,13 +1083,14 @@ func TestTheSupersededSweepHoldsTheLockForItsBudget(t *testing.T) {
 		t.Fatalf("EvictSuperseded = %v, want no failure but the budget's stop", err)
 	}
 
-	if f.images[first[3].Handle] || f.images[second[3].Handle] {
+	leaf := publicationsToCompact - 2
+	if f.images[first[leaf].Handle] || f.images[second[leaf].Handle] {
 		t.Fatal("the first round kept a lineage's leaf, inside the budget, so the test proves nothing")
 	}
-	if kept := btoi(f.images[first[2].Handle]) + btoi(f.images[second[2].Handle]); kept != 1 {
+	if kept := btoi(f.images[first[leaf-1].Handle]) + btoi(f.images[second[leaf-1].Handle]); kept != 1 {
 		t.Errorf("the second round kept %d of the two generations it could reach, want 1", kept)
 	}
-	for _, generation := range []storecontract.Candidate{first[0], first[1], second[0], second[1]} {
+	for _, generation := range slices.Concat(first[:leaf-1], second[:leaf-1]) {
 		if !f.images[generation.Handle] {
 			t.Errorf("the sweep removed %s after its budget was spent", generation.Handle)
 		}

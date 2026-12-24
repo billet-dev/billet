@@ -3,11 +3,14 @@ package app
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"errors"
+	"fmt"
 	"log/slog"
 	"slices"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/billet-dev/billet/internal/node"
@@ -18,12 +21,16 @@ import (
 
 // quotaHolder is a store holding ref keys to recorded quotas, saying what it is asked.
 type quotaHolder struct {
-	quotas  map[string]int64
-	report  ceph.GenerationReport
-	count   ceph.KeyByteCount
-	expired [][]string
-	marks   []ceph.QuotaMark
-	scopes  [][]string
+	quotas map[string]int64
+	report ceph.GenerationReport
+	count  ceph.KeyByteCount
+	// countErr fails the count of the pool's bytes.
+	countErr error
+	expired  [][]string
+	marks    []ceph.QuotaMark
+	scopes   [][]string
+	// left are the keys a pass said it could not judge.
+	left    []string
 	unread  int
 	markErr error
 }
@@ -38,6 +45,10 @@ func (q *quotaHolder) KeyGenerations(context.Context) (ceph.GenerationReport, er
 
 // KeyBytes answers for the keys asked alone, as the store does.
 func (q *quotaHolder) KeyBytes(_ context.Context, keys []string) (ceph.KeyByteCount, error) {
+	if q.countErr != nil {
+		return ceph.KeyByteCount{}, q.countErr
+	}
+
 	out := ceph.KeyByteCount{Bytes: map[string]int64{}, Short: map[string]bool{}, Unreadable: q.count.Unreadable}
 	for _, k := range keys {
 		if b, ok := q.count.Bytes[k]; ok {
@@ -56,10 +67,16 @@ func (q *quotaHolder) KeyBytes(_ context.Context, keys []string) (ceph.KeyByteCo
 func (q *quotaHolder) SetQuotaMarks(_ context.Context, scopes []string, take []ceph.QuotaMark,
 ) ([]string, error) {
 	q.scopes = append(q.scopes, slices.Clone(scopes))
-	q.marks = append(q.marks, take...)
 
 	keys := []string{}
 	for _, m := range take {
+		if m.Leave {
+			q.left = append(q.left, m.Key)
+
+			continue
+		}
+
+		q.marks = append(q.marks, m)
 		keys = append(keys, m.Key)
 	}
 
@@ -538,6 +555,198 @@ func TestARetiredKeyIsCountedAgainstNoQuota(t *testing.T) {
 	if len(holder.marks) != 1 || holder.marks[0].Key != closedKey {
 		t.Errorf("took %v, want the closed pull request's cache alone", holder.marks)
 	}
+}
+
+// actionsKeyOf is an Actions cache entry acme/api's jobs on the ref digest names saved.
+func actionsKeyOf(digest string) string {
+	return quotaNamespace + ".scoped/untrusted/acme/api/any/actions/" + digest + "/" + strings.Repeat("a", 64) + "/jest-1"
+}
+
+// A CLOSED PULL REQUEST'S ACTIONS CACHES ARE RETIRED WITH THE REST, AND NO BRANCH'S IS (#1733):
+// said by count and by the bytes recorded for them; and a pool whose bytes could not be counted
+// holds nothing to a quota, says so, and retires them all the same, leaving what a quota marked.
+func TestAClosedPullRequestsActionsCachesAreRetiredWhateverTheCount(t *testing.T) {
+	t.Parallel()
+
+	now := time.Now()
+	mainDigest := fmt.Sprintf("%x", sha256.Sum256([]byte("refs/heads/main")))
+	closedKey, openKey, mainKey := actionsKeyOf(node.PullRequestDigest(7)), actionsKeyOf(node.PullRequestDigest(8)),
+		actionsKeyOf(mainDigest)
+	sticky := prKeyOf(8)
+	acme, other := quotaNamespace+".scoped/untrusted/acme/api/", quotaNamespace+".scoped/untrusted/acme/web/"
+
+	for name, countErr := range map[string]error{"counted": nil, "not counted": errors.New("rbd did not answer")} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			row := func(key string) ceph.KeyGenerations {
+				return ceph.KeyGenerations{Key: key, Current: "billet-cache/cache-g-1-x", LastUsed: now.Add(-3 * time.Hour),
+					RecordedBytes: 5 << 20}
+			}
+			holder := &quotaHolder{
+				quotas:   map[string]int64{acme: 1 << 30, other: 1 << 30},
+				report:   ceph.GenerationReport{Keys: []ceph.KeyGenerations{row(closedKey), row(openKey), row(mainKey), row(sticky)}},
+				count:    ceph.KeyByteCount{Bytes: map[string]int64{sticky: 2 << 30}},
+				countErr: countErr,
+			}
+			plane := &closedPlane{answers: map[string]nodeapi.ClosedPullRequestsResponse{
+				"acme/api": {Numbers: []int64{7}, AsOf: now, Whole: true},
+			}}
+
+			var logs bytes.Buffer
+			holdRefQuotas(t.Context(), holder, quotaNamespace, now, plane, slog.New(slog.NewTextHandler(&logs, nil)))
+
+			took, left := []string{closedKey, sticky}, []string(nil)
+			if countErr != nil {
+				took, left = []string{closedKey}, []string{sticky}
+			}
+
+			if !slices.Equal(holder.left, left) {
+				t.Errorf("left %v unjudged, want %v", holder.left, left)
+			}
+
+			if len(holder.expired) != 1 || !slices.Equal(holder.expired[0], took) {
+				t.Errorf("took %v, want %v", holder.expired, took)
+			}
+
+			if len(holder.scopes) != 1 || !slices.Equal(holder.scopes[0], []string{acme, other}) {
+				t.Errorf("set the marks of %v, want both quotas' scopes", holder.scopes)
+			}
+
+			if !strings.Contains(logs.String(), "keys=1 recorded_bytes=5242880") {
+				t.Errorf("the pass did not say what is to go:\n%s", logs.String())
+			}
+
+			if said := strings.Contains(logs.String(), "rbd did not answer"); said != (countErr != nil) {
+				t.Errorf("said the count failed %t:\n%s", said, logs.String())
+			}
+		})
+	}
+}
+
+// A LIST THAT DOES NOT ANSWER FOR A PULL REQUEST WITHDRAWS NO MARK OF ITS ACTIONS CACHES (#1733),
+// whether it was cut short or not read at all: what it lists goes, and the rest is left as
+// earlier passes marked it. A key a quota governs is the quota's to judge, and is not left.
+func TestAListCutShortLeavesWhatItDoesNotName(t *testing.T) {
+	t.Parallel()
+
+	now := time.Now()
+	listed, unlisted, sticky := actionsKeyOf(node.PullRequestDigest(7)), actionsKeyOf(node.PullRequestDigest(8)), prKeyOf(8)
+
+	for name, tc := range map[string]struct {
+		plane      *closedPlane
+		took, left []string
+	}{
+		"whole": {plane: &closedPlane{answers: map[string]nodeapi.ClosedPullRequestsResponse{
+			"acme/api": {Numbers: []int64{7}, AsOf: now, Whole: true}}}, took: []string{listed}},
+		"cut short": {plane: &closedPlane{answers: map[string]nodeapi.ClosedPullRequestsResponse{
+			"acme/api": {Numbers: []int64{7}, AsOf: now}}}, took: []string{listed}, left: []string{unlisted}},
+		"not read": {plane: &closedPlane{errs: map[string]error{"acme/api": errors.New("GitHub throttled this App")}},
+			left: []string{listed, unlisted}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			holder := &quotaHolder{quotas: map[string]int64{quotaNamespace + ".scoped/untrusted/acme/api/": 1 << 30}}
+			for _, key := range []string{listed, unlisted, sticky} {
+				holder.report.Keys = append(holder.report.Keys,
+					ceph.KeyGenerations{Key: key, Current: "billet-cache/cache-g-1-x", LastUsed: now.Add(-3 * time.Hour)})
+			}
+
+			holdRefQuotas(t.Context(), holder, quotaNamespace, now, tc.plane, slog.New(slog.DiscardHandler))
+
+			var took []string
+			for _, m := range holder.marks {
+				took = append(took, m.Key)
+			}
+
+			if !slices.Equal(took, tc.took) || !slices.Equal(holder.left, tc.left) || len(holder.scopes) != 1 {
+				t.Errorf("took %v and left %v of %v, want %v and %v", took, holder.left, holder.scopes, tc.took, tc.left)
+			}
+		})
+	}
+}
+
+// ONE REPOSITORY'S ANSWER SERVES ITS SCOPES AND NO OTHER REPOSITORY'S (#1733): two tiers of different
+// trust share it, and another repository's pull request of the same number, open there, is kept.
+func TestAnAnswerServesItsOwnRepositoryAlone(t *testing.T) {
+	t.Parallel()
+
+	now := time.Now()
+	key := func(trust, repository string) string {
+		return quotaNamespace + ".scoped/" + trust + "/" + repository + "/amd64/actions/" + node.PullRequestDigest(7) + "/" +
+			strings.Repeat("ab", 32) + "/npm"
+	}
+	kept, trusted, untrusted := key("untrusted", "acme/web"), key("trusted", "acme/api"), key("untrusted", "acme/api")
+
+	holder := &quotaHolder{}
+	for _, k := range []string{kept, trusted, untrusted} {
+		holder.report.Keys = append(holder.report.Keys,
+			ceph.KeyGenerations{Key: k, Current: "billet-cache/cache-g-1-x", LastUsed: now.Add(-3 * time.Hour)})
+	}
+
+	plane := &closedPlane{answers: map[string]nodeapi.ClosedPullRequestsResponse{
+		"acme/api": {Numbers: []int64{7}, AsOf: now, Whole: true}, "acme/web": {Numbers: []int64{8}, AsOf: now, Whole: true},
+	}}
+
+	holdRefQuotas(t.Context(), holder, quotaNamespace, now, plane, slog.New(slog.DiscardHandler))
+
+	if want := [][]string{{trusted, untrusted}}; !slices.EqualFunc(holder.expired, want, slices.Equal) {
+		t.Errorf("took %v, want %v", holder.expired, want)
+	}
+
+	if want := []string{"acme/api", "acme/web"}; !slices.Equal(slices.Sorted(slices.Values(plane.asked)), want) {
+		t.Errorf("asked %v, want each repository once", plane.asked)
+	}
+}
+
+// silentPlane takes a question and never answers it.
+type silentPlane struct{ asked []string }
+
+func (*silentPlane) WireVersion() int { return nodeapi.VersionClosedPullRequests }
+
+func (p *silentPlane) ClosedPullRequests(ctx context.Context, owner, repository string,
+) (nodeapi.ClosedPullRequestsResponse, error) {
+	p.asked = append(p.asked, owner+"/"+repository)
+	<-ctx.Done()
+
+	return nodeapi.ClosedPullRequestsResponse{}, ctx.Err()
+}
+
+// A PLANE THAT NEVER ANSWERS HOLDS A PASS FIVE MINUTES, NOT AS LONG AS THERE ARE REPOSITORIES (#1733):
+// the pool's sweeps wait for the pass. Every key is left as it was marked, and a repository two
+// tiers of different trust serve is asked about once.
+func TestAPlaneThatNeverAnswersHoldsAPassBriefly(t *testing.T) {
+	t.Parallel()
+
+	synctest.Test(t, func(t *testing.T) {
+		now, plane, holder := time.Now(), &silentPlane{}, &quotaHolder{}
+		digest := node.PullRequestDigest(7) + "/" + strings.Repeat("ab", 32) + "/npm"
+
+		for _, repository := range []string{"trusted/acme/a", "untrusted/acme/a", "untrusted/acme/b",
+			"untrusted/acme/c", "untrusted/acme/d", "untrusted/acme/e"} {
+			holder.report.Keys = append(holder.report.Keys, ceph.KeyGenerations{Current: "billet-cache/cache-g-1-x",
+				Key: quotaNamespace + ".scoped/" + repository + "/amd64/actions/" + digest, LastUsed: now.Add(-3 * time.Hour)})
+		}
+
+		plan, err := planRefQuotas(t.Context(), holder, quotaNamespace, now, plane)
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		if took := time.Since(now); took != closedPullsPassTimeout {
+			t.Errorf("the questions took %s, want %s", took, closedPullsPassTimeout)
+		}
+
+		if !slices.Equal(plane.asked, []string{"acme/a", "acme/b"}) {
+			t.Errorf("asked %v, want each repository once until the time was up", plane.asked)
+		}
+
+		if len(plan.leave) != 6 || len(plan.scopes) != 0 || len(plan.retirings) != 6 {
+			t.Errorf("left %d keys, set %v and answered %d scopes; want all six left and answered, none set",
+				len(plan.leave), plan.scopes, len(plan.retirings))
+		}
+	})
 }
 
 // THE NODE'S CLIENT IS WHAT ASKS: startNodeCache finds the asker on the client it is handed.

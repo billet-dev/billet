@@ -284,7 +284,14 @@ func TestTheSweepEvictsUnderPressureAfterTheSupersededGo(t *testing.T) {
 		// PRESSED WITH NOTHING TO TAKE is said too: a pool past its threshold that
 		// pressure cannot relieve is the operator's to look at.
 		"pressed, nothing to take": {report: ceph.PressureReport{Read: true, Fill: 0.9, Threshold: 0.75}, want: []string{"past its fill threshold", "evicted=0"}},
-		"unread":                   {err: errors.New("ceph: read how full the cache pool is: no monitors"), want: []string{"short of room", "no monitors"}},
+		"pressed, the last not deleted yet": {report: ceph.PressureReport{Read: true, Fill: 0.9, Threshold: 0.75,
+			Deferred: errors.New("3 already removed")},
+			want: []string{"nothing more is evicted until it is", "3 already removed"}},
+		// A PURGE'S FAILURE IS THE TRASH'S, never an eviction's.
+		"room, a purge that failed": {report: ceph.PressureReport{Read: true, Fill: 0.5, Threshold: 0.75,
+			CeilingRead: true, Ceiling: 0.87, PurgeErr: errors.New("held open")},
+			want: []string{"could not purge all", "held open"}},
+		"unread": {err: errors.New("ceph: read how full the cache pool is: no monitors"), want: []string{"short of room", "no monitors"}},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
@@ -303,6 +310,9 @@ func TestTheSweepEvictsUnderPressureAfterTheSupersededGo(t *testing.T) {
 			}
 			// A FILL NOBODY READ IS NOT PRESSURE: the failure is said, the
 			// threshold is not.
+			if tc.err == nil && strings.Contains(logged.String(), "could not evict") {
+				t.Errorf("a sweep that did not fail logged %q", logged.String())
+			}
 			if tc.err != nil && strings.Contains(logged.String(), "past its fill threshold") {
 				t.Errorf("an unread fill was logged as pressure: %q", logged.String())
 			}

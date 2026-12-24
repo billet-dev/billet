@@ -1354,7 +1354,8 @@ func (q *Queries) ReadNodeProvider(ctx context.Context, name string) (string, er
 
 const readNodeRegistration = `-- name: ReadNodeRegistration :one
 SELECT provider, site, ec2_shapes, codebuild_fleet, architectures,
-       incarnation, guest_images, guest_images_known, guest_disks
+       incarnation, guest_images, guest_images_known, guest_disks, runs_browsers, golden_store,
+       decommissioned_at
   FROM nodes WHERE name = $1
 `
 
@@ -1368,10 +1369,14 @@ type ReadNodeRegistrationRow struct {
 	GuestImages      string
 	GuestImagesKnown int64
 	GuestDisks       string
+	RunsBrowsers     int64
+	GoldenStore      string
+	DecommissionedAt string
 }
 
 // The facts a re-registration has to be checked against, and what the process it last
-// recorded said of its guest images (#1544) and of its guest-disks rules (#1761).
+// recorded said of its guest images (#1544), of its guest-disks rules (#1761) and of running
+// browser sessions, and from which store (#2556).
 func (q *Queries) ReadNodeRegistration(ctx context.Context, name string) (ReadNodeRegistrationRow, error) {
 	row := q.db.QueryRowContext(ctx, readNodeRegistration, name)
 	var i ReadNodeRegistrationRow
@@ -1385,6 +1390,9 @@ func (q *Queries) ReadNodeRegistration(ctx context.Context, name string) (ReadNo
 		&i.GuestImages,
 		&i.GuestImagesKnown,
 		&i.GuestDisks,
+		&i.RunsBrowsers,
+		&i.GoldenStore,
+		&i.DecommissionedAt,
 	)
 	return i, err
 }
