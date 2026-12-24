@@ -167,6 +167,10 @@ type controlRequest struct {
 	// older than it refuses the request (strict decoding), and the node starts again without
 	// it, so a recording never fails a session.
 	RecordHosts bool `json:"record_hosts,omitempty"`
+	// Listed says a passkeys request is of a launch held to a list of allowed hosts (#2452): an engine
+	// whose policy for one does not allow the check's own page is older than the field, and refuses it
+	// (strict decoding) rather than waiting on a page Chrome blocks.
+	Listed bool `json:"listed,omitempty"`
 }
 
 // probing says req carries any of a probe's fields, which only a probe may.
@@ -361,6 +365,8 @@ func answerControl(ctx context.Context, conn net.Conn, b Browsers, log *slog.Log
 
 	switch {
 	case decodeStrict(line, &req) != nil:
+		reply = refused(ErrRequestInvalid)
+	case req.Listed && req.Op != opPasskeys:
 		reply = refused(ErrRequestInvalid)
 	case req.Op == opStatus:
 		reply = answerStatus(req, b)

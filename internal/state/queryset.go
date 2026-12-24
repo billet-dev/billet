@@ -927,6 +927,8 @@ type WriteOps interface {
 	RecordGoldenEvidence(ctx context.Context, arg ledgerdb.RecordGoldenEvidenceParams) (int64, error)
 	RecordGoldenRevision(ctx context.Context, arg ledgerdb.RecordGoldenRevisionParams) (int64, error)
 	RecordGoldenChrome(ctx context.Context, arg ledgerdb.RecordGoldenChromeParams) (int64, error)
+	RecordGoldenPasskeys(ctx context.Context, arg ledgerdb.RecordGoldenPasskeysParams) (int64, error)
+	ForgetGoldenPasskeys(ctx context.Context, id string) (int64, error)
 	EnsureGoldenRebuild(ctx context.Context, arg ledgerdb.EnsureGoldenRebuildParams) error
 	RecordGoldenRebuildPoll(ctx context.Context, arg ledgerdb.RecordGoldenRebuildPollParams) (int64, error)
 	QueueGoldenRebuild(ctx context.Context, arg ledgerdb.QueueGoldenRebuildParams) (int64, error)

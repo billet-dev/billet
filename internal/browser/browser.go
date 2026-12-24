@@ -93,6 +93,9 @@ const (
 	// start (#1565): seen from an address that is not its context's pin, or not measured at all.
 	ReleaseEgressMismatch   ReleaseReason = "egress_mismatch"
 	ReleaseEgressUnmeasured ReleaseReason = "egress_unmeasured"
+	// ReleasePasskeysNotRefused is an interactive session whose start found that its golden's Chrome
+	// does not refuse passkeys (#2452), whose dialog no live view shows.
+	ReleasePasskeysNotRefused ReleaseReason = "passkeys_not_refused"
 )
 
 // Valid reports whether r is one of the closed vocabulary.
@@ -100,7 +103,8 @@ func (r ReleaseReason) Valid() bool {
 	switch r {
 	case ReleaseExplicit, ReleaseIdleTimeout, ReleaseAbsoluteTimeout, ReleaseApplicationRemoved,
 		ReleaseFailedStart, ReleaseOperator, ReleaseContextDeleted, ReleaseContextUnavailable,
-		ReleaseSiteNotOffered, ReleaseKeepAlive, ReleaseEgressMismatch, ReleaseEgressUnmeasured:
+		ReleaseSiteNotOffered, ReleaseKeepAlive, ReleaseEgressMismatch, ReleaseEgressUnmeasured,
+		ReleasePasskeysNotRefused:
 		return true
 	default:
 		return false
@@ -124,6 +128,9 @@ type Session struct {
 	// last measured at its context's pin, and its start is refused unless its probe is answered
 	// recorded and matching.
 	Strict bool
+	// PasskeysNotRefused says its golden was recorded not to refuse passkeys when it began running
+	// (#2452), so it is given no live view.
+	PasskeysNotRefused bool
 	// KeepAliveRun is the keep-alive run a session was started for (#1032): billet's own,
 	// which its application may read and not drive, and which saves only on a proved
 	// sign-in. Empty for an application's session.

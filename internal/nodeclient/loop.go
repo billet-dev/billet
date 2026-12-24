@@ -2930,6 +2930,12 @@ func execute(
 			// and the answer would carry what that plane cannot read.
 			res.Error = fmt.Sprintf("command %q records a browser session's hosts, which needs protocol %d, and "+
 				"this registration negotiated %d", cmd.Kind, nodeapi.VersionBrowserRecordHosts, negotiated)
+		case cmd.Workspace.Browser != nil && cmd.Workspace.Browser.Passkeys &&
+			negotiated < nodeapi.VersionBrowserPasskeys:
+			// A START ASKED OF ITS PASSKEYS ONLY ON THE WIRE THAT CARRIES THE ANSWER (#2452): a plane
+			// below it never asks, and could not read it.
+			res.Error = fmt.Sprintf("command %q asks whether its browser refuses passkeys, which needs protocol %d, "+
+				"and this registration negotiated %d", cmd.Kind, nodeapi.VersionBrowserPasskeys, negotiated)
 		case cmd.Kind == nodeapi.CommandBrowserProbe && negotiated < nodeapi.VersionBrowserProbe:
 			// A PROBE ONLY ON THE WIRE THAT CARRIES IT (#1032): a plane below it never sends one,
 			// and its answer would carry what that plane cannot read.
