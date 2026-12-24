@@ -106,6 +106,21 @@ func (q *Queries) FailPlacedGoldenBuild(ctx context.Context, arg FailPlacedGolde
 	return result.RowsAffected()
 }
 
+const forgetGoldenPasskeys = `-- name: ForgetGoldenPasskeys :execrows
+UPDATE goldens
+   SET passkeys = '', passkeys_product = '', passkeys_at = ''
+ WHERE id = $1 AND kind = 'browser' AND state = 'published' AND passkeys <> ''
+`
+
+// What a browser golden records of its passkeys goes, so its next session asks again (migration 186).
+func (q *Queries) ForgetGoldenPasskeys(ctx context.Context, id string) (int64, error) {
+	result, err := q.db.ExecContext(ctx, forgetGoldenPasskeys, id)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected()
+}
+
 const getGoldenBuildOutput = `-- name: GetGoldenBuildOutput :many
 SELECT output, recorded_at
   FROM golden_build_outputs
@@ -346,7 +361,8 @@ SELECT id, scope, image, vcpu, memory, provider, builder_compute, node, store_id
        requested_by, created_at, published_at, retired_at, removed_at, detail, repository_id, kind,
        network, application, application_commit, application_digest, components, barrier_revision,
        rebuild, root_bytes, sizes, chrome, disk_bytes, listing_unread, family_owed,
-       reserved_bytes, root_held, refused_root_bytes, refused_reason, passkeys, passkeys_product
+       reserved_bytes, root_held, refused_root_bytes, refused_reason, passkeys, passkeys_product,
+       passkeys_at
   FROM goldens
  WHERE (CAST($1 AS BIGINT) = 1 OR state NOT IN ('removed', 'failed'))
  ORDER BY created_at DESC, id
@@ -413,6 +429,7 @@ func (q *Queries) ListGoldens(ctx context.Context, arg ListGoldensParams) ([]Gol
 			&i.RefusedReason,
 			&i.Passkeys,
 			&i.PasskeysProduct,
+			&i.PasskeysAt,
 		); err != nil {
 			return nil, err
 		}
@@ -553,7 +570,8 @@ SELECT id, scope, image, vcpu, memory, provider, builder_compute, node, store_id
        requested_by, created_at, published_at, retired_at, removed_at, detail, repository_id, kind,
        network, application, application_commit, application_digest, components, barrier_revision,
        rebuild, root_bytes, sizes, chrome, disk_bytes, listing_unread, family_owed,
-       reserved_bytes, root_held, refused_root_bytes, refused_reason, passkeys, passkeys_product
+       reserved_bytes, root_held, refused_root_bytes, refused_reason, passkeys, passkeys_product,
+       passkeys_at
   FROM goldens
  WHERE state = 'published'
  ORDER BY created_at, id
@@ -616,6 +634,7 @@ func (q *Queries) ListPublishedGoldens(ctx context.Context) ([]Golden, error) {
 			&i.RefusedReason,
 			&i.Passkeys,
 			&i.PasskeysProduct,
+			&i.PasskeysAt,
 		); err != nil {
 			return nil, err
 		}
@@ -760,7 +779,8 @@ SELECT id, scope, image, vcpu, memory, provider, builder_compute, node, store_id
        requested_by, created_at, published_at, retired_at, removed_at, detail, repository_id, kind,
        network, application, application_commit, application_digest, components, barrier_revision,
        rebuild, root_bytes, sizes, chrome, disk_bytes, listing_unread, family_owed,
-       reserved_bytes, root_held, refused_root_bytes, refused_reason, passkeys, passkeys_product
+       reserved_bytes, root_held, refused_root_bytes, refused_reason, passkeys, passkeys_product,
+       passkeys_at
   FROM goldens
  WHERE state IN ('building', 'publishing', 'retired', 'removing')
  ORDER BY created_at, id
@@ -822,6 +842,7 @@ func (q *Queries) ListUnsettledGoldens(ctx context.Context) ([]Golden, error) {
 			&i.RefusedReason,
 			&i.Passkeys,
 			&i.PasskeysProduct,
+			&i.PasskeysAt,
 		); err != nil {
 			return nil, err
 		}
@@ -912,7 +933,8 @@ SELECT id, scope, image, vcpu, memory, provider, builder_compute, node, store_id
        requested_by, created_at, published_at, retired_at, removed_at, detail, repository_id, kind,
        network, application, application_commit, application_digest, components, barrier_revision,
        rebuild, root_bytes, sizes, chrome, disk_bytes, listing_unread, family_owed,
-       reserved_bytes, root_held, refused_root_bytes, refused_reason, passkeys, passkeys_product
+       reserved_bytes, root_held, refused_root_bytes, refused_reason, passkeys, passkeys_product,
+       passkeys_at
   FROM goldens WHERE id = $1
 `
 
@@ -965,6 +987,7 @@ func (q *Queries) ReadGolden(ctx context.Context, id string) (Golden, error) {
 		&i.RefusedReason,
 		&i.Passkeys,
 		&i.PasskeysProduct,
+		&i.PasskeysAt,
 	)
 	return i, err
 }
@@ -1139,20 +1162,26 @@ func (q *Queries) RecordGoldenEvidence(ctx context.Context, arg RecordGoldenEvid
 
 const recordGoldenPasskeys = `-- name: RecordGoldenPasskeys :execrows
 UPDATE goldens
-   SET passkeys = $1, passkeys_product = $2
- WHERE id = $3 AND kind = 'browser' AND passkeys = ''
+   SET passkeys = $1, passkeys_product = $2, passkeys_at = $3
+ WHERE id = $4 AND kind = 'browser' AND passkeys = ''
 `
 
 type RecordGoldenPasskeysParams struct {
 	Passkeys string
 	Product  string
+	At       string
 	ID       string
 }
 
 // Whether a browser golden's Chrome refuses passkeys, as its first session's engine answered (migration 186,
-// #2452), and which Chrome: only over could-not-tell, so a word once recorded is never changed.
+// #2452), and which Chrome: only over could-not-tell, so a word once recorded is never changed by another start.
 func (q *Queries) RecordGoldenPasskeys(ctx context.Context, arg RecordGoldenPasskeysParams) (int64, error) {
-	result, err := q.db.ExecContext(ctx, recordGoldenPasskeys, arg.Passkeys, arg.Product, arg.ID)
+	result, err := q.db.ExecContext(ctx, recordGoldenPasskeys,
+		arg.Passkeys,
+		arg.Product,
+		arg.At,
+		arg.ID,
+	)
 	if err != nil {
 		return 0, err
 	}

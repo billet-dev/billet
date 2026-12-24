@@ -185,8 +185,8 @@ func TestAGoldensChromeIsRecordedOnlyInItsShape(t *testing.T) {
 	}
 }
 
-// NO LIVE VIEW OF A SESSION WHOSE GOLDEN'S CHROME TAKES PASSKEYS (#2452), marked interactive or not: none is
-// minted once it is known, and one minted while its session was starting opens none.
+// NO LIVE VIEW OF THE SESSION THAT FOUND ITS CHROME TAKES PASSKEYS (#2452), nor of a later one: none is minted
+// once it is known, and one minted while its session was starting opens none.
 func TestNoLiveViewOpensOnAChromeThatTakesPasskeys(t *testing.T) {
 	r := newPasskeysRig(t)
 
@@ -260,5 +260,94 @@ func TestARepositorysGoldenHasNoPasskeysToRecord(t *testing.T) {
 		return err
 	}); err != nil {
 		t.Fatal(err)
+	}
+
+	if err := a.ForgetPasskeys(t.Context(), g.ID); !errors.Is(err, ErrWorkspaceRefused) {
+		t.Errorf("having a repository's golden asked again answered %v, want it refused", err)
+	}
+}
+
+// A SESSION THAT RAN BEFORE ITS GOLDEN WAS FOUND TO TAKE PASSKEYS KEEPS ITS VIEWS (#2452), one minted since
+// and one opened again: a person may be halfway through signing in. One started since is given none.
+func TestARunningSessionKeepsItsViewsWhenItsGoldenIsFoundToTakePasskeys(t *testing.T) {
+	for _, interactive := range []bool{true, false} {
+		r := newPasskeysRig(t)
+
+		key, err := r.a.CreateApplicationKey(t.Context(), keyFor(r.app, "lv", "browser:live-view"))
+		if err != nil {
+			t.Fatalf("CreateApplicationKey: %v", err)
+		}
+
+		view := func(s browser.Session, token string) (browser.LiveView, error) {
+			return r.a.MintBrowserLiveView(t.Context(), NewBrowserLiveView{SessionID: s.ID, ApplicationID: r.app.ID,
+				KeyID: key.ID, Mode: browser.ViewInput, Hash: hashOf(token), TTL: time.Minute})
+		}
+
+		earlier := r.startOf(t, interactive, "", "Chrome/160")
+
+		held, err := view(earlier, "held")
+		if err != nil {
+			t.Fatalf("MintBrowserLiveView: %v", err)
+		}
+
+		r.startOf(t, false, workspace.GoldenPasskeysNotRefused, "Chrome/160")
+
+		now := sessionOf(t, r.a, earlier.ID)
+		if now.State != browser.StateRunning || now.Request == browser.RequestRelease {
+			t.Fatalf("interactive %t: the running session reads %s, request %q", interactive, now.State, now.Request)
+		}
+
+		fresh, err := view(now, "fresh")
+		if err != nil {
+			t.Errorf("interactive %t: a view minted since answered %v", interactive, err)
+		}
+
+		for _, v := range []browser.LiveView{held, fresh} {
+			if _, err := r.a.AdmitBrowserView(t.Context(), r.app.ID, v.ID, now.ID, now.ComputeID); err != nil {
+				t.Errorf("interactive %t: opening the running session's view answered %v", interactive, err)
+			}
+		}
+
+		since := r.startOf(t, false, "", "Chrome/160")
+		if _, err := view(since, "since"); !errors.Is(err, ErrPasskeysNotRefused) {
+			t.Errorf("interactive %t: a view of a session started since answered %v, want it refused", interactive, err)
+		}
+
+		if _, err := view(r.startingOf(t, false), "starting"); !errors.Is(err, ErrPasskeysNotRefused) {
+			t.Errorf("interactive %t: a view of a session still starting answered %v, want it refused", interactive, err)
+		}
+	}
+}
+
+// A WRONG ANSWER HAS A WAY OUT: an operator has the golden asked again, its next interactive session is
+// admitted, and what that finds is recorded; a retired golden, which no session starts from, is refused.
+func TestAGoldenIsAskedOfItsPasskeysAgain(t *testing.T) {
+	r := newPasskeysRig(t)
+	r.startOf(t, false, workspace.GoldenPasskeysNotRefused, "Chrome/160")
+
+	for range 2 {
+		if err := r.a.ForgetPasskeys(t.Context(), r.golden.ID); err != nil {
+			t.Fatalf("ForgetPasskeys: %v", err)
+		}
+
+		if g := goldenOf(t, r.a, r.golden.ID); g.Passkeys != "" || g.PasskeysProduct != "" || !g.PasskeysAt.IsZero() {
+			t.Fatalf("the golden still records %q by %q at %s", g.Passkeys, g.PasskeysProduct, g.PasskeysAt)
+		}
+	}
+
+	if s := r.startOf(t, true, workspace.GoldenPasskeysRefused, "Chrome/160"); s.State != browser.StateRunning {
+		t.Errorf("the next interactive session reads %s, want running", s.State)
+	}
+
+	if g := goldenOf(t, r.a, r.golden.ID); g.Passkeys != workspace.GoldenPasskeysRefused || g.PasskeysAt.IsZero() {
+		t.Errorf("the golden records %q at %s, want refused", g.Passkeys, g.PasskeysAt)
+	}
+
+	if err := r.a.RetireGolden(t.Context(), r.golden.ID); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := r.a.ForgetPasskeys(t.Context(), r.golden.ID); !errors.Is(err, ErrWorkspaceRefused) {
+		t.Errorf("having a retired golden asked again answered %v, want it refused", err)
 	}
 }

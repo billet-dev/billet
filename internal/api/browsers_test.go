@@ -413,7 +413,9 @@ func TestAPasskeysRefusalNamesTheGoldenToRebuild(t *testing.T) {
 		code, body := send(t, browsersAPI(t, b), g, http.MethodPost, "/api/v1/browser/sessions",
 			"/api/v1/browser/sessions", `{"interactive": true}`)
 		if code != http.StatusConflict || !strings.Contains(string(body), want) ||
-			!strings.Contains(string(body), "an operator builds another golden") {
+			!strings.Contains(string(body), "to fix it, an operator builds another browser golden") ||
+			!strings.Contains(string(body), "retires this one") ||
+			!strings.Contains(string(body), "billet workspaces goldens recheck-passkeys") {
 			t.Errorf("a start refused for %q answered %d %s, want 409 saying %q", product, code, body, want)
 		}
 	}

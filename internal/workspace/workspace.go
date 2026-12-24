@@ -16,6 +16,7 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/billet-dev/billet/internal/config"
 )
@@ -954,6 +955,8 @@ type Golden struct {
 	// taken before anyone reaches its session; recorded once, never changed.
 	Passkeys        GoldenPasskeys
 	PasskeysProduct string
+	// PasskeysAt is when Passkeys was recorded, zero where it is empty.
+	PasskeysAt time.Time
 	// Application is the application the golden was built from (#518): the canonical
 	// encoding of its repository's .billet/golden.yaml (goldenspec), read at
 	// ApplicationCommit, whose file's digest as read is ApplicationDigest. Written once,

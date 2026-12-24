@@ -561,11 +561,13 @@ func (a *Allocator) MarkBrowserStarted(ctx context.Context, id string, epoch int
 
 		// AN INTERACTIVE SESSION WHOSE CHROME DOES NOT REFUSE PASSKEYS NEVER RUNS (#2452): it stays
 		// starting and is released, which ends it failed on its compute's proof, saying why.
-		err = recordGoldenPasskeysTx(ctx, q, s, started)
+		at := a.now()
+
+		err = recordGoldenPasskeysTx(ctx, q, s, at, started)
 		if notRefused, ok := errors.AsType[*PasskeysNotRefused](err); ok {
 			if s.Request != browser.RequestRelease {
 				s.Request, s.Reason = browser.RequestRelease, browser.ReleasePasskeysNotRefused
-				s.RequestedBy, s.RequestedAt = passkeysReleasedBy, a.now()
+				s.RequestedBy, s.RequestedAt = passkeysReleasedBy, at
 				s.Detail = strings.TrimPrefix(notRefused.Error(), "alloc: ")
 			}
 
@@ -576,7 +578,6 @@ func (a *Allocator) MarkBrowserStarted(ctx context.Context, id string, epoch int
 			return err
 		}
 
-		at := a.now()
 		s.State, s.Launch, s.Product, s.Identity = browser.StateRunning, started.Launch, started.Product,
 			started.Identity
 

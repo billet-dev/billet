@@ -561,8 +561,9 @@ func (e *PasskeysNotRefused) refusal() *Refusal {
 
 	return &Refusal{http.StatusConflict, CodeConflict, "browser golden " + e.GoldenID + " runs " + chrome +
 		" that does not refuse passkeys, whose dialog would take a person's clicks and keys where no live view " +
-		"shows it, so no interactive session and no live view runs on it; an operator builds another golden from " +
-		"an image whose Chrome refuses them, and retires this one"}
+		"shows it, so no new interactive session and no live view of a new session runs on it; to fix it, an operator " +
+		"builds another browser golden from an image whose Chrome refuses them and retires this one, or has this one " +
+		"asked again with billet workspaces goldens recheck-passkeys"}
 }
 
 // browserRefusal is a Browsers error in billet's words.

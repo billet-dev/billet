@@ -1179,6 +1179,7 @@ func TestADatabaseWrittenByAnEarlierBilletUpgrades(t *testing.T) {
 			`ALTER TABLE leases DROP COLUMN launch_incarnation`,
 			`ALTER TABLE nodes DROP COLUMN custody_hash`,
 			`DROP TABLE idle_stop`,
+			`ALTER TABLE goldens DROP COLUMN passkeys_at`,
 			`ALTER TABLE goldens DROP COLUMN passkeys_product`,
 			`ALTER TABLE goldens DROP COLUMN passkeys`,
 			`ALTER TABLE goldens DROP COLUMN disk_bytes`,

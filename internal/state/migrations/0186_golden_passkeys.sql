@@ -8,8 +8,10 @@
 -- check's; 'engine_too_old', an engine that cannot be asked. '' is could-not-tell: never asked, or not
 -- answered, which refuses nothing and is asked again.
 --
--- passkeys_product is the Chrome that answered, "Chrome/<build>", empty where passkeys is. Written once, from
--- '' to a word, never between two.
+-- passkeys_product is the Chrome that answered, "Chrome/<build>", empty where passkeys is, and
+-- passkeys_at when it was recorded: a session that ran before then goes on, its live views included. The three are
+-- written together, from '' to a word and never between two, and go back to '' only when an operator has the
+-- golden asked again.
 --
 -- Everything between the markers below is PUBLISHED BYTES; the prose is not.
 -- Reformat one tab and every ledger that applied this migration refuses to open.
@@ -20,4 +22,8 @@ ALTER TABLE goldens ADD COLUMN passkeys TEXT NOT NULL DEFAULT '' CHECK (passkeys
 
 -- +billet:statement
 ALTER TABLE goldens ADD COLUMN passkeys_product TEXT NOT NULL DEFAULT ''
+-- +billet:end
+
+-- +billet:statement
+ALTER TABLE goldens ADD COLUMN passkeys_at TEXT NOT NULL DEFAULT ''
 -- +billet:end

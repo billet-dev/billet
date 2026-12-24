@@ -17,7 +17,8 @@ func (h *harness) goldenPasskeys(t *testing.T, golden string, passkeys workspace
 	t.Helper()
 
 	if err := h.db.Tx(t.Context(), func(tx *sql.Tx) error {
-		_, err := tx.ExecContext(t.Context(), `UPDATE goldens SET passkeys = $1 WHERE id = $2`, string(passkeys), golden)
+		_, err := tx.ExecContext(t.Context(), `UPDATE goldens SET passkeys = $1, passkeys_at = $2 WHERE id = $3`,
+			string(passkeys), h.clock().UTC().Format(time.RFC3339Nano), golden)
 
 		return err
 	}); err != nil {
@@ -298,5 +299,39 @@ func TestAPinnedContextsInteractiveSessionNamesItsGoldensPasskeys(t *testing.T) 
 	var named *alloc.PasskeysNotRefused
 	if !errors.As(err, &named) || named.GoldenID != h.golden || errors.Is(err, alloc.ErrNoCapacity) {
 		t.Errorf("a pinned context's interactive session answered %v, want it refused naming its golden", err)
+	}
+}
+
+// A PINNED CONTEXT'S KEEP-ALIVE GOES ON WHERE ITS GOLDEN'S CHROME TAKES PASSKEYS: nobody watches it, and a saved
+// sign-in must not go stale because no person may start a session there.
+func TestAKeepAliveGoesOnWhereItsGoldenTakesPasskeys(t *testing.T) {
+	h := newKeepAliveHarness(t)
+	h.wire.answer[nodeapi.CommandBrowserProbe] = probedAs(browser.SignInSignedIn, "")
+	h.goldenPasskeys(t, h.golden, workspace.GoldenPasskeysNotRefused)
+
+	before := h.view(t).Ready.ID
+	if s := h.runSlot(t); s.GoldenID != h.golden {
+		t.Fatalf("the keep-alive ran on golden %q, want the pinned %s", s.GoldenID, h.golden)
+	}
+
+	if v := h.view(t); v.Ready == nil || v.Ready.ID == before {
+		t.Errorf("the keep-alive saved %+v, want a new READY version", v.Ready)
+	}
+}
+
+// A RUNNING SESSION IS NOT CUT OFF BY WHAT A LATER START FINDS of its golden's Chrome.
+func TestARunningInteractiveSessionGoesOnWhenItsGoldenIsFoundToTakePasskeys(t *testing.T) {
+	h := newHarness(t)
+	h.goldenPasskeys(t, h.golden, "")
+
+	s, _, _ := h.startAndPass(t, StartRequest{Interactive: true})
+	h.goldenPasskeys(t, h.golden, workspace.GoldenPasskeysNotRefused)
+
+	for range 3 {
+		h.pass(t)
+	}
+
+	if s = h.session(t, s.ID); s.State != browser.StateRunning || s.Request == browser.RequestRelease {
+		t.Errorf("the running session reads %s, request %q for %q", s.State, s.Request, s.Reason)
 	}
 }

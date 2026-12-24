@@ -339,6 +339,7 @@ type Golden struct {
 	RefusedReason     string
 	Passkeys          string
 	PasskeysProduct   string
+	PasskeysAt        string
 }
 
 type GoldenCopy struct {

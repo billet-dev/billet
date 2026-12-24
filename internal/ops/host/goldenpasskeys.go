@@ -42,8 +42,9 @@ func reportGoldenPasskeys(ctx context.Context, env cli.Env, a passkeysLedger) {
 			}
 
 			fmt.Fprintf(env.Stdout, "goldens  WARNING: browser golden %s runs %s that does not refuse passkeys, so no "+
-				"interactive session and no live view runs on it; build another from an image whose Chrome refuses "+
-				"them, and retire this one\n", g.ID, chrome)
+				"new interactive session and no live view of a new session runs on it; build another from an image whose "+
+				"Chrome refuses them, and retire this one, or have it asked again with billet workspaces goldens "+
+				"recheck-passkeys\n", g.ID, chrome)
 		case workspace.GoldenPasskeysTooOld:
 			fmt.Fprintf(env.Stdout, "goldens  WARNING: browser golden %s is too old to say whether its Chrome refuses "+
 				"passkeys, whose dialog would freeze a live view; build it again from this release's image\n", g.ID)

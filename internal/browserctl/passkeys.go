@@ -54,8 +54,8 @@ func (c *Controller) passkeysSaid(s browser.Session, b *nodeapi.BrowserStarted) 
 	case nodeapi.BrowserPasskeysRefused:
 		return workspace.GoldenPasskeysRefused
 	case nodeapi.BrowserPasskeysNotRefused:
-		c.log.Warn("a browser golden's Chrome does not refuse passkeys, so no interactive session and no live view "+
-			"runs on it; build another from an image whose Chrome does", "golden", s.GoldenID, "session", s.ID)
+		c.log.Warn("a browser golden's Chrome does not refuse passkeys, so no new interactive session and no live "+
+			"view of a new session runs on it; build another from an image whose Chrome does", "golden", s.GoldenID, "session", s.ID)
 
 		return workspace.GoldenPasskeysNotRefused
 	case nodeapi.BrowserPasskeysEngineTooOld:
