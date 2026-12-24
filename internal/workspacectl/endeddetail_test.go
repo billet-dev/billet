@@ -13,13 +13,15 @@ import (
 func TestAMicroVMImageThatDidNotBuildPointsAtItsCauses(t *testing.T) {
 	t.Parallel()
 
-	got := endedDetail(config.ProviderLambdaMicroVM)
-	if !strings.HasPrefix(got, "its image did not build") || !strings.HasSuffix(got, microVMImageHelp) ||
-		len(got) > maxGoldenDetail {
-		t.Errorf("a MicroVM image that did not build is described %q", got)
+	for said, names := range map[bool]string{true: "kept as its build output", false: "could not be read"} {
+		got := endedDetail(config.ProviderLambdaMicroVM, said)
+		if !strings.HasPrefix(got, "its image did not build") || !strings.HasSuffix(got, microVMImageHelp) ||
+			!strings.Contains(got, names) || len(got) > maxGoldenDetail {
+			t.Errorf("a MicroVM image that did not build, its log kept %t, is described %q", said, got)
+		}
 	}
 
-	if got := endedDetail(config.ProviderFirecracker); got !=
+	if got := endedDetail(config.ProviderFirecracker, false); got !=
 		"its builder's VMM ended by itself before it was captured, as its host proved" {
 		t.Errorf("a Firecracker builder that ended is described %q", got)
 	}

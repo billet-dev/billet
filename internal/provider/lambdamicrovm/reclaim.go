@@ -170,5 +170,10 @@ func (p *Provider) ReclaimGolden(ctx context.Context, builder string) error {
 		return fmt.Errorf("lambdamicrovm: delete %s's image: %w", name, err)
 	}
 
+	// A FAILED BUILD'S LOG IS LEFT, its lines to expire, as at its end.
+	if img.State != awsmicrovm.ImageCreateFailed {
+		p.deleteLog(ctx, name)
+	}
+
 	return nil
 }

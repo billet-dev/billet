@@ -1063,6 +1063,12 @@ variable "homes_client_cidrs" {
   default     = {}
 }
 
+variable "homes_deployment_id" {
+  description = "With --homes efs: the deployment identity the homes file system is claimed for, server.deployment_id or the controller's deployment-id file."
+  type        = string
+  default     = ""
+}
+
 module "billet" {
   source = "github.com/billet-dev/billet//terraform/modules/billet?ref=%s"
 
@@ -1123,6 +1129,11 @@ module "billet" {
   # homes.auto.tfvars beside this file, which every plan and apply here reads and a later
   # render does not rewrite.
   homes_client_cidrs = var.homes_client_cidrs
+
+  # WHOSE HOMES IT KEEPS: billet makes none on a file system no tag claims for it. Set the
+  # controller's identity in the same homes.auto.tfvars; a tag written by hand is removed
+  # by the next apply.
+  homes_deployment_id = var.homes_deployment_id
 `)
 	}
 

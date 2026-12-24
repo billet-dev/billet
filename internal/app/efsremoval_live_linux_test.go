@@ -973,6 +973,7 @@ func TestLiveAHomeIsRemovedFromItsOperatorsCommand(t *testing.T) {
 	}
 
 	client := awsefs.New(region, "", awscreds.Default(), nil)
+	claimLiveFileSystem(t, client, region, fsID, deployment)
 
 	// THE NODE THE RELAY CHOOSES, at the emptying's wire, its probe of this file system recorded reached; the
 	// scripted wire's own emptying fails, so only the node's real one can answer. It and the operator socket are

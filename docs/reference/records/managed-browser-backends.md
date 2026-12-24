@@ -470,3 +470,28 @@ The run replaced its host as it went on 2026-12-17, each instance terminated as 
 | 14:17 | MicroVM image `billet-<builder>` (the golden, made by billet, not by Terraform) | The teardown's fourth step, by hand |
 | 14:53 | Image `woei282-cs-runb-*` and its snapshot | The teardown's first step |
 | 15:03 to 15:13 | Six instances launched from that image (five for the run, one with hibernation configured) | Five as the next replaced each, 15:06 to 15:13 on 2026-12-17; the last in the teardown's second step |
+
+## What a failed image build logs, and who may read it
+
+Measured 2026-12-24 between 03:10 and 03:18 UTC in the development AWS account, us-west-2, for [#2459](https://github.com/billet-dev/billet/issues/2459): five images that each failed on purpose, their log groups, two roles and one bucket, all named and tagged for the run. No host, VPC, connector or MicroVM. Four failed in a Dockerfile step (55 to 57 s after their create) and one was refused by its own `/validate` hook (103 s).
+
+| Question | What happened |
+|---|---|
+| Does Lambda write a build's log to a group made beforehand, by a build role that may make none? | Yes. The failing step's output and the refused hook's last line both arrived, in one stream for the first and three for the second |
+| With no group, does Lambda make one? | No, not under that role: none existed after the build |
+| How soon is the reason readable? | The failing step's lines were there at the first read after the failure; the refused hook's last three arrived within 2.6 s of the version reading failed |
+| What may hostile output hold? | Everything it printed, as printed: escape sequences, NUL, bell, backspaces, bidirectional overrides, a line of 40,026 characters, and strings shaped like credentials. Bytes that were not UTF-8 arrived replaced |
+
+The tag conditions were measured by real calls with each role, on a group with this run's `sh.billet.owner` tag, one with another's and one with none:
+
+| Call | Own tag | Another's | None |
+|---|---|---|---|
+| Build role: `CreateLogStream`, `PutLogEvents` | allowed | denied | denied |
+| Build role: `CreateLogGroup`, `GetLogEvents` | denied | denied | denied |
+| Node: `DescribeLogStreams`, `GetLogEvents`, `PutRetentionPolicy` | allowed | denied | denied |
+| Node: `CreateLogGroup` asking for the tag | allowed | denied | denied |
+| Node: `DeleteLogGroup` | allowed | denied | denied |
+
+Two facts shape the grant. `logs:TagResource` held only to the tag it asks for (`aws:RequestTag`) let the node retag another deployment's group as its own, and then delete it, so the grant also requires the group to carry the tag already (`aws:ResourceTag`); a group being made with the tag satisfies that. And `DeleteLogGroup` on a group that is not there answered `AccessDenied`, not `ResourceNotFoundException`, since a missing group carries no tag, so a refusal never says whether a group exists.
+
+The images whose groups carried another's tag or none have no log to show, which agrees with the roles' calls; Lambda's own refused writes were not seen in CloudTrail when it was read minutes later. Everything was deleted by 03:18 UTC and read back as gone. The cost was estimated at under $1 and not read from a bill.

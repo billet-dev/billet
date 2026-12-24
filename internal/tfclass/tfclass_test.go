@@ -145,6 +145,87 @@ func TestATagChangeBlocksNothing(t *testing.T) {
 	}
 }
 
+// CLAIMING THE HOMES FILE SYSTEM IS A TAG'S UPDATE (#1209), which blocks nothing. Replacing
+// or destroying it is every owner's home lost, and so is changing the claim or taking it
+// off, which leaves billet refusing every home there; what the plan does not say is held too.
+func TestClaimingTheHomesFileSystemBlocksNothingAndLosingItDoes(t *testing.T) {
+	t.Parallel()
+
+	const none, ours, theirs = `{"tags":{"Name":"x"}}`, `{"tags":{"billet:deployment":"a"}}`,
+		`{"tags":{"billet:deployment":"b"}}`
+
+	for name, c := range map[string]struct {
+		actions, before, after string
+		want                   tfclass.Class
+	}{
+		"claimed":                {`["update"]`, none, ours, tfclass.InPlace},
+		"claimed, no tag before": {`["update"]`, `{"tags":null}`, ours, tfclass.InPlace},
+		"claim unchanged":        {`["update"]`, ours, `{"throughput_mode":"elastic","tags":{"billet:deployment":"a"}}`, tfclass.InPlace},
+		"claim changed":          {`["update"]`, ours, theirs, tfclass.Destructive},
+		"claim taken off":        {`["update"]`, ours, none, tfclass.Destructive},
+		"claim not known yet":    {`["update"]`, ours, `{"tags":{"billet:deployment":null}}`, tfclass.Destructive},
+		"before not said":        {`["update"]`, `null`, ours, tfclass.Destructive},
+		"after not said":         {`["update"]`, none, `null`, tfclass.Destructive},
+		"tags not readable":      {`["update"]`, `{"tags":[]}`, ours, tfclass.Destructive},
+		"replaced":               {`["delete","create"]`, ours, ours, tfclass.Destructive},
+		"replaced, made first":   {`["create","delete"]`, ours, ours, tfclass.Destructive},
+		"destroyed":              {`["delete"]`, ours, `null`, tfclass.Destructive},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			findings, err := tfclass.Classify(load(t), "", []byte(`{"format_version":"1.2","resource_changes":[
+				{"address":"module.homes[0].aws_efs_file_system.homes","mode":"managed","type":"aws_efs_file_system",
+				 "name":"homes","change":{"actions":`+c.actions+`,"before":`+c.before+`,"after":`+c.after+`}}]}`))
+			if err != nil {
+				t.Fatalf("Classify: %v", err)
+			}
+
+			if len(findings) != 1 || findings[0].Class != c.want {
+				t.Errorf("classified as %+v, want %s", findings, c.want)
+			}
+
+			if blocks := len(tfclass.Blocking(findings)) != 0; blocks != (c.want != tfclass.InPlace) {
+				t.Errorf("blocks = %t", blocks)
+			}
+		})
+	}
+}
+
+// A CLAIM TAG BOUNDS AN UPDATE'S CLASS, so an entry naming one and no update is refused.
+func TestAClaimTagWithNoUpdateIsRefused(t *testing.T) {
+	t.Parallel()
+
+	path := filepath.Join(t.TempDir(), "classification.json")
+
+	if err := os.WriteFile(path, []byte(`{"aws_instance.control_plane": {"class": "draining", "claim_tag": "x", `+
+		`"reason": "x"}}`), 0o600); err != nil {
+		t.Fatalf("write the fixture: %v", err)
+	}
+
+	if _, err := tfclass.Load(path); err == nil || !strings.Contains(err.Error(), "claim_tag") {
+		t.Errorf("a claim_tag with no update loaded with %v, want it refused", err)
+	}
+}
+
+// AN UPDATE'S CLASS IS MILDER THAN ITS RESOURCE'S OR IT IS A TABLE EDITED WITHOUT FINISHING.
+func TestAnUpdateClassNoMilderIsRefused(t *testing.T) {
+	t.Parallel()
+
+	for _, update := range []string{"probably_fine", "draining", "destructive"} {
+		path := filepath.Join(t.TempDir(), "classification.json")
+		body := `{"aws_instance.control_plane": {"class": "draining", "update": "` + update + `", "reason": "x"}}`
+
+		if err := os.WriteFile(path, []byte(body), 0o600); err != nil {
+			t.Fatalf("write the fixture: %v", err)
+		}
+
+		if _, err := tfclass.Load(path); err == nil || !strings.Contains(err.Error(), "milder") {
+			t.Errorf("update %q loaded with %v, want it refused", update, err)
+		}
+	}
+}
+
 // THE PLAN'S OWN ACTIONS CAN ONLY MAKE A CLASS WORSE, NEVER BETTER.
 //
 // The table is a claim about the worst ORDINARY change to a resource, and

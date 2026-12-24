@@ -133,6 +133,68 @@
       "Resource": [
         "arn:aws:s3:::tfartifactbucket/billet-microvm-images/decafbaddecafbaddecafbaddecafbad/billet-*"
       ]
+    },
+    {
+      "Sid": "BilletMicroVMLogCreate",
+      "Effect": "Allow",
+      "Action": [
+        "logs:CreateLogGroup"
+      ],
+      "Resource": [
+        "arn:aws:logs:us-west-2:000000000000:log-group:/aws/lambda-microvms/billet-*",
+        "arn:aws:logs:us-west-2:000000000000:log-group:/aws/lambda-microvms/billet-*:*"
+      ],
+      "Condition": {
+        "ForAllValues:StringEquals": {
+          "aws:TagKeys": [
+            "sh.billet.owner"
+          ]
+        },
+        "StringEquals": {
+          "aws:RequestTag/sh.billet.owner": "decafbaddecafbaddecafbaddecafbad"
+        }
+      }
+    },
+    {
+      "Sid": "BilletMicroVMLogTagOwn",
+      "Effect": "Allow",
+      "Action": [
+        "logs:TagResource"
+      ],
+      "Resource": [
+        "arn:aws:logs:us-west-2:000000000000:log-group:/aws/lambda-microvms/billet-*",
+        "arn:aws:logs:us-west-2:000000000000:log-group:/aws/lambda-microvms/billet-*:*"
+      ],
+      "Condition": {
+        "ForAllValues:StringEquals": {
+          "aws:TagKeys": [
+            "sh.billet.owner"
+          ]
+        },
+        "StringEquals": {
+          "aws:RequestTag/sh.billet.owner": "decafbaddecafbaddecafbaddecafbad",
+          "aws:ResourceTag/sh.billet.owner": "decafbaddecafbaddecafbaddecafbad"
+        }
+      }
+    },
+    {
+      "Sid": "BilletMicroVMLogKeep",
+      "Effect": "Allow",
+      "Action": [
+        "logs:PutRetentionPolicy",
+        "logs:DescribeLogStreams",
+        "logs:GetLogEvents",
+        "logs:DeleteLogGroup"
+      ],
+      "Resource": [
+        "arn:aws:logs:us-west-2:000000000000:log-group:/aws/lambda-microvms/billet-*",
+        "arn:aws:logs:us-west-2:000000000000:log-group:/aws/lambda-microvms/billet-*:*"
+      ],
+      "Condition": {
+        "StringEquals": {
+          "aws:ResourceTag/sh.billet.owner": "decafbaddecafbaddecafbaddecafbad"
+        }
+      }
     }
   ]
 }
