@@ -145,29 +145,66 @@ func TestATagChangeBlocksNothing(t *testing.T) {
 	}
 }
 
-// CLAIMING THE HOMES FILE SYSTEM IS A TAG'S UPDATE (#1209), which blocks nothing, while
-// replacing or destroying it is every owner's home lost, whatever its entry says of an update.
-func TestClaimingTheHomesFileSystemBlocksNothingAndReplacingItDoes(t *testing.T) {
+// CLAIMING THE HOMES FILE SYSTEM IS A TAG'S UPDATE (#1209), which blocks nothing. Replacing
+// or destroying it is every owner's home lost, and so is changing the claim or taking it
+// off, which leaves billet refusing every home there; what the plan does not say is held too.
+func TestClaimingTheHomesFileSystemBlocksNothingAndLosingItDoes(t *testing.T) {
 	t.Parallel()
 
-	for actions, want := range map[string]tfclass.Class{
-		`["update"]`: tfclass.InPlace, `["delete","create"]`: tfclass.Destructive,
-		`["create","delete"]`: tfclass.Destructive, `["delete"]`: tfclass.Destructive,
+	const none, ours, theirs = `{"tags":{"Name":"x"}}`, `{"tags":{"billet:deployment":"a"}}`,
+		`{"tags":{"billet:deployment":"b"}}`
+
+	for name, c := range map[string]struct {
+		actions, before, after string
+		want                   tfclass.Class
+	}{
+		"claimed":                {`["update"]`, none, ours, tfclass.InPlace},
+		"claimed, no tag before": {`["update"]`, `{"tags":null}`, ours, tfclass.InPlace},
+		"claim unchanged":        {`["update"]`, ours, `{"throughput_mode":"elastic","tags":{"billet:deployment":"a"}}`, tfclass.InPlace},
+		"claim changed":          {`["update"]`, ours, theirs, tfclass.Destructive},
+		"claim taken off":        {`["update"]`, ours, none, tfclass.Destructive},
+		"claim not known yet":    {`["update"]`, ours, `{"tags":{"billet:deployment":null}}`, tfclass.Destructive},
+		"before not said":        {`["update"]`, `null`, ours, tfclass.Destructive},
+		"after not said":         {`["update"]`, none, `null`, tfclass.Destructive},
+		"tags not readable":      {`["update"]`, `{"tags":[]}`, ours, tfclass.Destructive},
+		"replaced":               {`["delete","create"]`, ours, ours, tfclass.Destructive},
+		"replaced, made first":   {`["create","delete"]`, ours, ours, tfclass.Destructive},
+		"destroyed":              {`["delete"]`, ours, `null`, tfclass.Destructive},
 	} {
-		findings, err := tfclass.Classify(load(t), "", []byte(`{"format_version":"1.2","resource_changes":[
-			{"address":"module.homes[0].aws_efs_file_system.homes","mode":"managed","type":"aws_efs_file_system",
-			 "name":"homes","change":{"actions":`+actions+`}}]}`))
-		if err != nil {
-			t.Fatalf("Classify: %v", err)
-		}
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
 
-		if len(findings) != 1 || findings[0].Class != want {
-			t.Errorf("%s classified as %+v, want %s", actions, findings, want)
-		}
+			findings, err := tfclass.Classify(load(t), "", []byte(`{"format_version":"1.2","resource_changes":[
+				{"address":"module.homes[0].aws_efs_file_system.homes","mode":"managed","type":"aws_efs_file_system",
+				 "name":"homes","change":{"actions":`+c.actions+`,"before":`+c.before+`,"after":`+c.after+`}}]}`))
+			if err != nil {
+				t.Fatalf("Classify: %v", err)
+			}
 
-		if blocks := len(tfclass.Blocking(findings)) != 0; blocks != (want != tfclass.InPlace) {
-			t.Errorf("%s blocks = %t", actions, blocks)
-		}
+			if len(findings) != 1 || findings[0].Class != c.want {
+				t.Errorf("classified as %+v, want %s", findings, c.want)
+			}
+
+			if blocks := len(tfclass.Blocking(findings)) != 0; blocks != (c.want != tfclass.InPlace) {
+				t.Errorf("blocks = %t", blocks)
+			}
+		})
+	}
+}
+
+// A CLAIM TAG BOUNDS AN UPDATE'S CLASS, so an entry naming one and no update is refused.
+func TestAClaimTagWithNoUpdateIsRefused(t *testing.T) {
+	t.Parallel()
+
+	path := filepath.Join(t.TempDir(), "classification.json")
+
+	if err := os.WriteFile(path, []byte(`{"aws_instance.control_plane": {"class": "draining", "claim_tag": "x", `+
+		`"reason": "x"}}`), 0o600); err != nil {
+		t.Fatalf("write the fixture: %v", err)
+	}
+
+	if _, err := tfclass.Load(path); err == nil || !strings.Contains(err.Error(), "claim_tag") {
+		t.Errorf("a claim_tag with no update loaded with %v, want it refused", err)
 	}
 }
 

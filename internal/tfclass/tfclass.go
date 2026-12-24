@@ -105,6 +105,10 @@ type Entry struct {
 	// resource whose loss is data's, and whose every in-place change disturbs nothing.
 	// A replacement and a destroy are Class's whatever this says.
 	Update Class `json:"update,omitempty"`
+	// ClaimTag is a tag whose value says whose the resource is. An update that changes one
+	// already there, or takes it off, is Class's; writing it where there was none is
+	// Update's.
+	ClaimTag string `json:"claim_tag,omitempty"`
 	// Reason is why, in the operator's terms rather than Terraform's.
 	Reason string `json:"reason"`
 	// Remedy is the billet command that makes the change safe, where one exists.
@@ -163,6 +167,10 @@ func Load(path string) (Table, error) {
 		if e.Update != "" && (!e.Update.Valid() || severity(e.Update) >= severity(e.Class)) {
 			return nil, fmt.Errorf("tfclass: %s's update is classified %q, which is not one of %v milder than "+
 				"its class, %q", key, e.Update, Classes(), e.Class)
+		}
+
+		if e.ClaimTag != "" && e.Update == "" {
+			return nil, fmt.Errorf("tfclass: %s names a claim_tag and no update, the only class it bounds", key)
 		}
 
 		if strings.TrimSpace(e.Reason) == "" {
@@ -227,11 +235,39 @@ type ResourceChange struct {
 	Name          string `json:"name"`
 	Change        struct {
 		Actions []string `json:"actions"`
+		// Before and After are the resource's attributes, null where it does not exist. A
+		// value the plan cannot know yet is missing from After.
+		Before json.RawMessage `json:"before"`
+		After  json.RawMessage `json:"after"`
 	} `json:"change"`
 }
 
+// keepsClaim reports whether an update leaves tag as it was, or writes it where the
+// resource had none. What the plan does not say is not kept.
+func (r *ResourceChange) keepsClaim(tag string) bool {
+	type attributes struct {
+		Tags map[string]*string `json:"tags"`
+	}
+
+	var before, after *attributes
+
+	if json.Unmarshal(r.Change.Before, &before) != nil || json.Unmarshal(r.Change.After, &after) != nil ||
+		before == nil || after == nil {
+		return false
+	}
+
+	was, claimed := before.Tags[tag]
+	if !claimed {
+		return true
+	}
+
+	is := after.Tags[tag]
+
+	return was != nil && is != nil && *was == *is
+}
+
 // Key is the classification key for this change.
-func (r ResourceChange) Key() string { return r.Type + "." + r.Name }
+func (r *ResourceChange) Key() string { return r.Type + "." + r.Name }
 
 // Scope bounds which of a plan's resources this table describes.
 //
@@ -290,7 +326,9 @@ func Classify(table Table, scope Scope, planJSON []byte) ([]Finding, error) {
 
 	var findings []Finding
 
-	for _, rc := range *plan.ResourceChanges {
+	for i := range *plan.ResourceChanges {
+		rc := &(*plan.ResourceChanges)[i]
+
 		switch rc.Mode {
 		case "managed":
 		case "data":
@@ -336,7 +374,8 @@ func Classify(table Table, scope Scope, planJSON []byte) ([]Finding, error) {
 		}
 
 		declared := entry.Class
-		if entry.Update != "" && slices.Equal(rc.Change.Actions, []string{"update"}) {
+		if entry.Update != "" && slices.Equal(rc.Change.Actions, []string{"update"}) &&
+			(entry.ClaimTag == "" || rc.keepsClaim(entry.ClaimTag)) {
 			declared = entry.Update
 		}
 

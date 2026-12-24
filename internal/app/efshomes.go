@@ -976,13 +976,7 @@ func (h *EFSHomes) listJudged(ctx context.Context) ([]efshome.AccessPoint, error
 		return nil, err
 	}
 
-	if errs := JudgeEFSAccessPoints(aps, h.deployment, h.cfg.FileSystemID); len(errs) > 0 {
-		h.dropProof()
-
-		return nil, fmt.Errorf("%d access points are no home of this deployment's: %w", len(errs),
-			errors.Join(errs[:min(len(errs), 5)]...))
-	}
-
+	// JUDGED BEFORE THE ACCESS POINTS, so another deployment's homes are refused naming both.
 	fs, err := h.efs.DescribeFileSystem(ctx, h.cfg.FileSystemID)
 	if err != nil {
 		h.dropProof()
@@ -994,6 +988,13 @@ func (h *EFSHomes) listJudged(ctx context.Context) ([]efshome.AccessPoint, error
 		h.dropProof()
 
 		return nil, err
+	}
+
+	if errs := JudgeEFSAccessPoints(aps, h.deployment, h.cfg.FileSystemID); len(errs) > 0 {
+		h.dropProof()
+
+		return nil, fmt.Errorf("%d access points are no home of this deployment's: %w", len(errs),
+			errors.Join(errs[:min(len(errs), 5)]...))
 	}
 
 	h.sawChecks(aps)

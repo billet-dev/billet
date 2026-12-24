@@ -328,7 +328,9 @@
   "aws_efs_file_system.homes": {
     "class": "destructive",
     "update": "in_place",
-    "reason": "every workspace owner's credential home: their agent's configuration and conversations. Replacing it is losing them; prevent_destroy keeps a destroy from doing it. What EFS changes in place (its tags, homes_deployment_id's among them, and its throughput) disturbs no mounted home."
+    "claim_tag": "billet:deployment",
+    "reason": "every workspace owner's credential home: their agent's configuration and conversations. Replacing it is losing them; prevent_destroy keeps a destroy from doing it. What EFS changes in place (its throughput, its tags, and homes_deployment_id's tag written where there was none) disturbs no mounted home, if the id is this deployment's own: billet refuses every home on a file system claimed for another. Changing that tag, or taking it off, is held here as a loss: with another id, no home starts and every running one loses its credential about an hour later.",
+    "remedy": "for a changed homes_deployment_id: give it this deployment's own identity (server.deployment_id, or the controller's deployment-id file), so the plan leaves the tag alone. Only where the tag itself is wrong is it to be changed, and then to that identity"
   },
   "aws_efs_file_system_policy.homes": {
     "class": "draining",

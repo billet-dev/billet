@@ -87,21 +87,23 @@ A workspace is then placed only on a node that says, at registration, that it at
 
 ## Whose homes a file system keeps
 
-A homes file system is one deployment's alone, and its `billet:deployment` tag says whose ([#1209](https://github.com/billet-dev/billet/issues/1209)). The control plane reads the tag each time it proves the file system (at most five minutes apart while homes are used), and again just before it gives an owner a uid or makes an access point:
+A homes file system is one deployment's alone, and its `billet:deployment` tag says whose ([#1209](https://github.com/billet-dev/billet/issues/1209)). The control plane reads the tag each time it proves the file system (a proof is used for at most five minutes), and again just before it gives an owner a uid or makes an access point:
 
 | The tag | What billet does |
 |---|---|
 | names this deployment | goes on |
-| names another deployment | makes no home and mints no credential; `billet check` fails |
-| is empty, or is no deployment's identity | the same: it is taken as another's claim |
+| names another deployment | refuses |
+| is empty, or is no deployment's identity | refuses: it is taken as another's claim |
 | is missing, and the file system holds this deployment's homes | goes on, and `billet check` warns until it is written |
-| is missing, and there is no home of this deployment's | makes no home, and says the command that writes the tag |
-| is missing, and there are another deployment's access points | makes no home, whether or not this deployment's are there too, and names both |
-| could not be read, or the access points could not all be listed | makes no home until it can |
+| is missing, and there is no home of this deployment's (its own check access point is none) | refuses, and says the command that writes the tag |
+| is missing, and there are another deployment's access points | refuses, whether or not this deployment's are there too, and names both |
+| could not be read, or the access points could not all be listed | refuses until it can |
+
+Refusing, it makes no home, mints no credential (a node's probe's among them) and removes no home: a removal already open waits, and so do that owner's starts. `billet check` fails, and with it a converge that runs it.
 
 Which homes are there is read from the file system's whole list of access points, never from the ledger, which a restore can set back.
 
-**An existing file system** has no tag. Set `homes_deployment_id` and apply: the plan updates the file system's tags in place and never replaces it. A file system Terraform does not manage is claimed by hand:
+**An existing file system** has no tag. Claim it before you upgrade the control plane to a billet that reads the tag; an older one ignores it. This matters most where no owner has a home yet, since billet then refuses until the tag is there. First move the root to a module version that has `homes_deployment_id`: with `billet init hybrid`, render the root again with the newer billet; in a root of your own, raise the module's `ref`. Then set the id and apply. Terraform only warns about a value for a variable the root does not declare, and writes no tag, so check that the plan adds `billet:deployment`. It updates the file system's tags in place and never replaces it. Give this deployment's own identity: with any other, billet refuses every home, and each running workspace loses its own within about an hour. A file system Terraform does not manage is claimed by hand:
 
 ```bash
 aws efs tag-resource --region us-west-2 --resource-id fs-0123456789abcdef0 --tags Key=billet:deployment,Value=<deployment id>
@@ -109,9 +111,9 @@ aws efs tag-resource --region us-west-2 --resource-id fs-0123456789abcdef0 --tag
 
 Do not write it by hand on one the module manages: the next apply removes a tag the module was not given. The control plane's own grant cannot write the tag, since its tagging is limited to the access points it makes and their removal.
 
-**If the tag is changed while a home is being made**, the uid is given and the access point made under the tag as it was a moment before. That leaves one access point of this deployment's on a file system now claimed for the other. No credential is minted for it once the tag is read again, but the other deployment then refuses the whole file system, because it holds an access point that is not its own. Put the tag back, or delete that access point (`aws efs delete-access-point`), whose home is empty if no workspace has started in it. A workspace already running keeps its home until its credential lapses, within an hour.
+**If the tag is changed while a home is being made**, the uid is given and the access point made under the tag as it was a moment before. That leaves one access point of this deployment's on a file system now claimed for the other. No credential is minted for it once the file system is next proved, within five minutes, but the other deployment then refuses the whole file system, because it holds an access point that is not its own. Put the tag back, or delete that access point (`aws efs delete-access-point`), whose home is empty if no workspace has started in it. A workspace already running keeps its home until its credential lapses: at most an hour and five minutes after the change, since a proof made just before it may mint once more.
 
-**After a restore**, leave the tag as it is: the backup carries the deployment's identity, so the restored control plane is the one the tag names. A restored copy has the same identity as the original, so the tag does not tell the two apart: stop one before starting the other.
+**After a restore**, leave the tag as it is: the backup carries the deployment's identity, so the restored control plane is the one the tag names. A restored copy has the same identity as the original, so the tag does not tell the two apart: stop one before starting the other. A file system AWS Backup restored under a new id is another file system: check it for the tag, and claim it for this deployment before you point billet at it.
 
 **A deployment with a new identity needs a new file system.** The old one's access points were made under the old identity, and billet refuses them whatever the tag says, so changing the tag does not move the homes. Leave the old tag in place, and point the new deployment at a file system of its own. A file system is claimed again for another deployment only once every access point and every home on it is gone.
 

@@ -217,3 +217,20 @@ func TestAnUnclaimedFileSystemHoldingThisDeploymentsHomesGoesOn(t *testing.T) {
 		}
 	}
 }
+
+// ANOTHER DEPLOYMENT'S HOME APPEARING INSIDE A PROOF'S LIFE refuses the next owner naming
+// both deployments, the clash itself, though the listing's own judge would refuse it too.
+func TestAnotherDeploymentsHomeOnAnUnclaimedFileSystemNamesBoth(t *testing.T) {
+	t.Parallel()
+
+	h, efs, _, _ := testEFSHomes(t)
+	h.deployment = claimOurs
+	efs.fsTags = map[string]string{}
+	ours, theirs := claimedHome(claimOurs, 1), claimedHome(claimTheirs, 2)
+	efs.points = map[string]efshome.AccessPoint{ours.ClientToken: ours, theirs.ClientToken: theirs}
+
+	_, err := h.listJudged(t.Context())
+	if err == nil || !strings.Contains(err.Error(), claimOurs) || !strings.Contains(err.Error(), claimTheirs) {
+		t.Errorf("refused with %v, want both deployments named", err)
+	}
+}

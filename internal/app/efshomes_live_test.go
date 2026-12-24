@@ -37,7 +37,8 @@ import (
 // billet's deny-only policy (efshome.DenyOnlyPolicy) and no mount target, and a role
 // the caller may assume whose identity policy allows ClientMount and ClientWrite through
 // any access point of it. The caller's credential is in the environment
-// (AWS_ACCESS_KEY_ID, AWS_SECRET_ACCESS_KEY, AWS_SESSION_TOKEN):
+// (AWS_ACCESS_KEY_ID, AWS_SECRET_ACCESS_KEY, AWS_SESSION_TOKEN), and may tag and untag the
+// file system itself, which every live EFS test claims for its run (claimLiveFileSystem):
 //
 //	BILLET_LIVE_EFS_HOMES=1 BILLET_LIVE_EFS_REGION=us-west-2 \
 //	BILLET_LIVE_EFS_FS=fs-... BILLET_LIVE_EFS_ROLE=arn:aws:iam::...:role/... \
@@ -239,7 +240,8 @@ func deleteAccessPoint(t *testing.T, region, id string) error {
 
 // claimLiveFileSystem claims the live file system for this run's deployment (#1209), as an
 // administrator does, and takes the claim off at the end. One already claimed is another
-// run's or a deployment's, and is refused.
+// run's or a deployment's, and is refused. It needs elasticfilesystem:TagResource and
+// UntagResource on the file system.
 func claimLiveFileSystem(t *testing.T, efs *awsefs.Client, region, fsID, deployment string) {
 	t.Helper()
 
@@ -303,7 +305,12 @@ func askEFS(ctx context.Context, region, method, path string, body []byte) error
 	defer func() { _ = resp.Body.Close() }()
 
 	if resp.StatusCode != http.StatusOK && resp.StatusCode != http.StatusNoContent {
-		return fmt.Errorf("%s %s: %s", method, path, resp.Status)
+		said, err := io.ReadAll(io.LimitReader(resp.Body, 4096))
+		if err != nil {
+			return fmt.Errorf("%s %s: %s, its body unread: %w", method, path, resp.Status, err)
+		}
+
+		return fmt.Errorf("%s %s: %s: %s", method, path, resp.Status, said)
 	}
 
 	return nil
