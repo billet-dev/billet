@@ -92,7 +92,7 @@ func TestARemovalKeepsAWorkspaceWhoseHomeIsNotWrittenBack(t *testing.T) {
 		"a guest that says nothing of its storage": {startErr: unsettled(provider.UnsettledNoAgent), syncErr: unsettled(provider.UnsettledSync), acts: "sync,resume-agent",
 			kept: nodeapi.HomeKeptUnsettled},
 		"a guest that did not answer the sync, nor its agent's start": {syncErr: errors.New("timed out"),
-			startErr: errors.New("timed out"), acts: "sync,resume-agent", kept: nodeapi.HomeKeptUnsettled},
+			startErr: errors.New("timed out"), acts: "sync,resume-agent", kept: nodeapi.HomeKeptUnsettled, left: true},
 		"an agent an earlier ask ended": {syncErr: unsettled(provider.UnsettledSync), acts: "sync,resume-agent",
 			kept: nodeapi.HomeKeptUnsettled, restarted: true},
 		"an agent an earlier ask ended, which did not start again": {syncErr: unsettled(provider.UnsettledSync),
@@ -104,8 +104,8 @@ func TestARemovalKeepsAWorkspaceWhoseHomeIsNotWrittenBack(t *testing.T) {
 		"lost as its agent ended, which did not start again": {settleErr: unsettled(provider.UnsettledSync),
 			startErr: errors.New("failed"), acts: "sync,settle,resume-agent", kept: nodeapi.HomeKeptUnsettled,
 			left: true},
-		"an agent that did not end, its home written back": {settleErr: unsettled(provider.UnsettledAgent),
-			acts: "sync,settle,destroy-saved", stopped: true, reason: provider.UnsettledAgent},
+		"an agent that did not end, which writes on": {settleErr: unsettled(provider.UnsettledAgent),
+			acts: "sync,settle,resume-agent", kept: nodeapi.HomeKeptUnsettled, restarted: true},
 		"a guest too old to ask": {syncErr: unsettled(provider.UnsettledTooOld),
 			settleErr: unsettled(provider.UnsettledTooOld), acts: "sync,settle,destroy-saved", stopped: true,
 			reason: provider.UnsettledTooOld},
@@ -208,7 +208,7 @@ func TestAnEarlierRemovalIsSettledBeforeItsHomeIsAsked(t *testing.T) {
 		ok      bool
 	}{
 		"nothing left":   {acts: "settle-earlier,sync,settle,destroy-saved", ok: true},
-		"proved stopped": {left: true, acts: "settle-earlier,settle,destroy-saved", ok: true},
+		"proved stopped": {left: true, acts: "settle-earlier,destroy-saved", ok: true},
 		"could not tell": {leftErr: errors.New("the VMM did not say"), acts: "settle-earlier"},
 	} {
 		t.Run(name, func(t *testing.T) {

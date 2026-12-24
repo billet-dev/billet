@@ -1141,6 +1141,15 @@ func (c *Controller) carryRemoval(ctx context.Context, run schedule.Run) {
 		return
 	}
 
+	// A REFUSAL FOR ITS HOME THIS RUN NEVER RECORDED, the write that says it was asked lost: read as
+	// one it asked, so its owner's use since, and its wait, are judged before anything is asked again.
+	if err == nil && run.RemovalDetail == "" && ws.State == workspace.StateRunning &&
+		ws.Request == workspace.RequestNone && ws.RemovalRefusal.OfHome() {
+		c.observeRemoval(ctx, run)
+
+		return
+	}
+
 	by := "schedule:" + run.ScheduleID
 
 	var (
@@ -1231,17 +1240,6 @@ func (c *Controller) observeRemoval(ctx context.Context, run schedule.Run) {
 		removal = schedule.RemovalRemoved
 	case err != nil:
 		return
-	case keptForHome(run) && ws.GuardedRemoval() && ws.RequestedBy == "schedule:"+run.ScheduleID &&
-		usedSince(ws, run.EndedAt):
-		// ITS OWNER TOOK IT OVER WHILE ITS REMOVAL WAITED FOR THE HOME: withdrawn, or the home's
-		// storage answering now would remove it under them. A removal under way is past this.
-		if err := c.alloc.WithdrawRemoval(ctx, ws.ID, ws.Epoch); err != nil {
-			c.log.Info("a scheduled run's removal was not withdrawn now", "run", run.ID, "error", err)
-
-			return
-		}
-
-		removal, detail = schedule.RemovalKept, run.RemovalDetail
 	case ws.RemovalRefusal.OfHome() && usedSince(ws, run.EndedAt):
 		removal, detail = schedule.RemovalKept, string(ws.RemovalRefusal)
 	case ws.RemovalRefusal != "" && !definite(ws.RemovalRefusal) &&
@@ -1347,9 +1345,6 @@ func (c *Controller) carrySuspensions(ctx context.Context) error {
 
 		switch {
 		case errors.Is(err, alloc.ErrWorkspaceNotFound), stopped(run, ws), c.computeEnded(ctx, ws):
-			suspension = schedule.SuspensionDone
-		case keptForHome(run) && usedSince(ws, run.EndedAt) && ws.Request == workspace.RequestNone:
-			// ITS OWNER HAS USED IT SINCE ITS REMOVAL WAS REFUSED FOR THE HOME (#1182): theirs now.
 			suspension = schedule.SuspensionDone
 		case ws.State != workspace.StateRunning, ws.Request != workspace.RequestNone:
 			continue

@@ -1917,6 +1917,9 @@ func (r *Runner) workspaceDestroy(ctx context.Context, cmd nodeapi.WorkspaceComm
 		return err
 	}
 
+	// A REMOVAL THAT WAITED FOR ITS HOME is over once its owner discards.
+	r.homeAsks.done(cmd.Compute)
+
 	inst, found, err := r.provider.Find(ctx, name)
 	if err != nil {
 		return fmt.Errorf("find %s: %w", name, err)

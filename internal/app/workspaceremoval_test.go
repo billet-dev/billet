@@ -1,13 +1,11 @@
 package app
 
 import (
-	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/billet-dev/billet/internal/nodeapi"
 	"github.com/billet-dev/billet/internal/workspace"
-	"github.com/billet-dev/billet/internal/workspacectl"
 )
 
 // A GUARDED REMOVAL (#1039) IS CARRIED OUT ONLY ON A SAVED CHECKOUT: the controller asks
@@ -301,15 +299,13 @@ func TestARemovalWaitsForItsHomeFromItsRequest(t *testing.T) {
 	t.Parallel()
 
 	ctx := t.Context()
-	base := time.Now()
-
-	var ahead atomic.Int64
-
-	ctl, a, wire := controllerOver(t, workspacectl.WithClock(func() time.Time {
-		return base.Add(time.Duration(ahead.Load()))
-	}))
+	ctl, wire, _, clock, a := homesController(t, time.Hour)
 	ws := runningWorkspace(t, ctl, a)
+
+	wire.mu.Lock()
+	wire.wires = map[string]int{ctlNode: nodeapi.VersionHomeKept}
 	wire.removal = &nodeapi.WorkspaceResult{HomeWaiting: true}
+	wire.mu.Unlock()
 
 	if err := a.SetHomeUnsettled(ctx, ws.ID, nodeapi.HomeTooOld); err != nil {
 		t.Fatal(err)
@@ -319,11 +315,24 @@ func TestARemovalWaitsForItsHomeFromItsRequest(t *testing.T) {
 		t.Fatalf("RequestRemoval: %v", err)
 	}
 
+	// THE REQUEST'S OWN TIME, which the ledger's clock wrote.
+	asked, err := a.Workspace(ctx, ws.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	requested, err := time.Parse(time.RFC3339Nano, asked.RequestedAt)
+	if err != nil {
+		t.Fatal(err)
+	}
+
 	for _, step := range []struct {
 		after time.Duration
 		last  bool
 	}{{0, false}, {20 * time.Second, false}, {40 * time.Second, true}, {time.Hour, true}} {
-		ahead.Store(int64(step.after))
+		clock.advance(requested.Add(step.after).Sub(clock.now()))
+
+		before := wire.count(nodeapi.CommandWorkspaceDestroySaved)
 
 		if err := ctl.Pass(ctx); err != nil {
 			t.Fatalf("Pass: %v", err)
@@ -339,8 +348,13 @@ func TestARemovalWaitsForItsHomeFromItsRequest(t *testing.T) {
 		}
 		wire.mu.Unlock()
 
-		if keep == nil || keep.Last != step.last {
-			t.Fatalf("%s after its request the removal keeps its home %+v, want last %t", step.after, keep, step.last)
+		// ONE ASK A PASS, naming the home, whose record that ask replaces until it is answered.
+		if n := wire.count(nodeapi.CommandWorkspaceDestroySaved) - before; n != 1 {
+			t.Fatalf("%s after its request a pass asked %d removals, want 1", step.after, n)
+		}
+
+		if keep == nil || keep.Last != step.last || !keep.Owed {
+			t.Fatalf("%s after its request the removal keeps its home %+v, want it owed and last %t", step.after, keep, step.last)
 		}
 
 		got, err := a.Workspace(ctx, ws.ID)

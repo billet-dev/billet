@@ -49,11 +49,11 @@ func (h *homeAsks) done(compute string) {
 	delete(h.asked, compute)
 }
 
-// unwritten says whether a home unsettled for why may still be owed what its guest wrote. An
-// agent that did not end leaves a home that was written back, and a guest too old to be asked,
-// or with no agent service, is one nothing can be learnt of.
+// unwritten says whether a home unsettled for why may still be owed what its guest wrote. An agent
+// that did not end writes on after its home was written back. A guest too old to be asked, or with
+// no agent service, is one nothing can be learnt of.
 func unwritten(why string) bool {
-	return why == provider.UnsettledSync || why == provider.UnsettledUnanswered
+	return why == provider.UnsettledSync || why == provider.UnsettledUnanswered || why == provider.UnsettledAgent
 }
 
 // keepHome asks the guest of instance to write its owner's home back, ending nothing, and answers
@@ -88,12 +88,8 @@ func (r *Runner) keepHome(ctx context.Context, cmd nodeapi.WorkspaceCommand, ins
 	r.homeAsks.done(cmd.Compute)
 
 	// AN AGENT AN EARLIER ASK ENDED, its process gone before it was started again, is started now:
-	// its guest knows whether one is owed, and a guest that answers nothing says nothing of it.
+	// its guest knows whether one is owed.
 	r.startAgentAgain(ctx, cmd, instance, out)
-
-	if why == provider.UnsettledUnanswered {
-		out.AgentNotRestarted = false
-	}
 
 	r.homeKept(ctx, cmd, instance, out)
 

@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"sync"
+	"time"
 
 	"github.com/billet-dev/billet/internal/nodeapi"
 	"github.com/billet-dev/billet/internal/provider"
@@ -240,14 +241,13 @@ func (r *Runner) workspaceDestroySaved(ctx context.Context, cmd nodeapi.Workspac
 	//
 	// WHAT AN EARLIER REMOVAL OF IT LEFT IS SETTLED FIRST: a guest it left paused answers nothing
 	// until it is resumed, and one it proved stopped has nothing left to ask.
-	keep := cmd.KeepHome != nil
-	if keep {
-		proved, err := keeper.SettleSaved(ctx, name)
-		if err != nil {
+	proved := false
+	if cmd.KeepHome != nil {
+		if proved, err = keeper.SettleSaved(ctx, name); err != nil {
 			return fmt.Errorf("settle an earlier removal of %s: %w", name, err)
 		}
 
-		if keep = !proved; keep && !r.keepHome(ctx, cmd, name, out) {
+		if !proved && !r.keepHome(ctx, cmd, name, out) {
 			return nil
 		}
 	}
@@ -255,11 +255,14 @@ func (r *Runner) workspaceDestroySaved(ctx context.Context, cmd nodeapi.Workspac
 	// ITS OWNER'S HOME SETTLED BEFORE THE FREEZE (#1316), which must reach the kill within
 	// its bound: the agent ended, the home written back. A removal then refused starts the
 	// agent again.
-	asked := r.settleHome(ctx, cmd, name, false, out)
+	var asked time.Time
+	if !proved {
+		asked = r.settleHome(ctx, cmd, name, false, out)
+	}
 
 	// WHAT THE AGENT WROTE AS IT ENDED DID NOT REACH THE HOME: refused at once, never held with
 	// the agent stopped, and the agent started again.
-	if keep && unwritten(out.HomeUnsettled) {
+	if cmd.KeepHome != nil && unwritten(out.HomeUnsettled) {
 		r.resumeAgent(ctx, cmd, name, out)
 		r.homeKept(ctx, cmd, name, out)
 

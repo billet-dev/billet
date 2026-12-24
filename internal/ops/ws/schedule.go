@@ -501,7 +501,7 @@ func printRuns(w io.Writer, runs []apiwire.RunResponse) error {
 			case apiwire.RemovalRequested:
 				name += " (its removal is asked again now: your home could not be written back before)"
 			case apiwire.RemovalKept:
-				name += " (kept: your home could not be written back, and you have used it since)"
+				name += " (kept, and not asked again: your home could not be written back)"
 			case apiwire.RemovalRemoved, apiwire.RemovalRefused, apiwire.RemovalUnread:
 			}
 		}

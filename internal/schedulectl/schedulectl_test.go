@@ -2861,49 +2861,83 @@ func TestAScheduleHoldingItsCapForAHomeRunsNothingMore(t *testing.T) {
 	}
 }
 
-// AN OWNER WHO TAKES A WORKSPACE OVER WHILE ITS REMOVAL WAITS FOR THE HOME KEEPS IT (#1182): the
-// schedule's request is withdrawn, or the home's storage answering would remove it under them.
-func TestAnOwnersUseWithdrawsARemovalWaitingForItsHome(t *testing.T) {
+// A REFUSAL FOR A HOME WHOSE REQUEST THE RUN NEVER RECORDED IS READ AS ITS OWN (#1182), a controller
+// having ended between the two: it waits and is counted, and an owner's use since ends it, nothing
+// asked first.
+func TestARefusalForAHomeTheRunNeverRecordedIsItsOwn(t *testing.T) {
+	t.Parallel()
+
+	for name, used := range map[string]bool{"unused": false, "used since": true} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			h := newHarness(t, schedule.EndDestroy, 0)
+			ctx := t.Context()
+			slot := time.Date(2026, 12, 3, 9, 0, 0, 0, time.UTC)
+			ws := h.endRunning(t, slot, Agent{Read: true, State: "finished", At: slot.Add(3 * time.Minute)}, 5*time.Minute)
+
+			h.pass(t)
+
+			asked, err := h.a.Workspace(ctx, ws.ID)
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			if err := h.a.RefuseRemoval(ctx, ws.ID, asked.Epoch, workspace.RemovalHomeUnreachable); err != nil {
+				t.Fatal(err)
+			}
+
+			run := h.only(t)
+			if _, err := h.a.MoveRun(ctx, run.ID, run.Epoch, func(r *schedule.Run) error {
+				r.Removal = ""
+
+				return nil
+			}); err != nil {
+				t.Fatal(err)
+			}
+
+			h.clock.set(h.clock.now().Add(time.Second))
+
+			want, held := schedule.Removal(""), 1
+			if used {
+				want, held = schedule.RemovalKept, 0
+
+				if err := h.a.RecordWorkspaceActivity(ctx, ws.ID, h.clock.now()); err != nil {
+					t.Fatal(err)
+				}
+			}
+
+			if names, err := h.a.WorkspacesHeldBySchedule(ctx, h.s); err != nil || len(names) != held {
+				t.Fatalf("the schedule holds %v (%v), want %d", names, err, held)
+			}
+
+			h.pass(t)
+
+			after, err := h.a.Workspace(ctx, ws.ID)
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			if run := h.only(t); run.Removal != want || run.RemovalDetail != string(workspace.RemovalHomeUnreachable) ||
+				after.Request != workspace.RequestNone {
+				t.Fatalf("its removal is %q (%q) and the workspace asks %q, want %q and nothing asked", run.Removal,
+					run.RemovalDetail, after.Request, want)
+			}
+		})
+	}
+}
+
+// A SCHEDULE'S OWN START IS NOBODY'S USE OF ITS WORKSPACE (#1182): one finishing after its run ended
+// would read as its owner taking it over.
+func TestAScheduledStartIsNotItsOwnersUse(t *testing.T) {
 	t.Parallel()
 
 	h := newHarness(t, schedule.EndDestroy, 0)
-	ctx := t.Context()
-	slot := time.Date(2026, 12, 3, 9, 0, 0, 0, time.UTC)
-	ws := h.endRunning(t, slot, Agent{Read: true, State: "finished", At: slot.Add(3 * time.Minute)}, 5*time.Minute)
 
+	h.clock.set(time.Date(2026, 12, 3, 9, 0, 0, 0, time.UTC))
 	h.pass(t)
 
-	asked, err := h.a.Workspace(ctx, ws.ID)
-	if err != nil {
-		t.Fatal(err)
-	}
-
-	if err := h.a.RefuseRemoval(ctx, ws.ID, asked.Epoch, workspace.RemovalHomeUnsettled); err != nil {
-		t.Fatal(err)
-	}
-
-	h.pass(t)
-	h.clock.set(h.only(t).RemoveAfter.Add(time.Second))
-	h.pass(t)
-
-	if run := h.only(t); run.Removal != schedule.RemovalRequested {
-		t.Fatalf("the removal is %q, want asked again", run.Removal)
-	}
-
-	if err := h.a.RecordWorkspaceActivity(ctx, ws.ID, h.clock.now()); err != nil {
-		t.Fatal(err)
-	}
-
-	h.pass(t)
-
-	after, err := h.a.Workspace(ctx, ws.ID)
-	if err != nil {
-		t.Fatal(err)
-	}
-
-	if run := h.only(t); run.Removal != schedule.RemovalKept || after.Request != workspace.RequestNone ||
-		after.State != workspace.StateRunning || after.RemovalRefusal != "" {
-		t.Fatalf("taken over, its removal is %q and the workspace %s asks %q (%q), want kept, running and nothing asked",
-			run.Removal, after.State, after.Request, after.RemovalRefusal)
+	if ws := h.running(t, h.only(t)); ws.LastActivityAt != "" {
+		t.Fatalf("a scheduled start recorded its workspace used at %s", ws.LastActivityAt)
 	}
 }
