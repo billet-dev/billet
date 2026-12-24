@@ -28,10 +28,15 @@ type MemoryReading struct {
 	// `full avg10` in percent.
 	Available    config.ByteSize
 	FullPressure float64
-	// Running is the leases whose guests the node had running when it measured,
-	// snapshotted before MemAvailable: the only open charges a reading is taken to
-	// include. Every other open charge on the host is counted against it.
+	// Running is the leases whose guests the node launched and had running when it
+	// measured, snapshotted before MemAvailable: the open charges a reading is taken to
+	// include whole.
 	Running map[string]bool
+	// Adopted is what each guest the node adopted and proved running held of the host's
+	// memory, by lease, the lesser of a read on each side of MemAvailable's: so much of
+	// its charge the reading includes. Every other open charge on the host is counted
+	// against it.
+	Adopted map[string]config.ByteSize
 	// At is when the plane received it, on the plane's own clock.
 	At time.Time
 }
@@ -75,12 +80,19 @@ type guardRoom struct {
 // current process, or one past its pressure, which is how could-not-tell refuses.
 //
 // A READING INCLUDES ONLY WHAT THE NODE PROVES IT DOES. The node names the leases
-// whose guests it had running when it measured, snapshotted before MemAvailable;
-// every other open charge on the host counts against the reading: a purchase not
-// launched yet, a launch in progress, compute in custody or adopted after a restart
-// the node has not named, anything bought after the snapshot, and every workspace
-// compute, which the node does not name, so a guarded host running workspaces is
-// sold less than it could be rather than more.
+// whose guests it launched and had running when it measured, snapshotted before
+// MemAvailable; every other open charge on the host counts against the reading: a
+// purchase not launched yet, a launch in progress, compute in custody the node has not
+// proved running, anything bought after the snapshot, and every workspace compute, which
+// the node does not name, so a guarded host running workspaces is sold less than it could
+// be rather than more.
+//
+// AN ADOPTED GUEST COUNTS FOR WHAT IT HAS NOT TAKEN (#2564): its charge less what the
+// node read it to hold, which the reading's MemAvailable is already without, so one that
+// has touched nothing counts whole. Counting the charge whole beside a reading that is
+// down by it sold nothing on a busy host from a node's restart until its adopted jobs
+// ended (2026-12-24: 344 GiB charged, 314.8 held). It is judged per open charge, so what
+// a guest held goes with its charge.
 //
 // WHAT IT DOES NOT CLAIM: a named guest that later touches more of the memory it was
 // charged takes from the host after the reading. That is what min_available and the
@@ -126,25 +138,42 @@ func (a *Allocator) guardRooms(ctx context.Context, tx querier, guards map[strin
 	}
 
 	unseen := make(map[string]config.ByteSize, len(readings))
+	adopted := make(map[string]adoptedCharges)
 	for i := range rows {
 		row := &rows[i]
 		reading, fresh := readings[row.Host]
-		if fresh && (row.Workspace != 0 || !reading.Running[row.ID]) {
-			unseen[row.Host] += config.ByteSize(row.Memory)
+		if !fresh || (row.Workspace == 0 && reading.Running[row.ID]) {
+			continue
 		}
+
+		charge := config.ByteSize(row.Memory)
+		if held, proved := reading.Adopted[row.ID]; proved && row.Workspace == 0 {
+			held = min(max(held, 0), charge)
+			sum := adopted[row.Host]
+			adopted[row.Host] = adoptedCharges{charged: sum.charged + charge, held: sum.held + held}
+			charge -= held
+		}
+		unseen[row.Host] += charge
 	}
 
 	for host, reading := range readings {
 		g := guards[host]
 		net := reading.Available - g.minAvailable - unseen[host]
 		room := max(net, 0)
-		rooms[host] = guardRoom{room: room, net: net, fresh: true, why: fmt.Sprintf(
-			"%s available, %s kept, %s charged that the reading does not include, %s to sell",
-			reading.Available, g.minAvailable, unseen[host], room)}
+		why := fmt.Sprintf("%s available, %s kept, %s charged that the reading does not include, %s to sell",
+			reading.Available.Approx(), g.minAvailable, unseen[host].Approx(), room.Approx())
+		if sum := adopted[host]; sum.charged > 0 {
+			why += fmt.Sprintf(" (%s charged to adopted guests, %s of it already in use)",
+				sum.charged.Approx(), sum.held.Approx())
+		}
+		rooms[host] = guardRoom{room: room, net: net, fresh: true, why: why}
 	}
 
 	return rooms, nil
 }
+
+// adoptedCharges is what a host's adopted guests are charged, and what of it they hold.
+type adoptedCharges struct{ charged, held config.ByteSize }
 
 // guardCenti is a pressure in percent as the ledger keeps it, in hundredths, rounded
 // DOWN: a limit finer than a hundredth is kept at or below what was written, never
