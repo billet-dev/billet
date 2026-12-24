@@ -1,5 +1,6 @@
 # `billet local up`, `status` and `down` against real systemd and the real package, on
-# every change to main that touches them and once a week.
+# every change to main that touches the commands, the units or the test, and once a week
+# for all the rest they rest on, the drain's scheduler and the node's among it.
 #
 # NOT IN CI, because it needs a GitHub App: a control plane does not start without one, and
 # a pull request, a fork's above all, is never given a key. Until 2026-12 it ran only when
@@ -12,6 +13,8 @@
 #   vars    ACCEPTANCE_APP_ID               that App's id
 #           ACCEPTANCE_APP_INSTALLATION_ID  its installation on ACCEPTANCE_REPO's owner
 #           ACCEPTANCE_REPO                 owner/name, of which this uses the owner
+# The three variables are public: GitHub prints them in this run's log, and the owner is
+# named in docs/.
 name: Local lifecycle
 
 on:
@@ -25,10 +28,14 @@ on:
       - internal/nodeending/**
       - internal/hostauthority/**
       - internal/ops/host/local*.go
+      - internal/ops/host/nodedrain*.go
+      - internal/ops/host/nodeending*.go
+      - internal/ops/host/nodestop*.go
       - internal/ops/fleetops/drain*.go
       - internal/ops/fleetops/teardown*.go
       - scripts/apt-fetch.sh
       - scripts/apt-mirrors.sh
+      - scripts/gates/dist.sh
       - scripts/systemd-lifecycle.sh
       - scripts/test-systemd-lifecycle.sh
   schedule:
@@ -37,23 +44,25 @@ on:
 
 permissions: {}
 
-# ONE AT A TIME, on the one scale set below, and never cancelled for a newer one.
-concurrency:
-  group: local-lifecycle
-  cancel-in-progress: false
-
 jobs:
   lifecycle:
+    # MAIN ALONE, though the environment admits a release branch: this is main's test.
+    if: github.ref == 'refs/heads/main'
+    # ONE AT A TIME, on the one scale set below, and never cancelled for a newer one. The
+    # job's and not the workflow's, so that a run this skips takes no waiting run's place.
+    concurrency:
+      group: local-lifecycle
+      cancel-in-progress: false
     runs-on: ubuntu-24.04
     environment: acceptance
-    # Its bootstrap's own bounds end at 1350s and its two drains at 15m and 12m.
+    # The build, then the script's own bounds: 23m for systemd to be up and 45m for the test.
     timeout-minutes: 90
     permissions:
       contents: read
     env:
-      # THE SAME NAME EVERY RUN, so a scale set a run left behind, which only a runner that
-      # died can, is the one the next run removes before it starts. GitHub shows it on the
-      # organization's Default runner group under this name.
+      # THE SAME NAME EVERY RUN, so a scale set a run left behind, because its runner died or
+      # GitHub refused its last teardown, is the one the next run removes before it starts.
+      # GitHub shows it in the organization's Default runner group under this name.
       TIER: billet-local-lifecycle
     steps:
       - uses: actions/checkout@v6
@@ -139,7 +148,12 @@ jobs:
         if: ${{ always() && steps.lifecycle.outcome != 'skipped' }}
         run: |
           docker rm -f billet-systemd-lifecycle >/dev/null 2>&1 || true
-          "$RUNNER_TEMP/lifecycle/billet" teardown --tier "$TIER" --yes --config "$RUNNER_TEMP/lifecycle/here.yaml"
+          for pause in 5 15 0; do
+            "$RUNNER_TEMP/lifecycle/billet" teardown --tier "$TIER" --yes --config "$RUNNER_TEMP/lifecycle/here.yaml" && exit 0
+            sleep "$pause"
+          done
+          echo "::error::the scale set $TIER may still be on GitHub; the next run removes it"
+          exit 1
 
       - name: Remove the key
         if: always()

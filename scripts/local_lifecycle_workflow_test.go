@@ -3,6 +3,7 @@ package scripts_test
 import (
 	"maps"
 	"os"
+	"regexp"
 	"slices"
 	"strings"
 	"testing"
@@ -24,17 +25,18 @@ func TestTheLocalLifecycleRunKeepsItsKey(t *testing.T) {
 	var w struct {
 		On          map[string]yaml.Node `yaml:"on"`
 		Permissions map[string]string    `yaml:"permissions"`
-		Concurrency struct {
-			Group  string `yaml:"group"`
-			Cancel bool   `yaml:"cancel-in-progress"`
-		} `yaml:"concurrency"`
-		Env  map[string]string `yaml:"env"`
-		Jobs map[string]struct {
+		Jobs        map[string]struct {
+			If          string `yaml:"if"`
+			Concurrency struct {
+				Group  string `yaml:"group"`
+				Cancel bool   `yaml:"cancel-in-progress"`
+			} `yaml:"concurrency"`
 			Environment string            `yaml:"environment"`
 			Permissions map[string]string `yaml:"permissions"`
-			Env         map[string]string `yaml:"env"`
 			Steps       []struct {
 				Name string            `yaml:"name"`
+				Uses string            `yaml:"uses"`
+				With map[string]string `yaml:"with"`
 				If   string            `yaml:"if"`
 				Run  string            `yaml:"run"`
 				Env  map[string]string `yaml:"env"`
@@ -66,20 +68,24 @@ func TestTheLocalLifecycleRunKeepsItsKey(t *testing.T) {
 		t.Errorf("the workflow's own permissions are %v, want none", w.Permissions)
 	}
 
-	if w.Concurrency.Group != "local-lifecycle" || w.Concurrency.Cancel {
-		t.Errorf("runs share %+v, want one at a time and none cancelled", w.Concurrency)
-	}
-
 	job, ok := w.Jobs["lifecycle"]
 	if !ok || len(w.Jobs) != 1 {
 		t.Fatalf("the workflow's jobs are %q", slices.Sorted(maps.Keys(w.Jobs)))
+	}
+
+	if job.Concurrency.Group != "local-lifecycle" || job.Concurrency.Cancel {
+		t.Errorf("runs share %+v, want one at a time and none cancelled", job.Concurrency)
+	}
+
+	if job.If != "github.ref == 'refs/heads/main'" {
+		t.Errorf("the job runs if %q", job.If)
 	}
 
 	if job.Environment != "acceptance" || !maps.Equal(job.Permissions, map[string]string{"contents": "read"}) {
 		t.Errorf("the job runs in %q with %v", job.Environment, job.Permissions)
 	}
 
-	if n := strings.Count(string(body), "secrets."); n != 1 {
+	if n := len(regexp.MustCompile(`\bsecrets\b *[^A-Z ]`).FindAll(body, -1)); n != 1 {
 		t.Errorf("the workflow reads %d secrets, want the key alone and once", n)
 	}
 
@@ -91,8 +97,12 @@ func TestTheLocalLifecycleRunKeepsItsKey(t *testing.T) {
 			t.Errorf("the step %q is handed %v", s.Name, s.Env)
 		}
 
-		if strings.Contains(s.Run, "set -x") {
+		if regexp.MustCompile(`set -[a-z]*x|xtrace|sh -[a-z]*x`).MatchString(s.Run) {
 			t.Errorf("the step %q prints its commands", s.Name)
+		}
+
+		if strings.Contains(s.Uses, "artifact") || s.With["ref"] != "" {
+			t.Errorf("a step uses %s with %v", s.Uses, s.With)
 		}
 	}
 
@@ -108,7 +118,24 @@ func TestTheLocalLifecycleRunKeepsItsKey(t *testing.T) {
 		t.Error("the run does not remove its scale set both before and after")
 	}
 
-	if !strings.Contains(job.Steps[after].If, "always()") || job.Steps[key].If != "always()" {
+	script, err := os.ReadFile("test-systemd-lifecycle.sh")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// THE CONTAINER FIRST, by the name the test gives it: a control plane still running in it
+	// would make the scale set again.
+	container := regexp.MustCompile(`(?m)^name=(\S+)$`).FindStringSubmatch(string(script))
+	if container == nil {
+		t.Fatal("test-systemd-lifecycle.sh names no container")
+	}
+
+	gone := strings.Index(job.Steps[after].Run, "docker rm -f "+container[1]+" ")
+	if gone < 0 || gone > strings.Index(job.Steps[after].Run, teardown) {
+		t.Errorf("the last teardown does not remove the container %s first", container[1])
+	}
+
+	if job.Steps[after].If != "${{ always() && steps.lifecycle.outcome != 'skipped' }}" || job.Steps[key].If != "always()" {
 		t.Errorf("a cancelled run skips its cleanup: %q, %q", job.Steps[after].If, job.Steps[key].If)
 	}
 }
