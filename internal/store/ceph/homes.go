@@ -786,18 +786,7 @@ func (h *Homes) Revoke(ctx context.Context, owner agentauth.Owner, compute strin
 		}
 	}
 
-	// THE OUTPUT OF A KEY THAT IS STILL THERE CARRIES IT, and is dropped unread.
-	_, err = h.cmd(ctx, "auth", "get", "client."+entity)
-
-	switch {
-	case err == nil:
-		return fmt.Errorf("ceph: client.%s still exists after its home was deauthorized, so its key still "+
-			"works", entity)
-	case exitedWith(err, exitENOENT):
-		return nil
-	default:
-		return fmt.Errorf("ceph: could not tell whether client.%s is gone: %w", entity, err)
-	}
+	return h.keyGone(ctx, entity)
 }
 
 // groupThere is nil only on the cluster's word that the homes' group is there: `fs subvolumegroup getpath`

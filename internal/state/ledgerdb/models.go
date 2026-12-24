@@ -745,6 +745,7 @@ type WorkspaceComputeHome struct {
 	State       string
 	RecordedAt  string
 	RevokedAt   string
+	RevokedBy   string
 }
 
 type WorkspaceGeneration struct {
