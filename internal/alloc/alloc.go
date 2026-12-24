@@ -263,6 +263,9 @@ type Allocator struct {
 	// hostsUnenforced are the kinds of node no session with a list is placed on (WithHostsUnenforced).
 	hostsUnenforced []config.ProviderKind
 
+	// restarted holds the hosts that ran browser sessions until they registered again saying none (#2556).
+	restarted restartedHosts
+
 	// release is the build of the billet this allocator runs in (WithRelease): what a pool
 	// order's join token is minted under, and the one release such a token is spent under
 	// (#1591). Empty mints no pool token and spends none.
@@ -2759,6 +2762,10 @@ func (a *Allocator) RegisterNode(ctx context.Context, reg NodeRegistration) (int
 
 	var epoch int64
 
+	// another says what the registration before this one said was not this host's: its name was taken out of
+	// the fleet since, or moved to another backend or site.
+	another := false
+
 	err = a.db.Tx(ctx, func(tx *sql.Tx) error {
 		now := ts(a.now().UTC())
 
@@ -2826,6 +2833,7 @@ func (a *Allocator) RegisterNode(ctx context.Context, reg NodeRegistration) (int
 		current, currentSite := existing.Provider, existing.Site
 		currentShapes, currentFleet := existing.Ec2Shapes, existing.CodebuildFleet
 		existed := true
+		another = existing.DecommissionedAt != "" || existing.Provider != string(kind) || existing.Site != reg.Site
 
 		switch {
 		case errors.Is(err, sql.ErrNoRows):
@@ -3259,10 +3267,23 @@ func (a *Allocator) RegisterNode(ctx context.Context, reg NodeRegistration) (int
 
 		epoch = registered
 
+		// REMEMBERED BEFORE THE WRITE COMMITS, so no session reads the write without it, a write whose answer
+		// was lost included. One that rolls back leaves a memory nothing reads: the ledger still says the
+		// host runs them.
+		if existing.RunsBrowsers == 1 && !reg.RunsBrowsers && !another {
+			a.restarted.remember(name, existing.GoldenStore, a.now())
+		}
+
 		return nil
 	})
 	if err != nil {
 		return 0, err
+	}
+
+	// NOT FORGOTTEN BECAUSE IT RUNS THEM NOW: a session judged on the ledger as it was before this write asks
+	// the memory after it, and nothing uses it for a host that says it runs them.
+	if another {
+		a.restarted.forget(name)
 	}
 
 	return epoch, nil

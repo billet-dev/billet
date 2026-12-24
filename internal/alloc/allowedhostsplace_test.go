@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"slices"
 	"testing"
+	"time"
 
 	"github.com/billet-dev/billet/internal/config"
 )
@@ -276,6 +277,10 @@ func TestAListedSessionWaitsForItsHostAfterARestart(t *testing.T) {
 		"ran no session": {BrowserHostsWireVersion, false, false, func(t *testing.T, a *Allocator) {
 			t.Helper()
 			execRawNodes(t, a, `UPDATE nodes SET live = 0`)
+
+			// ITS GOLDEN'S BUILD REGISTERED IT AS RUNNING THEM, which is waited for only so long (#2556).
+			now := a.now()
+			a.now = func() time.Time { return now.Add(restartWithin) }
 		}},
 	} {
 		a, epoch := newBrowserAllocator(t, nil)
@@ -309,6 +314,197 @@ func TestAListedSessionWaitsForItsHostAfterARestart(t *testing.T) {
 
 			if !errors.Is(err, want) || errors.Is(err, ErrNoCapacity) != tc.waits {
 				t.Errorf("%s: %s answered %v, want %v", name, what, err, want)
+			}
+		}
+	}
+}
+
+// registerNothingYet registers wsHost as a Firecracker host whose store does not answer as it comes up does:
+// it says nothing of goldens, workspaces or browser sessions, and its fingerprint is asked of nobody.
+func registerNothingYet(t *testing.T, a *Allocator) {
+	t.Helper()
+	registerNothingYetAt(t, a, BrowserHostsWireVersion)
+}
+
+func registerNothingYetAt(t *testing.T, a *Allocator, wire int) {
+	t.Helper()
+
+	reg := testRegistration(wsHost, config.ProviderFirecracker)
+	reg.VCPU, reg.Memory = 8, 16*config.GiB
+	reg.WireMax, reg.WireVersion = wire, wire
+
+	if _, err := a.RegisterNode(t.Context(), reg); err != nil {
+		t.Fatalf("RegisterNode: %v", err)
+	}
+}
+
+// A HOST THAT RAN SESSIONS AND REGISTERS AGAIN SAYING NONE IS STARTING (#2556), for restartWithin from the
+// first such registration however often it says so again, in contact, cordoned or gone again; a listed
+// session waits for it, and is then refused. One that says it runs them again is placed.
+func TestAListedSessionWaitsForAHostThatRanSessionsAndIsStartingAgain(t *testing.T) {
+	t.Parallel()
+
+	at := time.Date(2026, 12, 24, 9, 0, 0, 0, time.UTC)
+	now := at
+
+	a, epoch := newBrowserAllocator(t, nil)
+	a.now = func() time.Time { return now }
+	g := publishedBrowserGolden(t, a, epoch)
+	listed := aSessionRequest(newApp(t, a), g)
+	listed.AllowedHosts = []string{"example.com"}
+
+	// judged is the read's judgement, which passes a host held out of placement: the golden's own placement,
+	// the transaction's, answers for it.
+	answers := func(when string, want, judged error) {
+		t.Helper()
+
+		if _, _, err := a.CreateBrowserSession(t.Context(), listed); !errors.Is(err, want) ||
+			errors.Is(err, ErrNoCapacity) != errors.Is(want, ErrBrowserHostStarting) {
+			t.Errorf("%s: the transaction answered %v, want %v", when, err, want)
+		}
+
+		if err := a.JudgeSessionAllowedHosts(t.Context(), listed); !errors.Is(err, judged) {
+			t.Errorf("%s: the read's judgement answered %v, want %v", when, err, judged)
+		}
+	}
+
+	registerBrowserHost(t, a, wsHost, BrowserHostsWireVersion, 8, true)
+	registerNothingYet(t, a)
+	answers("as it registers again", ErrBrowserHostStarting, ErrBrowserHostStarting)
+
+	execRawNodes(t, a, `UPDATE nodes SET drained = 1, cordoned_at = 'x', cordon_actor = 'ops'`)
+	answers("cordoned meanwhile", ErrBrowserHostStarting, nil)
+
+	execRawNodes(t, a, `UPDATE nodes SET drained = 0, cordoned_at = '', cordon_actor = '', live = 0`)
+	answers("gone again meanwhile", ErrBrowserHostStarting, nil)
+
+	now = at.Add(restartWithin - time.Second)
+	registerNothingYet(t, a)
+	answers("just inside the bound, having said so again", ErrBrowserHostStarting, ErrBrowserHostStarting)
+
+	now = at.Add(restartWithin)
+	answers("at the bound", ErrAllowedHostsNotEnforced, ErrAllowedHostsNotEnforced)
+
+	registerBrowserHost(t, a, wsHost, BrowserHostsWireVersion, 8, true)
+
+	if _, cmp, err := a.CreateBrowserSession(t.Context(), listed); err != nil || cmp.Node != wsHost {
+		t.Errorf("once it says it runs them the session answered %v on %q, want it placed on %s", err, cmp.Node, wsHost)
+	}
+}
+
+// A HOST THAT SAYS IT RUNS SESSIONS AGAIN IS STILL REMEMBERED: a session judged on the ledger as it was
+// just before asks the memory just after, and would otherwise be refused for good as the host became ready.
+func TestAHostThatRunsSessionsAgainIsStillRemembered(t *testing.T) {
+	t.Parallel()
+
+	a, _ := newBrowserAllocator(t, nil)
+	registerBrowserHost(t, a, wsHost, BrowserHostsWireVersion, 8, true)
+
+	if _, before := a.restarted.before(wsHost, a.now()); before {
+		t.Fatal("a host that never said it runs none is remembered")
+	}
+
+	registerNothingYet(t, a)
+	registerBrowserHost(t, a, wsHost, BrowserHostsWireVersion, 8, true)
+
+	if _, before := a.restarted.before(wsHost, a.now()); !before {
+		t.Error("a host that runs sessions again was forgotten")
+	}
+}
+
+// WHAT RAN SESSIONS WAS NOT THIS HOST where its name was taken out of the fleet since, or was on another
+// backend or at another site, so a host registering under it saying none is not waited for, remembered
+// already or not.
+func TestAHostStartingAgainUnderAnothersNameIsNotWaitedFor(t *testing.T) {
+	t.Parallel()
+
+	for name, was := range map[string]string{
+		"taken out of the fleet": `decommissioned_at = 'x'`,
+		"on another backend":     `provider = 'docker'`,
+		"at another site":        `site = 'elsewhere'`,
+	} {
+		for _, remembered := range []bool{true, false} {
+			a, epoch := newBrowserAllocator(t, nil)
+			listed := aSessionRequest(newApp(t, a), publishedBrowserGolden(t, a, epoch))
+			listed.AllowedHosts = []string{"example.com"}
+
+			registerBrowserHost(t, a, wsHost, BrowserHostsWireVersion, 8, true)
+
+			if remembered {
+				registerNothingYet(t, a)
+			}
+
+			if err := a.JudgeSessionAllowedHosts(t.Context(), listed); errors.Is(err, ErrBrowserHostStarting) != remembered {
+				t.Fatalf("%s, before: %v, want a wait %t", name, err, remembered)
+			}
+
+			execRawNodes(t, a, `UPDATE nodes SET `+was)
+			registerNothingYet(t, a)
+
+			if err := a.JudgeSessionAllowedHosts(t.Context(), listed); !errors.Is(err, ErrAllowedHostsNotEnforced) {
+				t.Errorf("%s, remembered %t: %v, want ErrAllowedHostsNotEnforced", name, remembered, err)
+			}
+		}
+	}
+}
+
+// BESIDE A HOST THAT ENFORCES LISTS, a session waits for the one starting again only where the golden is that
+// host's to run: on its store, though it has not said which yet, and not called stale by the other's
+// fingerprint, listed or not.
+func TestASessionWaitsForItsGoldensHostStartingAgainBesideAnother(t *testing.T) {
+	t.Parallel()
+
+	for name, tc := range map[string]struct {
+		store, otherStore string
+		how               string
+		waits, stale      bool
+	}{
+		"its own store":                  {wsStore, "third-store", "", true, false},
+		"beside another fingerprint":     {wsStore, wsStore, "", true, false},
+		"cordoned beside another":        {wsStore, wsStore, "cordoned", true, false},
+		"beside another, past the bound": {wsStore, wsStore, "waited for", false, true},
+		"below the wire of lists":        {wsStore, wsStore, "below", false, false},
+		"another store":                  {"fourth-store", "third-store", "", false, false},
+		"another store beside another":   {"fourth-store", wsStore, "", false, true},
+	} {
+		for _, isListed := range []bool{true, false} {
+			a, epoch := newBrowserAllocator(t, nil)
+			g := publishedBrowserGolden(t, a, epoch)
+
+			if err := a.MarkGoldenShared(t.Context(), g.ID); err != nil {
+				t.Fatalf("MarkGoldenShared: %v", err)
+			}
+
+			registerFingerprintedOn(t, a, wsHost, tc.store, browserImage, wsFingerprint, BrowserHostsWireVersion, 8)
+			registerFingerprintedOn(t, a, "elsewhere", tc.otherStore, browserImage, "sha256:another",
+				BrowserHostsWireVersion, 8)
+
+			if tc.how == "below" {
+				registerNothingYetAt(t, a, BrowserHostsWireVersion-1)
+			} else {
+				registerNothingYet(t, a)
+			}
+
+			switch tc.how {
+			case "cordoned":
+				if err := a.CordonNode(t.Context(), wsHost, "test"); err != nil {
+					t.Fatalf("CordonNode: %v", err)
+				}
+			case "waited for":
+				now := a.now()
+				a.now = func() time.Time { return now.Add(restartWithin) }
+			}
+
+			req := aSessionRequest(newApp(t, a), g)
+			if isListed {
+				req.AllowedHosts = []string{"example.com"}
+			}
+
+			_, _, err := a.CreateBrowserSession(t.Context(), req)
+			if !errors.Is(err, ErrNoCapacity) || errors.Is(err, ErrGoldenStale) != tc.stale ||
+				errors.Is(err, ErrBrowserHostStarting) != (tc.waits && isListed) {
+				t.Errorf("%s, listed %t: %v, want no room, stale %t, a wait for its host %t", name, isListed, err,
+					tc.stale, tc.waits)
 			}
 		}
 	}

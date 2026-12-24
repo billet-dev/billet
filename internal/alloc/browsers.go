@@ -1,6 +1,7 @@
 package alloc
 
 import (
+	"cmp"
 	"context"
 	"database/sql"
 	"errors"
@@ -251,14 +252,20 @@ func (a *Allocator) createSessionTx(ctx context.Context, tx *sql.Tx, req Browser
 		enforcing := false
 
 		// starting says a host that will run this golden and enforce a list once it has started is
-		// live (#2279), at the enforcing wire, at an offered site, of the golden's provider: one whose
-		// compute is browser sessions alone that has not yet said it runs them (its store, unsaid
+		// live (#2279), at the enforcing wire, at an offered site, of the golden's provider: one that
+		// has not yet said it runs them and is starting (browsersStarting; its store, unsaid
 		// until then, may be the golden's), or one that says so, on the golden's store, not yet asked
 		// its fingerprint for the golden since it registered. A listed session's golden that no
 		// enforcing host could run waits for it, never answering ErrNoEnforcingHost, which a walk of
 		// goldens turns into a 501; a host asked that answered another fingerprint is the stale
 		// golden's answer, never a wait.
 		starting := false
+
+		// comingBack says a host that ran sessions from the golden's store until it registered again, and did
+		// not answer another fingerprint, is starting: the golden may be its own, so it is not stale for that
+		// long (restartWithin), whether or not the session has a list. A host that has yet to run its first
+		// session keeps no golden from stale, since nothing bounds how long it may take.
+		comingBack := false
 
 		// couldOn says a host of fingerprints could run this golden, room, its own address and its
 		// wire aside.
@@ -291,9 +298,17 @@ func (a *Allocator) createSessionTx(ctx context.Context, tx *sql.Tx, req Browser
 			func(n nodeRow, c workspaceCaps) bool {
 				could := couldOn(func(node string) bool { return matching[node] }, n, c)
 				enforcing = enforcing || (could && a.enforces(n.provider) && n.wire >= BrowserHostsWireVersion)
+
+				if store, before := a.restarted.before(n.name, a.now()); before && !c.browsers && !other[n.name] {
+					// ON WHAT IT RAN BEFORE, but for the store where it names one now.
+					c := workspaceCaps{browsers: true, store: cmp.Or(c.store, store)}
+					comingBack = comingBack || couldOn(func(string) bool { return true }, n, c)
+				}
+
 				if !could && a.enforces(n.provider) && n.wire >= BrowserHostsWireVersion && a.browserSiteOffered(n.site) &&
 					n.provider == golden.Provider && (golden.Shared || present[n.name]) {
-					unready := !c.browsers && !n.provider.RunsJobs() && (c.store == "" || c.store == golden.StoreID)
+					store, coming := a.browsersStarting(n, c.store)
+					unready := !c.browsers && coming && (store == "" || store == golden.StoreID)
 					// ASKED ONLY WHERE IT WILL BE: an alias golden's fingerprint is asked of a host at
 					// GoldenFingerprintWireVersion or newer, a pinned one's of any, as the workspace
 					// controller asks them, so a host never asked is no wait.
@@ -327,7 +342,7 @@ func (a *Allocator) createSessionTx(ctx context.Context, tx *sql.Tx, req Browser
 		anyFingerprint := func(string) bool { return true }
 
 		stale := false
-		if !ok {
+		if !ok && !comingBack {
 			stale, err = a.goldenStale(ctx, tx, golden, other, func(n nodeRow, c workspaceCaps) bool {
 				return couldOn(anyFingerprint, n, c)
 			}, func(n nodeRow, c workspaceCaps) bool {
