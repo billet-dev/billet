@@ -99,6 +99,9 @@ var (
 	// ErrBrowserHostStarting is a session with a list of allowed hosts while the host that will run
 	// and enforce it is starting (#2279): a wait, answered 503.
 	ErrBrowserHostStarting = errors.New("api: the host that runs browser sessions is starting")
+	// ErrBrowsersSealed is a session while the deployment admits no new work (#2317): being drained, or
+	// stopped, upgraded or started again. A wait, answered 503: nothing was recorded.
+	ErrBrowsersSealed = errors.New("api: this deployment is not accepting new browser sessions now")
 	// ErrBrowserGoldenStale is a session every browser golden of which no host can restore any more
 	// (#1678): built under a host build none has now, which a rebuild, not a retry, changes.
 	ErrBrowserGoldenStale = errors.New("api: every browser golden is one no host can restore any more")
@@ -282,6 +285,9 @@ var (
 	refuseBrowserHostStarting = &Refusal{http.StatusServiceUnavailable, CodeUnavailable,
 		"the host that runs this deployment's browser sessions is starting, or away, and has not yet said it can " +
 			"run one; try again"}
+	refuseBrowsersSealed = &Refusal{http.StatusServiceUnavailable, CodeUnavailable,
+		"this deployment is not accepting new browser sessions just now, as while it is drained, stopped or started " +
+			"again; nothing was started; try again"}
 	refuseAllowedHostsNotEnforced = &Refusal{http.StatusNotImplemented, CodeNotOffered,
 		"a session with a list of allowed hosts is not offered: no host that could run its browser golden " +
 			"enforces one; asking again will not change that until such a host is upgraded or can run it"}
@@ -415,9 +421,10 @@ func (a *API) startBrowserSession(w http.ResponseWriter, r *http.Request, g *web
 	case err != nil:
 		refused := browserRefusal(err)
 
-		// WHAT TIME ALONE MAY MEND SAYS WHEN TO ASK AGAIN: a host that is starting, or room. Another
-		// 503 is a read that failed, or a golden or a list only a person mends.
-		if refused == refuseBrowserHostStarting || refused == refuseNoBrowserRoom {
+		// WHAT TIME ALONE MAY MEND SAYS WHEN TO ASK AGAIN: a host that is starting, a deployment that
+		// admits nothing for now, or room. Another 503 is a read that failed, or a golden or a list
+		// only a person mends.
+		if refused == refuseBrowserHostStarting || refused == refuseBrowsersSealed || refused == refuseNoBrowserRoom {
 			w.Header().Set("Retry-After", strconv.Itoa(browserRetrySeconds))
 		}
 
@@ -601,6 +608,8 @@ func browserRefusal(err error) *Refusal {
 		return refuseAllowedHostsNotEnforced
 	case errors.Is(err, ErrBrowserHostStarting):
 		return refuseBrowserHostStarting
+	case errors.Is(err, ErrBrowsersSealed):
+		return refuseBrowsersSealed
 	case errors.Is(err, ErrBrowserGoldenStale):
 		return refuseBrowserGoldenStale
 	case errors.Is(err, ErrAllowedHostsUnreadable):

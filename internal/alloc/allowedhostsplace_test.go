@@ -438,9 +438,10 @@ func TestAHostIsWaitedForItsFingerprintOnlyWhereItWillBeAsked(t *testing.T) {
 	}
 }
 
-// A SESSION REFUSED WHILE ITS ONE NODE RESTARTS IS ALWAYS A WAIT (#2317), from the withdrawal its process
-// sends as it stops until its successor can take it: with a list or without one, a start answers a refusal
-// the API says to ask again after, never the not offered a client takes as final; and then it is placed.
+// A SESSION REFUSED WHILE ITS ONE NODE RESTARTS IS A WAIT (#2317), from the withdrawal its process sends as
+// it stops until a successor that registers ready can take it: with a list or without one, a start answers
+// no room or a host starting, which the API says when to ask again after (TestAStartsRefusalIsTheAPIsWord
+// and api's), never the not offered a client takes as final; and then it is placed.
 func TestASessionWaitsOutItsNodesRestart(t *testing.T) {
 	t.Parallel()
 
@@ -481,7 +482,13 @@ func TestASessionWaitsOutItsNodesRestart(t *testing.T) {
 			}
 		}
 
+		// AN ORDINARY HOST BEFORE ITS STOP, asked its fingerprint under the registration it then withdraws, so
+		// only the withdrawal, and then that registration's end, keeps a session from it.
 		stopping := register("before")
+		if err := a.RecordNodeFingerprint(t.Context(), wsHost, stopping, g.FingerprintKey(), wsFingerprint); err != nil {
+			t.Fatalf("RecordNodeFingerprint: %v", err)
+		}
+
 		if err := a.NodeWithdrawn(t.Context(), wsHost, stopping, "before"); err != nil {
 			t.Fatalf("NodeWithdrawn: %v", err)
 		}

@@ -314,6 +314,8 @@ func TestAStartIsRefusedAsItShouldBe(t *testing.T) {
 			http.StatusNotImplemented, api.CodeNotOffered, ""},
 		"a list whose host is starting": {api.ErrBrowserHostStarting, `{"allowed_hosts": ["a.example"]}`,
 			http.StatusServiceUnavailable, api.CodeUnavailable, "5"},
+		"a deployment admitting nothing for now": {api.ErrBrowsersSealed, `{}`, http.StatusServiceUnavailable,
+			api.CodeUnavailable, "5"},
 		"two lists naming nothing in common": {api.ErrAllowedHostsConflict, `{"context_id": "c1"}`,
 			http.StatusConflict, api.CodeAllowedHostsConflict, ""},
 		"a list billet did not write": {api.ErrAllowedHostsUnreadable, `{}`, http.StatusServiceUnavailable,
