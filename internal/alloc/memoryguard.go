@@ -33,8 +33,9 @@ type MemoryReading struct {
 	// include whole.
 	Running map[string]bool
 	// Adopted is what each guest the node adopted and proved running held of the host's
-	// memory, by lease, read before MemAvailable: so much of its charge the reading
-	// includes. Every other open charge on the host is counted against it.
+	// memory, by lease, the lesser of a read on each side of MemAvailable's: so much of
+	// its charge the reading includes. Every other open charge on the host is counted
+	// against it.
 	Adopted map[string]config.ByteSize
 	// At is when the plane received it, on the plane's own clock.
 	At time.Time

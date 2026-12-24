@@ -1,6 +1,7 @@
 package app
 
 import (
+	"fmt"
 	"maps"
 	"os"
 	"path/filepath"
@@ -164,13 +165,13 @@ func TestAdoptedMemoryIsWhatWasHeldThroughout(t *testing.T) {
 
 			info, pressure := procFiles(t, meminfo, memoryPressure)
 			guests := changingGuests{reads: new(int), asked: func(read int) map[string]int64 {
+				// THE HOST CHANGES AS EACH READ ENDS, so only a MemAvailable read between the
+				// two says 1 MiB.
+				if err := os.WriteFile(info, fmt.Appendf(nil, "MemAvailable: %d kB\n", 1024*(read+1)), 0o600); err != nil {
+					t.Error(err)
+				}
 				if read > 0 {
 					return tc.after
-				}
-				// THE HOST CHANGES AS THE FIRST READ ENDS, so only a MemAvailable read after it
-				// says 1 MiB.
-				if err := os.WriteFile(info, []byte("MemAvailable: 1024 kB\n"), 0o600); err != nil {
-					t.Error(err)
 				}
 
 				return tc.before

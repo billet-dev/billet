@@ -8,9 +8,10 @@ import (
 )
 
 // AdoptedMemory is, for each lease in custody whose guest is proved running now, the
-// bytes of the host's memory that guest holds (usage.Reader.HeldMemory). A guarded
-// node's memory reading carries it, read before MemAvailable, so that what an adopted
-// guest has taken is not counted against the reading a second time (#2564).
+// bytes of the host's memory that guest holds (usage.Reader.HeldMemory). It is ONE READ,
+// and a guarded node's memory reading carries the lesser of two, one on each side of
+// MemAvailable's, so that what an adopted guest has taken is not counted against the
+// reading a second time (#2564).
 //
 // THE PROOF IS THE GUEST'S OWN PROCESS: the backend named it and proved it the
 // instance's (a microVM's VMM by its jail, a container's init by its cgroup), and it is

@@ -9,6 +9,7 @@ import (
 	"testing"
 
 	"github.com/billet-dev/billet/internal/config"
+	"github.com/billet-dev/billet/internal/dispatch"
 	"github.com/billet-dev/billet/internal/provider"
 	"github.com/billet-dev/billet/internal/usage"
 )
@@ -134,6 +135,26 @@ func TestAGuestNotProvedAtItsAdoptionIsAskedAboutAgain(t *testing.T) {
 	}
 	if got := h.p.targets.Load(); got != asked {
 		t.Fatalf("a proved guest was asked about %d more times", got-asked)
+	}
+}
+
+// A GUEST BEING TORN DOWN IS NOT ASKED ABOUT: its teardown waits for no answer that only
+// a guest left running needs.
+func TestAGuestBeingTornDownIsNotAskedAbout(t *testing.T) {
+	h := adoptGuest(t, errors.New("the jail could not be read"))
+	h.p.asyncTeardown = true
+	asked := h.p.targets.Load()
+	h.r.mu.Lock()
+	request := h.r.custody[h.lease].requestID
+	h.r.mu.Unlock()
+	if err := h.r.Destroy(t.Context(), request); !errors.Is(err, dispatch.ErrCustody) {
+		t.Fatalf("Destroy = %v, want the unconfirmed teardown held in custody", err)
+	}
+	if err := h.r.Tend(t.Context()); err != nil && !errors.Is(err, dispatch.ErrCustody) {
+		t.Fatalf("Tend: %v", err)
+	}
+	if got := h.p.targets.Load() - asked; got != 0 {
+		t.Fatalf("a guest being torn down was asked about %d times", got)
 	}
 }
 

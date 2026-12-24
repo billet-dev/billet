@@ -983,6 +983,13 @@ func TestAJobIsReportedOnceAcrossReadoptions(t *testing.T) {
 		t.Fatalf("Recover: %v", err)
 	}
 	targets := h.p.targets.Load()
+	// THE ANSWER IS KEPT FOR ITS MEMORY TOO, with no tend to ask for it again.
+	next.mu.Lock()
+	entry := next.custody[h.lease.ID]
+	next.mu.Unlock()
+	if entry == nil || entry.memory.Load() == nil {
+		t.Error("measuring an adopted job did not keep where its memory is read")
+	}
 	if err := next.Recover(t.Context()); err != nil {
 		t.Fatalf("Recover again: %v", err)
 	}

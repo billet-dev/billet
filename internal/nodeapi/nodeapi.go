@@ -2864,11 +2864,13 @@ type MemoryReportRequest struct {
 	// includes whole. Every other charge on the host counts against it.
 	RunningLeases []string `json:"running_leases,omitempty"`
 	// AdoptedMemory is, by lease, the bytes each guest the node adopted and proved
-	// running held, read before MemAvailable (VersionAdoptedMemory): so much of the
-	// lease's charge the reading includes, and the rest counts against it.
+	// running held throughout (VersionAdoptedMemory): THE LESSER OF WHAT IT HELD JUST
+	// BEFORE AND JUST AFTER MemAvailable was read, since either alone credits what a guest
+	// gave back or took in between. So much of the lease's charge the reading includes,
+	// and the rest counts against it.
 	AdoptedMemory map[string]int64 `json:"adopted_memory,omitempty"`
 }
 
-// MaxRunningLeases bounds a memory report's running leases, and its adopted ones: far past what one host
-// runs at once.
+// MaxRunningLeases bounds a memory report's running leases, and its adopted ones: far
+// past what one host runs at once.
 const MaxRunningLeases = 4096
