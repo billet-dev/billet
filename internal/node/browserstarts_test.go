@@ -20,7 +20,8 @@ import (
 )
 
 // HOW LONG SINCE AN IMAGE LAST STARTED IS KEPT ACROSS THE NODE'S PROCESSES: none for one not started
-// since the record began, which is said beside it, a duration after, and each image its own.
+// since the record began, which is said beside it, a duration after, and each image its own. A start
+// asked again is measured from what its first was, and one whose guest already runs moves nothing.
 func TestWhenAnImageLastStartedIsKept(t *testing.T) {
 	t.Parallel()
 
@@ -28,18 +29,29 @@ func TestWhenAnImageLastStartedIsKept(t *testing.T) {
 	first := time.Date(2026, 12, 24, 10, 0, 0, 0, time.UTC)
 
 	for _, step := range []struct {
-		image string
-		after time.Duration
-		want  string
+		image, compute string
+		running        bool
+		after          time.Duration
+		want           string
 	}{
-		{"a", 0, noneBefore}, {"a", 20 * time.Minute, "20m0s"}, {"b", 21 * time.Minute, noneBefore},
-		{"a", 2 * time.Hour, "1h40m0s"}, {"a", time.Hour, notKnown}, {"a", 61 * time.Minute, "1m0s"},
+		{"a", "c1", false, 0, noneBefore},
+		{"a", "c1", false, time.Minute, noneBefore},
+		{"a", "c1", true, 2 * time.Minute, noneBefore},
+		{"a", "c2", false, 21 * time.Minute, "20m0s"},
+		{"a", "c2", false, 22 * time.Minute, "21m0s"},
+		{"a", "c2", true, time.Hour, "21m0s"},
+		{"a", "c1", true, time.Hour, notKnown},
+		{"b", "c3", false, time.Hour, noneBefore},
+		{"a", "c4", false, 82 * time.Minute, "1h0m0s"},
+		{"a", "c5", false, 80 * time.Minute, notKnown},
+		{"a", "c6", false, 81 * time.Minute, "1m0s"},
 	} {
 		// A NODE PROCESS OF ITS OWN each time.
-		got, since, err := (&imageStarts{path: path}).note(step.image, func() time.Time { return first.Add(step.after) })
+		got, since, err := (&imageStarts{path: path}).note(step.image, step.compute, step.running,
+			func() time.Time { return first.Add(step.after) })
 		if err != nil || got != step.want || !since.Equal(first) {
-			t.Errorf("%s at %s: answered %q since %s (%v), want %q since %s", step.image, step.after, got, since, err,
-				step.want, first)
+			t.Errorf("%s for %s at %s: answered %q since %s (%v), want %q since %s", step.image, step.compute, step.after,
+				got, since, err, step.want, first)
 		}
 	}
 }
@@ -48,8 +60,6 @@ func TestWhenAnImageLastStartedIsKept(t *testing.T) {
 // begun again, one that cannot be read is left as it is, and a node keeping none knows nothing.
 func TestAnImagesLastStartThatCannotBeReadIsNotAFirst(t *testing.T) {
 	t.Parallel()
-
-	now := time.Now
 
 	for name, body := range map[string]string{
 		"not JSON": "{", "another schema": `{"schema":2,"since":"2026-12-24T10:00:00Z","starts":{}}`,
@@ -62,52 +72,80 @@ func TestAnImagesLastStartThatCannotBeReadIsNotAFirst(t *testing.T) {
 
 		s := &imageStarts{path: path}
 
-		if got, _, err := s.note("a", now); err != nil || got != notKnown {
+		if got, _, err := s.note("a", "c1", false, time.Now); err != nil || got != notKnown {
 			t.Errorf("%s: answered %q, %v; want unknown", name, got, err)
 		}
 
-		if got, _, err := s.note("b", now); err != nil || got != noneBefore {
+		if got, _, err := s.note("b", "c2", false, time.Now); err != nil || got != noneBefore {
 			t.Errorf("%s: the record begun again answered %q, %v; want none", name, got, err)
 		}
 	}
 
-	dir := t.TempDir()
-	if got, since, err := (&imageStarts{path: dir}).note("a", now); err == nil || got != notKnown || !since.IsZero() {
-		t.Errorf("a record that is a directory answered %q since %s, %v; want unknown and its error", got, since, err)
-	}
-
 	var none *imageStarts
-	if got, _, err := none.note("a", now); err != nil || got != notKnown {
+	if got, _, err := none.note("a", "c1", false, time.Now); err != nil || got != notKnown {
 		t.Errorf("a node keeping none answered %q, %v; want unknown", got, err)
 	}
 }
 
-// AN IMAGE THE RECORD FORGOT IS NEVER SAID TO HAVE HAD NO START in the time the record speaks for.
+// A START THAT COULD NOT BE KEPT IS NEVER LATER SAID NOT TO HAVE BEEN: the record speaks for no time
+// before it once it is written again.
+func TestAStartThatCouldNotBeKeptMovesWhenTheRecordBegan(t *testing.T) {
+	t.Parallel()
+
+	path := filepath.Join(t.TempDir(), "starts.json")
+	first := time.Date(2026, 12, 24, 10, 0, 0, 0, time.UTC)
+	at := func(after time.Duration) func() time.Time { return func() time.Time { return first.Add(after) } }
+	s := &imageStarts{path: path}
+
+	if _, _, err := s.note("a", "c1", false, at(0)); err != nil {
+		t.Fatal(err)
+	}
+
+	// THE RECORD OUT OF THE WAY, and a directory in its place.
+	kept := path + ".kept"
+	if err := errors.Join(os.Rename(path, kept), os.Mkdir(path, 0o700)); err != nil {
+		t.Fatal(err)
+	}
+
+	if got, since, err := s.note("b", "c2", false, at(time.Minute)); err == nil || got != notKnown || !since.IsZero() {
+		t.Errorf("a record that is a directory answered %q since %s, %v; want unknown and its error", got, since, err)
+	}
+
+	if err := errors.Join(os.Remove(path), os.Rename(kept, path)); err != nil {
+		t.Fatal(err)
+	}
+
+	got, since, err := s.note("b", "c3", false, at(time.Hour))
+	if err != nil || got != noneBefore || !since.Equal(first.Add(time.Minute)) {
+		t.Errorf("the next start answered %q since %s, %v; want none since the one lost", got, since, err)
+	}
+}
+
+// AN IMAGE THE RECORD FORGOT IS NEVER SAID TO HAVE HAD NO START in the time the record speaks for,
+// and the image being noted is never the one forgotten, whatever its clock says.
 func TestForgettingAnImageMovesWhenTheRecordBegan(t *testing.T) {
 	t.Parallel()
 
 	s := &imageStarts{path: filepath.Join(t.TempDir(), "starts.json")}
 	first := time.Date(2026, 12, 24, 10, 0, 0, 0, time.UTC)
-	rec := imageStartsRecord{Schema: imageStartsSchema, Since: first, Starts: map[string]time.Time{}}
+	rec := imageStartsRecord{Schema: imageStartsSchema, Since: first, Starts: map[string]imageStart{}}
 
 	for i := range maxImageStarts {
-		rec.Starts[fmt.Sprintf("image-%03d", i)] = first.Add(time.Duration(i+1) * time.Minute)
+		rec.Starts[fmt.Sprintf("image-%03d", i)] = imageStart{At: first.Add(time.Duration(i+1) * time.Minute)}
 	}
 
 	if err := s.write(rec); err != nil {
 		t.Fatal(err)
 	}
 
-	later := func() time.Time { return first.Add(24 * time.Hour) }
-
-	got, since, err := s.note("another", later)
+	got, since, err := s.note("another", "c1", false, func() time.Time { return first.Add(-time.Hour) })
 	if err != nil || got != noneBefore || !since.Equal(first.Add(time.Minute)) {
 		t.Errorf("a start past the bound answered %q since %s, %v; want none since the forgotten one's start", got,
 			since, err)
 	}
 
-	if got, _, err := s.note("image-001", later); err != nil || got != "23h58m0s" {
-		t.Errorf("an image kept answered %q, %v", got, err)
+	if got, _, err := s.note("another", "c2", false, func() time.Time { return first }); err != nil || got != "1h0m0s" {
+		t.Errorf("the image noted past the bound answered %q, %v; want it kept", got, err)
 	}
 }
 
@@ -254,7 +292,7 @@ func TestAStartSaysWhereItsTimeWentInOneLine(t *testing.T) {
 				t.Errorf("the node's steps are %v, want the launch's 30 ms and its connector's 340", nodes)
 			}
 
-			for _, field := range []string{"ready_ms", "listening_ms", "engine_ms", "passkeys_ms"} {
+			for _, field := range []string{"profile_ms", "ready_ms", "listening_ms", "engine_ms", "passkeys_ms"} {
 				if _, ok := nodes[field].(float64); !ok {
 					t.Errorf("the node's steps say no %s: %v", field, nodes)
 				}
@@ -299,25 +337,75 @@ func TestAStartIsNotFailedForItsImagesRecord(t *testing.T) {
 	}
 }
 
-// A START WHOSE ENGINE FAILED STILL LOADED ITS IMAGE, so the next says how long ago that was.
-func TestAFailedEngineStartCountsAsItsImagesLast(t *testing.T) {
+// A START THAT FAILED MAY HAVE LOADED ITS IMAGE, so the next session's is measured from it, whether
+// its backend or its engine failed; and one asked again is not measured from itself, says its guest
+// ran already where it did, and is noted under its own image.
+func TestAFailedStartCountsAsItsImagesLast(t *testing.T) {
 	t.Parallel()
 
-	path := filepath.Join(t.TempDir(), "starts.json")
+	for name, tc := range map[string]struct {
+		launchErr, startErr error
+		resumed             bool
+	}{
+		"its backend": {launchErr: errors.New("the bridge did not answer")},
+		"its engine":  {startErr: guestbrowser.ErrStartFailed, resumed: true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
 
-	a, node := newAllocatorWithHost(t)
-	r := New(workspaceLedger{Allocator: a}, node, &fakeJIT{setID: 7},
-		newBrowsingHost(t, &fakeEngine{startErr: guestbrowser.ErrStartFailed}), nil, WithBrowserImageStarts(path))
+			path := filepath.Join(t.TempDir(), "starts.json")
+			engine := &fakeEngine{startErr: tc.startErr}
+			host := newBrowsingHost(t, engine)
+			host.launchErr = tc.launchErr
 
-	if res := r.WorkspaceCommand(t.Context(), nodeapi.CommandBrowserLaunch, aBrowserLaunch(t), false); res.OK {
-		t.Fatal("a start whose engine failed answered it started")
-	}
+			var logged bytes.Buffer
 
-	if got, _, err := (&imageStarts{path: path}).note("", time.Now); err != nil || got == noneBefore || got == notKnown {
-		t.Errorf("the next start of the image answered %q, %v; want how long ago", got, err)
-	}
+			a, node := newAllocatorWithHost(t)
+			r := New(workspaceLedger{Allocator: a}, node, &fakeJIT{setID: 7}, host,
+				slog.New(slog.NewJSONHandler(&logged, nil)), WithBrowserImageStarts(path))
 
-	if _, err := os.Stat(path); errors.Is(err, os.ErrNotExist) {
-		t.Error("the failed start kept no record")
+			cmd := aBrowserLaunch(t)
+			cmd.Golden.Disk = "gold@7"
+
+			if res := r.WorkspaceCommand(t.Context(), nodeapi.CommandBrowserLaunch, cmd, false); res.OK {
+				t.Fatal("a start that failed answered it started")
+			}
+
+			if line := startLine(t, &logged); line != nil {
+				t.Errorf("a start that failed wrote %v", line)
+			}
+
+			// ANOTHER SESSION'S, read by a process of its own from a copy, so it moves nothing here.
+			body, err := os.ReadFile(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			another := filepath.Join(t.TempDir(), "starts.json")
+			if err := os.WriteFile(another, body, 0o600); err != nil {
+				t.Fatal(err)
+			}
+
+			if got, _, err := (&imageStarts{path: another}).note("gold@7", "another", false, time.Now); err != nil ||
+				got == noneBefore || got == notKnown {
+				t.Errorf("the next session's start answered %q, %v; want how long ago", got, err)
+			}
+
+			host.mu.Lock()
+			host.launchErr = nil
+			host.mu.Unlock()
+
+			engine.mu.Lock()
+			engine.startErr = nil
+			engine.mu.Unlock()
+
+			if res := r.WorkspaceCommand(t.Context(), nodeapi.CommandBrowserLaunch, cmd, false); !res.OK {
+				t.Fatalf("the start asked again answered %s", res.Error)
+			}
+
+			if line := startLine(t, &logged); line["image_last_started"] != noneBefore || line["resumed"] != tc.resumed {
+				t.Errorf("the start asked again wrote %v; want none, and resumed %v", line, tc.resumed)
+			}
+		})
 	}
 }

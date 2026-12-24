@@ -45,17 +45,29 @@ func TestAnEngineSaysHowItsLaunchStarted(t *testing.T) {
 		t.Errorf("an engine that cannot read the request answered %v; want ErrEngineTooOld", err)
 	}
 
+	const five = `"admit":{"ms":1},"prepare":{"ms":1},"display":{"ms":1},"answer":{"ms":1},"port":{"ms":1}`
+
+	// THE SIX ALONE ARE AN ANSWER, their counters unsaid, so each line below fails for what it adds.
+	if got, err := StepsOf(t.Context(), replyFrom(t, `{"ok":true,"steps":{`+five+`,"page":{"ms":9}}}`+"\n"),
+		testLaunch); err != nil || got.Page.Millis != 9 || got.Page.ReadKiB != nil {
+		t.Errorf("six steps with no counter answered %+v, %v", got, err)
+	}
+
 	for name, line := range map[string]string{
 		"no steps":           `{"ok":true}`,
 		"steps null":         `{"ok":true,"steps":null}`,
-		"another step":       `{"ok":true,"steps":{"hello":{"ms":1}}}`,
-		"a negative time":    `{"ok":true,"steps":{"admit":{"ms":-1}}}`,
-		"a time past an age": `{"ok":true,"steps":{"page":{"ms":3600001}}}`,
-		"a negative count":   `{"ok":true,"steps":{"port":{"ms":1,"major_faults":-1}}}`,
-		"a count past any":   `{"ok":true,"steps":{"answer":{"ms":1,"read_kib":1099511627777}}}`,
-		"a word for a time":  `{"ok":true,"steps":{"admit":{"ms":"hello"}}}`,
-		"a state besides":    `{"ok":true,"state":"running","steps":{}}`,
-		"more after it":      `{"ok":true,"steps":{}}` + "\nhello",
+		"none of the steps":  `{"ok":true,"steps":{}}`,
+		"a step left out":    `{"ok":true,"steps":{` + five + `}}`,
+		"a step of no time":  `{"ok":true,"steps":{` + five + `,"page":{"read_kib":1}}}`,
+		"another step":       `{"ok":true,"steps":{` + five + `,"page":{"ms":1},"hello":{"ms":1}}}`,
+		"another name":       `{"ok":true,"steps":{` + five + `,"PAGE":{"ms":1}}}`,
+		"a negative time":    `{"ok":true,"steps":{` + five + `,"page":{"ms":-1}}}`,
+		"a time past an age": `{"ok":true,"steps":{` + five + `,"page":{"ms":3600001}}}`,
+		"a negative count":   `{"ok":true,"steps":{` + five + `,"page":{"ms":1,"major_faults":-1}}}`,
+		"a count past any":   `{"ok":true,"steps":{` + five + `,"page":{"ms":1,"read_kib":1099511627777}}}`,
+		"a word for a time":  `{"ok":true,"steps":{` + five + `,"page":{"ms":"hello"}}}`,
+		"a state besides":    `{"ok":true,"state":"running","steps":{` + five + `,"page":{"ms":1}}}`,
+		"more after it":      `{"ok":true,"steps":{` + five + `,"page":{"ms":1}}}` + "\nhello",
 	} {
 		_, err := StepsOf(t.Context(), replyFrom(t, line+"\n"), testLaunch)
 		if !errors.Is(err, ErrUnknown) || strings.Contains(err.Error(), "hello") {

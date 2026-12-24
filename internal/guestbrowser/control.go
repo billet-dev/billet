@@ -203,7 +203,7 @@ type controlReply struct {
 	// Passkeys is a passkeys reply's answer (#2452).
 	Passkeys PasskeyAnswer `json:"passkeys,omitempty"`
 	// Steps is a steps reply's answer.
-	Steps *StartSteps `json:"steps,omitempty"`
+	Steps json.RawMessage `json:"steps,omitempty"`
 }
 
 var (

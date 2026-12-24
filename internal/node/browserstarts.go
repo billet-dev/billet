@@ -52,21 +52,36 @@ type imageStartsRecord struct {
 	Schema int `json:"schema"`
 	// Since is when the record became whole: every start from then on is in it, so an image it
 	// does not name was not started by this node since, and before then nothing is known.
-	Since  time.Time            `json:"since"`
-	Starts map[string]time.Time `json:"starts"`
+	Since  time.Time             `json:"since"`
+	Starts map[string]imageStart `json:"starts"`
+}
+
+// imageStart is an image's last start: when, for which compute, and when the one before it was,
+// zero for none, so a start asked again is measured from the same one.
+type imageStart struct {
+	At      time.Time `json:"at"`
+	Compute string    `json:"compute"`
+	Before  time.Time `json:"before,omitzero"`
 }
 
 // imageStarts is the record's file and its one writer.
 type imageStarts struct {
 	mu   sync.Mutex
 	path string
+	// lost is the last start that could not be kept, zero for none: the record speaks for no time
+	// before it once it is written again.
+	lost time.Time
 }
 
-// note records a start of image now, and answers how long since the last one, in words: a
-// duration, none for an image not started since the record began, which it answers beside it, or
-// unknown. A record that is there and cannot be used says unknown, and one that does not parse is
-// begun again.
-func (s *imageStarts) note(image string, now func() time.Time) (string, time.Time, error) {
+// note records that compute asks a start of image now, before its backend is asked, so a launch that
+// fails after it loaded the image is counted; and answers how long since the start before it, in
+// words: a duration, none for an image not started since the record began, which it answers beside
+// it, or unknown. A record that is there and cannot be used says unknown, and one that does not
+// parse is begun again.
+//
+// A START ASKED AGAIN IS MEASURED FROM WHAT ITS FIRST WAS, never from itself; and one whose guest
+// already runs (running) loads nothing, so it moves nothing and answers only what its first did.
+func (s *imageStarts) note(image, compute string, running bool, now func() time.Time) (string, time.Time, error) {
 	if s == nil {
 		return notKnown, time.Time{}, nil
 	}
@@ -75,58 +90,106 @@ func (s *imageStarts) note(image string, now func() time.Time) (string, time.Tim
 	defer s.mu.Unlock()
 
 	at := now().UTC()
-	rec := imageStartsRecord{Schema: imageStartsSchema, Since: at, Starts: map[string]time.Time{}}
-	since := noneBefore
 
-	data, err := regularfile.ReadFile(s.path, maxImageStartsFile, regularfile.Options{NoFollow: true})
+	rec, whole, err := s.read(at)
+	if err != nil {
+		s.lost = at
+
+		return notKnown, time.Time{}, err
+	}
+
+	last, started := rec.Starts[image]
+	again := started && last.Compute == compute
+
+	if running {
+		if !again {
+			return notKnown, rec.Since, nil
+		}
+
+		return ago(last.Before, last.At), rec.Since, nil
+	}
+
+	start := imageStart{At: at, Compute: compute}
 
 	switch {
-	case errors.Is(err, fs.ErrNotExist):
-	case err != nil:
-		return notKnown, time.Time{}, fmt.Errorf("read when browser images last started: %w", err)
-	default:
-		var held imageStartsRecord
-		if json.Unmarshal(data, &held) != nil || held.Schema != imageStartsSchema || held.Starts == nil ||
-			held.Since.IsZero() {
-			since = notKnown
-
-			break
-		}
-
-		rec = held
-
-		if last, ok := rec.Starts[image]; ok {
-			// A CLOCK SET BACK SINCE cannot say how long it was.
-			since = notKnown
-			if ago := at.Sub(last); ago >= 0 {
-				since = ago.Round(time.Second).String()
-			}
-		}
+	case again:
+		start.Before = last.Before
+	case started:
+		start.Before = last.At
 	}
 
-	rec.Starts[image] = at
-	rec.prune()
+	since := ago(start.Before, at)
+	if !whole {
+		since = notKnown
+	}
+
+	rec.Starts[image] = start
+	rec.prune(image)
+
+	if s.lost.After(rec.Since) {
+		rec.Since = s.lost
+	}
 
 	if err := s.write(rec); err != nil {
+		s.lost = at
+
 		return since, rec.Since, err
 	}
+
+	s.lost = time.Time{}
 
 	return since, rec.Since, nil
 }
 
-// prune holds the record to maxImageStarts. WHAT IT FORGETS MOVES WHEN IT BEGAN, so an image it no
-// longer names is never said to have had no start in the time it speaks for.
-func (rec *imageStartsRecord) prune() {
+// ago is how long before at the start before it was, in words: none for no start, and unknown where
+// a clock set back since cannot say.
+func ago(before, at time.Time) string {
+	switch {
+	case before.IsZero():
+		return noneBefore
+	case at.Before(before):
+		return notKnown
+	default:
+		return at.Sub(before).Round(time.Second).String()
+	}
+}
+
+// read is the record held, or one begun at now where none is, and whether nothing before it was
+// lost: false for one that did not parse, which is begun again.
+func (s *imageStarts) read(now time.Time) (imageStartsRecord, bool, error) {
+	fresh := imageStartsRecord{Schema: imageStartsSchema, Since: now, Starts: map[string]imageStart{}}
+
+	data, err := regularfile.ReadFile(s.path, maxImageStartsFile, regularfile.Options{NoFollow: true})
+	if errors.Is(err, fs.ErrNotExist) {
+		return fresh, true, nil
+	}
+
+	if err != nil {
+		return imageStartsRecord{}, false, fmt.Errorf("read when browser images last started: %w", err)
+	}
+
+	var held imageStartsRecord
+	if json.Unmarshal(data, &held) == nil && held.Schema == imageStartsSchema && held.Starts != nil &&
+		!held.Since.IsZero() {
+		return held, true, nil
+	}
+
+	return fresh, false, nil
+}
+
+// prune holds the record to maxImageStarts, never forgetting noted. WHAT IT FORGETS MOVES WHEN IT
+// BEGAN, so an image it no longer names is never said to have had no start in the time it speaks for.
+func (rec *imageStartsRecord) prune(noted string) {
 	for len(rec.Starts) > maxImageStarts {
 		oldest := ""
 
-		for image, at := range rec.Starts {
-			if oldest == "" || at.Before(rec.Starts[oldest]) {
+		for image, start := range rec.Starts {
+			if image != noted && (oldest == "" || start.At.Before(rec.Starts[oldest].At)) {
 				oldest = image
 			}
 		}
 
-		if at := rec.Starts[oldest]; at.After(rec.Since) {
+		if at := rec.Starts[oldest].At; at.After(rec.Since) {
 			rec.Since = at
 		}
 
@@ -177,16 +240,17 @@ func hostUptime(path string) string {
 // startTimes is what one browser session's start spent, step by step on the node.
 type startTimes struct {
 	began time.Time
-	// ready is up to the backend's launch: the host's checks and its power restored.
-	ready time.Duration
+	// profile is reading and verifying the profile the start restores, and ready from there to the
+	// backend's launch: the host's checks, the image's start noted, its power restored.
+	profile, ready time.Duration
 	// launch is the backend's launch, and backend its own steps, where it says them.
 	launch  time.Duration
 	backend []provider.LaunchStep
 	// listening is until the guest's engine answered, engine its start, and passkeys the question
 	// asked of it once a golden.
 	listening, engine, passkeys time.Duration
-	// resumed is a start asked again, which found what an earlier attempt made: its launch is not
-	// a whole one's.
+	// resumed is a start asked again, which found its guest running already: its launch is not a
+	// whole one's.
 	resumed bool
 	// lastStarted is how long since this node last started the image, in words, and keptSince
 	// when the record that says so began.
@@ -224,11 +288,12 @@ func (r *Runner) logStart(ctx context.Context, host provider.BrowserHost, name, 
 
 	kept := notKnown
 	if !t.keptSince.IsZero() {
-		kept = t.keptSince.Format(time.RFC3339)
+		kept = t.keptSince.Format(time.RFC3339Nano)
 	}
 
-	node := make([]any, 0, len(t.backend)+5)
-	node = append(node, slog.Int64("ready_ms", t.ready.Milliseconds()), slog.Int64("launch_ms", t.launch.Milliseconds()))
+	node := make([]any, 0, len(t.backend)+6)
+	node = append(node, slog.Int64("profile_ms", t.profile.Milliseconds()),
+		slog.Int64("ready_ms", t.ready.Milliseconds()), slog.Int64("launch_ms", t.launch.Milliseconds()))
 
 	for _, s := range t.backend {
 		node = append(node, slog.Int64("launch_"+s.Name+"_ms", s.Took.Milliseconds()))

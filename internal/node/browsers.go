@@ -284,6 +284,8 @@ func (r *Runner) browserLaunch(ctx context.Context, cmd nodeapi.WorkspaceCommand
 	// without it while its engine runs that launch.
 	var pack *os.File
 
+	took := &startTimes{began: time.Now()}
+
 	if p := cmd.Browser.Profile; p != nil {
 		pack, err = r.loadedProfile(ctx, cmd.Compute, cmd.Browser.Session, *p)
 
@@ -301,14 +303,13 @@ func (r *Runner) browserLaunch(ctx context.Context, cmd nodeapi.WorkspaceCommand
 		}
 	}
 
-	took := &startTimes{began: time.Now()}
+	checked := time.Now()
+	took.profile = checked.Sub(took.began)
 
 	inst, found, err := r.provider.Find(ctx, name)
 	if err != nil {
 		return fmt.Errorf("find %s: %w", name, err)
 	}
-
-	took.resumed = found
 
 	// READ ONCE, BEFORE THE BACKEND IS ASKED (#1511): a node may learn its address while a refused
 	// restore unwinds, and only what it said before decides what a failure proves.
@@ -337,8 +338,17 @@ func (r *Runner) browserLaunch(ctx context.Context, cmd nodeapi.WorkspaceCommand
 		r.power.RestoreBeforeLaunch(ctx, cmd.Compute)
 	}
 
+	took.resumed = found && inst != nil && inst.Running
+
+	// NOTED BEFORE THE BACKEND IS ASKED, whatever becomes of the launch: one that fails may have
+	// loaded the image.
+	if took.lastStarted, took.keptSince, err = r.imageStarts.note(cmd.Golden.Disk, cmd.Compute, took.resumed,
+		time.Now); err != nil {
+		r.log.Warn("could not keep when a browser image last started", "session", cmd.Browser.Session, "error", err)
+	}
+
 	began := time.Now()
-	took.ready = began.Sub(took.began)
+	took.ready = began.Sub(checked)
 
 	launched, err := host.LaunchBrowser(ctx, spec, cmd.Snapshot, providerSnapshotEvidence(*cmd.Golden))
 	if err != nil {
@@ -371,11 +381,6 @@ func (r *Runner) browserLaunch(ctx context.Context, cmd nodeapi.WorkspaceCommand
 
 	if launched != nil {
 		took.backend = launched.LaunchSteps
-	}
-
-	// NOTED HERE, whatever becomes of its engine: the image was loaded.
-	if took.lastStarted, took.keptSince, err = r.imageStarts.note(cmd.Golden.Disk, time.Now); err != nil {
-		r.log.Warn("could not keep when a browser image last started", "session", cmd.Browser.Session, "error", err)
 	}
 
 	asked, err := askedOf(cmd.Browser, id)

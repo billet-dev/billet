@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net"
@@ -156,7 +157,12 @@ func answerSteps(req controlRequest, b Browsers) controlReply {
 		return refused(err)
 	}
 
-	return controlReply{OK: true, Steps: &steps}
+	said, err := json.Marshal(steps)
+	if err != nil {
+		return refused(ErrInternal)
+	}
+
+	return controlReply{OK: true, Steps: said}
 }
 
 // StepsOf asks the engine on conn how launch, its running one, started, step by step. An engine
@@ -185,9 +191,38 @@ func StepsOf(ctx context.Context, conn net.Conn, launch string) (StartSteps, err
 		return StartSteps{}, err
 	}
 
-	if r.Steps == nil || !r.Steps.valid() || !endsHere(br, false) {
+	steps, ok := decodeSteps(r.Steps)
+	if !ok || !endsHere(br, false) {
 		return StartSteps{}, ErrUnknown
 	}
 
-	return *r.Steps, nil
+	return steps, nil
+}
+
+// decodeSteps reads said strictly: every step by its name with its time, and no other, each number
+// one a start could have. A STEP LEFT OUT IS COULD-NOT-TELL, never one that took no time.
+func decodeSteps(said json.RawMessage) (StartSteps, bool) {
+	var (
+		steps StartSteps
+		named map[string]struct {
+			Millis      *int64 `json:"ms"`
+			MajorFaults *int64 `json:"major_faults"`
+			ReadKiB     *int64 `json:"read_kib"`
+		}
+		names []string
+	)
+
+	if decodeStrict(said, &named) != nil || decodeStrict(said, &steps) != nil {
+		return StartSteps{}, false
+	}
+
+	steps.Each(func(name string, _ StartStep) { names = append(names, name) })
+
+	for _, name := range names {
+		if named[name].Millis == nil {
+			return StartSteps{}, false
+		}
+	}
+
+	return steps, len(named) == len(names) && steps.valid()
 }

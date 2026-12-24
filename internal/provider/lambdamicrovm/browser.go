@@ -202,6 +202,8 @@ func (p *Provider) runFor(ctx context.Context, spec provider.Spec, image, versio
 			return nil, err
 		}
 
+		steps.Mark("replay")
+
 		found = !released
 	}
 
@@ -224,6 +226,8 @@ func (p *Provider) runFor(ctx context.Context, spec provider.Spec, image, versio
 			if err := p.settle(ctx, r); err != nil {
 				return nil, fmt.Errorf("lambdamicrovm: settle %s's ended run: %w", spec.Name, err)
 			}
+
+			steps.Mark("settle")
 		case r.Image != image || r.ImageVersion != version:
 			return nil, fmt.Errorf("lambdamicrovm: %s runs %s@%s, not the %s@%s asked", spec.Name, r.Image,
 				r.ImageVersion, image, version)
