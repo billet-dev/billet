@@ -476,8 +476,6 @@ func TestASaveOutlivesItsNodesAbsence(t *testing.T) {
 					if err := h.passed(t); err == nil {
 						t.Fatal("a pass whose save could not be kept met nothing")
 					}
-
-					h.profiles.pullErr = nil
 				}
 
 				asked := h.wire.count(nodeapi.CommandBrowserSave)
@@ -508,14 +506,24 @@ func TestASaveOutlivesItsNodesAbsence(t *testing.T) {
 						t.Fatalf("away in %s, another persisting start = %v, want one waiting for the host", restart, err)
 					}
 
+					if v := h.view(t); (v.Newest != nil) != begun {
+						t.Fatalf("away in %s, its save begun %t, the newest version is %+v", restart, begun, v.Newest)
+					}
+
+					h.advance(5 * time.Minute)
+
 					epoch = h.registerAgain(t)
 					h.newController(t)
 				}
 
+				// JUST BACK, before any pass, the wait told is the save's whole timeout's.
 				_, err = h.c.Start(t.Context(), StartRequest{ApplicationID: h.app.ID, ContextID: h.context.ID, Persist: true})
-				if notReady, ok := errors.AsType[*alloc.ContextNotReady](err); !ok || notReady.HostAway {
-					t.Fatalf("its node back, another persisting start = %v, want one mid-save", err)
+				if notReady, ok := errors.AsType[*alloc.ContextNotReady](err); !ok || notReady.HostAway ||
+					notReady.RetryAfter != 30*time.Second {
+					t.Fatalf("its node back, another persisting start = %v, want one mid-save told to wait 30s", err)
 				}
+
+				h.profiles.pullErr = nil
 
 				// A SECOND SHORT OF ITS TIMEOUT FROM THE RETURN IT IS STILL KEPT.
 				h.advance(2*time.Minute - time.Second)
@@ -531,6 +539,64 @@ func TestASaveOutlivesItsNodesAbsence(t *testing.T) {
 				}
 			})
 		}
+	}
+}
+
+// A SIGN-IN ITS STORE ALREADY HOLDS NEEDS NO NODE (#2557): its version is made READY while the node is
+// away, past the bound it began with, and is asked of the store no more than every half minute.
+func TestASaveItsStoreHoldsIsKeptWhileItsNodeIsAway(t *testing.T) {
+	t.Parallel()
+
+	h := newContextHarness(t)
+
+	s, err := h.c.Start(t.Context(), StartRequest{ApplicationID: h.app.ID, ContextID: h.context.ID, Persist: true})
+	if err != nil {
+		t.Fatalf("Start: %v", err)
+	}
+
+	h.pass(t)
+
+	epoch := h.registerAgain(t)
+	h.profiles.pullErr = errors.New("the store did not answer")
+
+	if err := h.c.Release(t.Context(), s.ID, browser.ReleaseExplicit, "application"); err != nil {
+		t.Fatalf("Release: %v", err)
+	}
+
+	if err := h.passed(t); err == nil {
+		t.Fatal("a pass whose save could not be read back met nothing")
+	}
+
+	if err := h.a.NodeWithdrawn(t.Context(), host, epoch, "first"); err != nil {
+		t.Fatalf("NodeWithdrawn: %v", err)
+	}
+
+	pulls := func() int {
+		h.profiles.mu.Lock()
+		defer h.profiles.mu.Unlock()
+
+		return len(h.profiles.pullBy)
+	}
+
+	h.advance(5 * time.Minute)
+
+	before := pulls()
+
+	h.pass(t)
+	h.pass(t)
+
+	if n := pulls() - before; n != 1 {
+		t.Fatalf("two passes in one moment asked the store %d times, want once", n)
+	}
+
+	h.profiles.pullErr = nil
+
+	h.advance(storeAskedEvery)
+
+	h.pass(t)
+
+	if v := h.view(t); v.Ready == nil || v.Ready.SessionID != s.ID {
+		t.Fatalf("a save its store holds, its node away, leaves the context %s", v.Status)
 	}
 }
 

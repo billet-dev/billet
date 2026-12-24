@@ -452,6 +452,31 @@ func (c *Controller) saveBound(s browser.Session, node browser.NodeContact) time
 	return browser.SaveBy(saveFrom(s), c.saveTimeout(), node)
 }
 
+// storeAskedEvery is how often a save whose node is away is looked for in its store.
+const storeAskedEvery = 30 * time.Second
+
+// storeDue says whether session's save may be looked for in its store again, its node away, and
+// counts it as looked for when it may.
+func (c *Controller) storeDue(session string) bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+
+	now := c.now()
+	for id, at := range c.storeAsked {
+		if now.Sub(at) >= storeAskedEvery {
+			delete(c.storeAsked, id)
+		}
+	}
+
+	if _, asked := c.storeAsked[session]; asked {
+		return false
+	}
+
+	c.storeAsked[session] = now
+
+	return true
+}
+
 // saveLate is why a save past its bound was not kept.
 func saveLate(node browser.NodeContact, otherwise string) string {
 	if node.Live {
@@ -464,8 +489,10 @@ func saveLate(node browser.NodeContact, otherwise string) string {
 // saved carries a persisting session's save one step, and answers whether it is settled:
 // its version READY or failed, or no save begun that ever can be, after which its compute
 // is stopped. A session that never ran has nothing to save. NOTHING HERE OUTLIVES THE
-// SAVE'S BOUND: past it the save fails, and each node command and transfer is held to
-// it, so a save never holds the session's capacity past save_timeout.
+// SAVE'S BOUND (browser.SaveBy): past it the save fails, and each node command and transfer
+// is held to it, so a save never holds the session's capacity past it. While its node is away
+// (#2557) nothing is asked of the node and no save is failed before that bound; what needs no
+// node is settled all the same: a save there is none to make, and a pack its store already holds.
 func (c *Controller) saved(ctx context.Context, s browser.Session, cmp workspace.Compute) (bool, error) {
 	if !s.Persist || s.StartedAt.IsZero() || cmp.Phase != workspace.PhaseRunning {
 		return true, nil
@@ -473,16 +500,15 @@ func (c *Controller) saved(ctx context.Context, s browser.Session, cmp workspace
 
 	node, err := c.alloc.SessionNodeContact(ctx, s)
 	if err != nil {
-		return false, err
+		// A CONTACT THAT CANNOT BE READ LEAVES THE LAST BOUND TO JUDGE THE SAVE, so none is held for ever.
+		c.log.Warn("could not read whether a session's node is in contact; its save is held as if it were not",
+			"session", s.ID, "error", err)
+
+		node = browser.NodeContact{}
 	}
 
 	bound := c.saveBound(s, node)
-
-	// ITS NODE AWAY, NOTHING IS ASKED AND NOTHING IS LOST YET (#2557): only that node can save it,
-	// and its profile stays with its VMM or in the node's spool until it is back.
-	if !node.Live && c.now().Before(bound) {
-		return false, nil
-	}
+	held := !node.Live && c.now().Before(bound)
 
 	v, err := c.alloc.BrowserContextVersionOfSession(ctx, s.ID)
 
@@ -499,6 +525,11 @@ func (c *Controller) saved(ctx context.Context, s browser.Session, cmp workspace
 			if !saves {
 				return true, c.alloc.DeclineKeepAliveSave(ctx, s.ID)
 			}
+		}
+
+		// ONLY ITS NODE CAN SAVE IT, and its profile stays with its VMM until the node is back.
+		if held && c.profiles != nil {
+			return false, nil
 		}
 
 		var why string
@@ -518,12 +549,25 @@ func (c *Controller) saved(ctx context.Context, s browser.Session, cmp workspace
 		return true, nil
 	}
 
-	if node.Live && v.SaveBy.Before(bound) {
-		if err := c.alloc.ExtendContextSave(ctx, v.ID, bound); err != nil {
+	reach := bound
+
+	if held {
+		if v.PlainDigest == "" && c.profiles != nil || !c.storeDue(s.ID) {
+			return false, nil
+		}
+
+		// NO LATER THAN ITS NODE'S RETURN WOULD GIVE IT, since a bound never moves back.
+		if by := c.now().Add(c.saveTimeout()); by.Before(reach) {
+			reach = by
+		}
+	}
+
+	if v.SaveBy.Before(reach) {
+		if err := c.alloc.ExtendContextSave(ctx, v.ID, reach); err != nil {
 			return false, err
 		}
 
-		v.SaveBy = bound
+		v.SaveBy = reach
 	}
 
 	// A SAVE PAST ITS BOUND IS FAILED, and the session released without it.
@@ -560,6 +604,11 @@ func (c *Controller) saved(ctx context.Context, s browser.Session, cmp workspace
 		return true, c.failSave(ctx, s, v, "its context was deleted while it was saved")
 	case errors.Is(err, ErrNotThePack):
 		return true, c.failSave(ctx, s, v, "the store holds another object at its key")
+	case err != nil && held:
+		// ITS STORE DOES NOT HOLD IT, or could not say, and its node is not there to send it.
+		c.log.Debug("a browser context's save waits for its node", "session", s.ID, "error", err)
+
+		return false, nil
 	case err != nil:
 		return false, fmt.Errorf("keep session %s's save: %w", s.ID, err)
 	}

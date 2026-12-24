@@ -403,7 +403,7 @@ func TestAStartMidSaveIsToldWhenToAskAgain(t *testing.T) {
 		strings.NewReader(`{"context_id": "`+wsID(30)+`", "persist": true}`)))
 
 	if away.Code != http.StatusConflict || codeOf(t, away.Body.Bytes()) != api.CodeContextNotReady ||
-		!strings.Contains(away.Body.String(), "waiting for its host") ||
+		!strings.Contains(away.Body.String(), "it is waiting for its host") ||
 		!strings.Contains(away.Body.String(), "no session is using the context") {
 		t.Errorf("a start mid-save with its host away answered %d, %s", away.Code, away.Body)
 	}
