@@ -565,6 +565,8 @@ func (r *Runner) Tend(ctx context.Context) error {
 		}
 	}
 
+	r.tendUntold(ctx)
+
 	return errors.Join(failures...)
 }
 
@@ -1245,6 +1247,8 @@ func (r *Runner) HoldsInCustodyForTest(leaseID string) bool {
 // launched cleanly and is running: what changed is who is allowed to talk about
 // it, not whether it worked.
 func (r *Runner) Superseded() {
+	r.letUntoldGo()
+
 	r.mu.Lock()
 	defer r.mu.Unlock()
 
@@ -1321,6 +1325,11 @@ func (r *Runner) Superseded() {
 // renews: the replacement cannot see it — it is on a different machine — so
 // nothing else will ever hold it.
 func (r *Runner) Holding() bool {
+	// A GUEST NO LIST SHOWS MAY RUN HERE STILL (#2574), and this process is the one that says so.
+	if r.holdsUntold() {
+		return true
+	}
+
 	r.mu.Lock()
 	defer r.mu.Unlock()
 
