@@ -196,11 +196,14 @@ type Journal struct {
 	Took []PartTime `json:"took,omitempty"`
 }
 
-// Part is one timed part of an upgrade: a Step, or one of the three below, which a
+// Part is one timed part of an upgrade: a Step, or one of the four below, which a
 // step's time would hide.
 type Part string
 
 const (
+	// PartDownloaded is fetching the guest images the candidate needs, with the host
+	// serving.
+	PartDownloaded Part = "downloaded"
 	// PartDrained is the wait for the node's work, with the control plane serving.
 	PartDrained Part = "drained"
 	// PartReadAhead is reading the ledger into memory, with the control plane serving.

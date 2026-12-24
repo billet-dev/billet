@@ -226,6 +226,17 @@ func (s *partStore) keep(asset imagesource.Asset, placed string) {
 	}
 }
 
+// holds refuses unless the store has a part for every one of assets.
+func (s *partStore) holds(assets []imagesource.Asset) error {
+	for _, a := range assets {
+		if _, err := os.Lstat(filepath.Join(s.dir, a.SHA256)); err != nil {
+			return fmt.Errorf("%s: %w", a.Name, err)
+		}
+	}
+
+	return nil
+}
+
 // forget removes every part kept, once its image is in: they are a pull's to resume with, and
 // tens of gigabytes.
 func (s *partStore) forget() { _ = os.RemoveAll(s.dir) }

@@ -26,6 +26,11 @@ type Host interface {
 	// may end a job.
 	StopNode(ctx context.Context) error
 
+	// DownloadImages fetches and verifies what PrepareImages will need, while the host
+	// still serves, so its download is not downtime (#2558). It imports nothing and
+	// answers nothing, because PrepareImages downloads whatever is not here.
+	DownloadImages(ctx context.Context)
+
 	// ReadLedgerAhead reads the ledger into this host's memory while its control plane
 	// still serves, so what the stopped steps read of it is not waited for on the disk
 	// (#2514). It answers nothing, because nothing depends on it.
@@ -306,7 +311,15 @@ func advance(ctx context.Context, req Request, log *slog.Logger) error {
 				return err
 			}
 
+			// BEFORE THE DRAIN, while the host still takes work: a guest image is
+			// gigabytes. Not on a resume, whose node may be stopped already.
 			began := time.Now()
+			if !j.Resumed {
+				host.DownloadImages(ctx)
+				j.took(PartDownloaded, began)
+			}
+
+			began = time.Now()
 
 			// THE NODE FIRST, so compute drains while the control plane is still
 			// there to record what happened to it. Stopping the server first would

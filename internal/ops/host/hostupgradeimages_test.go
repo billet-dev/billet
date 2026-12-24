@@ -140,3 +140,54 @@ func TestAnUpgradeOnANonFirecrackerHostTouchesNoImages(t *testing.T) {
 		t.Fatalf("the candidate was run on a host with no guest images: %v", recorded())
 	}
 }
+
+// AHEAD OF THE STOP THE CANDIDATE ONLY DOWNLOADS (#2558), and nothing it answers stops the
+// upgrade: the pull after the stop asks again.
+func TestAnUpgradeDownloadsItsImagesBeforeTheStop(t *testing.T) {
+	for name, tc := range map[string]struct {
+		status int
+		breaks bool
+		want   []string
+		says   string
+	}{
+		"each image": {status: 2, want: []string{"ubuntu-2404-x64", "ubuntu-2404-arm64"},
+			says: "ubuntu-2404-arm64 was downloaded before the services stop"},
+		"a candidate that cannot": {status: 2, breaks: true, want: []string{"ubuntu-2404-x64", "ubuntu-2404-arm64"},
+			says: "ubuntu-2404-arm64 was not downloaded ahead of the stop"},
+		"nothing to do":  {status: 0},
+		"could not tell": {status: 1, says: "no guest image was downloaded ahead of the stop"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			staged, recorded := stagedImagesFake(t, tc.status, []string{"ubuntu-2404-x64", "ubuntu-2404-arm64"})
+			if tc.breaks {
+				body, err := os.ReadFile(staged)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if err := forkSafeWriteFile(staged, []byte(strings.TrimSuffix(string(body), "exit 0\n")+"exit 2\n"), 0o755); err != nil {
+					t.Fatal(err)
+				}
+			}
+
+			var out strings.Builder
+			h := firecrackerHost(staged)
+			h.env.Stdout = &out
+			h.DownloadImages(t.Context())
+
+			var got []string
+			for _, line := range recorded() {
+				if name, ok := strings.CutPrefix(line, "images pull --download-only --config /etc/billet/billet.yaml "); ok {
+					got = append(got, name)
+				} else if !strings.HasPrefix(line, "images compatible ") {
+					t.Errorf("the candidate was run as %q before the stop", line)
+				}
+			}
+			if strings.Join(got, "|") != strings.Join(tc.want, "|") {
+				t.Errorf("downloaded %q, want %q", got, tc.want)
+			}
+			if !strings.Contains(out.String(), tc.says) {
+				t.Errorf("the upgrade said %q, want %q", out.String(), tc.says)
+			}
+		})
+	}
+}

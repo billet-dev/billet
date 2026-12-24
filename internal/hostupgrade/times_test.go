@@ -14,7 +14,7 @@ import (
 // takes gives every part of a whole upgrade a time of its own, so a part left out or
 // counted twice changes the sum.
 var takes = map[string]time.Duration{
-	"preserve": 1000 * time.Hour, "stop-node": 100 * time.Hour, "read-ledger-ahead": 10 * time.Hour,
+	"preserve": 1000 * time.Hour, "download-images": 200 * time.Hour, "stop-node": 100 * time.Hour, "read-ledger-ahead": 10 * time.Hour,
 	"stop-server": time.Second, "hide-binary": 2 * time.Second, "prepare-images": 4 * time.Second,
 	"fence": 8 * time.Second, "snapshot": 16 * time.Second, "install-candidate": 32 * time.Second,
 	"migrate": 64 * time.Second, "probe": 128 * time.Second, "start-services": 256 * time.Second,
@@ -56,8 +56,8 @@ func TestAnUpgradeKeepsHowLongTheControlPlaneWasDown(t *testing.T) {
 					t.Errorf("took %s, known %v; want %s, %v (%v)", got, known, tc.want, tc.known, kept.Took)
 				}
 
-				// EVERY PART BY NAME, the two before the stop among them, as a later release reads them.
-				if want := []PartTime{{"drained", 360000}, {"read_ahead", 36000}, {"stopped", 3}, {"imaged", 4},
+				// EVERY PART BY NAME, the three before the stop among them, as a later release reads them.
+				if want := []PartTime{{"downloaded", 720000}, {"drained", 360000}, {"read_ahead", 36000}, {"stopped", 3}, {"imaged", 4},
 					{"fenced", 8}, {"snapshotted", 16}, {"installed", 32}, {"migrated", 64}, {"probed", 128},
 					{"started", 1792}}; name == "a controller" && !slices.Equal(kept.Took, want) {
 					t.Errorf("kept %v, want %v", kept.Took, want)
@@ -89,8 +89,9 @@ func TestAnUpgradeThatDidNotFinishKnowsNoDowntime(t *testing.T) {
 	}
 }
 
-// A RESUME MAY FIND THE CONTROL PLANE STOPPED, where reading ahead only adds to the downtime.
-func TestAResumedUpgradeDoesNotReadAhead(t *testing.T) {
+// A RESUME MAY FIND THE SERVICES STOPPED, where reading or downloading ahead only adds to the
+// downtime.
+func TestAResumedUpgradeDoesNothingAhead(t *testing.T) {
 	t.Parallel()
 
 	j := newJournal(t)
@@ -100,7 +101,7 @@ func TestAResumedUpgradeDoesNotReadAhead(t *testing.T) {
 	if err := run(t, j, h); err != nil {
 		t.Fatal(err)
 	}
-	if slices.Contains(h.did, "read-ledger-ahead") || !slices.Contains(h.did, "stop-server") {
+	if slices.Contains(h.did, "read-ledger-ahead") || slices.Contains(h.did, "download-images") || !slices.Contains(h.did, "stop-server") {
 		t.Errorf("a resumed upgrade did %v", h.did)
 	}
 }

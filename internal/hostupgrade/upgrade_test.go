@@ -47,6 +47,12 @@ func (h *fakeHost) ReadLedgerAhead(context.Context) {
 	time.Sleep(h.takes["read-ledger-ahead"])
 }
 
+// DownloadImages has none either.
+func (h *fakeHost) DownloadImages(context.Context) {
+	h.did = append(h.did, "download-images")
+	time.Sleep(h.takes["download-images"])
+}
+
 func (h *fakeHost) record(what string) error {
 	h.did = append(h.did, what)
 	time.Sleep(h.takes[what])
@@ -195,6 +201,8 @@ func TestAHealthyUpgradeRunsInOrder(t *testing.T) {
 		// Nothing has stopped yet: the candidate was staged and verified before
 		// this run began.
 		"preserve",
+		// A guest image is downloaded while the host still takes work (#2558).
+		"download-images",
 		// The node first, so compute drains while the control plane can still
 		// record what happened to it.
 		"stop-node",

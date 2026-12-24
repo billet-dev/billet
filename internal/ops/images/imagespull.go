@@ -127,6 +127,25 @@ func cmdImagesPull(ctx context.Context, env cli.Env, args []string) error {
 	return err
 }
 
+// refuseBesideDownloadOnly refuses the flags that say what to do with an image a
+// --download-only pull never imports, or whose files are on this disk already.
+func refuseBesideDownloadOnly(fs *flag.FlagSet) error {
+	var named []string
+
+	fs.Visit(func(f *flag.Flag) {
+		if slices.Contains([]string{"from", "verify", "result-file", "keep-staging"}, f.Name) {
+			named = append(named, "--"+f.Name)
+		}
+	})
+
+	if len(named) == 0 {
+		return nil
+	}
+
+	return fmt.Errorf("billet images pull: --download-only imports nothing, so it goes with none of %s",
+		strings.Join(named, ", "))
+}
+
 // pullImage is cmdImagesPull, ended by end with errPullBudget once its budget runs out.
 func pullImage(ctx context.Context, env cli.Env, args []string, end context.CancelCauseFunc) error {
 	fs := cli.NewFlagSet("billet images pull", env.Stdout)
@@ -156,12 +175,20 @@ func pullImage(ctx context.Context, env cli.Env, args []string, end context.Canc
 		"import without proving who published the manifest; for a source trusted by other means")
 	completionWait := fs.Duration("completion-wait", defaultCompletionWait,
 		"how long to give the microVM that installs the image's accepted components")
+	downloadOnly := fs.Bool("download-only", false,
+		"fetch and verify what the next pull of this image needs, keep it in the staging directory, and import nothing")
 	budget := fs.Duration("budget", 0,
 		"how long the whole pull may run; 0 sizes it from what the image publishes, a negative value sets none")
 
 	rest, err := cli.ParseWithName(fs, args)
 	if err != nil {
 		return err
+	}
+
+	if *downloadOnly {
+		if err := refuseBesideDownloadOnly(fs); err != nil {
+			return err
+		}
 	}
 
 	if *resultFile != "" {
@@ -180,6 +207,11 @@ func pullImage(ctx context.Context, env cli.Env, args []string, end context.Canc
 	// before the Ceph requirement below — a tart node has no cluster, so without
 	// this it was told to configure storage it must not have.
 	if cfg.Node != nil && cfg.Node.Provider == config.ProviderTart {
+		if *downloadOnly {
+			return errors.New("billet images pull: --download-only is for a firecracker node; a tart node's pull " +
+				"imports nothing beside what it downloads")
+		}
+
 		budgetSet := false
 		fs.Visit(func(f *flag.Flag) { budgetSet = budgetSet || f.Name == "budget" })
 		if budgetSet {
@@ -397,6 +429,7 @@ func pullImage(ctx context.Context, env cli.Env, args []string, end context.Canc
 		identity: *signingIdentity,
 		issuer:   *signingIssuer,
 		skipSig:  *skipSignature,
+		keepOnly: *downloadOnly,
 		// JUDGED BEFORE THE DOWNLOAD, since the kernel is some fifty megabytes of an
 		// image of many gigabytes, which a pull that imports nothing would fetch and
 		// throw away.
@@ -436,6 +469,15 @@ func pullImage(ctx context.Context, env cli.Env, args []string, end context.Canc
 	})
 	if err != nil {
 		return err
+	}
+
+	// EVERY PART IS IN THE STORE BY NOW, and this pull's own staging goes: the next pull
+	// takes them from there, each only once its bytes hash to its digest again.
+	if *downloadOnly {
+		cleanup()
+		fmt.Fprintf(env.Stdout, "%s: what its next pull needs is downloaded and verified; nothing was imported\n", image)
+
+		return nil
 	}
 
 	// KEPT AFTER A COMPLETION WHOSE MICROVM WAS NOT PROVED GONE, because the file
@@ -997,6 +1039,8 @@ type stageOptions struct {
 	identity string
 	issuer   string
 	skipSig  bool
+	// keepOnly refuses a pull that could not keep the parts it is only run to keep.
+	keepOnly bool
 	// wanted is which of the manifest's assets to stage, asked as soon as it is judged
 	// usable; an error refuses the pull before anything is downloaded or copied. Nil
 	// stages every one.
@@ -1147,6 +1191,13 @@ func stageImage(
 	// THE PARTS AN EARLIER PULL VERIFIED (#1866), so a pull that gave up resumes at the first it had
 	// not; one that cannot be held is only no resume.
 	parts, err := openPartStore(staging)
+	if err != nil && opts.keepOnly {
+		_ = os.RemoveAll(dir)
+		release()
+
+		return nil, "", nil, nil, fmt.Errorf("billet images pull: nothing it downloads could be kept: %w", err)
+	}
+
 	if err != nil && !errors.Is(err, errPartsHeld) {
 		fmt.Fprintf(env.Stderr, "warning: %v; every part is downloaded\n", err)
 	}
@@ -1186,6 +1237,16 @@ func stageImage(
 		cleanup()
 
 		return nil, "", nil, nil, err
+	}
+
+	// KEEPING A PART MAY FAIL QUIETLY, as it costs an ordinary pull nothing; here it is
+	// all the pull is for.
+	if opts.keepOnly {
+		if err := parts.holds(assets); err != nil {
+			cleanup()
+
+			return nil, "", nil, nil, fmt.Errorf("billet images pull: not everything it downloaded was kept: %w", err)
+		}
 	}
 
 	return manifest, dir, cleanup, forget, nil
