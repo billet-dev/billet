@@ -80,9 +80,9 @@ trap cleanup EXIT INT TERM
 
 mkdir -p "${storage}/docker" "${storage}/containerd"
 
-# NO MIRROR HAS THE WHOLE OF A FETCH WHILE ANOTHER WAITS (apt-fetch.sh, #2520): one that
-# crawls is stopped and put behind the others, the packages it sent whole kept. So the
-# packages are downloaded first, and installed from what was downloaded alone.
+# NO MIRROR HAS THE WHOLE OF A FETCH WHILE ANOTHER WAITS (apt-fetch.sh, #2520): one
+# that crawls is stopped and put behind the others, the packages it sent whole kept. So
+# the packages are downloaded first, and installed from what was downloaded alone.
 docker run -d --name "${name}" --privileged --cgroupns=host \
     -v /sys/fs/cgroup:/sys/fs/cgroup:rw \
     -v "${storage}/docker:/var/lib/docker" \
@@ -103,10 +103,10 @@ timeout -v -k 10 300 apt-get install --yes -qq --no-download ${packages} >/dev/n
 exec /lib/systemd/systemd
 ' >/dev/null
 
-# LONGER THAN THE BOOTSTRAP IT WAITS FOR: 300s of an update, 600s of a download and 300s of
-# an install, and the 10s each of their turns (two, four and one at most) may take to be
-# killed, are 1270s before systemd starts, so 450 x 3s = 1350s. A container that has exited ends the
-# wait as a verdict rather than being polled.
+# LONGER THAN THE BOOTSTRAP IT WAITS FOR: 300s of an update, 600s of a download and
+# 300s of an install, and the 10s each of their turns (two, four and one at most) may
+# take to be killed, are 1270s before systemd starts, so 450 x 3s = 1350s. A container
+# that has exited ends the wait as a verdict rather than being polled.
 printf 'waiting for systemd in the container'
 state=
 i=0

@@ -163,9 +163,9 @@ func TestAFetchRefusesLimitsThatAreNotSeconds(t *testing.T) {
 	}
 }
 
-// THE REHEARSALS AND THE LIFECYCLE'S CONTAINER FETCH THROUGH IT, over the list apt-mirrors.sh writes: called any other way,
-// or reading another file, a mirror that crawls has the whole limit again and nothing says so
-// until one does.
+// THE REHEARSALS AND THE LIFECYCLE'S CONTAINER FETCH THROUGH IT, over the list
+// apt-mirrors.sh writes: called any other way, or reading another file, a mirror that
+// crawls has the whole limit again and nothing says so until one does.
 func TestTheGatesFetchThroughIt(t *testing.T) {
 	t.Parallel()
 
@@ -176,17 +176,25 @@ func TestTheGatesFetchThroughIt(t *testing.T) {
 		"test-postgres-restore-rehearsal.sh": {"/scripts/apt-fetch.sh:/usr/local/lib/billet-apt-fetch.sh:ro\" \\\n"},
 		"test-systemd-lifecycle.sh": {
 			"/scripts/apt-fetch.sh:/usr/local/lib/billet-apt-fetch.sh:ro\" \\\n",
-			"\nAPT_FETCH=\"sh /usr/local/lib/billet-apt-fetch.sh\"\n", "\n${APT_FETCH} 120 300 ${APT_OPTS} update ",
-			"\n${APT_FETCH} 150 600 ${APT_OPTS} install --yes -qq --download-only ${packages} ",
-			"\ntimeout -v -k 10 300 apt-get install --yes -qq --no-download ${packages} ",
+			" sh -euc '\nAPT_FETCH=\"sh /usr/local/lib/billet-apt-fetch.sh\"\n",
+			// WHOLE AND IN ORDER: with no list written first there is no next mirror, and a
+			// step that hid its failure or its reason would leave systemd to start anyway.
+			"\nsh /usr/local/lib/billet-apt-mirrors.sh / noble \"$(dpkg --print-architecture)\"\n" +
+				"${APT_FETCH} 120 300 ${APT_OPTS} update -qq\n" +
+				"ls /var/lib/apt/lists/*InRelease >/dev/null\n" +
+				"${APT_FETCH} 150 600 ${APT_OPTS} install --yes -qq --download-only ${packages} >/dev/null\n" +
+				"timeout -v -k 10 300 apt-get install --yes -qq --no-download ${packages} >/dev/null\n" +
+				"exec /lib/systemd/systemd\n",
 			// LONGER THAN THE BOOTSTRAP: a shorter wait calls one that moved on a failure.
 			"\nwhile [ \"${i}\" -lt 450 ]; do\n", "\n    sleep 3\n",
 		},
 		"restore-rehearsal.sh": {
+			"\nsh /usr/local/lib/billet-apt-mirrors.sh / noble ",
 			"\nAPT_FETCH=\"sh /usr/local/lib/billet-apt-fetch.sh\"\n", "\n${APT_FETCH} 120 300 ${APT_OPTS} update ",
 			"\n${APT_FETCH} 150 600 ${APT_OPTS} install --yes --download-only ", "grep -E '^(Fetched |apt-fetch: )' /tmp/apt-fetch.log",
 		},
 		"postgres-restore-rehearsal.sh": {
+			"\nsh /usr/local/lib/billet-apt-mirrors.sh / noble ",
 			"\nAPT_FETCH=\"sh /usr/local/lib/billet-apt-fetch.sh\"\n", "\n${APT_FETCH} 120 300 ${APT_OPTS} update ",
 			"\n${APT_FETCH} 150 600 ${APT_OPTS} install --yes --download-only ", "grep -E '^(Fetched |apt-fetch: )' /tmp/apt-fetch.log",
 		},
