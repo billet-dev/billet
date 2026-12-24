@@ -1134,17 +1134,21 @@ func TestAMergeLeavesOutOnlyWhatDoesNotFit(t *testing.T) {
 func TestAMergeIntoANearlyFullGenerationStaysUnderTheLine(t *testing.T) {
 	t.Parallel()
 
-	const total = 1000
-	fitting, tooLarge := strings.Repeat("a", 30), strings.Repeat("b", 100)
+	// THE SMALLER OBJECT IS NOT A WHOLE NUMBER OF BLOCKS: it takes 30 and not 29.
+	const total, block = 1000, 10
+	fitting, tooLarge := strings.Repeat("a", 295), strings.Repeat("b", 1000)
 
 	for name, tc := range map[string]struct {
 		theirs    int
+		same      bool
 		published int
 	}{
 		"room for one":         {theirs: 850, published: 1},
 		"room for one, barely": {theirs: 860, published: 1},
 		"inside the margin":    {theirs: 861},
 		"room for none":        {theirs: 895},
+		"nothing to add":       {theirs: 700, same: true},
+		"nothing to add, full": {theirs: 950, same: true},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
@@ -1152,7 +1156,7 @@ func TestAMergeIntoANearlyFullGenerationStaysUnderTheLine(t *testing.T) {
 			storage := &fakeCacheStore{}
 			service, volumes, token, instance := casService(t, provider.TrustTrusted, goBazelCache(), storage)
 			service.casFill = casFullFraction
-			// A FILESYSTEM OF total BLOCKS OF ONE BYTE, holding what its files add up to.
+			// A FILESYSTEM OF total BLOCKS, holding the whole blocks its files take.
 			service.statfs = func(path string, stat *unix.Statfs_t) error {
 				root, err := filepath.EvalSymlinks(path)
 				if err != nil {
@@ -1165,12 +1169,12 @@ func TestAMergeIntoANearlyFullGenerationStaysUnderTheLine(t *testing.T) {
 					}
 					info, err := entry.Info()
 					if err == nil {
-						used += info.Size()
+						used += (info.Size() + block - 1) / block
 					}
 
 					return err
 				})
-				stat.Bsize, stat.Blocks, stat.Bavail = 1, total, uint64(total-used)
+				stat.Bsize, stat.Blocks, stat.Bavail = block, total, uint64(max(0, total-used))
 
 				return err
 			}
@@ -1182,8 +1186,19 @@ func TestAMergeIntoANearlyFullGenerationStaysUnderTheLine(t *testing.T) {
 			storage.current = "theirs"
 			theirs := volumes.dir("/dev/rbd8")
 			if err := os.WriteFile(filepath.Join(theirs, "what they hold"),
-				bytes.Repeat([]byte("t"), tc.theirs), 0o600); err != nil {
+				bytes.Repeat([]byte("t"), tc.theirs*block), 0o600); err != nil {
 				t.Fatal(err)
+			}
+			if tc.same {
+				for _, body := range []string{fitting, tooLarge} {
+					dir := filepath.Join(theirs, "cas", digestOf(body)[:2])
+					if err := os.MkdirAll(dir, 0o700); err != nil {
+						t.Fatal(err)
+					}
+					if err := os.WriteFile(filepath.Join(dir, digestOf(body)), nil, 0o600); err != nil {
+						t.Fatal(err)
+					}
+				}
 			}
 
 			finish(t, service, instance)
@@ -1199,10 +1214,10 @@ func TestAMergeIntoANearlyFullGenerationStaysUnderTheLine(t *testing.T) {
 				t.Errorf("snapshots/publications = %d/%d and current %q, want %d of each and %q",
 					storage.snapshots, storage.published, storage.current, tc.published, current)
 			}
-			if full, err := service.casFull(theirs); err != nil || full {
-				t.Errorf("the merge is past the fill line: %v, %v", full, err)
+			if full, err := service.casFull(theirs); err != nil || full && tc.published > 0 {
+				t.Errorf("the published merge is past the fill line: %v, %v", full, err)
 			}
-			for body, want := range map[string]bool{fitting: tc.published > 0, tooLarge: false} {
+			for body, want := range map[string]bool{fitting: tc.published > 0 || tc.same, tooLarge: tc.same} {
 				_, err := os.Stat(filepath.Join(theirs, "cas", digestOf(body)[:2], digestOf(body)))
 				if got := err == nil; got != want {
 					t.Errorf("the merge holds the %d-byte object = %v, want %v", len(body), got, want)

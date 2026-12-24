@@ -1093,6 +1093,9 @@ func (s *CacheService) releaseCASVolume(
 
 		return false, s.persistSession(session)
 	}
+	if errors.Is(err, errMergeFull) || errors.Is(err, errMergeUnchanged) {
+		return abandon(err.Error())
+	}
 	if err != nil {
 		return abandon("the merge failed: " + err.Error())
 	}
@@ -1288,8 +1291,15 @@ func (s *CacheService) mergeCASVolume(
 	if err != nil {
 		return "", false, release(err)
 	}
-	if left > 0 && copied == 0 {
+	// NOTHING COPIED IS NOTHING PUBLISHED, whichever way: moving the pointer to a copy of
+	// what it names would have a job that started a full cache over merge into that copy,
+	// which has no room, and lose its fresh start.
+	switch {
+	case copied > 0:
+	case left > 0:
 		return "", false, release(errMergeFull)
+	default:
+		return "", false, release(errMergeUnchanged)
 	}
 	if left > 0 {
 		s.log.Info("a cache has no room for everything a job wrote; the rest is not kept",
@@ -1320,9 +1330,12 @@ func (s *CacheService) mergeCASVolume(
 	return candidate.Generation, false, nil
 }
 
-// errMergeFull is a merge that could add nothing: publishing the newest generation again
-// would change nothing.
-var errMergeFull = errors.New("the newest generation has no room for what this job wrote")
+// errMergeFull and errMergeUnchanged are merges that added nothing, so nothing is
+// published.
+var (
+	errMergeFull      = errors.New("the newest generation has no room for what this job wrote")
+	errMergeUnchanged = errors.New("the newest generation already holds everything this job wrote")
+)
 
 // copyMissingObjects copies the objects and action results in source that target
 // lacks and fits says it has room for, and answers how many it copied and how many it
@@ -1354,8 +1367,8 @@ func copyMissingObjects(
 				return err
 			}
 			destination := filepath.Join(target, relative)
-			if _, err := os.Lstat(destination); err == nil {
-				return nil
+			if _, err := os.Lstat(destination); !errors.Is(err, fs.ErrNotExist) {
+				return err
 			}
 
 			info, err := entry.Info()
