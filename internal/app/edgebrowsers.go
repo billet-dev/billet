@@ -98,6 +98,11 @@ func noGoldenFitsWords(err error) string {
 			"lifetime, which a shorter lifetime mends")
 	}
 
+	if errors.Is(err, alloc.ErrPasskeysNotRefused) {
+		reasons = append(reasons, "one whose Chrome does not refuse passkeys, which an operator rebuilds, and which no "+
+			"interactive session runs on")
+	}
+
 	return "no golden can run this session, each for a reason no retry changes: " + strings.Join(reasons, "; ")
 }
 
@@ -161,6 +166,8 @@ func startRefusal(err error) error {
 		// EVERY GOLDEN TRIED NO HOST CAN RESTORE ANY MORE (#1678): a rebuild, not a retry, and the
 		// deployment's state, never the request's, as a workspace's is.
 		return api.ErrBrowserGoldenStale
+	case errors.Is(err, alloc.ErrPasskeysNotRefused) && !errors.Is(err, alloc.ErrNoCapacity):
+		return passkeysRefusal(err)
 	case errors.Is(err, browserctl.ErrNoGolden):
 		return fmt.Errorf("%w: %w", api.ErrNoBrowserGolden, err)
 	case errors.Is(err, alloc.ErrNoCapacity):
@@ -172,6 +179,16 @@ func startRefusal(err error) error {
 
 	// A QUOTA'S REFUSAL is answered as it is, naming its quota.
 	return err
+}
+
+// passkeysRefusal is err's golden and Chrome in the API's words (#2452).
+func passkeysRefusal(err error) error {
+	out := &api.PasskeysNotRefused{}
+	if notRefused, ok := errors.AsType[*alloc.PasskeysNotRefused](err); ok {
+		out.GoldenID, out.Product, out.Rechecked = notRefused.GoldenID, notRefused.Product, notRefused.Rechecked
+	}
+
+	return out
 }
 
 // allowedHostsWords is an allowed-hosts refusal in billet's own words, without the sentinels
@@ -234,6 +251,8 @@ func mintRefusal(err error) error {
 		return api.ErrLiveViewOfContext
 	case errors.Is(err, alloc.ErrBrowserKeepAliveSession):
 		return api.ErrKeepAliveSession
+	case errors.Is(err, alloc.ErrPasskeysNotRefused):
+		return passkeysRefusal(err)
 	case errors.Is(err, alloc.ErrApplicationNotFound), errors.Is(err, alloc.ErrApplicationRemoved):
 		return api.ErrNoApplication
 	case errors.Is(err, alloc.ErrBrowserRefused):
@@ -531,6 +550,8 @@ func (e *edgeBrowserCDP) OpenView(ctx context.Context, ref edge.ViewRef) (*edge.
 				return browser.Session{}, refuseViewNotFound
 			case errors.Is(err, alloc.ErrBrowserViewNotRunning):
 				return browser.Session{}, refuseCDPNotRunning
+			case errors.Is(err, alloc.ErrPasskeysNotRefused):
+				return browser.Session{}, edge.ErrViewPasskeys
 			case err != nil:
 				return browser.Session{}, refuseCDPUnread
 			}
