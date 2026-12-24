@@ -438,27 +438,13 @@ func TestAnInputStreamIsHeldByOneSideAlone(t *testing.T) {
 	}
 }
 
-// heldConn is a connection whose writes, once armed, stop where they are until it closes. handled is
-// closed once what it read while armed has been acted on: its reader came back for more.
+// heldConn is a connection whose writes, once armed, stop where they are until it closes. writing is
+// closed as the first one stops.
 type heldConn struct {
 	net.Conn
-	armed                   atomic.Bool
-	writing, ended, handled chan struct{}
-	once, closing, told     sync.Once
-	readArmed               atomic.Bool
-}
-
-func (c *heldConn) Read(p []byte) (int, error) {
-	if c.readArmed.Load() {
-		c.told.Do(func() { close(c.handled) })
-	}
-
-	n, err := c.Conn.Read(p)
-	if n > 0 && c.armed.Load() {
-		c.readArmed.Store(true)
-	}
-
-	return n, err
+	armed          atomic.Bool
+	writing, ended chan struct{}
+	once, closing  sync.Once
 }
 
 func (c *heldConn) Write(p []byte) (int, error) {
@@ -487,7 +473,7 @@ func TestAnInputStreamWhoseHoldStallsIsNotOpened(t *testing.T) {
 	t.Run("until its bound", func(t *testing.T) {
 		t.Parallel()
 
-		p, conn, session := aStalledHold(t)
+		p, conn, session := aStalledHold(t, true)
 
 		// THE OPEN ITSELF HAS NO BOUND HERE: the hold's own ends it.
 		began := time.Now()
@@ -515,12 +501,11 @@ func TestAnInputStreamWhoseHoldStallsIsNotOpened(t *testing.T) {
 	t.Run("until its channel ends", func(t *testing.T) {
 		t.Parallel()
 
-		p, conn, session := aStalledHold(t)
+		p, conn, session := aStalledHold(t, false)
 
 		go func() {
-			// THE OPEN HAS BEEN ANSWERED once its answer was read and acted on, and the hold is next.
-			<-conn.handled
-			time.Sleep(100 * time.Millisecond)
+			// THE HOLD IS THE ONE WRITE LEFT once the open is answered, so it is what has stopped.
+			<-conn.writing
 
 			_ = session.Close()
 		}()
@@ -534,8 +519,9 @@ func TestAnInputStreamWhoseHoldStallsIsNotOpened(t *testing.T) {
 }
 
 // aStalledHold is a plane whose node does not write the hold, with one stream open on its bulk channel: as
-// the next open is answered, that stream's write takes the connection and never ends.
-func aStalledHold(t *testing.T) (*Plane, *heldConn, *mux.Session) {
+// the next open is answered the connection stops taking writes, that stream's own already waiting on it
+// where behindAnother, the open's hold the first to wait where not.
+func aStalledHold(t *testing.T, behindAnother bool) (*Plane, *heldConn, *mux.Session) {
 	t.Helper()
 
 	p := aPlaneWithNode()
@@ -543,19 +529,20 @@ func aStalledHold(t *testing.T) (*Plane, *heldConn, *mux.Session) {
 	p.publishRegistration(p.nodes["n1"])
 
 	a, b := net.Pipe()
-	conn := &heldConn{Conn: a, writing: make(chan struct{}), ended: make(chan struct{}),
-		handled: make(chan struct{})}
+	conn := &heldConn{Conn: a, writing: make(chan struct{}), ended: make(chan struct{})}
 	blocker := make(chan io.Writer, 1)
 	opens := 0
 
 	far := mux.Accept(t.Context(), b, mux.Options{}, func(context.Context, []byte) (io.ReadWriteCloser, error) {
 		near, _ := net.Pipe()
 
-		// THE SECOND OPEN IS ANSWERED ONLY ONCE ANOTHER STREAM'S WRITE HOLDS THE CONNECTION.
 		opens++
 		if opens == 2 {
 			conn.armed.Store(true)
+		}
 
+		// ANSWERED ONLY ONCE THE OTHER STREAM'S WRITE HOLDS THE CONNECTION.
+		if opens == 2 && behindAnother {
 			go func(w io.Writer) { _, _ = io.WriteString(w, "held") }(<-blocker) //nolint:errcheck // it ends with the connection
 
 			<-conn.writing
