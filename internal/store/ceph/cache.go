@@ -380,6 +380,8 @@ func (c *Client) withCacheLockReleased(
 
 	releaseErr := lock.Release(releaseCtx)
 	held := c.now().Sub(taken)
+	// BEFORE ANYTHING IS LOGGED, so a slow log holds nobody up.
+	c.lockLine.leave(turn)
 	c.lockLine.used(c.lockLog(), op, waited, held)
 	if held >= cacheLockSlow {
 		c.lockLog().Warn("a cache operation held the cache index lock for a long time, and every other one "+

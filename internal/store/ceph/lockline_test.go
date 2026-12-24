@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"log/slog"
 	"slices"
 	"strings"
@@ -113,12 +114,60 @@ func TestTheLockLineLetsGo(t *testing.T) {
 		if line.yields() {
 			t.Error("upkeep that waited past the patience yields its hold")
 		}
+		time.Sleep(lockPatience)
+		if !line.yields() {
+			t.Error("upkeep keeps its hold from a clone that has waited as long as it did")
+		}
+	})
+}
+
+// A LOCK WHOSE HOLDER DIED IS TAKEN OVER though no operation has the time to watch it
+// after those ahead of it have tried: every one of them watches it.
+func TestADeadHoldersLockIsRecoveredFromTheLine(t *testing.T) {
+	t.Parallel()
+
+	synctest.Test(t, func(t *testing.T) {
+		const every, bound = 20 * time.Second, 2 * time.Minute
+
+		f := newCacheFake()
+		// STALE A MINUTE FROM NOW, while operations go on arriving.
+		stale := time.Now().Add(time.Minute)
+		f.lockCookie = fmt.Sprintf("billet-import-deadhost-7-0123456789abcdef-%d",
+			stale.Add(-CacheLockStaleAfter).Unix())
+		c := evictingClient(t, f, slowStore(f, 0, 0))
+
+		var (
+			mu    sync.Mutex
+			taken time.Time
+			all   sync.WaitGroup
+		)
+		for range 12 {
+			all.Go(func() {
+				ctx, cancel := context.WithTimeout(t.Context(), bound)
+				defer cancel()
+				// ONE THAT RAN OUT OF TIME FAILS, as a job's does; what counts is who gets it.
+				_ = c.withCacheLock(cloningFor(ctx, "a clone"), time.Now(), func(time.Time) error {
+					mu.Lock()
+					defer mu.Unlock()
+					if taken.IsZero() {
+						taken = time.Now()
+					}
+
+					return nil
+				})
+			})
+			time.Sleep(every)
+		}
+		all.Wait()
+
+		if limit := stale.Add(HeartbeatObservation + every); taken.IsZero() || taken.After(limit) {
+			t.Errorf("the dead holder's lock was taken at %s, want by %s", taken, limit)
+		}
 	})
 }
 
 // WHERE NOTHING OF THIS PROCESS HAS THE LOCK, a job's operations stop taking turns at
-// asking: a store that does not answer fails them together, as it did without a line, and
-// every one of them watches a lock whose holder died.
+// asking, so a store that does not answer fails them together, as it did without a line.
 func TestJobsAskTogetherWhereTheLineDoesNotMove(t *testing.T) {
 	t.Parallel()
 
@@ -312,7 +361,11 @@ func TestTheLocksUsesAreLogged(t *testing.T) {
 		c := evictingClient(t, f, slowStore(f, 0, 0))
 		var out bytes.Buffer
 		var mu sync.Mutex
-		c.log = slog.New(slog.NewTextHandler(&lockedWriter{mu: &mu, w: &out}, nil))
+		c.log = slog.New(slog.NewTextHandler(&lockedWriter{mu: &mu, w: &out, wrote: func(line string) {
+			if strings.Contains(line, "held the cache index lock") && strings.HasPrefix(c.lockLine.doing(), "a long one") {
+				t.Error("an operation logs its hold while it still keeps the line")
+			}
+		}}, nil))
 
 		hold := func(op string, for_ time.Duration) {
 			if err := c.withCacheLock(cloningFor(t.Context(), op), time.Now(), func(time.Time) error {
@@ -348,11 +401,14 @@ func TestTheLocksUsesAreLogged(t *testing.T) {
 type lockedWriter struct {
 	mu *sync.Mutex
 	w  *bytes.Buffer
+	// wrote sees every line.
+	wrote func(line string)
 }
 
 func (w *lockedWriter) Write(p []byte) (int, error) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
+	w.wrote(string(p))
 
 	return w.w.Write(p)
 }

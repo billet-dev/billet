@@ -183,14 +183,16 @@ func (l *lockLine) wait(ctx context.Context, turn *lockTurn, late <-chan time.Ti
 }
 
 // yields reports whether upkeep that has the lock lets it go early: a job's operation
-// waits, and the upkeep had not itself waited lockPatience, after which it keeps its whole
-// hold or a busy day would leave eviction behind what jobs publish.
+// waits. Upkeep that had itself waited lockPatience keeps its whole hold, or a busy day
+// would leave eviction behind what jobs publish, unless that operation has waited as long:
+// where jobs alone nearly fill the lock, whole holds would add up to a job's minute.
 func (l *lockLine) yields() bool {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 
-	return l.holding != nil && !l.holding.patient &&
-		slices.ContainsFunc(l.turns, func(t *lockTurn) bool { return t.class != lockForUpkeep })
+	return l.holding != nil && slices.ContainsFunc(l.turns, func(t *lockTurn) bool {
+		return t.class != lockForUpkeep && (!l.holding.patient || time.Since(t.arrived) >= lockPatience)
+	})
 }
 
 // doing is what this process is doing with the lock, "" where it does not have it.
@@ -208,7 +210,6 @@ func (l *lockLine) doing() string {
 // used records one hold, and logs every kind's since the last time once lockUseEvery has
 // passed.
 func (l *lockLine) used(log *slog.Logger, op string, waited, held time.Duration) {
-	// SAID AFTER THE LINE IS LET GO, so a slow log holds nobody up.
 	if over, uses := l.record(op, waited, held); uses != "" {
 		log.Info("what the cache index lock was held for", "over", over.Round(time.Second), "uses", uses)
 	}
