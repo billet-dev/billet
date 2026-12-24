@@ -286,8 +286,19 @@ func TestAnEarlierRemovalIsSettledBeforeItsHomeIsAsked(t *testing.T) {
 func TestAFailedFinishOfAProvedStopIsFinishedWhenAskedAgain(t *testing.T) {
 	t.Parallel()
 
+	for name, gone := range map[string]bool{"its instance gone": true, "its instance found still": false} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			aFailedFinishIsFinishedAgain(t, gone)
+		})
+	}
+}
+
+func aFailedFinishIsFinishedAgain(t *testing.T, gone bool) {
+	t.Helper()
+
 	fake, compute := aWorkspaceVMM()
-	p := &homeKeepingProvider{left: true, goneAtFinish: true, settlingProvider: &settlingProvider{
+	p := &homeKeepingProvider{left: true, goneAtFinish: gone, settlingProvider: &settlingProvider{
 		checkoutProvider: &checkoutProvider{fakeProvider: fake, finishFails: 1}}}
 	r := settlingRunner(t, p.settlingProvider, compute)
 	r.provider = p
@@ -303,5 +314,9 @@ func TestAFailedFinishOfAProvedStopIsFinishedWhenAskedAgain(t *testing.T) {
 
 	if res := ask(); !res.OK || !res.Workspace.Stopped || res.Workspace.CheckoutUnread {
 		t.Fatalf("asked again it answered %t %q %+v, want stopped", res.OK, res.Error, res.Workspace)
+	}
+
+	if len(p.finished) != 2 || strings.Contains(p.done(), "destroy") {
+		t.Fatalf("it was finished %d times after %v, want twice and never stopped afresh", len(p.finished), p.done())
 	}
 }

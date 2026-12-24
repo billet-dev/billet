@@ -232,7 +232,11 @@ func (p *Provider) DestroySaved(ctx context.Context, instance string, by time.Ti
 		}
 
 		// UNDER THE LOCK, whose wait is unbounded: the pause is proved within StopWithin of the ask.
-		if !by.IsZero() && time.Now().Add(guestcheckout.StopWithin).After(by) {
+		lapsed := func(asked time.Time) bool {
+			return !by.IsZero() && asked.Add(guestcheckout.StopWithin).After(by)
+		}
+
+		if lapsed(time.Now()) {
 			return nil, fmt.Errorf("firecracker: %s: %w", j.id, provider.ErrSettleLapsed)
 		}
 
@@ -242,6 +246,12 @@ func (p *Provider) DestroySaved(ctx context.Context, instance string, by time.Ti
 		}
 
 		sent, held = asked, stream
+
+		// AND BY WHEN IT WAS ASKED, which reaching the guest came before: that instant is what the
+		// pause is bounded from.
+		if lapsed(asked) {
+			return nil, fmt.Errorf("firecracker: %s: %w", j.id, provider.ErrSettleLapsed)
+		}
 
 		if err := p.pauseHeld(ctx, j, stream, sent); err != nil {
 			return nil, err

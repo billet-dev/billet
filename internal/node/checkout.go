@@ -250,17 +250,13 @@ func (r *Runner) workspaceDestroySaved(ctx context.Context, cmd nodeapi.Workspac
 		// PROVED STOPPED, ITS HOME WRITTEN BACK FIRST THEN: only finished, never by a teardown that
 		// would stop a VMM found running since.
 		if proved {
-			if err := keeper.FinishSaved(ctx, name); err != nil {
-				// ITS VMM GONE, the stop is remembered though what is left of it is not: asked again
-				// with no instance to find, it would read as a checkout nobody can ask.
-				if _, found, findErr := r.provider.Find(ctx, name); findErr == nil && !found {
-					r.savedStops.add(cmd.Compute)
-				}
+			// REMEMBERED THOUGH ITS FINISH FAILS, which may take the proof with it: asked again, it is
+			// finished again, never read as a checkout nobody can ask.
+			r.savedStops.add(cmd.Compute)
 
+			if err := keeper.FinishSaved(ctx, name); err != nil {
 				return fmt.Errorf("finish the teardown of %s, proved stopped on its saved checkout: %w", name, err)
 			}
-
-			r.savedStops.add(cmd.Compute)
 
 			out.Stopped = true
 
@@ -293,7 +289,8 @@ func (r *Runner) workspaceDestroySaved(ctx context.Context, cmd nodeapi.Workspac
 	}
 
 	teardown, err := keeper.DestroySaved(ctx, name, by)
-	if teardown == provider.TeardownStopped {
+	if teardown == provider.TeardownStopped && by.IsZero() {
+		// ONE GIVEN ITS SETTLE'S END was paused before it, however long its cleanup took.
 		r.settleOutlived(asked, out)
 	}
 

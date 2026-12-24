@@ -692,8 +692,8 @@ func (r RemovalRefusal) Describe() string {
 			"its agent's conversation included, may be nowhere else; ask again once the storage answers, or " +
 			"remove it with discard, which gives those writes up"
 	case RemovalHomeUnsettled:
-		return "removal refused: what this workspace last wrote to your home was not written back in time, its " +
-			"agent's conversation included; ask again in a moment, or remove it with discard, which gives those " +
+		return "removal refused: billet could not confirm in time that what this workspace last wrote to your " +
+			"home was written back, its agent's conversation included; ask again in a moment, or remove it with discard, which gives those " +
 			"writes up"
 	}
 

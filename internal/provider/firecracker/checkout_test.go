@@ -1041,3 +1041,29 @@ func TestARemovalPastItsSettleStopsNothing(t *testing.T) {
 		})
 	}
 }
+
+// THE TIME TAKEN TO REACH THE GUEST COUNTS TOO (#1182): the pause is bounded from when the freeze was
+// asked, so a dial that used up what the settle had left stops nothing.
+func TestARemovalWhoseSettleLapsesReachingItsGuestStopsNothing(t *testing.T) {
+	t.Parallel()
+
+	h, g, vmm := checkoutGuestHarness(t, guestcheckout.Report{State: guestcheckout.Saved})
+
+	const left = time.Second
+
+	reach := h.p.checkoutDialer
+	h.p.checkoutDialer = func(ctx context.Context, id string) (io.ReadWriteCloser, error) {
+		time.Sleep(left)
+
+		return reach(ctx, id)
+	}
+
+	teardown, err := h.p.DestroySaved(t.Context(), theInstance, time.Now().Add(guestcheckout.StopWithin+left))
+	if !errors.Is(err, provider.ErrSettleLapsed) || teardown == provider.TeardownStopped {
+		t.Fatalf("answered %v, %v, want lapsed", teardown, err)
+	}
+
+	if requests, _ := g.asked(); len(requests) != 1 || len(vmm.since()) != 0 {
+		t.Fatalf("the guest was asked %q and the VMM %v, want its freeze alone", requests, vmm.since())
+	}
+}
