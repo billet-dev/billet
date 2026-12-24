@@ -3,8 +3,5 @@
   "full_pressure": 0,
   "running_leases": [
     ""
-  ],
-  "adopted_memory": {
-    "MemoryReportRequest.adopted_memory.key": 0
-  }
+  ]
 }

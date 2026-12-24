@@ -1,4 +1,23 @@
 {
+  "StreamOpen.hold": {
+    "kind": "StreamOpen.kind",
+    "lease": "StreamOpen.lease",
+    "compute": "StreamOpen.compute",
+    "port": 4636,
+    "session": "StreamOpen.session",
+    "profile": {
+      "direction": "StreamOpen.profile.direction",
+      "size": 1700367891,
+      "digest": "StreamOpen.profile.digest"
+    },
+    "branch": "StreamOpen.branch",
+    "task": {
+      "prompt": "StreamOpen.task.prompt",
+      "mode": "StreamOpen.task.mode"
+    },
+    "conversation": "StreamOpen.conversation",
+    "hold": true
+  },
   "StreamOpen.push": {
     "kind": "StreamOpen.kind",
     "lease": "StreamOpen.lease",

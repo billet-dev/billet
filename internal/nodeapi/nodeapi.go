@@ -188,7 +188,7 @@ const (
 	MinVersion = 12
 
 	// Version is the newest wire this build speaks, and the one it prefers.
-	Version = 144
+	Version = 145
 
 	// VersionNodeRelease is the version from which a registration names the
 	// node's release.
@@ -1798,6 +1798,14 @@ const (
 	// which refuses no session. MinVersion does not move.
 	VersionBrowserPasskeys = 143
 
+	// VersionBrowserInputHold is the version from which a node writes the hold an input stream's open
+	// asks for (StreamOpen.Hold, #2506) to its session's engine, before it answers the open.
+	//
+	// NEITHER REFUSED NOR REPORTED: for a node below it, which ignores the field, the plane writes the hold
+	// itself once the stream is open, as its edge did, and a relay more than the engine's five seconds
+	// late leaves that engine to give the input unadmitted. MinVersion does not move.
+	VersionBrowserInputHold = 144
+
 	// VersionAdoptedMemory is the version from which a guarded node's memory report says
 	// what each guest it adopted holds of the host's memory
 	// (MemoryReportRequest.AdoptedMemory, #2564), so the plane counts against the reading
@@ -1807,7 +1815,7 @@ const (
 	// plane's strict decoder would refuse the whole reading. Its absence means what it
 	// always did: every adopted guest's whole charge counts, which sells less and never
 	// more. MinVersion does not move.
-	VersionAdoptedMemory = 144
+	VersionAdoptedMemory = 145
 )
 
 // FormatListedAfter is an inventory's marker (VersionInventoryDated): the issuing plane's own id

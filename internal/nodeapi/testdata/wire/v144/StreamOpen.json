@@ -16,5 +16,6 @@
     "mode": "StreamOpen.task.mode",
     "interrupt": true
   },
-  "conversation": "StreamOpen.conversation"
+  "conversation": "StreamOpen.conversation",
+  "hold": true
 }
