@@ -101,6 +101,10 @@ func Classes() []Class { return []Class{InPlace, Replacement, Draining, Destruct
 // Entry is what the committed table says about one resource.
 type Entry struct {
 	Class Class `json:"class"`
+	// Update is what an update in place costs, where that is milder than Class: a
+	// resource whose loss is data's, and whose every in-place change disturbs nothing.
+	// A replacement and a destroy are Class's whatever this says.
+	Update Class `json:"update,omitempty"`
 	// Reason is why, in the operator's terms rather than Terraform's.
 	Reason string `json:"reason"`
 	// Remedy is the billet command that makes the change safe, where one exists.
@@ -154,6 +158,11 @@ func Load(path string) (Table, error) {
 		if !e.Class.Valid() {
 			return nil, fmt.Errorf("tfclass: %s is classified %q, which is not one of %v",
 				key, e.Class, Classes())
+		}
+
+		if e.Update != "" && (!e.Update.Valid() || severity(e.Update) >= severity(e.Class)) {
+			return nil, fmt.Errorf("tfclass: %s's update is classified %q, which is not one of %v milder than "+
+				"its class, %q", key, e.Update, Classes(), e.Class)
 		}
 
 		if strings.TrimSpace(e.Reason) == "" {
@@ -326,7 +335,12 @@ func Classify(table Table, scope Scope, planJSON []byte) ([]Finding, error) {
 				"examining it", rc.Address)
 		}
 
-		class, err := effective(entry.Class, rc.Change.Actions)
+		declared := entry.Class
+		if entry.Update != "" && slices.Equal(rc.Change.Actions, []string{"update"}) {
+			declared = entry.Update
+		}
+
+		class, err := effective(declared, rc.Change.Actions)
 		if err != nil {
 			return nil, fmt.Errorf("tfclass: %s: %w", rc.Address, err)
 		}
@@ -516,9 +530,11 @@ func impliedBy(actions []string) Class {
 func Blocking(findings []Finding) []Finding {
 	var out []Finding
 
-	for _, f := range findings {
+	for i := range findings {
+		f := &findings[i]
+
 		if !f.OutOfScope && f.Class.NeedsDrain() {
-			out = append(out, f)
+			out = append(out, *f)
 		}
 	}
 
@@ -533,7 +549,9 @@ func Report(findings []Finding) string {
 
 	var b strings.Builder
 
-	for _, f := range findings {
+	for i := range findings {
+		f := &findings[i]
+
 		if f.OutOfScope {
 			// SAID, NOT OMITTED. A report that silently dropped these would leave
 			// a reader believing it had covered the whole plan.

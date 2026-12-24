@@ -145,6 +145,50 @@ func TestATagChangeBlocksNothing(t *testing.T) {
 	}
 }
 
+// CLAIMING THE HOMES FILE SYSTEM IS A TAG'S UPDATE (#1209), which blocks nothing, while
+// replacing or destroying it is every owner's home lost, whatever its entry says of an update.
+func TestClaimingTheHomesFileSystemBlocksNothingAndReplacingItDoes(t *testing.T) {
+	t.Parallel()
+
+	for actions, want := range map[string]tfclass.Class{
+		`["update"]`: tfclass.InPlace, `["delete","create"]`: tfclass.Destructive,
+		`["create","delete"]`: tfclass.Destructive, `["delete"]`: tfclass.Destructive,
+	} {
+		findings, err := tfclass.Classify(load(t), "", []byte(`{"format_version":"1.2","resource_changes":[
+			{"address":"module.homes[0].aws_efs_file_system.homes","mode":"managed","type":"aws_efs_file_system",
+			 "name":"homes","change":{"actions":`+actions+`}}]}`))
+		if err != nil {
+			t.Fatalf("Classify: %v", err)
+		}
+
+		if len(findings) != 1 || findings[0].Class != want {
+			t.Errorf("%s classified as %+v, want %s", actions, findings, want)
+		}
+
+		if blocks := len(tfclass.Blocking(findings)) != 0; blocks != (want != tfclass.InPlace) {
+			t.Errorf("%s blocks = %t", actions, blocks)
+		}
+	}
+}
+
+// AN UPDATE'S CLASS IS MILDER THAN ITS RESOURCE'S OR IT IS A TABLE EDITED WITHOUT FINISHING.
+func TestAnUpdateClassNoMilderIsRefused(t *testing.T) {
+	t.Parallel()
+
+	for _, update := range []string{"probably_fine", "draining", "destructive"} {
+		path := filepath.Join(t.TempDir(), "classification.json")
+		body := `{"aws_instance.control_plane": {"class": "draining", "update": "` + update + `", "reason": "x"}}`
+
+		if err := os.WriteFile(path, []byte(body), 0o600); err != nil {
+			t.Fatalf("write the fixture: %v", err)
+		}
+
+		if _, err := tfclass.Load(path); err == nil || !strings.Contains(err.Error(), "milder") {
+			t.Errorf("update %q loaded with %v, want it refused", update, err)
+		}
+	}
+}
+
 // THE PLAN'S OWN ACTIONS CAN ONLY MAKE A CLASS WORSE, NEVER BETTER.
 //
 // The table is a claim about the worst ORDINARY change to a resource, and

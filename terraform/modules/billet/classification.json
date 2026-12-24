@@ -327,7 +327,8 @@
   },
   "aws_efs_file_system.homes": {
     "class": "destructive",
-    "reason": "every workspace owner's credential home: their agent's configuration and conversations. Replacing it is losing them; prevent_destroy keeps a destroy from doing it."
+    "update": "in_place",
+    "reason": "every workspace owner's credential home: their agent's configuration and conversations. Replacing it is losing them; prevent_destroy keeps a destroy from doing it. What EFS changes in place (its tags, homes_deployment_id's among them, and its throughput) disturbs no mounted home."
   },
   "aws_efs_file_system_policy.homes": {
     "class": "draining",

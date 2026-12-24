@@ -7,6 +7,7 @@ A real workspace guest was proved on 2026-12-04 to mount its owner's EFS home th
 ## What keeps one owner's home from another's
 
 - **One access point per owner**, made by the control plane at the owner's first workspace: it forces a uid and gid the ledger allocates (never shared, never freed) and roots the owner at `/homes/<org id>/<user id>`, created 0700. The control plane reads it back and uses it only once it is exactly that, and proves it again at every start.
+- **One deployment per file system**, named by the file system's own `billet:deployment` tag, which an administrator writes and billet only reads ([below](#whose-homes-a-file-system-keeps)). Two deployments sharing one would each give their owners uids from a ledger of their own, and so the same ones.
 - **A deny-only file-system policy**: no access without TLS, without an access point, as root, other than through a mount target, or through EFS's own endpoints. A file system with no policy admits any client that reaches a mount target, so the control plane and `billet check` refuse one.
 - **A credential per workspace, for one access point and an hour**: the control plane assumes the homes client role under a session policy naming that owner's access point alone, and renews it every half hour. The node holds it in memory; the guest never sees it.
 - **The node's tunnel**: the guest mounts its home with its kernel's NFS 4.1 client at its own gateway, where the node carries it over TLS to a mount target under that credential, from a reserved port only, and only to the file system its own `node.efs_homes` names. The guest holds no credential, and the tunnel is closed once the workspace's VMM is gone. Measured from a host against a real mount target on 2026-12-02 ([credential homes record](../reference/records/credential-homes.md)): an owner's home mounts 0700 under their uid, and their credential on another owner's access point, a mount naming no access point and a mount without TLS are each refused. Measured from a real workspace guest on 2026-12-04 ([#1262](https://github.com/billet-dev/billet/issues/1262)): its kernel mounts the home at its gateway through its namespace's listener; a node restarted under it leaves its writes waiting on the hard mount, and they resume with no error after the new process registers and the control plane's renewal reaches it; and with the mount targets unreachable, a mount blocks and a start waits rather than run without its home.
@@ -16,6 +17,8 @@ A real workspace guest was proved on 2026-12-04 to mount its owner's EFS home th
 Each step reads what the one before wrote. Run them in order.
 
 1. **Turn the homes on in the Terraform root.** In a root over billet's module, set `enable_homes = true` and re-export the module's `homes_file_system_id`, `homes_region`, `homes_client_role_arn` and `homes_mount_target_ips` as outputs of your own root, since `terraform output -json` prints a root's outputs alone; with `billet init hybrid`, generate with `--homes efs`, which sets it, re-exports them, and declares `homes_client_cidrs` as a variable of the generated root, so a connector's range set in `terraform/homes.auto.tfvars`, which every plan and apply there reads, survives the next render. If workspace nodes outside AWS reach the VPC through a WARP or cloudflared connector whose traffic arrives from its own range rather than the VPC's, name that range in `homes_client_cidrs` (over WARP it arrives from inside the VPC, measured 2026-12-02, and needs nothing).
+
+   **Claim the file system for this deployment** with `homes_deployment_id` (in a root `billet init hybrid` generated, set it in `terraform/homes.auto.tfvars`). It is the control plane's identity: `server.deployment_id` when the configuration names one, otherwise the `deployment-id` file billet wrote under its identity directory at its first start. For a control plane that has never started, choose 32 lowercase hex characters now (`openssl rand -hex 16`) and give the same value to both `server.deployment_id` and `homes_deployment_id`. billet makes no home on a file system nobody claims.
 
 2. **Apply it, and save its outputs.**
 
@@ -70,6 +73,7 @@ Each step reads what the one before wrote. Run them in order.
    homes    efs fs-0123456789abcdef0 in us-west-2, owners' uids from 1000000000 to 1999999999
             policy denies 5 ways in and allows nothing
             mount targets 10.0.1.25
+            claimed for this deployment by its billet:deployment tag
             0 access points of EFS's 10000 a file system
             mints from arn:aws:iam::123456789012:role/acme-ci-homes-client, one access point a credential
             node ws-1 reached 10.0.1.25 over TLS, 2m14s ago
@@ -80,6 +84,36 @@ Each step reads what the one before wrote. Run them in order.
    **What a node's probe proves.** The control plane makes billet's own check access point (an empty directory at `/homes/.check`, forcing `2000000000`, a uid no owner is ever given) and asks each node to reach every mount target through its tunnel under a credential that may mount it and write nothing, with one NFS NULL call over the tunnel's TLS. That proves the node reaches the mount targets, that their TLS ends at Amazon under the file system's name, and that the tunnel's handshake is taken. NFS answers NULL before it authorises anything, so a reached target does not by itself prove the credential would be refused elsewhere: that is measured from a host in the [credential homes record](../reference/records/credential-homes.md) (2026-12-02), and a real guest's mount there too ([#1262](https://github.com/billet-dev/billet/issues/1262), 2026-12-04).
 
 A workspace is then placed only on a node that says, at registration, that it attaches EFS homes, and a start is never sent without its owner's home. The control plane renews each running workspace's credential every half hour, and again at once when its node registers as a new process, which is how a node restarted under a running workspace makes its tunnel again: the guest's mount is hard, so it waits for the tunnel rather than failing the agent's writes. A guest whose golden was built from a guest image that predates EFS homes refuses its home, and its start names the golden to build again.
+
+## Whose homes a file system keeps
+
+A homes file system is one deployment's alone, and its `billet:deployment` tag says whose ([#1209](https://github.com/billet-dev/billet/issues/1209)). The control plane reads the tag each time it proves the file system (at most five minutes apart while homes are used), and again just before it gives an owner a uid or makes an access point:
+
+| The tag | What billet does |
+|---|---|
+| names this deployment | goes on |
+| names another deployment | makes no home and mints no credential; `billet check` fails |
+| is empty, or is no deployment's identity | the same: it is taken as another's claim |
+| is missing, and the file system holds this deployment's homes | goes on, and `billet check` warns until it is written |
+| is missing, and there is no home of this deployment's | makes no home, and says the command that writes the tag |
+| is missing, and there are another deployment's access points | makes no home, whether or not this deployment's are there too, and names both |
+| could not be read, or the access points could not all be listed | makes no home until it can |
+
+Which homes are there is read from the file system's whole list of access points, never from the ledger, which a restore can set back.
+
+**An existing file system** has no tag. Set `homes_deployment_id` and apply: the plan updates the file system's tags in place and never replaces it. A file system Terraform does not manage is claimed by hand:
+
+```bash
+aws efs tag-resource --region us-west-2 --resource-id fs-0123456789abcdef0 --tags Key=billet:deployment,Value=<deployment id>
+```
+
+Do not write it by hand on one the module manages: the next apply removes a tag the module was not given. The control plane's own grant cannot write the tag, since its tagging is limited to the access points it makes and their removal.
+
+**If the tag is changed while a home is being made**, the uid is given and the access point made under the tag as it was a moment before. That leaves one access point of this deployment's on a file system now claimed for the other. No credential is minted for it once the tag is read again, but the other deployment then refuses the whole file system, because it holds an access point that is not its own. Put the tag back, or delete that access point (`aws efs delete-access-point`), whose home is empty if no workspace has started in it. A workspace already running keeps its home until its credential lapses, within an hour.
+
+**After a restore**, leave the tag as it is: the backup carries the deployment's identity, so the restored control plane is the one the tag names. A restored copy has the same identity as the original, so the tag does not tell the two apart: stop one before starting the other.
+
+**A deployment with a new identity needs a new file system.** The old one's access points were made under the old identity, and billet refuses them whatever the tag says, so changing the tag does not move the homes. Leave the old tag in place, and point the new deployment at a file system of its own. A file system is claimed again for another deployment only once every access point and every home on it is gone.
 
 ## Removing it
 

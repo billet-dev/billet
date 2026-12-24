@@ -52,6 +52,9 @@ func RootPath(owner agentauth.Owner) string {
 // Tags billet writes on an access point it creates, so an operator reading the
 // console knows whose it is and which deployment made it. The ledger, not a tag, is
 // how billet finds one again: EFS lists access points by file system or id only.
+//
+// TagDeployment is on the file system too, where an administrator writes it and billet only
+// reads it: the one deployment that may keep homes there (#1209).
 const (
 	TagName       = "Name"
 	TagDeployment = "billet:deployment"
