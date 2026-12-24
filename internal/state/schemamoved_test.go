@@ -17,6 +17,7 @@ const newestMigration = 185
 
 // undoKeepAliveRefusals is what migration 185 added, taken back with its record.
 var undoKeepAliveRefusals = []string{
+	`ALTER TABLE idle_missed_reads DROP COLUMN held_room`,
 	`ALTER TABLE browser_keepalive_schedules DROP COLUMN refused_at`,
 	`ALTER TABLE browser_keepalive_schedules DROP COLUMN refused_slot`,
 	`DELETE FROM schema_migrations WHERE version = 185`,

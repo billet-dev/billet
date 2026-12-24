@@ -11,3 +11,7 @@ ALTER TABLE browser_keepalive_schedules ADD COLUMN refused_slot text NOT NULL DE
 -- +billet:statement
 ALTER TABLE browser_keepalive_schedules ADD COLUMN refused_at text NOT NULL DEFAULT '';
 -- +billet:end
+
+-- +billet:statement
+ALTER TABLE idle_missed_reads ADD COLUMN held_room text NOT NULL DEFAULT '';
+-- +billet:end

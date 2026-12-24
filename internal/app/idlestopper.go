@@ -470,6 +470,7 @@ func (s *idleStopper) stop(ctx context.Context, v idlestop.Verdict) bool {
 
 	st, err := s.ledger.BeginIdleStop(ctx, alloc.IdleStopPlan{
 		Node: node, Schedule: name, Group: s.cfg.Group, Instance: instance, BootID: boot, WakeAt: wake,
+		HeldRoom: s.judge.heldRoom,
 	})
 	if err != nil {
 		s.log.Info("the idle stop could not begin; the host stays up", "error", err)

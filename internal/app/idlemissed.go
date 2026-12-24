@@ -22,7 +22,8 @@ const (
 	idleLateAfter = 5 * time.Minute
 	// idleServedEvery is how often the control plane records that it runs, so a slot that waits for
 	// room or the window while it does is not taken for one that came due while it was down. An
-	// idle stop is never begun with a slot due or nearly so, so what a stop leaves unrecorded holds none.
+	// idle stop is begun with a slot due only where the deployment's cap holds it, which the stop records
+	// itself (alloc.BeginIdleStop).
 	idleServedEvery = 5 * time.Minute
 	// idleQueueEvery is how often the dead-letter queue is read. A read that follows a start or a read
 	// that failed is confirmed by another after idleServedEvery, since a message received and not

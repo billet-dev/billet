@@ -867,6 +867,7 @@ func TestASlotsFirstRefusalStaysWithIt(t *testing.T) {
 	refuse(k.NextAt)
 	f.clock.advance(time.Minute)
 	refuse(k.NextAt)
+	refuse(k.NextAt.Add(-time.Hour))
 
 	got := keepAliveOf(t, f, k.ContextID)
 	if !got.RefusedAt.Equal(first) || got.Epoch != k.Epoch {
@@ -901,58 +902,100 @@ func TestASlotsFirstRefusalStaysWithIt(t *testing.T) {
 	}
 }
 
-// A SLOT SKIPPED FOR ROOM THAT NOTHING HAD RECORDED is refused from then, and one skipped for any other
-// reason leaves no refusal.
-func TestOnlyWantOfRoomIsARefusal(t *testing.T) {
+// ONLY A WAIT FOR ROOM IS CARRIED to the retry of a slot skipped: a slot skipped with none recorded, as one
+// with no golden to run is, carries nothing, and nor does one skipped for any other reason, or moved by its
+// keep-alive's new interval or an unknown's back-off.
+func TestOnlyAWaitForRoomIsCarried(t *testing.T) {
 	f := newKeepAliveFixture(t)
+	ctx := t.Context()
 
-	for reason, refused := range map[browser.RunReason]bool{
-		browser.RunNoCapacity: true, browser.RunQuota: true, browser.RunNotRun: false,
+	refuse := func(k browser.KeepAlive) {
+		t.Helper()
+
+		if err := f.a.RefuseKeepAliveSlot(ctx, k.ContextID, k.NextAt); err != nil {
+			t.Fatalf("RefuseKeepAliveSlot: %v", err)
+		}
+
+		if got := keepAliveOf(t, f, k.ContextID); !got.RefusedAt.Equal(f.clock.Now()) {
+			t.Fatalf("a slot refused now was refused at %q", got.RefusedAt)
+		}
+	}
+
+	for name, c := range map[string]struct {
+		reason          browser.RunReason
+		waited, carried bool
+	}{
+		"no capacity":           {browser.RunNoCapacity, true, true},
+		"a quota":               {browser.RunQuota, true, true},
+		"no capacity, no wait":  {browser.RunNoCapacity, false, false},
+		"not run, after a wait": {browser.RunNotRun, true, false},
 	} {
-		k := f.set(t, f.readyContext(t, "for-"+string(reason)))
-
-		if !refused {
-			if err := f.a.RefuseKeepAliveSlot(t.Context(), k.ContextID, k.NextAt); err != nil {
-				t.Fatalf("RefuseKeepAliveSlot: %v", err)
-			}
+		k := f.set(t, f.readyContext(t, name))
+		if c.waited {
+			refuse(k)
 		}
 
-		if err := f.a.SkipKeepAliveSlot(t.Context(), k.ContextID, k.Epoch, k.NextAt, reason, k.NextAt.Add(time.Hour)); err != nil {
-			t.Fatalf("SkipKeepAliveSlot for %s: %v", reason, err)
+		if err := f.a.SkipKeepAliveSlot(ctx, k.ContextID, k.Epoch, k.NextAt, c.reason, k.NextAt.Add(time.Hour)); err != nil {
+			t.Fatalf("SkipKeepAliveSlot: %v", err)
 		}
 
-		if got := keepAliveOf(t, f, k.ContextID); got.RefusedAt.Equal(f.clock.Now()) != refused || got.RefusedAt.IsZero() == refused {
-			t.Errorf("skipped for %s, its retry was refused at %q; want a refusal: %t", reason, got.RefusedAt, refused)
+		if got := keepAliveOf(t, f, k.ContextID); got.RefusedAt.IsZero() == c.carried {
+			t.Errorf("%s: its retry was refused at %q; want it carried: %t", name, got.RefusedAt, c.carried)
 		}
+	}
+
+	moved := f.set(t, f.readyContext(t, "moved"))
+	refuse(moved)
+
+	if got, err := f.a.SetKeepAlive(ctx, KeepAliveSet{ApplicationID: f.app.ID, ContextID: moved.ContextID,
+		Every: 7 * time.Hour, Probe: moved.Probe, NextAt: moved.NextAt.Add(time.Hour), By: "application"}); err != nil || !got.RefusedAt.IsZero() {
+		t.Errorf("a new interval's slot was refused at %q, %v", got.RefusedAt, err)
+	}
+
+	fired := f.set(t, f.readyContext(t, "fired"))
+
+	_, run, err := f.a.FireKeepAlive(ctx, f.fireOf(t, fired, time.Minute, 100))
+	if err != nil {
+		t.Fatalf("FireKeepAlive: %v", err)
+	}
+
+	refuse(keepAliveOf(t, f, fired.ContextID))
+
+	if _, err := f.a.RecordKeepAliveProbe(ctx, run.ID, browser.SignInUnknown, browser.RunNotLoaded); err != nil {
+		t.Fatalf("RecordKeepAliveProbe: %v", err)
+	}
+
+	if got := keepAliveOf(t, f, fired.ContextID); got.Attempts != 1 || !got.RefusedAt.IsZero() {
+		t.Errorf("after an unknown its earlier slot is %+v, want one nothing refused", got)
 	}
 }
 
-// A FULL WINDOW SAYS WHEN IT HAS ROOM (#2535): once the oldest start its cap counts leaves it, or when the
-// next slot comes due if that is sooner; and nothing while it has room.
+// A FULL WINDOW SAYS WHEN IT HAS ROOM (#2535): once the oldest start its cap counts leaves it, the host owed
+// then or when the next slot comes due if that is sooner; and nothing while it has room.
 func TestAFullWindowSaysWhenItHasRoom(t *testing.T) {
 	f := newKeepAliveFixture(t)
 
 	const limit = 2
 
-	heldUntil := func() time.Time {
+	hold := func() (room, owed time.Time) {
 		t.Helper()
 
-		until, err := f.a.KeepAliveHeldUntil(t.Context(), time.Hour, limit)
+		room, owed, err := f.a.KeepAliveHold(t.Context(), time.Hour, limit)
 		if err != nil {
-			t.Fatalf("KeepAliveHeldUntil: %v", err)
+			t.Fatalf("KeepAliveHold: %v", err)
 		}
 
-		return until
+		return room, owed
 	}
 
 	var started []time.Time
 
 	for _, name := range []string{"oldest", "second", "third"} {
-		// THE WINDOW'S CAP IS NOT THIS FIRING'S, so a third start leaves the two newest to count.
-		if until := heldUntil(); (len(started) >= limit) != !until.IsZero() {
-			t.Fatalf("after %d starts it is held until %q", len(started), until)
+		if room, _ := hold(); (len(started) >= limit) != !room.IsZero() {
+			t.Fatalf("after %d starts it has room at %q", len(started), room)
 		}
 
+		// THE WINDOW'S CAP IS NOT THIS FIRING'S, so a third start leaves the two newest to count.
 		k := f.set(t, f.readyContext(t, name))
 		if _, _, err := f.a.FireKeepAlive(t.Context(), f.fireOf(t, k, time.Hour, 10)); err != nil {
 			t.Fatalf("FireKeepAlive: %v", err)
@@ -962,33 +1005,41 @@ func TestAFullWindowSaysWhenItHasRoom(t *testing.T) {
 		f.clock.advance(5 * time.Minute)
 	}
 
-	room := started[1].Add(time.Hour)
-	if until := heldUntil(); !until.Equal(room) {
-		t.Fatalf("held until %s, want %s, when the second newest start leaves the window", until, room)
-	}
-
-	// A SLOT DUE ALREADY IS THE ONE HELD, and one to come is owed at its time.
+	// A SLOT DUE ALREADY IS THE ONE HELD, and one to come after there is room changes nothing.
+	want := started[1].Add(time.Hour)
 	held := f.set(t, f.readyContext(t, "held"))
-	if until := heldUntil(); !until.Equal(room) {
-		t.Errorf("with a slot due at %s it is held until %s, want %s", held.NextAt, until, room)
+
+	if room, owed := hold(); !room.Equal(want) || !owed.Equal(want) {
+		t.Fatalf("it has room at %s and is owed at %s, want %s, when the second newest start leaves the window", room,
+			owed, want)
 	}
 
+	// WITH NOTHING ELSE TO COME.
+	execRaw(t, f.a, `UPDATE browser_keepalive_schedules SET paused_reason = 'not_offered'`)
+
+	if room, owed := hold(); !room.Equal(want) || !owed.Equal(want) {
+		t.Errorf("with no slot to come it has room at %s and is owed at %s, want %s", room, owed, want)
+	}
+
+	execRaw(t, f.a, `UPDATE browser_keepalive_schedules SET paused_reason = ''`)
+
+	sooner := want.Add(-time.Minute)
 	if _, err := f.a.SetKeepAlive(t.Context(), KeepAliveSet{ApplicationID: f.app.ID,
-		ContextID: f.readyContext(t, "sooner").ID, Every: 6 * time.Hour,
-		Probe:  browser.KeepAliveProbe{URL: "https://example.com/account", SignedIn: "#account", SignedOut: "form#login"},
-		NextAt: room.Add(-time.Minute), By: "application"}); err != nil {
+		ContextID: f.readyContext(t, "sooner").ID, Every: 6 * time.Hour, Probe: held.Probe, NextAt: sooner,
+		By: "application"}); err != nil {
 		t.Fatalf("SetKeepAlive: %v", err)
 	}
 
-	if until := heldUntil(); !until.Equal(room.Add(-time.Minute)) {
-		t.Errorf("with a slot due before there is room it is held until %s, want that slot", until)
+	if room, owed := hold(); !room.Equal(want) || !owed.Equal(sooner) {
+		t.Errorf("with a slot due before there is room it has room at %s and is owed at %s, want %s and %s", room, owed,
+			want, sooner)
 	}
 
 	// AT THAT MOMENT, AS A FIRING COUNTS IT.
-	f.clock.advance(room.Sub(f.clock.Now()))
+	f.clock.advance(want.Sub(f.clock.Now()))
 
-	if until := heldUntil(); !until.IsZero() {
-		t.Errorf("as the window opens it is held until %s", until)
+	if room, owed := hold(); !room.IsZero() || !owed.IsZero() {
+		t.Errorf("as the window opens it has room at %s and is owed at %s", room, owed)
 	}
 
 	if _, _, err := f.a.FireKeepAlive(t.Context(), f.fireOf(t, held, time.Hour, limit)); err != nil {
@@ -997,7 +1048,16 @@ func TestAFullWindowSaysWhenItHasRoom(t *testing.T) {
 
 	execRaw(t, f.a, `UPDATE browser_keepalive_runs SET created_at = 'zzz'`)
 
-	if until, err := f.a.KeepAliveHeldUntil(t.Context(), time.Hour, limit); !errors.Is(err, ErrIdleUnreadable) {
-		t.Errorf("starts with no time answered %s, %v", until, err)
+	if room, _, err := f.a.KeepAliveHold(t.Context(), time.Hour, limit); !errors.Is(err, ErrIdleUnreadable) {
+		t.Errorf("starts with no time answered %s, %v", room, err)
+	}
+
+	for _, bad := range []struct {
+		window time.Duration
+		limit  int
+	}{{0, limit}, {time.Hour, 0}} {
+		if _, _, err := f.a.KeepAliveHold(t.Context(), bad.window, bad.limit); !errors.Is(err, ErrKeepAliveRefused) {
+			t.Errorf("%d in %s answered %v, want refused", bad.limit, bad.window, err)
+		}
 	}
 }

@@ -796,7 +796,11 @@ func TestASlotWaitsItsTurnForAnHourAtMost(t *testing.T) {
 	}
 
 	k, _ := h.keepAlive(t)
-	h.advance(k.NextAt.Sub(h.clock()) + time.Hour - time.Second)
+
+	// FIRST TRIED LONG AFTER IT WAS DUE, as one the deployment's cap held is: its hour begins there.
+	h.advance(k.NextAt.Sub(h.clock()) + 2*turnWait)
+	h.pass(t)
+	h.advance(time.Hour - time.Second)
 	h.pass(t)
 
 	if waiting, _ := h.keepAlive(t); !waiting.NextAt.Equal(k.NextAt) || waiting.Attempts != 0 {
@@ -820,13 +824,8 @@ func TestASlotWaitsItsTurnForAnHourAtMost(t *testing.T) {
 		t.Errorf("its second try left it %+v, want it skipped at once", again)
 	}
 
-	// THE HOUR OF A SLOT OVERDUE SINCE BEFORE THIS CONTROLLER IS FROM ITS START.
-	c := &Controller{Requests: &Requests{now: h.clock, shareSlots: time.Minute}, began: h.clock()}
+	c := &Controller{Requests: &Requests{now: h.clock, shareSlots: time.Minute}}
 	old := browser.KeepAlive{NextAt: h.clock().Add(-24 * time.Hour)}
-
-	if !c.waitsItsTurn(old, browser.RunNoCapacity, alloc.ErrNoCapacity) {
-		t.Error("a slot overdue since before the controller began does not wait its turn")
-	}
 
 	if c.waitsItsTurn(old, browser.RunNoCapacity, fmt.Errorf("%w: %w", ErrNoGolden, alloc.ErrNoCapacity)) {
 		t.Error("a slot with no golden to run waits its turn")
@@ -856,9 +855,8 @@ func TestASlotsHourIsCountedOnce(t *testing.T) {
 		t.Fatalf("the slot with no room is %+v, want it due still and refused at %s", waiting, refused)
 	}
 
-	// BEGUN AGAIN HALF AN HOUR IN.
+	// NOTHING OF IT IS THIS CONTROLLER'S to forget: the ledger holds when it was refused.
 	h.advance(30 * time.Minute)
-	h.c.began = h.clock()
 	h.pass(t)
 
 	if waiting, _ := h.keepAlive(t); !waiting.NextAt.Equal(k.NextAt) || !waiting.RefusedAt.Equal(refused) {

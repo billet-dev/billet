@@ -26,15 +26,17 @@ import (
 // stopRig is a controller's idle stop over fakes that keep what it did in order: the
 // exclusion, its record and cordon, the wake, the stop, and every wait.
 type stopRig struct {
-	t      *testing.T
-	now    time.Time
-	idle   *fakeIdleLedger
-	plane  fakePlane
-	edge   *mutableActivity
-	record *alloc.IdleStop
-	events []string
-	slept  []time.Duration
-	log    bytes.Buffer
+	// heldRoom is what the last stop begun said the cap holds its slots until.
+	heldRoom time.Time
+	t        *testing.T
+	now      time.Time
+	idle     *fakeIdleLedger
+	plane    fakePlane
+	edge     *mutableActivity
+	record   *alloc.IdleStop
+	events   []string
+	slept    []time.Duration
+	log      bytes.Buffer
 
 	// What the fakes answer.
 	held      bool
@@ -242,6 +244,7 @@ func (r *stopRig) BeginIdleStop(_ context.Context, plan alloc.IdleStopPlan) (all
 		WakeAt: plan.WakeAt, Instance: plan.Instance, BootID: plan.BootID, Epoch: 1, BeganAt: at,
 	}
 	r.record = &st
+	r.heldRoom = plan.HeldRoom
 	r.idle.l.Cordons = append(r.idle.l.Cordons, alloc.IdleCordon{Node: plan.Node, CordonedAt: at, Actor: alloc.IdleStopActor})
 	r.events = append(r.events, "begin")
 	r.advance(r.beginTakes)
@@ -445,6 +448,27 @@ func TestAStopIsCarriedThroughInItsOrder(t *testing.T) {
 
 	if r.s.backupWithin != 0 || r.backupBound <= 0 || r.backupBound > idleBackupWithin {
 		t.Errorf("the backup ran with %s left, want at most %s", r.backupBound, idleBackupWithin)
+	}
+}
+
+// A HOST STOPS WITH A SLOT THE CAP HOLDS (#2535), woken for the moment there is room, which its record
+// carries, so a host back too late for it says so.
+func TestAStopWithAHeldSlotRecordsWhenItHasRoom(t *testing.T) {
+	t.Parallel()
+
+	r := newStopRig(t)
+	room := r.now.Add(2 * time.Hour)
+	r.idle.l.NextKeepAlive, r.idle.room, r.idle.owed = r.now.Add(-time.Minute), room, room
+
+	r.s.once(t.Context())
+
+	if !strings.HasSuffix(r.said(), askStop+", release") {
+		t.Fatalf("the stop did %s\n%s", r.said(), r.log.String())
+	}
+
+	if !r.heldRoom.Equal(room) || !r.written[0].At.Equal(room.Add(-idlestop.StartupLead)) {
+		t.Errorf("the stop held its slots until %s and wakes at %s, want %s and its lead before", r.heldRoom,
+			r.written[0].At, room)
 	}
 }
 

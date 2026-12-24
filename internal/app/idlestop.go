@@ -61,7 +61,7 @@ func (r *edgeActivityRef) load() edgeActivity {
 // idleLedger is what the idle stop reads of the ledger.
 type idleLedger interface {
 	IdleLedger(ctx context.Context) (alloc.IdleLedger, error)
-	KeepAliveHeldUntil(ctx context.Context, window time.Duration, limit int) (time.Time, error)
+	KeepAliveHold(ctx context.Context, window time.Duration, limit int) (room, owed time.Time, err error)
 }
 
 // idlePlane is the plane's word on a node: the registration it holds it at, whether it has heard
@@ -84,15 +84,17 @@ type idleJudge struct {
 	// perWindow within any window.
 	window    time.Duration
 	perWindow int
-	ledger    idleLedger
-	plane     idlePlane
-	edge      *edgeActivityRef
-	after     time.Duration
-	now       func() time.Time
-	started   time.Time
-	log       *slog.Logger
-	last      idlestop.Verdict
-	judged    bool
+	// heldRoom is when the cap has room for the slots the last observation found it holding, zero for none.
+	heldRoom time.Time
+	ledger   idleLedger
+	plane    idlePlane
+	edge     *edgeActivityRef
+	after    time.Duration
+	now      func() time.Time
+	started  time.Time
+	log      *slog.Logger
+	last     idlestop.Verdict
+	judged   bool
 	// node is the one node the last observation read, "" when it read none or several, and
 	// nodeEpoch the registration the ledger held it at.
 	node      string
@@ -109,7 +111,7 @@ type idleJudge struct {
 func (j *idleJudge) facts(ctx context.Context, own *alloc.IdleStop) idlestop.Facts {
 	f := idlestop.Facts{StartedAt: j.started}
 	began := j.now()
-	j.node, j.nodeEpoch = "", 0
+	j.node, j.nodeEpoch, j.heldRoom = "", 0, time.Time{}
 
 	l, err := j.ledger.IdleLedger(ctx)
 	if err != nil {
@@ -175,7 +177,7 @@ func (j *idleJudge) nextKeepAlive(ctx context.Context, next time.Time) time.Time
 		return next
 	}
 
-	until, err := j.ledger.KeepAliveHeldUntil(ctx, j.window, j.perWindow)
+	room, owed, err := j.ledger.KeepAliveHold(ctx, j.window, j.perWindow)
 
 	switch {
 	case err != nil:
@@ -183,11 +185,24 @@ func (j *idleJudge) nextKeepAlive(ctx context.Context, next time.Time) time.Time
 			"error", err)
 
 		return next
-	case until.IsZero():
+	case room.IsZero():
 		return next
 	default:
-		return until
+		j.heldRoom = room
+
+		return owed
 	}
+}
+
+// keepAliveCap says whether cfg's control plane fires keep-alives, and the cap it starts them under.
+func keepAliveCap(cfg *config.Config) (fires bool, window time.Duration, perWindow int) {
+	if cfg.Server.Browsers.Contexts == nil || cfg.Server.Browsers.Contexts.KeepAlive == nil {
+		return false, 0, 0
+	}
+
+	set := cfg.Server.Browsers.Contexts.KeepAlive.Settings()
+
+	return true, set.Window, set.MaxPerWindow
 }
 
 // othersCordon says a host is cordoned by anything but the idle stop own, or, with a stop under

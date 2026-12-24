@@ -17,15 +17,20 @@ DELETE FROM idle_missed WHERE found_at < @before;
 -- name: ReadIdleMissedReads :one
 -- How far slots have been counted, and how the dead-letter queue's last reads went. sql.ErrNoRows is
 -- a deployment that has done neither.
-SELECT slots_through, queue_read_at, queue_failed_at FROM idle_missed_reads WHERE id = 1;
+SELECT slots_through, held_room, queue_read_at, queue_failed_at FROM idle_missed_reads WHERE id = 1;
 
 -- name: WriteIdleSlotsThrough :exec
 -- Keep-alive slots due up to @slots_through are accounted for. Only ever forward, whatever the
--- clock does, so a slot counted once is never counted again.
+-- clock does, so a slot counted once is never counted again; and none is held for a stop any more.
 INSERT INTO idle_missed_reads (id, slots_through) VALUES (1, @slots_through)
 ON CONFLICT (id) DO UPDATE SET slots_through = CASE
 	WHEN excluded.slots_through > idle_missed_reads.slots_through THEN excluded.slots_through
-	ELSE idle_missed_reads.slots_through END;
+	ELSE idle_missed_reads.slots_through END, held_room = '';
+
+-- name: HoldIdleSlots :exec
+-- The slots waiting at or before slots_through are held by the deployment's cap until @room, for a stop
+-- that is beginning.
+UPDATE idle_missed_reads SET held_room = @room WHERE id = 1;
 
 -- name: WriteIdleQueueRead :exec
 -- The dead-letter queue was read to its end at @at, which forgets a read that failed before.
@@ -44,6 +49,13 @@ SELECT next_at AS slot, CAST(CASE WHEN refused_slot = next_at THEN refused_at EL
   FROM browser_keepalive_schedules
  WHERE paused_reason = '' AND next_at > @after AND next_at <= @upto
  ORDER BY next_at;
+
+-- name: ListHeldKeepAliveSlotsFired :many
+-- The keep-alive slots due at or before @through that fired, or were skipped, at @since or later.
+SELECT slot, created_at
+  FROM browser_keepalive_runs
+ WHERE slot <= @through AND created_at >= @since
+ ORDER BY slot;
 
 -- name: ListFiredKeepAliveSlots :many
 -- The keep-alive slots due after @after and at or before @upto that fired, or were skipped, and when.

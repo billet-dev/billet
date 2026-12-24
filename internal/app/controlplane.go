@@ -915,13 +915,8 @@ func (c *Controller) Schedule(
 			}
 
 			stopper.judge = &idleJudge{ledger: cp.allocator, plane: wire.nodes, edge: cp.edgeActivity, after: after,
-				now: time.Now, started: stopper.started, log: stopper.log,
-				keepAlives: cp.cfg.Server.Browsers.Contexts != nil && cp.cfg.Server.Browsers.Contexts.KeepAlive != nil}
-
-			if stopper.judge.keepAlives {
-				set := cp.cfg.Server.Browsers.Contexts.KeepAlive.Settings()
-				stopper.judge.window, stopper.judge.perWindow = set.Window, set.MaxPerWindow
-			}
+				now: time.Now, started: stopper.started, log: stopper.log}
+			stopper.judge.keepAlives, stopper.judge.window, stopper.judge.perWindow = keepAliveCap(cp.cfg)
 
 			// THE STOP ONLY WITH A WAKE AND A BUCKET TO BACK UP TO, and only where this host's
 			// authority can be taken: without them the judge says what it finds and stops nothing.

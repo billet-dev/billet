@@ -420,13 +420,10 @@ func (a *Allocator) SkipKeepAliveSlot(ctx context.Context, contextID string, epo
 			k.Attempts++
 		}
 
-		// ITS RETRY CARRIES WHEN IT WAS FIRST REFUSED, so what is given one wait for room is not given
-		// another at the retry, whatever its attempts say by then (#2535).
-		switch {
-		case reason != browser.RunNoCapacity && reason != browser.RunQuota:
+		// ITS RETRY CARRIES WHEN IT WAS FIRST REFUSED, so a slot that waited for room does not wait again at
+		// the retry, whatever its attempts say by then (#2535).
+		if reason != browser.RunNoCapacity && reason != browser.RunQuota {
 			k.RefusedAt = time.Time{}
-		case k.RefusedAt.IsZero():
-			k.RefusedAt = now
 		}
 
 		at := parseStamp(ts(now))
@@ -454,20 +451,22 @@ func (a *Allocator) RefuseKeepAliveSlot(ctx context.Context, contextID string, s
 	})
 }
 
-// KeepAliveHeldUntil is when a keep-alive slot due by now is next worth trying, where the deployment has
-// started limit keep-alive sessions within window and so starts none until the oldest of them is that long
-// ago; or the next slot to come due, if that is sooner, which a host asleep then would be told it missed.
-// Zero is a window with room.
-func (a *Allocator) KeepAliveHeldUntil(ctx context.Context, window time.Duration, limit int) (time.Time, error) {
-	var until time.Time
+// KeepAliveHold says when a keep-alive slot due by now can start, where the deployment has started limit
+// keep-alive sessions within window: room is when the oldest of them is that long ago, and owed when the
+// host must be up, which is sooner where another slot comes due first, since a host asleep then would be
+// told it missed one. Both are zero for a window with room.
+func (a *Allocator) KeepAliveHold(ctx context.Context, window time.Duration, limit int) (room, owed time.Time, err error) {
+	if window <= 0 || limit <= 0 {
+		return time.Time{}, time.Time{}, fmt.Errorf("%w: a window and its cap are positive", ErrKeepAliveRefused)
+	}
 
-	err := a.db.View(ctx, func(tx querier) error {
+	err = a.db.View(ctx, func(tx querier) error {
 		q, now := state.ReadQueries(tx), a.now()
-		until = time.Time{}
+		room, owed = time.Time{}, time.Time{}
 
 		// COUNTED AS A FIRING COUNTS THEM (FireKeepAlive).
 		started, err := q.NthNewestBrowserKeepAliveStartSince(ctx, ledgerdb.NthNewestBrowserKeepAliveStartSinceParams{
-			Since: ts(now.Add(-window)), Newer: int64(max(limit, 1) - 1)})
+			Since: ts(now.Add(-window)), Newer: int64(limit - 1)})
 
 		switch {
 		case errors.Is(err, sql.ErrNoRows):
@@ -491,15 +490,20 @@ func (a *Allocator) KeepAliveHeldUntil(ctx context.Context, window time.Duration
 			return fmt.Errorf("the next keep-alive slot: %w", err)
 		}
 
-		until = at.Add(window)
-		if !next.IsZero() && next.Before(until) {
-			until = next
+		room = at.Add(window)
+		owed = room
+
+		if !next.IsZero() && next.Before(room) {
+			owed = next
 		}
 
 		return nil
 	})
+	if err != nil {
+		return time.Time{}, time.Time{}, err
+	}
 
-	return until, err
+	return room, owed, nil
 }
 
 // firingTx reads a keep-alive for its firing as its caller read it: still at the epoch and

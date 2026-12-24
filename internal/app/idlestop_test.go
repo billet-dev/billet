@@ -20,16 +20,16 @@ type fakeIdleLedger struct {
 	l     alloc.IdleLedger
 	err   error
 	reads int
-	// heldUntil and heldErr are its word on the keep-alive window, asked of the bounds heldOf.
-	heldUntil time.Time
-	heldErr   error
-	heldOf    []string
+	// room, owed and heldErr are its word on the keep-alive window, asked of the bounds heldOf.
+	room, owed time.Time
+	heldErr    error
+	heldOf     []string
 }
 
-func (f *fakeIdleLedger) KeepAliveHeldUntil(_ context.Context, window time.Duration, limit int) (time.Time, error) {
+func (f *fakeIdleLedger) KeepAliveHold(_ context.Context, window time.Duration, limit int) (time.Time, time.Time, error) {
 	f.heldOf = append(f.heldOf, fmt.Sprintf("%d in %s", limit, window))
 
-	return f.heldUntil, f.heldErr
+	return f.room, f.owed, f.heldErr
 }
 
 func (f *fakeIdleLedger) IdleLedger(context.Context) (alloc.IdleLedger, error) {
@@ -199,8 +199,8 @@ type slowLedger struct {
 	during func()
 }
 
-func (s *slowLedger) KeepAliveHeldUntil(context.Context, time.Duration, int) (time.Time, error) {
-	return time.Time{}, nil
+func (s *slowLedger) KeepAliveHold(context.Context, time.Duration, int) (time.Time, time.Time, error) {
+	return time.Time{}, time.Time{}, nil
 }
 
 func (s *slowLedger) IdleLedger(context.Context) (alloc.IdleLedger, error) {
@@ -411,41 +411,65 @@ func TestAKeepAliveNothingFiresIsNoDueWork(t *testing.T) {
 	}
 }
 
-// A SLOT THE DEPLOYMENT'S CAP HOLDS IS OWED ONCE THE CAP HAS ROOM (#2535), so it neither keeps the host up
-// nor is slept past; one with room, and one whose window could not be read, is owed now, and one still to
-// come is owed at its time and asks nothing of the window.
+// A SLOT THE DEPLOYMENT'S CAP HOLDS IS OWED ONCE THE CAP HAS ROOM (#2535), or when another comes due
+// sooner, so it neither keeps the host up nor is slept past; one with room, and one whose window could not
+// be read, is owed now, and one still to come is owed at its time and asks nothing of the window.
 func TestASlotTheWindowHoldsIsOwedWhenItHasRoom(t *testing.T) {
 	t.Parallel()
 
 	due, room := idleNow.Add(-time.Minute), idleNow.Add(40*time.Minute)
+	sooner, later := room.Add(-time.Minute), idleNow.Add(time.Hour)
 
 	for name, c := range map[string]struct {
-		next, held time.Time
-		err        error
-		want       time.Time
-		stop       bool
-		asked      int
+		next, room, owed time.Time
+		err              error
+		want, wantRoom   time.Time
+		stop             bool
+		asked            int
 	}{
-		"held":          {due, room, nil, room, true, 1},
-		"with room":     {due, time.Time{}, nil, due, false, 1},
-		"not read":      {due, room, errors.New("boom"), due, false, 1},
-		"still to come": {idleNow.Add(time.Hour), room, nil, idleNow.Add(time.Hour), true, 0},
+		"held":            {next: due, room: room, owed: room, want: room, wantRoom: room, stop: true, asked: 1},
+		"another sooner":  {next: due, room: room, owed: sooner, want: sooner, wantRoom: room, stop: true, asked: 1},
+		"with room":       {next: due, want: due, asked: 1},
+		"window not read": {next: due, room: room, owed: room, err: errors.New("boom"), want: due, asked: 1},
+		"still to come":   {next: later, room: room, owed: room, want: later, stop: true},
 	} {
 		ledger := quietLedger(`{"state":"none"}`, true)
-		ledger.l.NextKeepAlive, ledger.heldUntil, ledger.heldErr = c.next, c.held, c.err
+		ledger.l.NextKeepAlive, ledger.room, ledger.owed, ledger.heldErr = c.next, c.room, c.owed, c.err
 
 		j := idleJudgeOver(ledger, &bytes.Buffer{})
-		j.window, j.perWindow = 30*time.Minute, 7
+		// AS AN EARLIER OBSERVATION LEFT IT.
+		j.window, j.perWindow, j.heldRoom = 30*time.Minute, 7, idleNow
 
 		f := j.facts(t.Context(), nil)
 		v := idlestop.Judge(f, j.after)
 
-		if !f.NextKeepAlive.Equal(c.want) || v.Stop != c.stop {
-			t.Errorf("%s: owed at %s, want %s; the verdict is %+v, want stop %t", name, f.NextKeepAlive, c.want, v, c.stop)
+		if !f.NextKeepAlive.Equal(c.want) || v.Stop != c.stop || !j.heldRoom.Equal(c.wantRoom) {
+			t.Errorf("%s: owed at %s with room at %s, want %s and %s; the verdict is %+v, want stop %t", name,
+				f.NextKeepAlive, j.heldRoom, c.want, c.wantRoom, v, c.stop)
 		}
 
 		if len(ledger.heldOf) != c.asked || (c.asked == 1 && ledger.heldOf[0] != "7 in 30m0s") {
 			t.Errorf("%s: the window was asked %v", name, ledger.heldOf)
 		}
+	}
+}
+
+// THE JUDGE ASKS OF THE CAP THE CONFIGURATION SETS, and of none with keep-alives off.
+func TestTheJudgesCapIsTheConfigurations(t *testing.T) {
+	t.Parallel()
+
+	cfg := &config.Config{Server: &config.ServerConfig{Browsers: &config.BrowsersConfig{}}}
+	if fires, _, _ := keepAliveCap(cfg); fires {
+		t.Error("a control plane with no contexts fires keep-alives")
+	}
+
+	cfg.Server.Browsers.Contexts = &config.BrowserContextsConfig{}
+	if fires, _, _ := keepAliveCap(cfg); fires {
+		t.Error("a control plane with no keep-alives fires them")
+	}
+
+	cfg.Server.Browsers.Contexts.KeepAlive = &config.BrowserKeepAliveConfig{Window: "30m", MaxPerWindow: 7}
+	if fires, window, n := keepAliveCap(cfg); !fires || window != 30*time.Minute || n != 7 {
+		t.Errorf("the cap reads %t, %d in %s; want 7 in 30m", fires, n, window)
 	}
 }

@@ -320,6 +320,7 @@ type ReadOps interface {
 	ReadIdleMissedReads(ctx context.Context) (ledgerdb.ReadIdleMissedReadsRow, error)
 	ListWaitingKeepAliveSlots(ctx context.Context, arg ledgerdb.ListWaitingKeepAliveSlotsParams) ([]ledgerdb.ListWaitingKeepAliveSlotsRow, error)
 	ListFiredKeepAliveSlots(ctx context.Context, arg ledgerdb.ListFiredKeepAliveSlotsParams) ([]ledgerdb.ListFiredKeepAliveSlotsRow, error)
+	ListHeldKeepAliveSlotsFired(ctx context.Context, arg ledgerdb.ListHeldKeepAliveSlotsFiredParams) ([]ledgerdb.ListHeldKeepAliveSlotsFiredRow, error)
 	ReadRolloutNodeProgress(ctx context.Context, arg ledgerdb.ReadRolloutNodeProgressParams) (ledgerdb.ReadRolloutNodeProgressRow, error)
 	TotalUsage(ctx context.Context) (ledgerdb.TotalUsageRow, error)
 	UsageByNode(ctx context.Context) ([]ledgerdb.UsageByNodeRow, error)
@@ -710,6 +711,7 @@ type WriteOps interface {
 	InsertIdleMissed(ctx context.Context, arg ledgerdb.InsertIdleMissedParams) (int64, error)
 	PruneIdleMissed(ctx context.Context, before string) error
 	WriteIdleSlotsThrough(ctx context.Context, slotsThrough string) error
+	HoldIdleSlots(ctx context.Context, room string) error
 	WriteIdleQueueRead(ctx context.Context, at string) error
 	WriteIdleQueueFailed(ctx context.Context, at string) error
 	RecordCordonClearanceRun(ctx context.Context, arg ledgerdb.RecordCordonClearanceRunParams) (int64, error)

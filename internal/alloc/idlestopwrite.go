@@ -62,6 +62,9 @@ type IdleStop struct {
 type IdleStopPlan struct {
 	Node, Schedule, Group, Instance, BootID string
 	WakeAt                                  time.Time
+	// HeldRoom is when the deployment's cap on keep-alive sessions has room for the slots due already,
+	// zero where it holds none: a host back later than that missed them.
+	HeldRoom time.Time
 }
 
 // BeginIdleStop records an idle stop and takes its cordon of its node, in one transaction, so
@@ -128,7 +131,7 @@ func (a *Allocator) BeginIdleStop(ctx context.Context, plan IdleStopPlan) (IdleS
 			return fmt.Errorf("alloc: record the idle stop: %w", err)
 		}
 
-		if err := servedToStopTx(ctx, q, a.now()); err != nil {
+		if err := servedToStopTx(ctx, q, a.now(), plan.HeldRoom); err != nil {
 			return err
 		}
 

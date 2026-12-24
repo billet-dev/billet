@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/billet-dev/billet/internal/browser"
+	"github.com/billet-dev/billet/internal/state"
 )
 
 // missedOf reads what a records its host missed, failing the test on a read that fails.
@@ -490,22 +491,26 @@ func TestAStopAccountsForTheSlotsDueBeforeIt(t *testing.T) {
 
 		clock.advance(c.since)
 
-		if _, err := a.BeginIdleStop(t.Context(), idlePlan); err != nil {
+		plan := idlePlan
+		plan.HeldRoom = clock.Now().Add(time.Hour)
+
+		if _, err := a.BeginIdleStop(t.Context(), plan); err != nil {
 			t.Fatalf("BeginIdleStop: %v", err)
 		}
 
-		want := idleWriteNow
+		want, wantRoom := idleWriteNow, ""
 		if c.moved {
-			want = clock.Now()
+			want, wantRoom = clock.Now(), ts(plan.HeldRoom)
 		}
 
-		var through string
-		if err := a.db.Reader().QueryRowContext(t.Context(), `SELECT slots_through FROM idle_missed_reads`).Scan(&through); err != nil {
+		var through, room string
+		if err := a.db.Reader().QueryRowContext(t.Context(), `SELECT slots_through, held_room FROM idle_missed_reads`).Scan(&through, &room); err != nil {
 			t.Fatal(err)
 		}
 
-		if through != ts(want) {
-			t.Errorf("%s: the slots are accounted for through %s, want %s", name, through, ts(want))
+		if through != ts(want) || room != wantRoom {
+			t.Errorf("%s: the slots are accounted for through %s and held until %q, want %s and %q", name, through, room,
+				ts(want), wantRoom)
 		}
 	}
 
@@ -518,5 +523,74 @@ func TestAStopAccountsForTheSlotsDueBeforeIt(t *testing.T) {
 	var rows int
 	if err := a.db.Reader().QueryRowContext(t.Context(), `SELECT COUNT(*) FROM idle_missed_reads WHERE slots_through <> ''`).Scan(&rows); err != nil || rows != 0 {
 		t.Errorf("a stop of a deployment that counted nothing accounted for slots: %d rows, %v", rows, err)
+	}
+}
+
+// A SLOT A STOP LEFT HELD BY THE CAP IS MISSED WHERE THE HOST CAME BACK TOO LATE FOR IT (#2535): counted
+// from when the cap had room, still waiting or fired since, refused before the stop or not; and never where
+// the wake was on time, or once a control plane has run since.
+func TestASlotAStopLeftHeldIsMissedOnlyPastItsRoom(t *testing.T) {
+	const bound = 5 * time.Minute
+
+	told := func(IdleMissed) ([]AlertNotice, error) { return nil, nil }
+
+	for name, c := range map[string]struct {
+		back, missed int
+		ran          bool
+	}{
+		"back before there was room": {back: -1},
+		"back as there was":          {back: 0, missed: 2},
+		"a control plane ran since":  {back: 60, ran: true},
+	} {
+		f := newKeepAliveFixture(t)
+		ctx := t.Context()
+
+		if _, err := f.a.RecordLateKeepAlives(ctx, f.clock.Now().Add(-time.Hour), bound, nil); err != nil {
+			t.Fatalf("RecordLateKeepAlives: %v", err)
+		}
+
+		waits, fires := f.set(t, f.readyContext(t, "waits")), f.set(t, f.readyContext(t, "fires"))
+		if err := f.a.RefuseKeepAliveSlot(ctx, waits.ContextID, waits.NextAt); err != nil {
+			t.Fatalf("RefuseKeepAliveSlot: %v", err)
+		}
+
+		if err := f.a.KeepAlivesServed(ctx); err != nil {
+			t.Fatalf("KeepAlivesServed: %v", err)
+		}
+
+		f.clock.advance(time.Minute)
+
+		stopped := f.clock.Now()
+		room := stopped.Add(time.Hour)
+
+		if err := f.a.db.Tx(ctx, func(tx *sql.Tx) error {
+			return servedToStopTx(ctx, state.WriteQueries(tx), stopped, room)
+		}); err != nil {
+			t.Fatalf("servedToStopTx: %v", err)
+		}
+
+		// BEGAN SO MANY MINUTES PAST THE BOUND AFTER THERE WAS ROOM, and one slot fired before the count.
+		upto := room.Add(time.Duration(c.back) * time.Minute)
+		f.clock.advance(upto.Add(bound).Sub(f.clock.Now()))
+
+		if c.ran {
+			if err := f.a.KeepAlivesServed(ctx); err != nil {
+				t.Fatalf("KeepAlivesServed: %v", err)
+			}
+		}
+
+		if _, _, err := f.a.FireKeepAlive(ctx, f.fireOf(t, fires, time.Minute, 100)); err != nil {
+			t.Fatalf("FireKeepAlive: %v", err)
+		}
+
+		late, err := f.a.RecordLateKeepAlives(ctx, upto, bound, told)
+		if err != nil || late.Missed != int64(c.missed) || (c.missed > 0 && !late.DueAt.Equal(waits.NextAt)) {
+			t.Errorf("%s: counted %+v, %v; want %d", name, late, err, c.missed)
+		}
+
+		// AND ONCE.
+		if again, err := f.a.RecordLateKeepAlives(ctx, upto.Add(time.Hour), bound, told); err != nil || again.Missed != 0 {
+			t.Errorf("%s: counted again %+v, %v", name, again, err)
+		}
 	}
 }
