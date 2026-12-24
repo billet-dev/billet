@@ -1,11 +1,14 @@
 package app
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"os"
 	"strconv"
 	"strings"
@@ -34,7 +37,8 @@ import (
 // billet's deny-only policy (efshome.DenyOnlyPolicy) and no mount target, and a role
 // the caller may assume whose identity policy allows ClientMount and ClientWrite through
 // any access point of it. The caller's credential is in the environment
-// (AWS_ACCESS_KEY_ID, AWS_SECRET_ACCESS_KEY, AWS_SESSION_TOKEN):
+// (AWS_ACCESS_KEY_ID, AWS_SECRET_ACCESS_KEY, AWS_SESSION_TOKEN), and may tag and untag the
+// file system itself, which every live EFS test claims for its run (claimLiveFileSystem):
 //
 //	BILLET_LIVE_EFS_HOMES=1 BILLET_LIVE_EFS_REGION=us-west-2 \
 //	BILLET_LIVE_EFS_FS=fs-... BILLET_LIVE_EFS_ROLE=arn:aws:iam::...:role/... \
@@ -75,6 +79,8 @@ func TestLiveEFSHomes(t *testing.T) {
 	}
 
 	h.efs, h.sts = efs, sts
+
+	claimLiveFileSystem(t, efs, region, fsID, deployment)
 
 	fs, err := efs.DescribeFileSystem(t.Context(), fsID)
 	if err != nil {
@@ -228,6 +234,84 @@ func deleteAccessPoint(t *testing.T, region, id string) error {
 	}
 
 	t.Logf("removed access point %s", id)
+
+	return nil
+}
+
+// claimLiveFileSystem claims the live file system for this run's deployment (#1209), as an
+// administrator does, and takes the claim off at the end. One already claimed is another
+// run's or a deployment's, and is refused. It needs elasticfilesystem:TagResource and
+// UntagResource on the file system.
+func claimLiveFileSystem(t *testing.T, efs *awsefs.Client, region, fsID, deployment string) {
+	t.Helper()
+
+	fs, err := efs.DescribeFileSystem(t.Context(), fsID)
+	if err != nil {
+		t.Fatalf("describe %s: %v", fsID, err)
+	}
+
+	if claim, claimed := fs.Tags[efshome.TagDeployment]; fs.Tags == nil || claimed {
+		t.Fatalf("%s is claimed for %q (tags read %t), so this run does not claim it", fsID, claim, fs.Tags != nil)
+	}
+
+	t.Cleanup(func() {
+		ctx, cancel := context.WithTimeout(context.WithoutCancel(t.Context()), 30*time.Second)
+		defer cancel()
+
+		if err := askEFS(ctx, region, http.MethodDelete, "/resource-tags/"+fsID+"?tagKeys="+
+			url.QueryEscape(efshome.TagDeployment), nil); err != nil {
+			t.Errorf("take this run's claim off %s: %v", fsID, err)
+		}
+	})
+
+	body, err := json.Marshal(map[string]any{"Tags": []map[string]string{{"Key": efshome.TagDeployment,
+		"Value": deployment}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if err := askEFS(t.Context(), region, http.MethodPost, "/resource-tags/"+fsID, body); err != nil {
+		t.Fatalf("claim %s for %s: %v", fsID, deployment, err)
+	}
+}
+
+// askEFS sends EFS what billet's own client refuses to: a tag on a file system is an
+// administrator's to write.
+func askEFS(ctx context.Context, region, method, path string, body []byte) error {
+	creds, err := awscreds.Default().Credentials(ctx)
+	if err != nil {
+		return err
+	}
+
+	req, err := http.NewRequestWithContext(ctx, method, awsefs.Endpoint(region)+"/2015-02-01"+path,
+		bytes.NewReader(body))
+	if err != nil {
+		return err
+	}
+
+	if body != nil {
+		req.Header.Set("Content-Type", "application/json")
+	}
+
+	if err := awssig.Sign(req, body, creds, region, "elasticfilesystem", time.Now()); err != nil {
+		return err
+	}
+
+	resp, err := ownClient.Do(req)
+	if err != nil {
+		return err
+	}
+
+	defer func() { _ = resp.Body.Close() }()
+
+	if resp.StatusCode != http.StatusOK && resp.StatusCode != http.StatusNoContent {
+		said, err := io.ReadAll(io.LimitReader(resp.Body, 4096))
+		if err != nil {
+			return fmt.Errorf("%s %s: %s, its body unread: %w", method, path, resp.Status, err)
+		}
+
+		return fmt.Errorf("%s %s: %s: %s", method, path, resp.Status, said)
+	}
 
 	return nil
 }

@@ -52,6 +52,17 @@ variable "verify_control_plane_role" {
   default     = true
 }
 
+variable "deployment_id" {
+  description = "The billet deployment whose homes the file system keeps, 32 lowercase hex characters: server.deployment_id, or the deployment-id file billet wrote under its identity directory at its first start. It is written as the file system's billet:deployment tag, and billet makes no home on a file system that names another deployment, or that names none and holds no home of its own. Set it here rather than tagging by hand: an apply removes a tag it does not know."
+  type        = string
+  default     = ""
+
+  validation {
+    condition     = can(regex("^([0-9a-f]{32})?$", var.deployment_id))
+    error_message = "deployment_id must be a billet deployment identity, 32 lowercase hex characters, or empty."
+  }
+}
+
 variable "kms_key_arn" {
   description = "A customer-managed KMS key to encrypt the file system with; empty uses EFS's own key. Either way the file system is encrypted at rest."
   type        = string
