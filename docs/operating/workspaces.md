@@ -40,13 +40,17 @@ A launch whose answer was lost stays charged, and the controller asks again; a d
 `billet check` on the node names each such cgroup under `microVMs without a jail`, and the control plane's log carries the host's error each time it asks. Where only the jail is gone and billet's own record of the VMM is still there, the node's sweeps also fail until the VMM ends, and a node that restarts meanwhile takes no work. To put it right:
 
 1. **Find out whose it is.** The cgroup's directory is named `billet-<id>`, the id of a job's lease or of a workspace's compute. Another deployment on the same host has its jails under its own chroot base, so its running VMMs are listed here too: if `<its chroot base>/*/billet-<id>` exists, the VMM is that deployment's and is healthy. Leave it, and leave any you cannot place.
-2. **If the chroot base was unmounted**, mount it again rather than end anything. Stop the node first, because it goes on launching into the directory under the mount point, and mounting over that would hide the new jails in turn. Then look there for `*/billet-*` directories, which are VMMs started since. If there are any, start the node again, wait for them to end and begin this step again. Once there are none, mount the base, start the node and run `billet check`.
-3. **If the jail was removed**, end the VMM: `echo 1 > <cgroup>/cgroup.kill`, as root. Its guest loses what it had not written, as at a power cut.
-4. The host's next answers release what it held: two, at least two minutes apart, for a running workspace, which then needs recovery, and one for a workspace already being stopped.
+2. **If the chroot base was unmounted**, mount it again rather than end anything, but not over a node that is still launching into the directory under the mount point, because that would hide the new jails in turn:
+   - Cordon the node with `billet drain --node NAME`, so nothing new is placed on it.
+   - Stop it. A node that drains waits for its jobs, and here it may wait for ever on one whose jail it cannot see. A second SIGTERM (`systemctl kill --kill-whom=main --signal=SIGTERM billet-node`) ends the wait and leaves the VMMs running for the next process.
+   - Look under the mount point for `*/billet-*` directories, which are VMMs started since. If there are any, start the node, still cordoned, let those jobs end, suspend or remove those workspaces, and stop it again.
+   - Once there are none, mount the base, start the node, run `billet check`, and end the cordon with `billet resume --node NAME`.
+3. **If the jail was removed**, end the VMM: `echo 1 > <cgroup>/cgroup.kill`, as root. Its guest loses what it had not written, as at a power cut. The host's next answers release its capacity: two, at least two minutes apart, for a running workspace, which then needs recovery, and one for a workspace already being stopped.
+4. **Let go of a workspace's checkout.** The jail was what named it, so the host keeps the volume mapped, and a recovery placed on another host is refused because the volume is in use. Once the cgroup's `cgroup.events` says `populated 0`, find `workspace-<workspace id>` in `rbd device list` on that host and unmap its device with `rbd device unmap /dev/rbdN`. Never force it: a refusal means something still has it open.
 
 A process that does not end when it is killed is stuck in the kernel, usually on storage that does not answer. Nothing is released while it is there, because it may still write to the checkout. Restore the storage, or restart the host.
 
-A Firecracker node does not start on a host whose cgroup v2 hierarchy it cannot prove, such as inside a container or a unit with private cgroups, because no VMM could be stopped or proved gone there. `billet check` says why.
+A Firecracker node does not start on a host whose cgroup v2 hierarchy it cannot prove, such as inside a container or a unit with private cgroups, because no VMM could be stopped or proved gone there. It is the test every launch already had to pass. The start asks again for twenty seconds before it refuses, and an upgrade whose candidate refuses rolls back to the release before it. `billet check` says why.
 
 ## A golden build that fails to start
 

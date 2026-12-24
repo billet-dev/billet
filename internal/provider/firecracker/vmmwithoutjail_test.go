@@ -194,9 +194,15 @@ func TestVMMsWithoutAJailAreListed(t *testing.T) {
 func TestAVMMStartingOrEndingIsNotListedWithoutItsJail(t *testing.T) {
 	t.Parallel()
 
-	for name, states := range map[string][]cgroupState{
-		"starting": {cgroupEmpty, cgroupPopulated},
-		"ending":   {cgroupPopulated, cgroupEmpty},
+	for name, c := range map[string]struct {
+		states   []cgroupState
+		makeJail bool
+	}{
+		// EMPTY, THEN ITS VMM: its jail was made between, after the look for it.
+		"starting": {states: []cgroupState{cgroupEmpty, cgroupPopulated}},
+		// ITS JAIL MADE by the time its cgroup is seen to hold it.
+		"started": {states: []cgroupState{cgroupPopulated, cgroupPopulated}, makeJail: true},
+		"ending":  {states: []cgroupState{cgroupPopulated, cgroupEmpty}},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
@@ -205,9 +211,13 @@ func TestAVMMStartingOrEndingIsNotListedWithoutItsJail(t *testing.T) {
 			cgroupSaying(t, filepath.Join(cgroupBaseOf(t, h), h.p.execName, theInstance), "")
 
 			reads := 0
-			h.p.cgroupStateFn = func(jail) (cgroupState, error) {
-				state := states[min(reads, 1)]
+			h.p.cgroupStateFn = func(j jail) (cgroupState, error) {
+				state := c.states[min(reads, 1)]
 				reads++
+
+				if c.makeJail {
+					return state, os.MkdirAll(j.dir(), 0o700)
+				}
 
 				return state, nil
 			}

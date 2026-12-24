@@ -240,8 +240,41 @@ func TestTheNodeProvesPageReportingBeforeKeepingItsProvider(t *testing.T) {
 func TestTheNodeProvesItsVMMsStoppableBeforeKeepingItsProvider(t *testing.T) {
 	t.Parallel()
 
-	if err := guardsBeforeKeeping(nodeFunc(t, "node.go", "open").Body, "requireStoppable", "p"); err != nil {
+	if err := guardsBeforeKeeping(nodeFunc(t, "node.go", "open").Body, "requireStoppable", "ctx", "p"); err != nil {
 		t.Errorf("Node.open: %v", err)
+	}
+}
+
+// A HOST THAT ANSWERS A MOMENT LATER STARTS, one that never does is refused with its last reason and
+// what puts it right, and a stop is not waited out.
+func TestAStartAsksForItsCgroupsAgainBeforeItRefuses(t *testing.T) {
+	t.Parallel()
+
+	refused := errors.New("no cgroup2 mount")
+	asked := 0
+
+	if err := provedWithin(t.Context(), time.Minute, time.Millisecond, func() error {
+		asked++
+		if asked < 3 {
+			return refused
+		}
+
+		return nil
+	}); err != nil || asked != 3 {
+		t.Errorf("a host that answers at the third ask = %v after %d, want it proved", err, asked)
+	}
+
+	asked = 0
+	err := provedWithin(t.Context(), 20*time.Millisecond, time.Millisecond, func() error { asked++; return refused })
+	if !errors.Is(err, refused) || !strings.Contains(err.Error(), "kernel 5.14 or newer") || asked < 2 {
+		t.Errorf("a host that never answers = %v after %d, want its refusal and what to fix", err, asked)
+	}
+
+	stopped, stop := context.WithCancel(t.Context())
+	stop()
+
+	if err := provedWithin(stopped, time.Hour, time.Hour, func() error { return refused }); !errors.Is(err, context.Canceled) {
+		t.Errorf("a start told to stop = %v, want its stop", err)
 	}
 }
 
