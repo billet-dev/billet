@@ -216,6 +216,12 @@ resource "aws_db_parameter_group" "ledger" {
     # created database can never be the thing that refusal is about.
     name  = "synchronous_commit"
     value = "on"
+
+    # AS RDS REPORTS IT, or every plan shows a change that no apply can make. `on` is the
+    # server's own default, RDS lists a default as pending-reboot, and it does not change
+    # a method whose value stays the same; the provider sends `immediate` when this is
+    # left out (measured 2026-12-20 on PostgreSQL 18.3, #2381). No reboot is owed for it.
+    apply_method = "pending-reboot"
   }
 
   tags = local.tags
