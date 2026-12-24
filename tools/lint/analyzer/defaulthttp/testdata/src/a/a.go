@@ -12,4 +12,15 @@ func read() *http.Client {
 	return &http.Client{Timeout: time.Second} // want `an http.Client with no Transport`
 }
 
+func made() *http.Client {
+	return new(http.Client) // want `an http.Client with no Transport`
+}
+
+func unset() *http.Client {
+	return &http.Client{Transport: nil} // want `an http.Client with no Transport`
+}
+
+// QUIET: a transport of its own, and a new of anything else.
+var other = new(http.Request)
+
 var own = &http.Client{Transport: http.DefaultTransport.(*http.Transport).Clone()}

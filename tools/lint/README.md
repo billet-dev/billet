@@ -104,7 +104,7 @@ The fix is a transport of the test's own, or the server's own `Client()`: each t
 
 **Which files.** Every file that is not a test's. A package's `_test.go` files, when the package imports `net/http/httptest` anywhere in its imports, directly or through a helper such as `internal/fakeactions`, because the hazard is the binary's. An internal test file's binary also holds the external test package's files, which its pass does not see; that gap is written in the analyzer rather than closed with a fact.
 
-**Not reported:** a client a library makes where billet hands it none, a comparison with the shared client or transport (a test asking which one something runs on), and `http.DefaultTransport.(*http.Transport).Clone()`, a transport of its own with the default's settings.
+**Not reported:** a client a library makes where billet hands it none, a client declared as a zero value (`var c http.Client`, or a struct's field; billet's own code had neither on 2026-12-24), a comparison with the shared client or transport (a test asking which one something runs on), and `http.DefaultTransport.(*http.Transport).Clone()`, a transport of its own with the default's settings.
 
 ### `rawsql`
 

@@ -263,7 +263,7 @@ linters:
           allow:
             - $gostd
 
-        # THE WEBSOCKET PACKAGE IS THE LIBRARY AND NOTHING ELSE, and the terminal's
+        # THE WEBSOCKET PACKAGE IS THE LIBRARY AND THE SHARED HTTP TRANSPORT, and the terminal's
         # end of a relayed session reaches only its terminal and the relay's frames.
         websocket:
           list-mode: strict
@@ -741,8 +741,8 @@ linters:
             - $gostd
 
         # THE WALL METER IS A LEAF. The node reads it and nothing else does, and
-        # it talks to a plug on the network, so it imports nothing of billet's:
-        # the standard library only.
+        # it talks to a plug on the network, so it imports nothing of billet's
+        # but the shared HTTP transport.
         wallmeter:
           list-mode: strict
           files:
@@ -1707,7 +1707,8 @@ linters:
 
         # A NODE REACHES A MICROVM'S ENGINE OVER ONE BRIDGE (ADR-057, #1031), whose guest's
         # half and node's half are one package so they cannot disagree: the standard
-        # library, the one WebSocket implementation and the relay's multiplexer.
+        # library, the one WebSocket implementation, the relay's multiplexer and the shared
+        # HTTP transport.
         microvmbridge:
           list-mode: strict
           files:

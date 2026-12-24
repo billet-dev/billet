@@ -30,8 +30,9 @@
 //
 // What it does not look at: generated files, the test files of a package whose test
 // binary never serves through httptest, where nothing closes the shared transport
-// behind a test's back, a client a library makes where billet hands it none, a comparison with the shared client or
-// transport (a test asking which one something runs on), and
+// behind a test's back, a client a library makes where billet hands it none, a client
+// declared as a zero value (var c http.Client, or a struct's field), a comparison with the
+// shared client or transport (a test asking which one something runs on), and
 // http.DefaultTransport.(*http.Transport).Clone(), a transport of its own with the
 // default's settings, which is the fix this asks for.
 package defaulthttp
@@ -111,9 +112,8 @@ func run(pass *analysis.Pass) (any, error) {
 					"internal/httptransport's Shared in billet's own code, and in a test a transport of "+
 					"its own or the server's own Client(); `//billet:ignore %s // <why>` where neither "+
 					"can be", node.Sel.Name, analyzerName)
-			case *ast.CompositeLit:
-				if !isHTTPClient(pass, node) || namesTransport(node) ||
-					ignores.Skip(pass, node.Pos(), analyzerName) {
+			case *ast.CompositeLit, *ast.CallExpr:
+				if !makesBareClient(pass, node) || ignores.Skip(pass, node.Pos(), analyzerName) {
 					return true
 				}
 
@@ -205,9 +205,30 @@ func isNetHTTP(pass *analysis.Pass, expr ast.Expr) bool {
 	return ok && name.Imported().Path() == "net/http"
 }
 
-// isHTTPClient reports whether a composite literal builds an http.Client.
-func isHTTPClient(pass *analysis.Pass, lit *ast.CompositeLit) bool {
-	named, ok := types.Unalias(pass.TypesInfo.TypeOf(lit)).(*types.Named)
+// makesBareClient reports whether a node makes an http.Client that names no Transport: a
+// literal, or new(http.Client).
+func makesBareClient(pass *analysis.Pass, n ast.Node) bool {
+	switch node := n.(type) {
+	case *ast.CompositeLit:
+		return isHTTPClient(pass, node) && !namesTransport(pass, node)
+	case *ast.CallExpr:
+		fun, ok := ast.Unparen(node.Fun).(*ast.Ident)
+		if !ok || len(node.Args) != 1 {
+			return false
+		}
+
+		builtin, ok := pass.TypesInfo.Uses[fun].(*types.Builtin)
+
+		return ok && builtin.Name() == "new" && pass.TypesInfo.Types[node.Args[0]].IsType() &&
+			isHTTPClient(pass, node.Args[0])
+	}
+
+	return false
+}
+
+// isHTTPClient reports whether an expression's type is http.Client.
+func isHTTPClient(pass *analysis.Pass, expr ast.Expr) bool {
+	named, ok := types.Unalias(pass.TypesInfo.TypeOf(expr)).(*types.Named)
 	if !ok {
 		return false
 	}
@@ -217,8 +238,9 @@ func isHTTPClient(pass *analysis.Pass, lit *ast.CompositeLit) bool {
 	return obj.Pkg() != nil && obj.Pkg().Path() == "net/http" && obj.Name() == "Client"
 }
 
-// namesTransport reports whether a keyed http.Client literal sets its Transport.
-func namesTransport(lit *ast.CompositeLit) bool {
+// namesTransport reports whether an http.Client literal sets its Transport, to other than
+// nil.
+func namesTransport(pass *analysis.Pass, lit *ast.CompositeLit) bool {
 	for _, elt := range lit.Elts {
 		kv, ok := elt.(*ast.KeyValueExpr)
 		if !ok {
@@ -227,7 +249,7 @@ func namesTransport(lit *ast.CompositeLit) bool {
 		}
 
 		if key, ok := kv.Key.(*ast.Ident); ok && key.Name == "Transport" {
-			return true
+			return !pass.TypesInfo.Types[kv.Value].IsNil()
 		}
 	}
 
