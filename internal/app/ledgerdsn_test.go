@@ -3,9 +3,12 @@ package app
 import (
 	"context"
 	"errors"
+	"fmt"
 	"strings"
 	"testing"
+	"time"
 
+	"github.com/billet-dev/billet/internal/awsjson"
 	"github.com/billet-dev/billet/internal/awsssm"
 	"github.com/billet-dev/billet/internal/config"
 )
@@ -30,16 +33,21 @@ func TestTheLedgerDSNIsReadFromItsParameter(t *testing.T) {
 		err   error
 		want  string
 	}{
-		"held":        {param: awsssm.Parameter{Type: "SecureString", Value: dsn}},
-		"in the open": {param: awsssm.Parameter{Type: "String", Value: dsn}, want: "is a String"},
-		"empty":       {param: awsssm.Parameter{Type: "SecureString"}, want: "is empty"},
-		"absent":      {err: awsssm.ErrNotFound, want: "holds no parameter"},
-		"not read":    {err: errors.New("AccessDeniedException"), want: "could not read"},
+		"held":          {param: awsssm.Parameter{Type: "SecureString", Value: dsn}},
+		"in the open":   {param: awsssm.Parameter{Type: "String", Value: dsn}, want: "is a String"},
+		"empty":         {param: awsssm.Parameter{Type: "SecureString", Value: " \n"}, want: "is empty"},
+		"absent":        {err: fmt.Errorf("%w: /b/dsn", awsssm.ErrNotFound), want: "holds no parameter"},
+		"half read":     {err: fmt.Errorf("%w: trailer %q", awsjson.ErrUnreadAnswer, dsn), want: "could not be read"},
+		"not an answer": {err: fmt.Errorf("%w: %q", awsjson.ErrUndecodable, dsn), want: "could not be read"},
+		"not read":      {err: errors.New("AccessDeniedException"), want: "AccessDeniedException"},
 	} {
 		t.Run(name, func(t *testing.T) {
-			readDSNParameter = func(_ context.Context, region, name string) (awsssm.Parameter, error) {
+			readDSNParameter = func(ctx context.Context, region, name string) (awsssm.Parameter, error) {
 				if region != "us-west-2" || name != "/b/dsn" {
 					t.Errorf("read %s in %s", name, region)
+				}
+				if left, ok := ctx.Deadline(); !ok || time.Until(left) > dsnReadBound {
+					t.Errorf("the read may last until %v (%v), want it bounded", left, ok)
 				}
 
 				return tc.param, tc.err

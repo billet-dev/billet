@@ -5,9 +5,11 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"strings"
 	"time"
 
 	"github.com/billet-dev/billet/internal/awscreds"
+	"github.com/billet-dev/billet/internal/awsjson"
 	"github.com/billet-dev/billet/internal/awsssm"
 	"github.com/billet-dev/billet/internal/config"
 	"github.com/billet-dev/billet/internal/hostauthority"
@@ -247,13 +249,17 @@ func DSNFromParameter(ctx context.Context, region, name string) (state.DSN, erro
 	case errors.Is(err, awsssm.ErrNotFound):
 		return "", fmt.Errorf("server.state.postgres.dsn_ssm_parameter names %s and %s holds no parameter of "+
 			"that name, so billet has no connection string", name, region)
+	case errors.Is(err, awsjson.ErrUnreadAnswer), errors.Is(err, awsjson.ErrUndecodable):
+		// THE CAUSE CAN QUOTE THE ANSWER, and this answer holds the password.
+		return "", fmt.Errorf("the answer to a read of the parameter %s in %s, which holds the ledger's "+
+			"connection string, could not be read", name, region)
 	case err != nil:
 		return "", fmt.Errorf("could not read the ledger's connection string from the parameter %s in %s: %w",
 			name, region, err)
 	case param.Type != secureString:
 		return "", fmt.Errorf("the parameter %s in %s is a %s and holds the ledger's connection string, which "+
 			"carries a password; write it as a %s", name, region, param.Type, secureString)
-	case param.Value == "":
+	case strings.TrimSpace(param.Value) == "":
 		return "", fmt.Errorf("the parameter %s in %s is empty, so billet has no connection string", name, region)
 	}
 

@@ -165,6 +165,12 @@ func TestTheLedgerDSNMayBeAParameter(t *testing.T) {
 	if err == nil || strings.Contains(err.Error(), "hunter2") {
 		t.Errorf("a connection string for a name answered %v, want a refusal without it", err)
 	}
+
+	_, err = loadServer(t, serverWith("  identity_dir: /srv/billet\n  state:\n    backend: postgres\n    postgres:\n"+
+		"      dsn_env: postgres://billet:hunter2@db/billet\n"))
+	if err == nil || strings.Contains(err.Error(), "hunter2") {
+		t.Errorf("a connection string for a variable answered %v, want a refusal without it", err)
+	}
 }
 
 // EACH OF THESE IS A CONFIG THAT WOULD OTHERWISE LOAD AND MEAN SOMETHING ELSE.

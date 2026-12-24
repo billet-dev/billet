@@ -265,6 +265,10 @@ func retireTailRow(ctx context.Context, env cli.Env, m retireMode, j retirement.
 	switch {
 	case problem.refusal != nil:
 		return j, problem.refusal
+	case problem.pending != "" && ctx.Err() != nil:
+		// THE CALLER STOPPED THIS CONVERGE as its parameter was read, and that is no
+		// pending row.
+		return j, retireUnknown(retireReasonLedger, problem.pending+"; the caller's context ended", "")
 	case problem.pending != "":
 		answer.Row = retireRowPending
 		answer.RowWhy = problem.pending

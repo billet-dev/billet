@@ -777,28 +777,5 @@
     - billet_server_environment | length == 0
     - not billet_retirement_node_ordinary | bool
 
-# AND REMOVED WHEN IT IS NO LONGER CONFIGURED, which is not tidiness.
-#
-# The unit stops naming the EnvironmentFile as soon as billet_server_environment
-# is empty, so a host moved back to SQLite — or to some other way of delivering
-# the DSN — would keep a database password in a file nothing reads and nothing
-# rotates, indefinitely, with no line in any config to remind anyone it is there.
-# A credential that outlives its purpose is the one kind of leftover worth
-# deleting rather than leaving for an operator to find.
-#
-# THIS IS THE ROLE REMOVING WHAT THE ROLE WROTE. An operator who manages that
-# file themselves leaves billet_server_environment empty AND does not get this,
-# because they would never have had the role write it — which is the same
-# distinction the msmtprc ownership sidecar draws.
-- name: Remove the billet server environment when nothing configures it
-  ansible.builtin.file:
-    path: "{{ item }}"
-    state: absent
-  loop:
-    - "{{ billet_server_environment_path }}"
-    - "{{ billet_server_environment_marker_path }}"
-  become: true
-  when:
-    - billet_server_environment | length == 0
-    - billet_server_environment_marker.stat.exists | default(false)
-    - not billet_retirement_node_ordinary | bool
+# IT IS REMOVED LATER, once the configuration that no longer needs it has proved itself
+# (services.yml, "Remove the billet server environment when nothing configures it").

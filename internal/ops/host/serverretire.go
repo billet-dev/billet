@@ -2010,9 +2010,9 @@ func readRetireRow(ctx context.Context, env cli.Env, cfg *config.Config, identit
 		return nil, retirement.RowUnreadable, retireReportLedgerWhy(ctx, bounded, err, "read the retirement row"), false
 	}
 
-	dsn, err := ledgerDSNFrom(ctx, cfg, m.environmentFile)
+	dsn, err := ledgerDSNFrom(bounded, cfg, m.environmentFile)
 	if err != nil {
-		return nil, retirement.RowUnreadable, err.Error(), false
+		return nil, retirement.RowUnreadable, retireReportWhose(ctx, bounded, err.Error()), false
 	}
 
 	if cfg.Server.LedgerBackend() != config.StatePostgres {

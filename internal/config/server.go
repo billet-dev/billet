@@ -456,7 +456,7 @@ type DSNParameterConfig struct {
 // LedgerDSNParameter is the parameter holding the PostgreSQL DSN, or nil where an
 // environment variable does or the ledger is a local file.
 func (s *ServerConfig) LedgerDSNParameter() *DSNParameterConfig {
-	if s.LedgerBackend() != StatePostgres || s.State == nil || s.State.Postgres == nil {
+	if s == nil || s.LedgerBackend() != StatePostgres || s.State == nil || s.State.Postgres == nil {
 		return nil
 	}
 
@@ -787,9 +787,10 @@ func CheckDSNEnv(name string) error {
 	// fail to start complaining about an empty data source rather than about the
 	// value that is wrong. Checked first, so the more specific diagnostic wins.
 	if strings.ContainsAny(name, ":/@ ") || strings.HasPrefix(name, "postgres") {
-		return fmt.Errorf(
-			"%q looks like a connection string rather than the NAME of an environment "+
-				"variable holding one. Write the name, and keep the DSN out of the config", name)
+		// AND NEVER QUOTED: it carries a password.
+		return errors.New(
+			"it looks like a connection string rather than the NAME of an environment " +
+				"variable holding one. Write the name, and keep the DSN out of the config")
 	}
 
 	if !envVarName.MatchString(name) {

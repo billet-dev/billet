@@ -6,6 +6,7 @@
   ansible.builtin.set_fact:
     binary_change_refused: false
     binary_change_message: ""
+    billet_preparation_dsn_supplied: true
 
 - name: Install the configuration this case replaces
   ansible.builtin.copy:

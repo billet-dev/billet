@@ -60,7 +60,7 @@ BILLET_STATE_DSN=postgres://billet:...@db.internal:5432/billet?sslmode=verify-fu
         name: /billet/prod/ledger-dsn
 ```
 
-Nothing that configures the host then carries the DSN, and a new password is a parameter write and a restart of the server. The host's role needs `ssm:GetParameter` on that parameter, and `kms:Decrypt` on its key if you chose the key yourself. The parameter must be a `SecureString`; billet refuses one kept in plain text. If the host cannot read it, the server does not start and `billet check` fails, naming the parameter and never its value. A host already running billet needs a release that knows this setting before its configuration names a parameter, so upgrade first and change the configuration after. `billet init` does not write this form yet.
+Nothing that configures the host then carries the DSN, and a new password is a parameter write and a restart of the server. The host's role needs `ssm:GetParameter` on that parameter, and `kms:Decrypt` on its key if you chose the key yourself. The parameter must be a `SecureString`; billet refuses one kept in plain text. If the host cannot read it, the server does not start and `billet check` fails, naming the parameter and never its value. A backup does not record which parameter it was, so keep the configuration with your infrastructure. A host already running billet needs a release that knows this setting before its configuration names a parameter, so upgrade first and change the configuration after. `billet init` does not write this form yet.
 
 ### Generating it, and getting it onto a host
 
