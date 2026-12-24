@@ -445,6 +445,10 @@ func TestTwoQuotaPassesLeaveOnePlan(t *testing.T) {
 		t.Fatal(err)
 	}
 
+	// ANOTHER HOST'S PASS, so its own client: one process's passes wait in one line.
+	other := cacheClient(t, f)
+	other.run, other.clock, other.cacheLockRetry = c.run, c.clock, c.cacheLockRetry
+
 	inner, releases, second := c.run, 0, false
 	c.run = func(ctx context.Context, bin string, args []string) ([]byte, error) {
 		out, err := inner(ctx, bin, args)
@@ -453,7 +457,7 @@ func TestTwoQuotaPassesLeaveOnePlan(t *testing.T) {
 			releases++
 			if releases == 2 {
 				second = true
-				if _, err := c.SetQuotaMarks(ctx, []string{"acme/api/"}, []QuotaMark{{Key: a, LastUsed: idle}}); err != nil {
+				if _, err := other.SetQuotaMarks(ctx, []string{"acme/api/"}, []QuotaMark{{Key: a, LastUsed: idle}}); err != nil {
 					t.Errorf("the second pass: %v", err)
 				}
 			}

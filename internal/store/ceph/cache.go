@@ -1,6 +1,7 @@
 package ceph
 
 import (
+	"cmp"
 	"context"
 	"crypto/rand"
 	"crypto/sha256"
@@ -292,17 +293,46 @@ func (c *Client) withCacheLockReleased(
 		return time.Since(started)
 	}
 	attemptAt := now
-	op := cacheLockOp(ctx)
+	op, class := cacheLockOp(ctx)
 	told := false
 	var waited time.Duration
 	var lock *PublishLock
 	// contended is the last answer that named the lock's holder.
 	var contended error
 	gaveUp := func(last error) error {
+		if contended == nil {
+			return fmt.Errorf("ceph: %s waited %s for the cache index lock, behind this process's own %s: %w",
+				op, elapsed().Round(time.Second), cmp.Or(c.lockLine.doing(), "line"), lockCtx.Err())
+		}
+
 		return fmt.Errorf("ceph: %s waited %s for the cache index lock: %w (last answer: %w; last held: %w)",
 			op, elapsed().Round(time.Second), lockCtx.Err(), last, contended)
 	}
+	// SAID WHILE IT WAITS, not only when it gives up: a job goes on without its
+	// cache long before cacheLockWaitLimit, and what held the lock is gone by then.
+	// The holder is named by its process alone, so what this one is doing is said too.
+	tell := func() {
+		if told {
+			return
+		}
+		told = true
+		c.lockLog().Warn("a cache operation is still waiting for the cache index lock",
+			"op", op, "waited", elapsed().Round(time.Second), "holder", contended,
+			"this_process", c.lockLine.doing())
+	}
+
+	turn := c.lockLine.enter(op, class)
+	defer c.lockLine.leave(turn)
+
+	late := time.NewTimer(cacheLockSlow)
+	defer late.Stop()
+
 	for {
+		if err := c.lockLine.wait(lockCtx, turn, late.C, tell); err != nil {
+			return gaveUp(err), nil
+		}
+		attemptAt = now.Add(elapsed())
+
 		cookie, err := publishCookie(attemptAt)
 		if err != nil {
 			return err, nil
@@ -321,12 +351,8 @@ func (c *Client) withCacheLockReleased(
 			return fmt.Errorf("ceph: take the cache index lock: %w", err), nil
 		}
 		contended = err
-		// SAID WHILE IT WAITS, not only when it gives up: a job goes on without its
-		// cache long before cacheLockWaitLimit, and what held the lock is gone by then.
-		if !told && waited >= cacheLockSlow {
-			told = true
-			c.lockLog().Warn("a cache operation is still waiting for the cache index lock",
-				"op", op, "waited", waited.Round(time.Second), "holder", err)
+		if waited >= cacheLockSlow {
+			tell()
 		}
 
 		delay := cacheLockRetryDelay
@@ -342,17 +368,20 @@ func (c *Client) withCacheLockReleased(
 		case <-timer.C:
 		}
 		waited = elapsed()
-		attemptAt = now.Add(waited)
+		c.lockLine.cede(turn)
 	}
 
-	lockedAt := now.Add(elapsed())
+	waited = elapsed()
+	lockedAt := now.Add(waited)
 	taken := c.now()
 	workErr := fn(lockedAt)
 	releaseCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), c.wait)
 	defer cancel()
 
 	releaseErr := lock.Release(releaseCtx)
-	if held := c.now().Sub(taken); held >= cacheLockSlow {
+	held := c.now().Sub(taken)
+	c.lockLine.used(c.lockLog(), op, waited, held)
+	if held >= cacheLockSlow {
 		c.lockLog().Warn("a cache operation held the cache index lock for a long time, and every other one "+
 			"waited for it", "op", op, "held", held.Round(time.Second), "lock", lock.cookie)
 	}
@@ -367,18 +396,34 @@ const cacheLockSlow = 15 * time.Second
 
 type cacheLockOpKey struct{}
 
+type cacheLockUse struct {
+	op    string
+	class lockClass
+}
+
 // lockingFor names the operation that takes the cache index lock under ctx, for the log
 // and the errors alone.
 func lockingFor(ctx context.Context, op string) context.Context {
-	return context.WithValue(ctx, cacheLockOpKey{}, op)
+	return context.WithValue(ctx, cacheLockOpKey{}, cacheLockUse{op: op, class: lockForJob})
 }
 
-func cacheLockOp(ctx context.Context) string {
-	if op, ok := ctx.Value(cacheLockOpKey{}).(string); ok {
-		return op
+// cloningFor is lockingFor for what a job waits on, which goes first.
+func cloningFor(ctx context.Context, op string) context.Context {
+	return context.WithValue(ctx, cacheLockOpKey{}, cacheLockUse{op: op, class: lockForClone})
+}
+
+// upkeepFor is lockingFor for background work, which lets every other operation go first
+// for lockPatience.
+func upkeepFor(ctx context.Context, op string) context.Context {
+	return context.WithValue(ctx, cacheLockOpKey{}, cacheLockUse{op: op, class: lockForUpkeep})
+}
+
+func cacheLockOp(ctx context.Context) (string, lockClass) {
+	if use, ok := ctx.Value(cacheLockOpKey{}).(cacheLockUse); ok {
+		return use.op, use.class
 	}
 
-	return "a cache operation"
+	return "a cache operation", lockForJob
 }
 
 func (c *Client) metaGet(
@@ -1380,7 +1425,7 @@ func (c *Client) Clone(
 	cloneDepth := 0
 	compactSource := false
 
-	err := c.withCacheLock(lockingFor(ctx, "a clone"), now, func(lockedAt time.Time) error {
+	err := c.withCacheLock(cloningFor(ctx, "a clone"), now, func(lockedAt time.Time) error {
 		now = lockedAt
 
 		metadataKey := pointerKey(key)
@@ -2588,7 +2633,7 @@ func (c *Client) evictInRounds(
 	var stopped error
 	remaining := budget
 	removed := 0
-	ctx = lockingFor(ctx, mode.String())
+	ctx = upkeepFor(ctx, mode.String())
 
 rounds:
 	for round := range evictionRounds {
@@ -2738,6 +2783,19 @@ func (c *Client) resumeEvictionAfter(mode evictMode, name string) {
 // store's breaker (the reference deployment, December 2026). Reading the index and the
 // image list again at each hold took 0.3 s there, with 2,400 images and a 4 MB index.
 const evictionHoldLimit = 5 * time.Second
+
+// upkeepYieldAfter is how long background work holds the cache lock before it lets go to
+// an operation of this process that waits for it: long enough to be worth the reading of
+// the index each hold begins with.
+const upkeepYieldAfter = time.Second
+
+// upkeepHeldEnough reports whether background work that took the lock at started lets it
+// go now.
+func (c *Client) upkeepHeldEnough(started time.Time) bool {
+	held := c.now().Sub(started)
+
+	return held >= evictionHoldLimit || held >= upkeepYieldAfter && c.lockLine.jobWaits()
+}
 
 // evictionRoundGap is how long eviction leaves the cache lock free between rounds:
 // several of a waiting writer's retries.
@@ -2996,7 +3054,7 @@ func (c *Client) evictGenerations(
 	// ONE THING DONE IN EVERY HOLD, whatever reading the index took, or a store slow to
 	// answer would have eviction yield for ever and remove nothing.
 	progressed := false
-	holdSpent := func() bool { return progressed && c.now().Sub(started) >= evictionHoldLimit }
+	holdSpent := func() bool { return progressed && c.upkeepHeldEnough(started) }
 
 	var failures []error
 
