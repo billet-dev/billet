@@ -360,20 +360,56 @@ func judgeLines(t *testing.T, writer, reader cutGuest, cutAt string, lasts time.
 	}
 }
 
-// restartClears restarts the workspace's agent as its owner is told to, and holds the message to
-// be there until then, and after it to be gone and an agent running.
-func restartClears(t *testing.T, env cli.Env, g cutGuest, told *api.HomeStorageState) {
+// toldOwner is what an owner was told of their home once it was back, and the attempt of the agent
+// it was told under.
+type toldOwner struct {
+	api.HomeStorageState
+
+	attempt string
+}
+
+// showsWords is whether what `billet ws show` prints for the workspace's owner holds words, asked
+// three times, since a guest's answer can go unread once.
+func showsWords(t *testing.T, env cli.Env, id, words string) bool {
 	t.Helper()
 
-	if _, shown := homeSaid(t, env, g.ws.ID); told.State == apiwire.HomeStorageReconnected &&
-		(shown.HomeStorage == nil || *shown.HomeStorage != *told) {
-		t.Errorf("%s's owner was told %+v and, before the agent was restarted, is told %+v", g.ws.Name, *told,
-			shown.HomeStorage)
+	for range 3 {
+		if shown, err := wsRun(t, env, "show", id); err != nil {
+			t.Fatalf("ws show %s: %v\n%s", id, err, shown)
+		} else if strings.Contains(shown, words) {
+			return true
+		}
+
+		time.Sleep(3 * time.Second)
 	}
+
+	return false
+}
+
+// restartClears restarts the workspace's agent as its owner is told to, and holds the message to
+// be there until then, and after it to be gone and an agent running.
+func restartClears(t *testing.T, env cli.Env, g cutGuest, told toldOwner) {
+	t.Helper()
 
 	before := attemptIn(t, g.sh)
 	if before == "" {
 		t.Fatalf("which attempt %s's agent runs under could not be read before its restart", g.ws.Name)
+	}
+
+	if told.State == apiwire.HomeStorageReconnected {
+		words := "Your home storage reconnected at " + told.At
+		still := showsWords(t, env, g.ws.ID, words)
+
+		// ONE STARTED AGAIN BY ITS OWN UNIT MEANWHILE clears it as an owner's restart does.
+		switch now := attemptIn(t, g.sh); {
+		case still:
+		case now != told.attempt:
+			t.Logf("MEASURED: %s's agent was started again by itself (%q, was %q) before its owner restarted it, "+
+				"which cleared %q", g.ws.Name, now, told.attempt, words)
+		default:
+			t.Errorf("%s's owner was told %+v and, before the agent was restarted, ws show does not say %q", g.ws.Name,
+				told.HomeStorageState, words)
+		}
 	}
 
 	out, err := wsRun(t, env, "agent", "start", g.ws.ID, "--restart")
@@ -415,7 +451,7 @@ func (g cutGuest) clientReplaced(t *testing.T) bool {
 // answers the guest's clock just before the cut and what its owner was told after it. The agent is
 // only watched: billet starts none again for a cut, and one that ends by itself is said with how.
 func goThroughACut(t *testing.T, env cli.Env, g cutGuest, lasts time.Duration, during func(), quiet ...string) (string,
-	*api.HomeStorageState,
+	toldOwner,
 ) {
 	t.Helper()
 
@@ -452,6 +488,8 @@ func goThroughACut(t *testing.T, env cli.Env, g cutGuest, lasts time.Duration, d
 	if waitHomeSaid(t, env, g.ws.ID, began, lasts-time.Since(began),
 		[]apiwire.HomeStorageStatus{apiwire.HomeStorageNotAnswering}, quiet...) == nil {
 		t.Errorf("%s was cut off %s and its home was never said not to answer", g.ws.Name, lasts)
+	} else if words := "Your home storage isn't answering."; !showsWords(t, env, g.ws.ID, words) {
+		t.Errorf("%s's home is said not to answer, and ws show does not say %q", g.ws.Name, words)
 	}
 
 	// AND IT GOES ON SAYING SO until the cut ends: nothing else is said before it, nothing at all included.
@@ -481,8 +519,12 @@ func goThroughACut(t *testing.T, env cli.Env, g cutGuest, lasts time.Duration, d
 		time.Sleep(left)
 	}
 
+	// THE ATTEMPT AS THE CUT ENDS: one started during it is told of a reconnection as any other.
+	ending := attemptIn(t, g.sh)
+
 	told := waitHomeSaid(t, env, g.ws.ID, began, 5*time.Minute, []apiwire.HomeStorageStatus{
 		apiwire.HomeStorageReconnected, apiwire.HomeStorageAnswering}, quiet...)
+	under := attemptIn(t, g.sh)
 	said, _ := g.sh.run(t, "sudo dmesg | grep -i ceph | tail -20")
 
 	t.Logf("%s's kernel said:\n%s", g.ws.Name, said)
@@ -494,12 +536,11 @@ func goThroughACut(t *testing.T, env cli.Env, g cutGuest, lasts time.Duration, d
 
 	// AN AGENT THAT ENDED ON ITS LOST FILES was started again by its unit, and one started since the
 	// home came back has nothing to be told: so a new attempt may read as answering, and no other.
-	replaced, under := g.clientReplaced(t), attemptIn(t, g.sh)
-	started := under != "" && under != attempt
+	replaced, started := g.clientReplaced(t), under != "" && ending != "" && under != ending
 
 	if reconnected := told.State == apiwire.HomeStorageReconnected; reconnected != replaced && (reconnected || !started) {
-		t.Errorf("%s's kernel replaced its client: %t, and its owner is told %q, its agent's attempt %q (was %q)",
-			g.ws.Name, replaced, told.State, under, attempt)
+		t.Errorf("%s's kernel replaced its client: %t, and its owner is told %q, its agent's attempt %q (%q as "+
+			"the cut ended)", g.ws.Name, replaced, told.State, under, ending)
 	}
 
 	// LONG ENOUGH AFTER for each way of writing to save again.
@@ -509,7 +550,7 @@ func goThroughACut(t *testing.T, env cli.Env, g cutGuest, lasts time.Duration, d
 	t.Logf("MEASURED: after the cut %s's agent is process %q (was %q), attempt %q (was %q), said %+v", g.ws.Name,
 		g.agentProcess(t), agent, attemptIn(t, g.sh), attempt, shown.Agent)
 
-	return at, told
+	return at, toldOwner{HomeStorageState: *told, attempt: under}
 }
 
 // A WORKSPACE CUT OFF FROM ITS HOME TELLS ITS OWNER, KEEPS WHAT WAS FLUSHED, AND GOES ON (#1158):
@@ -591,7 +632,7 @@ func TestRealFirecrackerAHomeCutIsSaidAndSurvived(t *testing.T) {
 	}
 
 	if told.State != apiwire.HomeStorageReconnected {
-		t.Logf("MEASURED: THE RECONNECTED MESSAGE WAS NOT SEEN: %s's owner is told %q, its agent started again by itself",
+		t.Logf("MEASURED: THE RECONNECTED MESSAGE WAS NOT SEEN: %s's owner is told %q",
 			c.ws.Name, told.State)
 	}
 
@@ -685,6 +726,10 @@ func removalsDuringACut(t *testing.T, ts *taskStack, env cli.Env, g cutGuest) {
 		t.Fatalf("request %s's removal with discard: %v", g.ws.Name, err)
 	}
 
+	// WHAT IS REMOVED, BY NAME, for whoever reads the cluster after: the home outlives its workspace
+	// and goes with this test's cleanup.
+	t.Logf("REMOVED %s client.%s %s/%s", home, entity, ts.env.ceph.CachePool, g.ws.Volume)
+
 	waitUntilWithin(t, 4*time.Minute, "workspace "+g.ws.Name+" to be destroyed", func() bool {
 		return workspaceIn(t, ts.stack, g.ws.ID).State == workspace.StateDestroyed
 	})
@@ -703,16 +748,15 @@ func removalsDuringACut(t *testing.T, ts *taskStack, env cli.Env, g cutGuest) {
 		return !keyThere(t, ts.homes, entity) && keysRevoked(t, ts.stack, g.ws.CurrentCompute)
 	})
 
-	var images []string
-	if err := ts.env.rbdRead(t.Context(), &images, "ls", ts.env.ceph.CachePool); err != nil {
-		t.Errorf("read whether %s's checkout is left: %v", g.ws.Name, err)
-	} else if slices.Contains(images, g.ws.Volume) {
+	if ts.env.volumeListed(t, g.ws.Volume) {
 		t.Errorf("the discard left %s's checkout %s/%s", g.ws.Name, ts.env.ceph.CachePool, g.ws.Volume)
 	}
 
-	t.Logf("MEASURED: the discard recorded the home as unsettled for %q", workspaceIn(t, ts.stack, g.ws.ID).HomeUnsettled)
+	// NEVER RECORDED AS SAVED (#1316): a later resume is refused on this record.
+	why := workspaceIn(t, ts.stack, g.ws.ID).HomeUnsettled
+	if why == "" {
+		t.Errorf("%s was discarded with its home cut off, and its home is recorded as settled", g.ws.Name)
+	}
 
-	// WHAT WAS REMOVED, BY NAME, for whoever reads the cluster after: the home outlives its workspace
-	// and goes with this test's cleanup.
-	t.Logf("REMOVED %s client.%s %s/%s", home, entity, ts.env.ceph.CachePool, g.ws.Volume)
+	t.Logf("MEASURED: the discard recorded the home as unsettled for %q", why)
 }
