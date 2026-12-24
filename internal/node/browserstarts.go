@@ -68,9 +68,17 @@ type imageStart struct {
 type imageStarts struct {
 	mu   sync.Mutex
 	path string
-	// lost is the last start that could not be kept, zero for none: the record speaks for no time
-	// before it once it is written again.
+	// lost is the last start that could not be kept, zero for none: the record begins again there
+	// once it can be written. THE PROCESS ALONE KNOWS IT, so a node that ends before then forgets
+	// that start, and its record says no more of it.
 	lost time.Time
+}
+
+// lose has the record begin again at at, or at a later start lost already.
+func (s *imageStarts) lose(at time.Time) {
+	if at.After(s.lost) {
+		s.lost = at
+	}
 }
 
 // note records that compute asks a start of image now, before its backend is asked, so a launch that
@@ -93,9 +101,14 @@ func (s *imageStarts) note(image, compute string, running bool, now func() time.
 
 	rec, whole, err := s.read(at)
 	if err != nil {
-		s.lost = at
+		s.lose(at)
 
 		return notKnown, time.Time{}, err
+	}
+
+	// WHAT IT HELD SAYS NOTHING OF A START LOST SINCE, an image's own last among them.
+	if !s.lost.IsZero() {
+		rec = imageStartsRecord{Schema: imageStartsSchema, Since: s.lost, Starts: map[string]imageStart{}}
 	}
 
 	last, started := rec.Starts[image]
@@ -126,12 +139,8 @@ func (s *imageStarts) note(image, compute string, running bool, now func() time.
 	rec.Starts[image] = start
 	rec.prune(image)
 
-	if s.lost.After(rec.Since) {
-		rec.Since = s.lost
-	}
-
 	if err := s.write(rec); err != nil {
-		s.lost = at
+		s.lose(at)
 
 		return since, rec.Since, err
 	}
@@ -249,8 +258,8 @@ type startTimes struct {
 	// listening is until the guest's engine answered, engine its start, and passkeys the question
 	// asked of it once a golden.
 	listening, engine, passkeys time.Duration
-	// resumed is a start asked again, which found its guest running already: its launch is not a
-	// whole one's.
+	// resumed is a start whose backend answered the guest an earlier one made, still running: its
+	// launch is not a whole one's.
 	resumed bool
 	// lastStarted is how long since this node last started the image, in words, and keptSince
 	// when the record that says so began.

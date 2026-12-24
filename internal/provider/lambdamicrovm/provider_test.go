@@ -608,7 +608,7 @@ func TestALaunchRecordsItsRunBeforeItIsSentAndRegistersItLast(t *testing.T) {
 	}
 
 	if again, err := r.launch(t, spec); err != nil ||
-		launchStepNames(again) != "egress_probe running bridge grant register" {
+		launchStepNames(again) != "egress_probe running bridge grant register" || !again.Reused || inst.Reused {
 		t.Errorf("the launch asked again said %+v, %v", again, err)
 	}
 
@@ -673,6 +673,32 @@ func TestALostRunAnswerIsAskedAgainWithItsToken(t *testing.T) {
 	}
 }
 
+// A RUN RECORDED AND NOT KNOWN TO BE SENT IS ASKED AGAIN AS A STEP OF ITS OWN, and is no reused guest.
+func TestARunAskedAgainIsAStepOfItsOwn(t *testing.T) {
+	t.Parallel()
+
+	r := newRig(t)
+	spec := browserSpec(t, "billet-ws-unsent", nil)
+
+	unsent, err := r.p.newRecord(spec, testImage, "1.0", testConnector+":3")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if err := r.p.rs.put(unsent); err != nil {
+		t.Fatal(err)
+	}
+
+	inst, err := r.launch(t, spec)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if got := launchStepNames(inst); got != "egress_probe replay running bridge grant register" || inst.Reused {
+		t.Errorf("the launch said the steps %q, reused %v", got, inst.Reused)
+	}
+}
+
 // A RUN THAT ENDED IS SETTLED, FORGOTTEN, AND FOLLOWED BY ONE OF A NEW TOKEN: its own is spent.
 func TestARunThatEndedIsFollowedByOneOfANewToken(t *testing.T) {
 	t.Parallel()
@@ -687,8 +713,14 @@ func TestARunThatEndedIsFollowedByOneOfANewToken(t *testing.T) {
 	first := mustRecord(t, r.p, spec.Name)
 	r.l.vms[first.ID].state = awsmicrovm.StateTerminated
 
-	if _, err := r.launch(t, spec); err != nil {
+	inst, err := r.launch(t, spec)
+	if err != nil {
 		t.Fatalf("a launch after its run ended: %v", err)
+	}
+
+	if got := launchStepNames(inst); got != "egress_probe settle connector run running bridge grant register" ||
+		inst.Reused {
+		t.Errorf("a launch after its run ended said the steps %q, reused %v", got, inst.Reused)
 	}
 
 	second := mustRecord(t, r.p, spec.Name)

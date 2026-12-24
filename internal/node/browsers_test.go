@@ -397,9 +397,11 @@ type browsingHost struct {
 	firstLaunchTakes time.Duration
 	// launchSteps are the steps every launch says it took.
 	launchSteps []provider.LaunchStep
-	ready       error
-	listener    *pipeListener
-	engine      *fakeEngine
+	// restoresAfresh has a launch end the guest it finds running and make another.
+	restoresAfresh bool
+	ready          error
+	listener       *pipeListener
+	engine         *fakeEngine
 	// silentDials is how many dials of the control port find nothing listening first.
 	silentDials int
 	dialed      []int
@@ -447,7 +449,11 @@ func (h *browsingHost) LaunchBrowser(_ context.Context, spec provider.Spec, _ st
 		time.Sleep(h.firstLaunchTakes)
 	}
 
-	inst := &provider.Instance{ID: spec.Name, Name: spec.Name, Running: true, LaunchSteps: h.launchSteps}
+	found := h.live[spec.Name]
+	inst := &provider.Instance{
+		ID: spec.Name, Name: spec.Name, Running: true, LaunchSteps: h.launchSteps,
+		Reused: found != nil && found.Running && !h.restoresAfresh,
+	}
 	h.live[spec.Name] = inst
 
 	return inst, nil

@@ -82,7 +82,7 @@ func (p *Provider) LaunchBrowser(
 
 	steps.Mark("egress_probe")
 
-	r, err := p.runFor(ctx, spec, image, version, steps)
+	r, reused, err := p.runFor(ctx, spec, image, version, steps)
 	if err != nil {
 		return nil, err
 	}
@@ -104,7 +104,9 @@ func (p *Provider) LaunchBrowser(
 		return nil, err
 	}
 
-	return &provider.Instance{ID: spec.Name, Name: spec.Name, Running: true, LaunchSteps: steps.Steps()}, nil
+	return &provider.Instance{
+		ID: spec.Name, Name: spec.Name, Running: true, LaunchSteps: steps.Steps(), Reused: reused,
+	}, nil
 }
 
 // probeEgress measures spec's session's egress as it starts (#1565, ADR-062): its gateway, which every
@@ -182,24 +184,26 @@ func boundPassed(ctx context.Context) bool {
 }
 
 // runFor is spec's run, recorded: the one its record names while its MicroVM has not ended, or
-// a new one of a new token, recorded before it is sent.
+// a new one of a new token, recorded before it is sent; and whether it is one whose MicroVM an
+// earlier launch had already learned.
 func (p *Provider) runFor(ctx context.Context, spec provider.Spec, image, version string, steps *provider.StepTimer,
-) (*record, error) {
+) (*record, bool, error) {
 	r, found, err := p.rs.get(spec.Name)
 	if err != nil {
-		return nil, err
+		return nil, false, err
 	}
 
 	if found && r.Session != spec.Browser.SessionID {
-		return nil, fmt.Errorf("lambdamicrovm: %s's record is another session's", spec.Name)
+		return nil, false, fmt.Errorf("lambdamicrovm: %s's record is another session's", spec.Name)
 	}
 
 	// A RUN BEING RELEASED IS SETTLED BELOW, never proved again first; one refused at its replay
 	// is released there, and a new run proved afresh follows it.
-	if found && r.ID == "" && !r.Releasing {
+	replayed := found && r.ID == "" && !r.Releasing
+	if replayed {
 		released, err := p.replay(ctx, r)
 		if err != nil {
-			return nil, err
+			return nil, false, err
 		}
 
 		steps.Mark("replay")
@@ -214,7 +218,7 @@ func (p *Provider) runFor(ctx context.Context, spec provider.Spec, image, versio
 		if !ended {
 			vm, err := p.cfg.Lambda.Get(ctx, r.ID)
 			if err != nil {
-				return nil, fmt.Errorf("lambdamicrovm: read %s's MicroVM: %w", spec.Name, err)
+				return nil, false, fmt.Errorf("lambdamicrovm: read %s's MicroVM: %w", spec.Name, err)
 			}
 
 			ended = vm.State == awsmicrovm.StateTerminating || vm.State == awsmicrovm.StateTerminated
@@ -224,15 +228,15 @@ func (p *Provider) runFor(ctx context.Context, spec provider.Spec, image, versio
 		case ended:
 			// ITS TOKEN IS SPENT: the run ended, so it is settled and followed by one of a new token.
 			if err := p.settle(ctx, r); err != nil {
-				return nil, fmt.Errorf("lambdamicrovm: settle %s's ended run: %w", spec.Name, err)
+				return nil, false, fmt.Errorf("lambdamicrovm: settle %s's ended run: %w", spec.Name, err)
 			}
 
 			steps.Mark("settle")
 		case r.Image != image || r.ImageVersion != version:
-			return nil, fmt.Errorf("lambdamicrovm: %s runs %s@%s, not the %s@%s asked", spec.Name, r.Image,
+			return nil, false, fmt.Errorf("lambdamicrovm: %s runs %s@%s, not the %s@%s asked", spec.Name, r.Image,
 				r.ImageVersion, image, version)
 		default:
-			return r, nil
+			return r, !replayed, nil
 		}
 	}
 
@@ -240,35 +244,35 @@ func (p *Provider) runFor(ctx context.Context, spec provider.Spec, image, versio
 	// asked again as it is, so what it names is decided here once.
 	egress, err := p.proveConnector(ctx)
 	if err != nil {
-		return nil, err
+		return nil, false, err
 	}
 
 	steps.Mark("connector")
 
 	r, err = p.newRecord(spec, image, version, egress)
 	if err != nil {
-		return nil, err
+		return nil, false, err
 	}
 
 	// RECORDED BEFORE IT IS SENT: from here the run may exist, and only its token finds it.
 	if err := p.rs.put(r); err != nil {
-		return nil, err
+		return nil, false, err
 	}
 
 	if err := p.learnID(ctx, r); err != nil {
 		// A RUN REFUSED BEFORE IT WAS SENT never was: its record goes, and nothing started.
 		if errors.Is(err, awsmicrovm.ErrInvalidRun) {
 			if rerr := p.rs.remove(r.Name); rerr != nil {
-				return nil, errors.Join(err, rerr)
+				return nil, false, errors.Join(err, rerr)
 			}
 		}
 
-		return nil, err
+		return nil, false, err
 	}
 
 	steps.Mark("run")
 
-	return r, nil
+	return r, false, nil
 }
 
 // replay asks r's run again, its MicroVM not yet learned, once the connector version it names is

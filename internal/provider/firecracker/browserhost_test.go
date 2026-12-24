@@ -98,8 +98,8 @@ func TestABrowserSessionIsARestoreToldItIsOne(t *testing.T) {
 	h.onJailer = func(string) { t.Error("a launch asked again started a jailer") }
 	h.mu.Unlock()
 
-	if _, err := h.p.LaunchBrowser(t.Context(), aBrowserSpec(), "gold-1", want); err != nil {
-		t.Errorf("LaunchBrowser asked again: %v", err)
+	if inst, err := h.p.LaunchBrowser(t.Context(), aBrowserSpec(), "gold-1", want); err != nil || !inst.Reused {
+		t.Errorf("LaunchBrowser asked again: %+v, %v; want the guest it made, reused", inst, err)
 	}
 }
 

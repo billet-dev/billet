@@ -119,6 +119,78 @@ func TestAStartThatCouldNotBeKeptMovesWhenTheRecordBegan(t *testing.T) {
 	if err != nil || got != noneBefore || !since.Equal(first.Add(time.Minute)) {
 		t.Errorf("the next start answered %q since %s, %v; want none since the one lost", got, since, err)
 	}
+
+	// NOR IS ONE THE RECORD NAMED FROM BEFORE IT: whether it was the one lost is not known.
+	if got, since, err := s.note("a", "c4", false, at(2*time.Hour)); err != nil || got != noneBefore ||
+		!since.Equal(first.Add(time.Minute)) {
+		t.Errorf("an image started before the one lost answered %q since %s, %v; want none since then", got, since, err)
+	}
+}
+
+// A START THAT COULD NOT BE WRITTEN IS THE SAME, and a clock set back between two loses neither.
+func TestAStartThatCouldNotBeWrittenMovesWhenTheRecordBegan(t *testing.T) {
+	t.Parallel()
+
+	dir := filepath.Join(t.TempDir(), "later")
+	first := time.Date(2026, 12, 24, 10, 0, 0, 0, time.UTC)
+	at := func(after time.Duration) func() time.Time { return func() time.Time { return first.Add(after) } }
+	s := &imageStarts{path: filepath.Join(dir, "starts.json")}
+
+	for _, after := range []time.Duration{time.Minute, 0} {
+		if _, _, err := s.note("a", "c1", false, at(after)); err == nil {
+			t.Fatal("a record in no directory was written")
+		}
+	}
+
+	if err := os.Mkdir(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+
+	got, since, err := s.note("a", "c2", false, at(time.Hour))
+	if err != nil || got != noneBefore || !since.Equal(first.Add(time.Minute)) {
+		t.Errorf("the next start answered %q since %s, %v; want none since the later one lost", got, since, err)
+	}
+}
+
+// A GUEST FOUND RUNNING AND MADE AGAIN LOADED ITS IMAGE: its start is noted, measured from the
+// image's last, and not said to be resumed.
+func TestAGuestMadeAfreshCountsAsAStart(t *testing.T) {
+	t.Parallel()
+
+	path := filepath.Join(t.TempDir(), "starts.json")
+	host := newBrowsingHost(t, &fakeEngine{})
+	host.restoresAfresh = true
+
+	cmd := aBrowserLaunch(t)
+	cmd.Golden.Disk = "gold@7"
+
+	name := provider.InstanceName(cmd.Compute)
+	host.live[name] = &provider.Instance{ID: name, Name: name, Running: true}
+
+	hourAgo := func() time.Time { return time.Now().Add(-time.Hour) }
+	if _, _, err := (&imageStarts{path: path}).note("gold@7", "another", false, hourAgo); err != nil {
+		t.Fatal(err)
+	}
+
+	var logged bytes.Buffer
+
+	a, node := newAllocatorWithHost(t)
+	r := New(workspaceLedger{Allocator: a}, node, &fakeJIT{setID: 7}, host,
+		slog.New(slog.NewJSONHandler(&logged, nil)), WithBrowserImageStarts(path))
+
+	if res := r.WorkspaceCommand(t.Context(), nodeapi.CommandBrowserLaunch, cmd, false); !res.OK {
+		t.Fatalf("the start answered %s", res.Error)
+	}
+
+	line := startLine(t, &logged)
+	if last, ok := line["image_last_started"].(string); !ok || !strings.HasPrefix(last, "1h0m") || line["resumed"] != false {
+		t.Errorf("the start wrote %v; want about an hour, and not resumed", line)
+	}
+
+	rec, _, err := (&imageStarts{path: path}).read(time.Now())
+	if err != nil || rec.Starts["gold@7"].Compute != cmd.Compute {
+		t.Errorf("the record names %+v, %v; want this start the image's last", rec.Starts["gold@7"], err)
+	}
 }
 
 // AN IMAGE THE RECORD FORGOT IS NEVER SAID TO HAVE HAD NO START in the time the record speaks for,

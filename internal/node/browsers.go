@@ -338,11 +338,11 @@ func (r *Runner) browserLaunch(ctx context.Context, cmd nodeapi.WorkspaceCommand
 		r.power.RestoreBeforeLaunch(ctx, cmd.Compute)
 	}
 
-	took.resumed = found && inst != nil && inst.Running
+	running := found && inst != nil && inst.Running
 
 	// NOTED BEFORE THE BACKEND IS ASKED, whatever becomes of the launch: one that fails may have
 	// loaded the image.
-	if took.lastStarted, took.keptSince, err = r.imageStarts.note(cmd.Golden.Disk, cmd.Compute, took.resumed,
+	if took.lastStarted, took.keptSince, err = r.imageStarts.note(cmd.Golden.Disk, cmd.Compute, running,
 		time.Now); err != nil {
 		r.log.Warn("could not keep when a browser image last started", "session", cmd.Browser.Session, "error", err)
 	}
@@ -351,6 +351,20 @@ func (r *Runner) browserLaunch(ctx context.Context, cmd nodeapi.WorkspaceCommand
 	took.ready = began.Sub(checked)
 
 	launched, err := host.LaunchBrowser(ctx, spec, cmd.Snapshot, providerSnapshotEvidence(*cmd.Golden))
+	restored := time.Now()
+	took.launch = restored.Sub(began)
+	took.resumed = launched != nil && launched.Reused
+
+	// A GUEST FOUND RUNNING MAY BE ENDED AND ITS IMAGE LOADED AGAIN by its backend, which alone
+	// says it did not; one whose launch failed may have been.
+	if running && !took.resumed {
+		var kept error
+		if took.lastStarted, took.keptSince, kept = r.imageStarts.note(cmd.Golden.Disk, cmd.Compute, false,
+			time.Now); kept != nil {
+			r.log.Warn("could not keep when a browser image last started", "session", cmd.Browser.Session, "error", kept)
+		}
+	}
+
 	if err != nil {
 		out.Absent = errors.Is(err, provider.ErrGoldenAbsent)
 		// A NODE STILL LEARNING ITS OWN ADDRESS SAYS NOTHING OF IT (#1511): the backend may have
@@ -375,9 +389,6 @@ func (r *Runner) browserLaunch(ctx context.Context, cmd nodeapi.WorkspaceCommand
 
 		return fmt.Errorf("start browser session %s: %w", cmd.Browser.Session, err)
 	}
-
-	restored := time.Now()
-	took.launch = restored.Sub(began)
 
 	if launched != nil {
 		took.backend = launched.LaunchSteps
