@@ -223,6 +223,210 @@ func TestPressureTakesABoundedNumberOnOneReading(t *testing.T) {
 	}
 }
 
+// registryUnread makes the discard registry unreadable, so a purge deletes nothing.
+func registryUnread(c *Client) {
+	run := c.run
+	c.run = func(ctx context.Context, bin string, args []string) ([]byte, error) {
+		if slices.ContainsFunc(args, func(arg string) bool { return strings.Contains(arg, discardsImage) }) {
+			return nil, cacheExitError{code: 5, message: "rbd: unread"}
+		}
+
+		return run(ctx, bin, args)
+	}
+}
+
+// PRESSURE EVICTS NOTHING WHILE WHAT IT REMOVES IS NOT DELETED, or it would take cache after
+// cache and free nothing: with a purge that cannot tell what it may delete, always; with a
+// generation the purge could not delete, until undeletedLimit, past which the room cannot wait.
+func TestPressureWaitsForWhatItRemovedToBeDeleted(t *testing.T) {
+	t.Parallel()
+
+	const later = undeletedLimit
+
+	for name, tc := range map[string]struct {
+		stage func(f *cacheFake, c *Client)
+		// later is whether it evicts once undeletedLimit has passed.
+		later bool
+	}{
+		"nothing can be purged": {stage: func(_ *cacheFake, c *Client) { registryUnread(c) }},
+		"one is held open": {later: true, stage: func(f *cacheFake, _ *Client) {
+			moved := expiredGeneration(time.Now(), 'b')
+			f.trash["id-moved"] = strings.TrimPrefix(moved, "billet-cache/")
+			f.watchers[moved] = 1
+		}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			f, c, handles := evictToFake(t, 3)
+			f.dfAnswer = nil
+			f.poolFill = 0.9
+			clock := time.Now()
+			c.clock = func() time.Time { return clock }
+			tc.stage(f, c)
+
+			for _, after := range []time.Duration{0, later - time.Minute} {
+				clock = clock.Add(after)
+
+				report, err := c.EvictUnderPressure(t.Context())
+				if err != nil || !report.Pressed() || report.Evicted != 0 || report.Deferred == nil || report.PurgeErr == nil {
+					t.Fatalf("EvictUnderPressure = %+v, %v, want it pressed, deferred and nothing taken", report, err)
+				}
+			}
+
+			clock = clock.Add(2 * time.Minute)
+
+			report, err := c.EvictUnderPressure(t.Context())
+			if err != nil && !tc.later || (report.Evicted == len(handles)) != tc.later {
+				t.Errorf("past the limit EvictUnderPressure = %+v, %v, want all taken: %v", report, err, tc.later)
+			}
+		})
+	}
+}
+
+// THE FILL IS READ ONLY ONCE CEPH'S STATISTICS CAN SHOW WHAT THE PURGE DELETED.
+func TestPressureLetsAPurgeSettleBeforeItReadsTheFill(t *testing.T) {
+	t.Parallel()
+
+	f, c, _ := evictToFake(t, 3)
+	c.evictSettle = 50 * time.Millisecond
+	f.trash["id-moved"] = strings.TrimPrefix(expiredGeneration(time.Now(), 'b'), "billet-cache/")
+
+	var deleted time.Time
+	run := c.run
+	c.run = func(ctx context.Context, bin string, args []string) ([]byte, error) {
+		out, err := run(ctx, bin, args)
+		if slices.Contains(args, "billet-cache/id-moved") {
+			deleted = time.Now()
+		}
+
+		return out, err
+	}
+	f.dfAnswer = func() string {
+		fill := "0.9"
+		if !deleted.IsZero() && time.Since(deleted) >= 40*time.Millisecond {
+			fill = "0.5"
+		}
+
+		return `{"pools":[{"name":"billet-cache","stats":{"percent_used":` + fill + `}}]}`
+	}
+
+	if report, err := c.EvictUnderPressure(t.Context()); err != nil || !report.Read || report.Pressed() {
+		t.Errorf("EvictUnderPressure = %+v, %v, want the fill read once the deletion shows", report, err)
+	}
+}
+
+// GENERATIONS TAKE A BOUNDED PART OF A PURGE, so what else is in the trash is asked about in
+// the same pass, and the next takes them up.
+func TestAPurgeStopsStartingGenerationsAtItsBudget(t *testing.T) {
+	t.Parallel()
+
+	clock := time.Now()
+	f := newCacheFake()
+	c := evictingClient(t, f, func(ctx context.Context, bin string, args []string) ([]byte, error) {
+		if slices.Contains(args, "billet-cache/id-0") {
+			clock = clock.Add(generationPurgeBudget)
+		}
+
+		return f.run(ctx, bin, args)
+	})
+	c.purgeWorkers = 1
+	c.clock = func() time.Time { return clock }
+	// THREE, since the feeder has handed the second over by the time the first has ended.
+	for i, nonce := range []byte{'a', 'b', 'c'} {
+		f.trash[fmt.Sprintf("id-%d", i)] = strings.TrimPrefix(expiredGeneration(clock, nonce), "billet-cache/")
+	}
+	f.trash["id-writer"] = strings.TrimPrefix(orphanVolume(clock, 'd'), "billet-cache/")
+
+	if _, err := c.PurgeTrash(t.Context()); err != nil {
+		t.Fatalf("PurgeTrash: %v", err)
+	}
+	if _, left := f.trash["id-2"]; !left {
+		t.Error("a generation was started past the budget")
+	}
+	if _, left := f.trash["id-writer"]; left {
+		t.Error("the writer was not reached")
+	}
+
+	if _, err := c.PurgeTrash(t.Context()); err != nil || len(f.trash) != 0 {
+		t.Errorf("the next pass = %v and left %v, want the rest deleted", err, f.trash)
+	}
+}
+
+// A GENERATION ANOTHER CLIENT DELETED FREES ITS WRITER TOO.
+func TestAGenerationDeletedElsewhereMakesItsWriterDue(t *testing.T) {
+	t.Parallel()
+
+	f := newCacheFake()
+	c := evictingClient(t, f, func(ctx context.Context, bin string, args []string) ([]byte, error) {
+		if slices.Contains(args, "billet-cache/id-generation") {
+			delete(f.trash, "id-generation")
+			delete(f.parents, "billet-cache/child")
+
+			return nil, cacheExitError{code: enoent, message: "rbd: (2) No such file or directory"}
+		}
+
+		return f.run(ctx, bin, args)
+	})
+	writer := orphanVolume(time.Now(), 'b')
+	f.trash["id-writer"] = strings.TrimPrefix(writer, "billet-cache/")
+	f.parents["billet-cache/child"] = writer + "@g1"
+
+	if _, err := c.PurgeTrash(t.Context()); err != nil {
+		t.Fatalf("PurgeTrash: %v", err)
+	}
+	f.trash["id-generation"] = strings.TrimPrefix(expiredGeneration(time.Now(), 'a'), "billet-cache/")
+	for range 2 {
+		if _, err := c.PurgeTrash(t.Context()); err != nil {
+			t.Fatalf("PurgeTrash: %v", err)
+		}
+	}
+	if len(f.trash) != 0 {
+		t.Errorf("the freed writer is still in the trash: %v", f.trash)
+	}
+}
+
+// AN EVICTION TO A GOAL TAKES NO STEP ON A READING THAT COUNTS THE LAST ONE'S.
+func TestAnEvictionToAGoalWaitsForItsStepToBeDeleted(t *testing.T) {
+	t.Parallel()
+
+	f, c, _ := evictToFake(t, 12)
+	// WHAT IS IN THE TRASH IS STILL COUNTED.
+	answer := f.dfAnswer
+	f.dfAnswer = func() string {
+		if len(f.trash) > 0 {
+			return `{"pools":[{"name":"billet-cache","stats":{"percent_used":0.6,"stored":1}}]}`
+		}
+
+		return answer()
+	}
+	refused := 0
+	run := c.run
+	c.run = func(ctx context.Context, bin string, args []string) ([]byte, error) {
+		if slices.Contains(args, "trash") && slices.Contains(args, "rm") && refused < 2*evictToStepLimit {
+			refused++
+
+			return nil, cacheExitError{code: 16, message: "rbd: error: image still has watchers"}
+		}
+
+		return run(ctx, bin, args)
+	}
+
+	report, _ := c.EvictTo(t.Context(), EvictGoal{Fill: 0.3}) //nolint:errcheck // the refusals are what it reports
+	if !report.Met || report.Evicted != evictToStepLimit {
+		t.Errorf("EvictTo = %+v, want one step of %d, deleted at last", report, evictToStepLimit)
+	}
+
+	_, c, _ = evictToFake(t, 12)
+	registryUnread(c)
+
+	report, err := c.EvictTo(t.Context(), EvictGoal{Fill: 0.1})
+	if report.Met || report.Evicted > evictToStepLimit || !errors.Is(err, errNothingPurged) ||
+		!strings.Contains(report.Stopped, "not deleted yet") {
+		t.Errorf("EvictTo with nothing purged = %+v, %v, want it stopped after one step", report, err)
+	}
+}
+
 // WHAT CANNOT BE PROVED FREE STAYS IN THE POOL: `rbd trash mv` refuses nothing itself.
 func TestAGenerationIsMovedOnlyOnProofNothingReadsIt(t *testing.T) {
 	t.Parallel()

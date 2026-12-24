@@ -562,6 +562,7 @@ func TestAnEvictionWaitsForThePoolsReadingToCountAStep(t *testing.T) {
 	// reading taken right after the purge still falls inside the lag on any host that
 	// purges an empty trash in less than 40 ms.
 	var purged time.Time
+	removed := false
 	stale := ""
 	answer := f.dfAnswer
 	f.dfAnswer = func() string {
@@ -576,8 +577,11 @@ func TestAnEvictionWaitsForThePoolsReadingToCountAStep(t *testing.T) {
 	run := c.run
 	c.run = func(ctx context.Context, bin string, args []string) ([]byte, error) {
 		out, err := run(ctx, bin, args)
-		if slices.Contains(args, "trash") && slices.Contains(args, "list") {
-			purged = time.Now()
+		switch {
+		case removesGeneration(args):
+			removed = true
+		case removed && slices.Contains(args, "trash") && slices.Contains(args, "list"):
+			purged, removed = time.Now(), false
 		}
 
 		return out, err

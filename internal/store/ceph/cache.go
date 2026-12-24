@@ -2147,15 +2147,23 @@ func (c *Client) PurgeTrash(ctx context.Context) (int, error) {
 	return purged + finished, errors.Join(append(failures, unfinished...)...)
 }
 
+// errNothingPurged means a purge could not tell what it may delete, so it deleted nothing.
+var errNothingPurged = errors.New("ceph: the trash could not be purged")
+
+// generationPurgeBudget bounds how long one purge pass goes on starting generations, after
+// which it goes on to the rest, and the next pass takes them up: one can take minutes to
+// delete, and what jobs discard meanwhile waits for the next pass's listing.
+const generationPurgeBudget = 10 * time.Minute
+
 func (c *Client) purgeTrashEntries(ctx context.Context, budget *yieldBudget) (int, []error) {
 	out, err := c.rbdCmd(ctx, true, "trash", "list", c.cfg.CachePool)
 	if err != nil {
-		return 0, []error{fmt.Errorf("ceph: list the cache pool's trash: %w", err)}
+		return 0, []error{fmt.Errorf("ceph: list the cache pool's trash: %w: %w", errNothingPurged, err)}
 	}
 
 	var images []cacheTrashImage
 	if err := json.Unmarshal(out, &images); err != nil || images == nil {
-		return 0, []error{fmt.Errorf("ceph: %s did not answer with a json trash list", c.bin)}
+		return 0, []error{fmt.Errorf("ceph: %s did not answer with a json trash list: %w", c.bin, errNothingPurged)}
 	}
 
 	type deletion = trashDeletion
@@ -2172,7 +2180,7 @@ func (c *Client) purgeTrashEntries(ctx context.Context, budget *yieldBudget) (in
 	// was recorded before this read, and none listed can look recorded by nobody.
 	records, notes, err := c.discardsForPurge(ctx)
 	if err != nil {
-		return 0, []error{err}
+		return 0, []error{fmt.Errorf("%w: %w", errNothingPurged, err)}
 	}
 
 	failures = append(failures, notes...)
@@ -2396,7 +2404,8 @@ func (c *Client) purgeTrashEntries(ctx context.Context, budget *yieldBudget) (in
 
 		for _, d := range batch {
 			// A PASS CUT SHORT keeps what it knew of an entry it did not reach.
-			cut := ctx.Err() != nil
+			cut := ctx.Err() != nil ||
+				generationTrashName(d.name) && c.now().Sub(now) >= generationPurgeBudget
 			if hold, ok := held[d.handle]; ok && (cut || !c.trashFreedTaken(d.handle) && !c.trashHeldDue(hold, now)) {
 				c.holdTrash(d.handle, hold)
 
@@ -2509,6 +2518,9 @@ func (c *Client) goneFromTrash(
 
 		if rootTrashName(d.name) {
 			c.rootPurges.Add(1)
+		}
+		if generationTrashName(d.name) {
+			c.cacheRemovals.Add(1)
 		}
 	}
 
@@ -2799,12 +2811,20 @@ type PressureReport struct {
 	Read bool
 	// Evicted is how many generations the sweep removed ahead of their retention.
 	Evicted int
+	// Deferred says why a pressed sweep evicted nothing: what was removed before is not deleted
+	// yet, so the fill still counts it. PurgeErr is what the purge before the fill was read
+	// could not delete.
+	Deferred error
+	PurgeErr error
 }
 
 // Pressed says the pool was past its threshold, so the sweep evicted what it could. A
 // report no reading produced is never pressed; one whose threshold is zero, the fullest
 // OSD past nearfull, always is.
 func (r PressureReport) Pressed() bool { return r.Read && r.Fill >= r.Threshold }
+
+// evicts reports whether the pool is pressed and its fill counts nothing already removed.
+func (r PressureReport) evicts() bool { return r.Pressed() && r.Deferred == nil }
 
 // EvictUnderPressure removes, while the cache pool is past its threshold, the
 // generations nothing holds that have gone unused longest, ahead of their
@@ -2824,22 +2844,24 @@ func (c *Client) EvictUnderPressure(ctx context.Context) (PressureReport, error)
 
 	// THE TRASH FIRST, or what the sweep before this one took is counted as still filling the
 	// pool, and caches in use would go for room already on its way.
-	_, purgeErr := c.PurgeTrash(ctx)
-	if purgeErr != nil {
-		purgeErr = fmt.Errorf("ceph: purge the trash before reading the pool's fill: %w", purgeErr)
+	var purged int
+	purged, report.PurgeErr = c.PurgeTrash(ctx)
+	if purged > 0 && !sleepFor(ctx, c.fillSettle()) {
+		return report, ctx.Err()
 	}
+	report.Deferred = c.trashUndeleted(ctx, report.PurgeErr)
 
 	reading, err := c.PoolFill(ctx)
 	if err != nil {
-		return report, errors.Join(purgeErr, err)
+		return report, err
 	}
 
 	report.Read = true
 	report.Fill, report.Ceiling, report.CeilingUnread = reading.Fill, reading.Ceiling, reading.CeilingUnread
 	report.CeilingRead = reading.CeilingRead
 	report.Threshold = c.threshold(reading)
-	if !report.Pressed() {
-		return report, purgeErr
+	if !report.evicts() {
+		return report, nil
 	}
 
 	c.prunePressureDeferred()
@@ -2848,7 +2870,57 @@ func (c *Client) EvictUnderPressure(ctx context.Context) (PressureReport, error)
 	report.Evicted, err = c.evictInRounds(ctx, pressureIdle, pressureSweepBudget, evictPressure, pressureSweepLimit)
 	c.deferPressureTried()
 
-	return report, errors.Join(purgeErr, err)
+	return report, err
+}
+
+// undeletedLimit is how long a trashed generation the purge has not deleted holds eviction
+// under pressure back, from when this client first found it so: past it, something holds it
+// that its deletion does not end, and the pool's room cannot wait for it.
+const undeletedLimit = time.Hour
+
+// trashUndeleted says why the pool's fill cannot decide an eviction after a purge that answered
+// purgeErr: the purge could delete nothing, or generations already removed are not deleted yet,
+// by this client or another, and are still counted in it. Evicting then would take cache after
+// cache and free nothing.
+func (c *Client) trashUndeleted(ctx context.Context, purgeErr error) error {
+	if errors.Is(purgeErr, errNothingPurged) {
+		return purgeErr
+	}
+
+	entries, err := c.trashEntries(ctx)
+	if err != nil {
+		return err
+	}
+
+	c.trashHeldMu.Lock()
+	defer c.trashHeldMu.Unlock()
+
+	now, waiting, seen := c.now(), 0, map[string]time.Time{}
+	for _, entry := range entries {
+		if !generationTrashName(entry.Name) {
+			continue
+		}
+		first, ok := c.trashUndeletedSince[entry.ID]
+		if !ok {
+			first = now
+		}
+		seen[entry.ID] = first
+		if now.Sub(first) < undeletedLimit {
+			waiting++
+		}
+	}
+	c.trashUndeletedSince = seen
+
+	if waiting > 0 {
+		return fmt.Errorf("ceph: %d cache generation(s) already removed are not deleted yet", waiting)
+	}
+
+	return nil
+}
+
+// fillSettle is how long to wait after a deletion before the pool's fill shows it.
+func (c *Client) fillSettle() time.Duration {
+	return cmp.Or(c.evictSettle, evictToSettle)
 }
 
 // supersededSweepBudget is how long one superseded sweep starts new work under the

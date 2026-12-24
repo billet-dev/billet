@@ -157,6 +157,7 @@ func TestAPurgeAsksOnlyAboutTheWriterItFreed(t *testing.T) {
 			if err := c.removeCacheImage(t.Context(), generation); err != nil {
 				t.Fatalf("removeCacheImage: %v", err)
 			}
+			f.infoFailures = map[string]error{}
 			for id, trashed := range f.trash {
 				if tc.unread && "billet-cache/"+trashed == generation {
 					f.infoFailures["billet-cache/"+id] = cacheExitError{code: 5, message: "rbd: unread"}

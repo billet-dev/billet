@@ -148,7 +148,7 @@ func TestABatchStopsAtItsHoldOfTheLock(t *testing.T) {
 	index := c.cacheIndex()
 	f.metadata[index] = map[string]string{}
 
-	for i := range publicationsToCompact {
+	for i := range 5 {
 		f.metadata[index][fenceKey(fmt.Sprintf("slow-%d", i))] = strconv.Itoa(i + 1)
 	}
 
