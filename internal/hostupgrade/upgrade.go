@@ -136,10 +136,6 @@ var ErrCordoned = errors.New("hostupgrade: the upgrade failed and the rollback c
 // errEndedAhead is a transaction ended while it downloaded ahead of the stop.
 var errEndedAhead = errors.New("hostupgrade: ended before anything was stopped")
 
-// endedAheadBound is how long the unwinding of one may take: a start of services that run
-// already, and the proof that they stay up.
-const endedAheadBound = 2 * time.Minute
-
 // ErrUnsafeToRestore is what a step wraps when it failed in a way that leaves the
 // candidate possibly still running, so that restoring the previous release and
 // ledger under it would be worse than the failure.
@@ -264,14 +260,8 @@ func Run(ctx context.Context, req Request) error {
 		log.Error("the upgrade failed; restoring the previous release",
 			"from", j.FromVersion, "to", j.ToVersion, "step", j.Step, "error", err)
 
-		// NOTHING STOPPED, so the unwinding only proves the services still run, and it
-		// needs a context that has not ended or it would cordon a healthy host.
-		if errors.Is(err, errEndedAhead) {
-			bounded, cancel := context.WithTimeout(context.WithoutCancel(ctx), endedAheadBound)
-			defer cancel()
-
-			ctx = bounded
-		}
+		// RECORDED WITH THE FAILURE, so a resume unwinds as little as this run does.
+		j.Untouched = errors.Is(err, errEndedAhead)
 
 		return beginRollback(ctx, req, log, err)
 	}
@@ -649,6 +639,14 @@ func rollBack(ctx context.Context, req Request, log *slog.Logger, cause error) e
 // proving one that is already stable all cost nothing.
 func finishRollback(ctx context.Context, req Request, log *slog.Logger) error {
 	j, host := req.Journal, req.Host
+
+	// NOTHING WAS STOPPED OR REPLACED, so nothing is started: launchd refuses to load an
+	// agent it runs already, which would cordon a host this upgrade never touched.
+	if j.Untouched {
+		log.Info("the upgrade ended before it stopped anything, so this host is as it was", "version", j.FromVersion)
+
+		return nil
+	}
 
 	// THE PRESERVED BINARY WAS PUT BACK as a new file, and the shaper may by then
 	// run the candidate, so it is moved onto the restored file last on every way

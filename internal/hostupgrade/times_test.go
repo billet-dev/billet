@@ -106,16 +106,17 @@ func TestAResumedUpgradeDoesNothingAhead(t *testing.T) {
 	}
 }
 
-// heedful is a host whose services start only for a caller still waiting, as systemctl
-// under a context does.
-type heedful struct{ *fakeHost }
+// loaded is a host whose service manager refuses to start what it runs already, as launchd
+// does an agent that is loaded.
+type loaded struct{ *fakeHost }
 
-func (h heedful) StartServices(ctx context.Context) error {
-	return errors.Join(h.fakeHost.StartServices(ctx), ctx.Err())
+func (h loaded) StartServices(context.Context) error {
+	return errors.New("already loaded and running")
 }
 
-// ENDED AS IT DOWNLOADED, AN UPGRADE STOPS NOTHING AND CORDONS NOTHING (#2558): both
-// services still run, so it is a rollback, not a host nobody can speak for.
+// ENDED AS IT DOWNLOADED, AN UPGRADE TOUCHES NOTHING AND CORDONS NOTHING (#2558): both
+// services still run, so it is a rollback that starts nothing, and so is a resume of one
+// interrupted after its failure was recorded.
 func TestAnUpgradeEndedWhileItDownloadedIsRolledBack(t *testing.T) {
 	t.Parallel()
 
@@ -125,12 +126,28 @@ func TestAnUpgradeEndedWhileItDownloadedIsRolledBack(t *testing.T) {
 	j := newJournal(t)
 	h := &fakeHost{onDownload: cancel}
 
-	err := Run(ctx, Request{Journal: j, Host: heedful{h}, Log: quiet()})
+	err := Run(ctx, Request{Journal: j, Host: loaded{h}, Log: quiet()})
 	if !errors.Is(err, ErrRolledBack) || errors.Is(err, ErrCordoned) || !errors.Is(err, context.Canceled) {
 		t.Errorf("the ended upgrade answered %v, want it rolled back", err)
 	}
-	if slices.Contains(h.did, "stop-node") || slices.Contains(h.did, "stop-server") {
-		t.Errorf("it stopped something after it was ended: %v", h.did)
+	if want := []string{"preserve", "download-images"}; !slices.Equal(h.did, want) {
+		t.Errorf("it did %v, want %v and nothing to the services", h.did, want)
+	}
+
+	kept, err := ReadJournal(j.Dir)
+	if err != nil || kept.Step != StepRolledBack || !kept.Untouched {
+		t.Fatalf("the journal holds %+v (%v), want it rolled back and untouched", kept, err)
+	}
+
+	// INTERRUPTED BETWEEN THE TWO WRITES, the journal names the failure and no decision.
+	kept.Step = StepStaged
+	resumed := &fakeHost{}
+
+	if err := Run(t.Context(), Request{Journal: kept, Host: loaded{resumed}, Log: quiet()}); !errors.Is(err, ErrRolledBack) || errors.Is(err, ErrCordoned) {
+		t.Errorf("the resume answered %v, want it rolled back", err)
+	}
+	if len(resumed.did) != 0 {
+		t.Errorf("the resume did %v, want nothing", resumed.did)
 	}
 }
 

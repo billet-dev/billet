@@ -1,18 +1,32 @@
 package images
 
 import (
+	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/billet-dev/billet/internal/store/ceph"
 )
 
+// roomy gives the test a disk with room, whatever the machine it runs on has.
+func roomy(t *testing.T) {
+	t.Helper()
+
+	restore := freeIn
+	t.Cleanup(func() { freeIn = restore })
+
+	freeIn = func(string) (int64, error) { return 1 << 50, nil }
+}
+
 // downloadable is a node that imports the image s serves, and has pulled nothing yet.
 func downloadable(t *testing.T) *servedImage {
 	t.Helper()
+	roomy(t)
 
 	run := newCompletionPull(t, "google-chrome", completionReportFor("installed=google-chrome 155.0.8059.84"),
 		&fakeCompletionStore{verified: ceph.Generation{Name: "g20260901000000"}, found: true})
@@ -57,6 +71,12 @@ func TestADownloadOnlyPullLeavesTheNextPullNothingToDownload(t *testing.T) {
 
 	if _, err := os.Stat(f.kernelDir); !os.IsNotExist(err) {
 		t.Errorf("a download installed a kernel: %v", err)
+	}
+
+	// ITS TIME IS THE DOWNLOAD'S, with nothing for a completion it does not run.
+	if want := fmt.Sprintf("this pull may run %s,", pullBudget(f.manifest, 0).Round(time.Minute)); !strings.Contains(out, want) ||
+		pullBudget(f.manifest, 0) == pullBudget(f.manifest, time.Hour) {
+		t.Errorf("the download said %q, want %q", out, want)
 	}
 
 	if !strings.Contains(out, "nothing was imported") {
@@ -108,6 +128,8 @@ func TestADownloadOnlyPullThatKeepsNothingFails(t *testing.T) {
 // BEFORE A NODE HAS REGISTERED THE NEXT PULL TAKES THE KERNEL ALONE, so that is all this
 // downloads, and it is a success: what the next pull needs is here.
 func TestADownloadOnlyPullOfAFirstPullTakesTheKernelAlone(t *testing.T) {
+	roomy(t)
+
 	f := firstPull(t, "google-chrome").fixture
 	served := serveImage(t, f, func(string) {})
 
@@ -124,11 +146,17 @@ func TestADownloadOnlyPullOfAFirstPullTakesTheKernelAlone(t *testing.T) {
 // THE HOST IS STILL SERVING, so a download ahead never takes the last of its disk: it is
 // refused before a byte, and what is kept already counts for nothing.
 func TestADownloadOnlyPullLeavesTheHostItsDisk(t *testing.T) {
-	restore := freeIn
-	t.Cleanup(func() { freeIn = restore })
-
 	served := downloadable(t)
 	f := served.fixture
+
+	freeIn = func(string) (int64, error) { return 0, errors.New("no such disk") }
+
+	if out, err := served.pull(t, "--download-only"); err == nil || !strings.Contains(err.Error(), "could not read how much") {
+		t.Fatalf("a disk that could not say answered %v, want nothing downloaded\n%s", err, out)
+	}
+	if slices.Contains(served.asked(), f.manifest.Kernel.Name) {
+		t.Error("it downloaded onto a disk that could not say what it has free")
+	}
 
 	var need int64
 	for _, a := range f.manifest.Downloads() {

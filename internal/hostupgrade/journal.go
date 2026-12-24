@@ -181,6 +181,9 @@ type Journal struct {
 	// Failure is why this upgrade stopped, when it did.
 	Failure string `json:"failure,omitempty"`
 
+	// Untouched says the upgrade that failed had stopped and replaced nothing.
+	Untouched bool `json:"untouched,omitempty"`
+
 	// ControlPlane says this host runs one, active or standing by.
 	ControlPlane bool `json:"control_plane,omitempty"`
 

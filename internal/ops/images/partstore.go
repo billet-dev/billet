@@ -150,11 +150,13 @@ var freeIn = func(dir string) (int64, error) {
 }
 
 // roomFor refuses to download what is not kept yet of assets where that would leave less
-// than downloadSpare free. A disk that could not be asked refuses nothing.
+// than downloadSpare free, and where the disk could not say: a download ahead is optional,
+// and the host is serving.
 func (s *partStore) roomFor(assets []imagesource.Asset) error {
 	free, err := freeIn(s.dir)
 	if err != nil {
-		return nil //nolint:nilerr // could not tell, and the download says a full disk itself
+		return fmt.Errorf("billet images pull: could not read how much of %s is free, so nothing is "+
+			"downloaded ahead: %w", s.dir, err)
 	}
 
 	var need int64
