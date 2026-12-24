@@ -352,6 +352,9 @@
           - billet_top_level_names.index('Durably publish the active host-upgrade pointer before live mutation') < billet_top_level_names.index('Upgrade billet as one recoverable host transaction')
           - billet_top_level_names.index('Prove this transaction owns the host before live mutation') < billet_top_level_names.index('Upgrade billet as one recoverable host transaction')
           - billet_top_level_names.index('Prove every configured guest image is compatible with the candidate binary') < billet_top_level_names.index('Upgrade billet as one recoverable host transaction')
+          - billet_top_level_names.index('Refuse a transaction outside the exclusion') < billet_top_level_names.index('Download the compatible guest needed while the host still serves')
+          - billet_top_level_names.index('Download the compatible guest needed while the host still serves') < billet_top_level_names.index("Stage this transaction's atomic host-upgrade claim")
+          - billet_top_level_names.index('Download the compatible guest needed while the host still serves') < billet_top_level_names.index('Claim the host upgrade inside the converge guard')
           - billet_service_dropin_reload['ansible.builtin.systemd_service'].daemon_reload | bool
           - "'--property=DropInPaths' in billet_service_dropin_probe['ansible.builtin.command'].argv"
           - "'item.stdout | trim | length == 0' in billet_service_dropin_guard['ansible.builtin.assert'].that"

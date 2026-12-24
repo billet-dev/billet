@@ -257,6 +257,45 @@ type fakeCompatibleStore struct {
 	// store is the store this client binds a check to (#2397), and bound the store each contract read ran bound to.
 	store string
 	bound []string
+	// unverified is a generation imported and never booted.
+	unverified bool
+}
+
+// noBootAsked is the boot of a check that needs none.
+func noBootAsked(t *testing.T) guestBoot {
+	t.Helper()
+
+	return func(_ context.Context, exact string) error {
+		t.Errorf("%s was booted", exact)
+
+		return nil
+	}
+}
+
+// WITH --no-boot NOTHING IS BOOTED OR PROMOTED (#2558): an image only a boot can judge is
+// could-not-tell, never compatible and never a replacement asked.
+func TestACompatibilityCheckToldNotToBootDoesNot(t *testing.T) {
+	const generation = "g20260815033431"
+
+	restore := openCompatibleStore
+	t.Cleanup(func() { openCompatibleStore = restore })
+
+	for name, unverified := range map[string]bool{"needs a boot": true, "needs none": false} {
+		t.Run(name, func(t *testing.T) {
+			openCompatibleStore = func(*config.Config) (compatibleStore, error) {
+				return &fakeCompatibleStore{generation: generation, store: "ceph:a/billet-cache", unverified: unverified}, nil
+			}
+
+			err := cmdImagesCompatible(t.Context(), quietEnv(), []string{"--no-boot",
+				"--config", newPullFixture(t).cfgPath, "ubuntu-2404-x64@" + generation})
+			if unverified && (!errors.Is(err, errNoBoot) || cli.ExitStatus(err) == 2) {
+				t.Errorf("an image that needs a boot answered %v (exit %d), want could-not-tell", err, cli.ExitStatus(err))
+			}
+			if !unverified && err != nil {
+				t.Errorf("an image that needs no boot answered %v", err)
+			}
+		})
+	}
 }
 
 // compatiblePin marks a context a fakeCompatibleStore bound, by that client.
@@ -289,7 +328,7 @@ func (f *fakeCompatibleStore) Generations(context.Context, string) ([]ceph.Gener
 }
 
 func (f *fakeCompatibleStore) VerifiedGenerations(context.Context, string) (map[string]bool, error) {
-	return map[string]bool{f.generation: true}, nil
+	return map[string]bool{f.generation: !f.unverified}, nil
 }
 
 func (f *fakeCompatibleStore) GuestContract(ctx context.Context, _, _ string) (string, bool, error) {
@@ -344,7 +383,7 @@ func TestImagesCompatibleRefusesAnExactPinOfAnotherMachine(t *testing.T) {
 
 			var out strings.Builder
 			err := checkImageCompatible(t.Context(), cli.Env{Stdout: &out, Stderr: &out}, store,
-				"", exact, time.Minute)
+				exact, noBootAsked(t))
 
 			if len(store.resolved) != 1 || store.resolved[0] != exact {
 				t.Fatalf("the command resolved %v, want the exact pin %s once", store.resolved, exact)
@@ -398,8 +437,8 @@ func TestEveryImageOfACompatibilityCheckIsAskedOfOneCluster(t *testing.T) {
 
 	var out strings.Builder
 
-	refresh, err := checkImagesCompatible(t.Context(), cli.Env{Stdout: &out, Stderr: &out}, &config.Config{}, "",
-		[]string{"one@" + generation, "two@" + generation}, time.Minute)
+	refresh, err := checkImagesCompatible(t.Context(), cli.Env{Stdout: &out, Stderr: &out}, &config.Config{},
+		[]string{"one@" + generation, "two@" + generation}, noBootAsked(t))
 	if err != nil || len(refresh) != 0 {
 		t.Fatalf("checkImagesCompatible = %v, %v; want both images compatible", refresh, err)
 	}

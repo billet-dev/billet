@@ -296,7 +296,7 @@ func (s *servedImage) asked() []string {
 }
 
 // pull pulls the image as served, and returns what the pull said.
-func (s *servedImage) pull(t *testing.T) (string, error) {
+func (s *servedImage) pull(t *testing.T, extra ...string) (string, error) {
 	t.Helper()
 
 	var out strings.Builder
@@ -304,9 +304,9 @@ func (s *servedImage) pull(t *testing.T) (string, error) {
 	env := processEnv()
 	env.Stdout = &out
 
-	err := cmdImagesPull(t.Context(), env, []string{"--config", s.fixture.cfgPath, "--source", s.url,
+	err := cmdImagesPull(t.Context(), env, append(extra, "--config", s.fixture.cfgPath, "--source", s.url,
 		"--staging-dir", s.fixture.staging, "--kernel-dir", s.fixture.kernelDir,
-		"--skip-signature-verification", "ubuntu-2404-x64"})
+		"--skip-signature-verification", "ubuntu-2404-x64"))
 
 	return out.String(), err
 }
