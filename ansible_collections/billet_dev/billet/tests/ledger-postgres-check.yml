@@ -98,7 +98,7 @@
       - {name: a parameter left null, parameter: null, state: {backend: postgres, postgres: {dsn_env: X, dsn_ssm_parameter: null}}, installed: reads, refused: false}
       - {name: a SQLite ledger, parameter: null, state: null, installed: reads, refused: false}
       - {name: a connection string for a name, parameter: {region: us-west-2, name: "postgres://u:s3cr3t@h/b"}, installed: reads, refused: true, says: "Neither is printed here"}
-      - {name: a connection string for a region, parameter: {region: "postgres://u:s3cr3t@h/b", name: /b/dsn}, installed: reads, refused: true, says: "Neither is printed here"}
+      - {name: a connection string for a region, parameter: {region: "postgres://u:s3cr3t@db.us-west-2", name: /b/dsn}, installed: reads, refused: true, says: "Neither is printed here"}
       - {name: a name with a line break, parameter: {region: us-west-2, name: "/b/dsn\n"}, installed: reads, refused: true, says: "Neither is printed here"}
       - {name: a parameter's name alone, parameter: /b/dsn, installed: reads, refused: true, says: "needs `region`"}
       - {name: a connection string for the parameter, parameter: "postgres://u:s3cr3t@h/b", installed: reads, refused: true, says: "Neither is printed here"}
