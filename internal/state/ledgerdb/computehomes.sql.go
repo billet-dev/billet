@@ -64,7 +64,8 @@ func (q *Queries) InsertComputeHome(ctx context.Context, arg InsertComputeHomePa
 }
 
 const listComputeHomes = `-- name: ListComputeHomes :many
-SELECT compute_id, place, workspace_id, backend, owner_org, owner_user, entity, state, recorded_at, revoked_at
+SELECT compute_id, place, workspace_id, backend, owner_org, owner_user, entity, state, recorded_at, revoked_at,
+       revoked_by
   FROM workspace_compute_homes
  WHERE compute_id = $1
  ORDER BY place
@@ -91,6 +92,7 @@ func (q *Queries) ListComputeHomes(ctx context.Context, computeID string) ([]Wor
 			&i.State,
 			&i.RecordedAt,
 			&i.RevokedAt,
+			&i.RevokedBy,
 		); err != nil {
 			return nil, err
 		}
@@ -147,7 +149,7 @@ func (q *Queries) ListHomeOwners(ctx context.Context) ([]ListHomeOwnersRow, erro
 
 const listOwedClosedComputeHomes = `-- name: ListOwedClosedComputeHomes :many
 SELECT h.compute_id, h.place, h.workspace_id, h.backend, h.owner_org, h.owner_user, h.entity, h.state,
-       h.recorded_at, h.revoked_at
+       h.recorded_at, h.revoked_at, h.revoked_by
   FROM workspace_compute_homes h
   LEFT JOIN workspace_computes c ON c.id = h.compute_id
  WHERE h.state = 'owed' AND (c.phase IN ('gone', 'refused') OR (c.id IS NULL AND h.workspace_id = ''))
@@ -178,6 +180,114 @@ func (q *Queries) ListOwedClosedComputeHomes(ctx context.Context) ([]WorkspaceCo
 			&i.State,
 			&i.RecordedAt,
 			&i.RevokedAt,
+			&i.RevokedBy,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listOwedComputeHomes = `-- name: ListOwedComputeHomes :many
+SELECT h.compute_id, h.place, h.workspace_id, h.backend, h.owner_org, h.owner_user, h.entity, h.state,
+       h.recorded_at, h.revoked_at, h.revoked_by, CAST(COALESCE(c.phase, '') AS TEXT) AS phase
+  FROM workspace_compute_homes h
+  LEFT JOIN workspace_computes c ON c.id = h.compute_id
+ WHERE h.state = 'owed'
+ ORDER BY h.recorded_at, h.compute_id, h.place
+`
+
+type ListOwedComputeHomesRow struct {
+	ComputeID   string
+	Place       string
+	WorkspaceID string
+	Backend     string
+	OwnerOrg    int64
+	OwnerUser   int64
+	Entity      string
+	State       string
+	RecordedAt  string
+	RevokedAt   string
+	RevokedBy   string
+	Phase       string
+}
+
+// Every key still owed its revocation, whatever its compute, with the compute's phase: empty
+// where the ledger holds no such compute (#1280).
+func (q *Queries) ListOwedComputeHomes(ctx context.Context) ([]ListOwedComputeHomesRow, error) {
+	rows, err := q.db.QueryContext(ctx, listOwedComputeHomes)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ListOwedComputeHomesRow
+	for rows.Next() {
+		var i ListOwedComputeHomesRow
+		if err := rows.Scan(
+			&i.ComputeID,
+			&i.Place,
+			&i.WorkspaceID,
+			&i.Backend,
+			&i.OwnerOrg,
+			&i.OwnerUser,
+			&i.Entity,
+			&i.State,
+			&i.RecordedAt,
+			&i.RevokedAt,
+			&i.RevokedBy,
+			&i.Phase,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listSettledComputeHomes = `-- name: ListSettledComputeHomes :many
+SELECT compute_id, place, workspace_id, backend, owner_org, owner_user, entity, state, recorded_at, revoked_at,
+       revoked_by
+  FROM workspace_compute_homes
+ WHERE state = 'revoked' AND revoked_by <> ''
+ ORDER BY revoked_at DESC, compute_id, place
+ LIMIT CAST($1 AS BIGINT)
+`
+
+// The keys an operator revoked by hand and had recorded, newest first (#1280).
+func (q *Queries) ListSettledComputeHomes(ctx context.Context, maxRows int64) ([]WorkspaceComputeHome, error) {
+	rows, err := q.db.QueryContext(ctx, listSettledComputeHomes, maxRows)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []WorkspaceComputeHome
+	for rows.Next() {
+		var i WorkspaceComputeHome
+		if err := rows.Scan(
+			&i.ComputeID,
+			&i.Place,
+			&i.WorkspaceID,
+			&i.Backend,
+			&i.OwnerOrg,
+			&i.OwnerUser,
+			&i.Entity,
+			&i.State,
+			&i.RecordedAt,
+			&i.RevokedAt,
+			&i.RevokedBy,
 		); err != nil {
 			return nil, err
 		}
@@ -194,20 +304,27 @@ func (q *Queries) ListOwedClosedComputeHomes(ctx context.Context) ([]WorkspaceCo
 
 const markComputeHomeRevoked = `-- name: MarkComputeHomeRevoked :execrows
 UPDATE workspace_compute_homes
-   SET state = 'revoked', revoked_at = $1
- WHERE compute_id = $2 AND place = $3 AND state = 'owed'
+   SET state = 'revoked', revoked_at = $1, revoked_by = $2
+ WHERE compute_id = $3 AND place = $4 AND state = 'owed'
 `
 
 type MarkComputeHomeRevokedParams struct {
 	RevokedAt string
+	RevokedBy string
 	ComputeID string
 	Place     string
 }
 
 // Records a key proved revoked at its place. Only an owed row moves, so a second proof
-// changes nothing.
+// changes nothing. revoked_by is the operator who revoked it by hand (#1280), empty for
+// the control plane's own revocation.
 func (q *Queries) MarkComputeHomeRevoked(ctx context.Context, arg MarkComputeHomeRevokedParams) (int64, error) {
-	result, err := q.db.ExecContext(ctx, markComputeHomeRevoked, arg.RevokedAt, arg.ComputeID, arg.Place)
+	result, err := q.db.ExecContext(ctx, markComputeHomeRevoked,
+		arg.RevokedAt,
+		arg.RevokedBy,
+		arg.ComputeID,
+		arg.Place,
+	)
 	if err != nil {
 		return 0, err
 	}
@@ -216,7 +333,7 @@ func (q *Queries) MarkComputeHomeRevoked(ctx context.Context, arg MarkComputeHom
 
 const reoweComputeHome = `-- name: ReoweComputeHome :execrows
 UPDATE workspace_compute_homes
-   SET state = 'owed', revoked_at = ''
+   SET state = 'owed', revoked_at = '', revoked_by = ''
  WHERE compute_id = $1 AND place = $2 AND entity = $3 AND state = 'revoked'
 `
 
