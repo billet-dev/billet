@@ -19,6 +19,7 @@ on:
       - aws-acceptance
       - Fuzz
       - Guest image
+      - Local lifecycle
       - Runner release
     types: [completed]
 
