@@ -107,23 +107,6 @@ func TestAnOwedHomeKeyIsListedAndSettledOnItsClustersWord(t *testing.T) {
 		}
 	}
 
-	if err := os.WriteFile(status, []byte("2"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-
-	if out, err := runHomes(t, settle...); err != nil || !strings.Contains(out, "Recorded client."+entity+" revoked") {
-		t.Fatalf("a key the cluster says is gone: %q, %v", out, err)
-	}
-
-	if got, err := os.ReadFile(asked); err != nil || !strings.Contains(string(got), "--id admin --conf ") ||
-		!strings.Contains(string(got), "/old.conf --keyring /old/k ") || strings.Contains(string(got), conf+" ") {
-		t.Errorf("the cluster was asked %q, %v; want a copy of the operator's conf, as admin, by their keyring", got, err)
-	}
-
-	if out, err := runHomes(t, "keys", "--config", cfgPath); err != nil || strings.Contains(out, compute) {
-		t.Errorf("a settled key is still listed owed: %q, %v", out, err)
-	}
-
 	// THE CONTROL PLANE'S OWN KEY IS LEFT TO IT, by its configuration and the name it makes there: beside one given in
 	// another group it is said and not asked about, and alone it is refused.
 	cfgPath = cephHomesHost(t, cfgPath, conf)
@@ -153,6 +136,25 @@ func TestAnOwedHomeKeyIsListedAndSettledOnItsClustersWord(t *testing.T) {
 
 	if err != nil {
 		t.Fatalf("RecordForgottenHomeKeys: %v", err)
+	}
+
+	if err := os.WriteFile(status, []byte("2"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	if out, err := runHomes(t, settle...); err != nil || !strings.Contains(out, "Recorded client."+entity+" revoked") ||
+		!strings.Contains(out, "Still owed: client."+own+", given at cephfs "+fsid+" homes/newer; the control plane revokes "+
+			"it itself") {
+		t.Fatalf("a key the cluster says is gone: %q, %v", out, err)
+	}
+
+	if got, err := os.ReadFile(asked); err != nil || !strings.Contains(string(got), "--id admin --conf ") ||
+		!strings.Contains(string(got), "/old.conf --keyring /old/k ") || strings.Contains(string(got), conf+" ") {
+		t.Errorf("the cluster was asked %q, %v; want a copy of the operator's conf, as admin, by their keyring", got, err)
+	}
+
+	if out, err := runHomes(t, "keys", "--config", cfgPath); err != nil || strings.Contains(out, entity) {
+		t.Errorf("a settled key is still listed owed: %q, %v", out, err)
 	}
 
 	if out, err := runHomes(t, settle...); err == nil || !strings.Contains(err.Error(), "revokes client."+own+" itself") {
