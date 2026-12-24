@@ -87,8 +87,10 @@ say "a stray whose lease the ledger never issued"
 identity=$(cat /var/lib/billet/server/deployment-id)
 echo "deployment identity: $identity"
 
-docker run -d --name "$STRAY" --label "sh.billet.owner=$identity" \
-    alpine:3 sleep 3600 2>&1 | tail -2
+start_stray() {
+    docker run -d --name "$STRAY" --label "sh.billet.owner=$identity" alpine:3 sleep 3600
+}
+start_stray 2>&1 | tail -2
 
 state=$(docker inspect -f '{{.State.Status}}' "$STRAY" 2>/dev/null)
 echo "stray container state: ${state:-<none>}"
@@ -103,7 +105,21 @@ server_before=$(active billet-server.service)
 node_before=$(active billet-node.service)
 echo "before: server=$server_before node=$node_before"
 
-down_out=$("$BILLET" local down --timeout 40s \
+# STARTED AGAIN WHENEVER IT GOES, because the node removes a container whose lease nothing
+# holds, about every five minutes. The drain below asks the hosts from three minutes in,
+# every thirty seconds, and once asked only after that sweep, of a host that was truly
+# empty (2026-12-24).
+keep=$(mktemp) || exit 1
+while [ -e "$keep" ]; do
+    [ "$(docker inspect -f '{{.State.Status}}' "$STRAY" 2>/dev/null)" = running ] || start_stray
+    sleep 1
+done >/dev/null 2>&1 &
+keeper=$!
+
+# LONGER THAN THE 3 MINUTES A QUIET DRAIN MAY WAIT for every listener to count GitHub's
+# assigned work again (#140), which comes before the hosts are asked: at 40 s this ended
+# there, and never reached the barrier it is about (2026-12-24).
+down_out=$("$BILLET" local down --timeout 5m \
     --reason "systemd lifecycle: stray compute" --config "$CFG" 2>&1)
 down_status=$?
 echo "$down_out" | tail -12
@@ -130,6 +146,9 @@ else
 fi
 
 say "remove the stray, then local down must stop both units"
+# ITS KEEPER FIRST, asked to end and waited for: killed, it could leave a start under way.
+rm -f "$keep"
+wait "$keeper"
 docker rm -f -v "$STRAY" >/dev/null 2>&1
 docker inspect "$STRAY" >/dev/null 2>&1 &&
     bad "the stray was not removed" || echo "stray removed"
@@ -214,6 +233,15 @@ down_status=$?
 echo "$down_out" | tail -6
 [ "$down_status" -eq 0 ] && ok "local down drained and stopped the node again" ||
     bad "local down did not succeed after the acknowledged start (exit $down_status)"
+
+# ITS SCALE SETS LEAVE GITHUB WITH IT: each run is a deployment of its own, so what one
+# leaves behind no later run would remove.
+say "billet teardown"
+teardown_out=$(runuser -u billet -- "$BILLET" teardown --all --yes --config "$CFG" 2>&1)
+teardown_status=$?
+echo "$teardown_out" | tail -4
+[ "$teardown_status" -eq 0 ] && ok "its scale sets were removed" ||
+    bad "billet teardown left a scale set on GitHub (exit $teardown_status)"
 
 say "result"
 if [ "$fail" -eq 0 ]; then
