@@ -133,7 +133,8 @@ func refuseBesideDownloadOnly(fs *flag.FlagSet) error {
 	var named []string
 
 	fs.Visit(func(f *flag.Flag) {
-		if slices.Contains([]string{"from", "verify", "result-file", "keep-staging"}, f.Name) {
+		if slices.Contains([]string{"from", "verify", "result-file", "keep-staging",
+			"allow-stale", "completion-wait"}, f.Name) {
 			named = append(named, "--"+f.Name)
 		}
 	})
@@ -455,7 +456,11 @@ func pullImage(ctx context.Context, env cli.Env, args []string, end context.Canc
 			switch {
 			case *budget < 0:
 			case *budget == 0:
-				b, what := pullBudget(m, *completionWait), "what the image publishes"
+				completion := *completionWait
+				if *downloadOnly {
+					completion = 0
+				}
+				b, what := pullBudget(m, completion), "what the image publishes"
 				if judged.kernelAlone() {
 					b, what = pullBudgetBase, "the kernel alone"
 				}
@@ -1227,6 +1232,14 @@ func stageImage(
 	// image arrives as several parts and is joined by unpackRootfs, which is the
 	// only thing that produces a usable root filesystem path -- and which checks
 	// the digest of the assembled file, not merely of the pieces.
+	if opts.keepOnly {
+		if err := parts.roomFor(assets); err != nil {
+			cleanup()
+
+			return nil, "", nil, nil, err
+		}
+	}
+
 	if err := downloadInto(ctx, env, parts, assets, dir, func(ctx context.Context,
 		asset imagesource.Asset,
 	) error {

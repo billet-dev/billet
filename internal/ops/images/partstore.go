@@ -13,6 +13,7 @@ import (
 
 	"golang.org/x/sys/unix"
 
+	"github.com/billet-dev/billet/internal/cli"
 	"github.com/billet-dev/billet/internal/imagesource"
 )
 
@@ -130,6 +131,45 @@ func (s *partStore) prune(assets []imagesource.Asset) {
 			_ = os.RemoveAll(filepath.Join(s.dir, e.Name()))
 		}
 	}
+}
+
+// downloadSpare is what a download ahead of its pull leaves free: the host it runs on is
+// serving, its ledger often on the same disk.
+const downloadSpare = 10 << 30
+
+// freeIn is how many bytes the account may still write under a directory. A variable so a
+// test can fill the disk.
+var freeIn = func(dir string) (int64, error) {
+	var st unix.Statfs_t
+	if err := unix.Statfs(dir, &st); err != nil {
+		return 0, err
+	}
+
+	// IN FLOATING POINT, since the two fields' types differ between Linux and darwin.
+	return int64(float64(st.Bavail) * float64(st.Bsize)), nil
+}
+
+// roomFor refuses to download what is not kept yet of assets where that would leave less
+// than downloadSpare free. A disk that could not be asked refuses nothing.
+func (s *partStore) roomFor(assets []imagesource.Asset) error {
+	free, err := freeIn(s.dir)
+	if err != nil {
+		return nil //nolint:nilerr // could not tell, and the download says a full disk itself
+	}
+
+	var need int64
+	for _, a := range assets {
+		if _, err := os.Lstat(filepath.Join(s.dir, a.SHA256)); err != nil {
+			need += a.Size
+		}
+	}
+
+	if need > 0 && free-need < downloadSpare {
+		return fmt.Errorf("billet images pull: %s has %s free, and downloading %s ahead must leave %s",
+			s.dir, cli.HumanBytes(free), cli.HumanBytes(need), cli.HumanBytes(downloadSpare))
+	}
+
+	return nil
 }
 
 // take places asset in dir from the store, and reports whether it did: only a regular file of

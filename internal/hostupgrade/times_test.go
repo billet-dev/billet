@@ -106,6 +106,34 @@ func TestAResumedUpgradeDoesNothingAhead(t *testing.T) {
 	}
 }
 
+// heedful is a host whose services start only for a caller still waiting, as systemctl
+// under a context does.
+type heedful struct{ *fakeHost }
+
+func (h heedful) StartServices(ctx context.Context) error {
+	return errors.Join(h.fakeHost.StartServices(ctx), ctx.Err())
+}
+
+// ENDED AS IT DOWNLOADED, AN UPGRADE STOPS NOTHING AND CORDONS NOTHING (#2558): both
+// services still run, so it is a rollback, not a host nobody can speak for.
+func TestAnUpgradeEndedWhileItDownloadedIsRolledBack(t *testing.T) {
+	t.Parallel()
+
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+
+	j := newJournal(t)
+	h := &fakeHost{onDownload: cancel}
+
+	err := Run(ctx, Request{Journal: j, Host: heedful{h}, Log: quiet()})
+	if !errors.Is(err, ErrRolledBack) || errors.Is(err, ErrCordoned) || !errors.Is(err, context.Canceled) {
+		t.Errorf("the ended upgrade answered %v, want it rolled back", err)
+	}
+	if slices.Contains(h.did, "stop-node") || slices.Contains(h.did, "stop-server") {
+		t.Errorf("it stopped something after it was ended: %v", h.did)
+	}
+}
+
 // fullDisk is a host whose disk fills as its services start, after the commit.
 type fullDisk struct {
 	*fakeHost

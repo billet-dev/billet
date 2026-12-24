@@ -34,6 +34,8 @@ type fakeHost struct {
 	// onFail runs as failAt fails, for a test that changes the machine at that
 	// moment (a journal that can no longer be written).
 	onFail func()
+	// onDownload runs as the images are downloaded ahead of the stop.
+	onDownload func()
 	// takes is how long an operation sleeps before it answers.
 	takes map[string]time.Duration
 
@@ -51,6 +53,9 @@ func (h *fakeHost) ReadLedgerAhead(context.Context) {
 func (h *fakeHost) DownloadImages(context.Context) {
 	h.did = append(h.did, "download-images")
 	time.Sleep(h.takes["download-images"])
+	if h.onDownload != nil {
+		h.onDownload()
+	}
 }
 
 func (h *fakeHost) record(what string) error {

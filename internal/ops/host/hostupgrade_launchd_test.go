@@ -224,6 +224,13 @@ func TestTheLaunchdHostRefreshesImagesOnlyForTart(t *testing.T) {
 	if err := h.PrepareImages(t.Context()); err != nil {
 		t.Errorf("a docker node reached the tart pull: %v", err)
 	}
+
+	out.Reset()
+	h.env.Stdout = &out
+	h.DownloadImages(t.Context())
+	if out.Len() != 0 {
+		t.Errorf("a docker node said %q before the stop, want no pull", out.String())
+	}
 }
 
 // THE PLATFORM SWITCH PICKS THE MAC'S HOST ON darwin AND REFUSES ANYTHING ELSE

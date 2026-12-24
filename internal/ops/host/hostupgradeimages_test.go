@@ -149,12 +149,13 @@ func TestAnUpgradeDownloadsItsImagesBeforeTheStop(t *testing.T) {
 		breaks bool
 		want   []string
 		says   string
+		never  string
 	}{
-		"each image": {status: 2, want: []string{"ubuntu-2404-x64", "ubuntu-2404-arm64"},
-			says: "ubuntu-2404-arm64 was downloaded before the services stop"},
-		"a candidate that cannot": {status: 2, breaks: true, want: []string{"ubuntu-2404-x64", "ubuntu-2404-arm64"},
-			says: "ubuntu-2404-arm64 was not downloaded ahead of the stop"},
-		"nothing to do":  {status: 0},
+		"the one download": {status: 2, want: []string{"ubuntu-2404-x64"},
+			says: "ubuntu-2404-arm64 will be downloaded with the services stopped", never: "not downloaded"},
+		"a candidate that cannot": {status: 2, breaks: true, want: []string{"ubuntu-2404-x64"},
+			says: "ubuntu-2404-x64 was not downloaded ahead of the stop", never: "was downloaded before"},
+		"nothing to do":  {status: 0, says: "the candidate has nothing to prepare", never: "downloaded"},
 		"could not tell": {status: 1, says: "no guest image was downloaded ahead of the stop"},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -178,7 +179,7 @@ func TestAnUpgradeDownloadsItsImagesBeforeTheStop(t *testing.T) {
 			for _, line := range recorded() {
 				if name, ok := strings.CutPrefix(line, "images pull --download-only --config /etc/billet/billet.yaml "); ok {
 					got = append(got, name)
-				} else if !strings.HasPrefix(line, "images compatible ") {
+				} else if !strings.HasPrefix(line, "images compatible --no-boot ") {
 					t.Errorf("the candidate was run as %q before the stop", line)
 				}
 			}
@@ -187,6 +188,9 @@ func TestAnUpgradeDownloadsItsImagesBeforeTheStop(t *testing.T) {
 			}
 			if !strings.Contains(out.String(), tc.says) {
 				t.Errorf("the upgrade said %q, want %q", out.String(), tc.says)
+			}
+			if tc.never != "" && strings.Contains(out.String(), tc.never) {
+				t.Errorf("the upgrade said %q, want nothing of %q", out.String(), tc.never)
 			}
 		})
 	}

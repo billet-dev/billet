@@ -2587,7 +2587,7 @@ var lowerReleaseWatermark = func(ctx context.Context, cfg *config.Config, extern
 // promoted under the same rules, by the candidate that will boot it. This is
 // the Go half of what the Ansible host role's transaction already did.
 func (h *systemdHost) PrepareImages(ctx context.Context) error {
-	names, err := h.imagesToRefresh(ctx)
+	names, err := h.imagesToRefresh(ctx, "images", "compatible")
 	if err != nil {
 		return err
 	}
@@ -2604,37 +2604,50 @@ func (h *systemdHost) PrepareImages(ctx context.Context) error {
 	return nil
 }
 
-// DownloadImages has the candidate fetch and verify each image PrepareImages will pull,
-// into the parts its pull takes from (#2558). A candidate from before --download-only
-// refuses the flag, and every failure is only said: PrepareImages asks again and
-// downloads what is missing.
+// DownloadImages has the candidate fetch and verify the image PrepareImages will pull,
+// into the parts its pull takes from (#2558). A candidate from before --no-boot or
+// --download-only refuses the flag, and every failure is only said: PrepareImages asks
+// again and downloads what is missing.
+//
+// NOTHING IS BOOTED HERE, since a compatibility boot runs beside the node's jobs and
+// promotes what passes. And ONE DOWNLOAD SERVES THEM ALL: a release publishes one image a
+// machine, whatever name a tier gives it, and the first pull to import it removes the parts.
 func (h *systemdHost) DownloadImages(ctx context.Context) {
-	names, err := h.imagesToRefresh(ctx)
+	names, err := h.imagesToRefresh(ctx, "images", "compatible", "--no-boot")
 	if err != nil {
 		fmt.Fprintf(h.env.Stdout, "  no guest image was downloaded ahead of the stop: %v\n", err)
 
 		return
 	}
 
-	for _, name := range names {
-		began := time.Now()
+	if len(names) == 0 {
+		return
+	}
 
-		if err := h.runStaged(ctx, "images", "pull", "--download-only", "--config", h.configPath(),
-			name); err != nil {
-			fmt.Fprintf(h.env.Stdout, "  %s was not downloaded ahead of the stop, so its pull downloads "+
-				"what is missing with the services stopped: %v\n", name, err)
+	fmt.Fprintf(h.env.Stdout, "  downloading %s while this host still serves\n", names[0])
 
-			continue
-		}
+	began := time.Now()
 
-		fmt.Fprintf(h.env.Stdout, "  %s was downloaded before the services stop (%s)\n", name,
-			time.Since(began).Round(time.Second))
+	if err := h.runStaged(ctx, "images", "pull", "--download-only", "--config", h.configPath(),
+		names[0]); err != nil {
+		fmt.Fprintf(h.env.Stdout, "  %s was not downloaded ahead of the stop, so its pull downloads "+
+			"what is missing with the services stopped: %v\n", names[0], err)
+
+		return
+	}
+
+	fmt.Fprintf(h.env.Stdout, "  %s was downloaded before the services stop (%s)\n", names[0],
+		time.Since(began).Round(time.Second))
+
+	if len(names) > 1 {
+		fmt.Fprintf(h.env.Stdout, "  its pull uses that download up, so %s will be downloaded with the "+
+			"services stopped\n", strings.Join(names[1:], ", "))
 	}
 }
 
 // imagesToRefresh is each image this host boots that needs a generation the candidate
-// accepts, as the candidate says.
-func (h *systemdHost) imagesToRefresh(ctx context.Context) ([]string, error) {
+// accepts, as the candidate says when it is asked.
+func (h *systemdHost) imagesToRefresh(ctx context.Context, ask ...string) ([]string, error) {
 	if h.cfg.Node == nil || h.cfg.Node.Provider != config.ProviderFirecracker ||
 		h.cfg.Node.Ceph == nil {
 		return nil, nil
@@ -2642,8 +2655,7 @@ func (h *systemdHost) imagesToRefresh(ctx context.Context) ([]string, error) {
 
 	result := filepath.Join(filepath.Dir(h.staged), "guest-images-to-refresh")
 
-	err := h.runStaged(ctx, "images", "compatible", "--config", h.configPath(),
-		"--result-file", result)
+	err := h.runStaged(ctx, append(ask, "--config", h.configPath(), "--result-file", result)...)
 	if err == nil {
 		fmt.Fprintf(h.env.Stdout, "  the candidate has nothing to prepare among this host's guest images\n")
 

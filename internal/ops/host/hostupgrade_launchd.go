@@ -116,8 +116,9 @@ func (h *launchdHost) PrepareImages(ctx context.Context) error {
 }
 
 // DownloadImages pulls what PrepareImages would, while the node still serves (#2558): a
-// tart pull of an absent image changes nothing a running guest uses. A failure is only
-// said, because PrepareImages pulls what is still absent.
+// tart pull of an absent image changes nothing a running guest uses, though on a disk with
+// no room tart drops cached images to make some, as it does under the scheduled refresh. A
+// failure is only said, because PrepareImages pulls what is still absent.
 func (h *launchdHost) DownloadImages(ctx context.Context) {
 	if err := h.PrepareImages(ctx); err != nil {
 		fmt.Fprintf(h.env.Stdout, "  the tart images were not all pulled ahead of the stop: %v\n", err)

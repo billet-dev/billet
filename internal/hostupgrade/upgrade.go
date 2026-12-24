@@ -133,6 +133,13 @@ var ErrRolledBack = errors.New("hostupgrade: the upgrade failed and the previous
 // recovery journal intact and tell a person.
 var ErrCordoned = errors.New("hostupgrade: the upgrade failed and the rollback could not be proved")
 
+// errEndedAhead is a transaction ended while it downloaded ahead of the stop.
+var errEndedAhead = errors.New("hostupgrade: ended before anything was stopped")
+
+// endedAheadBound is how long the unwinding of one may take: a start of services that run
+// already, and the proof that they stay up.
+const endedAheadBound = 2 * time.Minute
+
 // ErrUnsafeToRestore is what a step wraps when it failed in a way that leaves the
 // candidate possibly still running, so that restoring the previous release and
 // ledger under it would be worse than the failure.
@@ -257,6 +264,15 @@ func Run(ctx context.Context, req Request) error {
 		log.Error("the upgrade failed; restoring the previous release",
 			"from", j.FromVersion, "to", j.ToVersion, "step", j.Step, "error", err)
 
+		// NOTHING STOPPED, so the unwinding only proves the services still run, and it
+		// needs a context that has not ended or it would cordon a healthy host.
+		if errors.Is(err, errEndedAhead) {
+			bounded, cancel := context.WithTimeout(context.WithoutCancel(ctx), endedAheadBound)
+			defer cancel()
+
+			ctx = bounded
+		}
+
 		return beginRollback(ctx, req, log, err)
 	}
 
@@ -317,6 +333,12 @@ func advance(ctx context.Context, req Request, log *slog.Logger) error {
 			if !j.Resumed {
 				host.DownloadImages(ctx)
 				j.took(PartDownloaded, began)
+
+				// ENDED WHILE IT DOWNLOADED, with nothing stopped yet: the node is not
+				// asked to drain under a context that cannot wait for it.
+				if err := ctx.Err(); err != nil {
+					return fmt.Errorf("%w: %w", errEndedAhead, err)
+				}
 			}
 
 			began = time.Now()

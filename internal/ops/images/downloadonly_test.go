@@ -20,13 +20,23 @@ func downloadable(t *testing.T) *servedImage {
 	return serveImage(t, run.fixture, func(string) {})
 }
 
+// wantNoStaging fails if a download left its own directory beside the parts it kept.
+func wantNoStaging(t *testing.T, f *pullFixture) {
+	t.Helper()
+
+	if left, err := filepath.Glob(filepath.Join(f.staging, "pull-*")); err != nil || len(left) != 0 {
+		t.Errorf("the download left its own staging: %v, %v", left, err)
+	}
+}
+
 // A DOWNLOAD AHEAD IS THE NEXT PULL'S (#2558): it fetches the whole image and imports and
 // installs nothing, and the pull after it asks the source for the manifest alone.
 func TestADownloadOnlyPullLeavesTheNextPullNothingToDownload(t *testing.T) {
 	served := downloadable(t)
 	f := served.fixture
 
-	if out, err := served.pull(t, "--download-only"); err != nil {
+	out, err := served.pull(t, "--download-only")
+	if err != nil {
 		t.Fatalf("the download: %v\n%s", err, out)
 	}
 
@@ -49,9 +59,10 @@ func TestADownloadOnlyPullLeavesTheNextPullNothingToDownload(t *testing.T) {
 		t.Errorf("a download installed a kernel: %v", err)
 	}
 
-	if left, err := filepath.Glob(filepath.Join(f.staging, "pull-*")); err != nil || len(left) != 0 {
-		t.Errorf("the download left its own staging: %v, %v", left, err)
+	if !strings.Contains(out, "nothing was imported") {
+		t.Errorf("the download said %q, want that nothing was imported", out)
 	}
+	wantNoStaging(t, f)
 
 	before := len(served.asked())
 	if out, err := served.pull(t); err != nil {
@@ -91,6 +102,59 @@ func TestADownloadOnlyPullThatKeepsNothingFails(t *testing.T) {
 	if slices.Contains(served.asked(), served.fixture.manifest.Kernel.Name) {
 		t.Error("it downloaded what it could not keep")
 	}
+	wantNoStaging(t, served.fixture)
+}
+
+// BEFORE A NODE HAS REGISTERED THE NEXT PULL TAKES THE KERNEL ALONE, so that is all this
+// downloads, and it is a success: what the next pull needs is here.
+func TestADownloadOnlyPullOfAFirstPullTakesTheKernelAlone(t *testing.T) {
+	f := firstPull(t, "google-chrome").fixture
+	served := serveImage(t, f, func(string) {})
+
+	if out, err := served.pull(t, "--download-only"); err != nil {
+		t.Fatalf("the download: %v\n%s", err, out)
+	}
+
+	if asked := served.asked(); !slices.Contains(asked, f.manifest.Kernel.Name) ||
+		slices.Contains(asked, f.manifest.RootfsMultipart.Parts[0].Name) {
+		t.Errorf("the download asked for %q, want the kernel and no root filesystem", asked)
+	}
+}
+
+// THE HOST IS STILL SERVING, so a download ahead never takes the last of its disk: it is
+// refused before a byte, and what is kept already counts for nothing.
+func TestADownloadOnlyPullLeavesTheHostItsDisk(t *testing.T) {
+	restore := freeIn
+	t.Cleanup(func() { freeIn = restore })
+
+	served := downloadable(t)
+	f := served.fixture
+
+	var need int64
+	for _, a := range f.manifest.Downloads() {
+		need += a.Size
+	}
+
+	freeIn = func(string) (int64, error) { return downloadSpare + need - 1, nil }
+
+	out, err := served.pull(t, "--download-only")
+	if err == nil || !strings.Contains(err.Error(), "ahead must leave") {
+		t.Fatalf("a download with too little room answered %v\n%s", err, out)
+	}
+	if slices.Contains(served.asked(), f.manifest.Kernel.Name) {
+		t.Error("it downloaded before it refused")
+	}
+	wantNoStaging(t, f)
+
+	freeIn = func(string) (int64, error) { return downloadSpare + need, nil }
+	if out, err := served.pull(t, "--download-only"); err != nil {
+		t.Fatalf("a download with just enough room: %v\n%s", err, out)
+	}
+
+	freeIn = func(string) (int64, error) { return 0, nil }
+	if out, err := served.pull(t, "--download-only"); err != nil {
+		t.Errorf("a download of what is kept already: %v\n%s", err, out)
+	}
 }
 
 // ONE PART MISSING FROM THE STORE is a download that was not kept.
@@ -121,7 +185,19 @@ func TestThePartsKeptAreEveryPartAsked(t *testing.T) {
 
 // IT IMPORTS NOTHING, so a flag about an import is refused by name before anything is read.
 func TestADownloadOnlyPullRefusesTheFlagsOfAnImport(t *testing.T) {
-	for _, args := range [][]string{{"--from", "x"}, {"--verify"}, {"--result-file", "x"}, {"--keep-staging"}} {
+	// A CALLER'S FILE IS NOT TOUCHED by a command that was refused.
+	result := filepath.Join(t.TempDir(), "result")
+	if err := os.WriteFile(result, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	defer func() {
+		if _, err := os.Stat(result); err != nil {
+			t.Errorf("a refused download removed the result file it was given: %v", err)
+		}
+	}()
+
+	for _, args := range [][]string{{"--from", "x"}, {"--verify"}, {"--result-file", result}, {"--keep-staging"},
+		{"--allow-stale"}, {"--completion-wait", "1h"}} {
 		err := cmdImagesPull(t.Context(), quietEnv(), append([]string{"--download-only", "--config", "absent"}, args...))
 		if err == nil || !strings.Contains(err.Error(), "goes with none of "+args[0]) {
 			t.Errorf("--download-only %v answered %v, want the flag named", args, err)
@@ -147,6 +223,7 @@ func TestADownloadOnlyPullSaysAPartWasNotKept(t *testing.T) {
 	if err == nil || !strings.Contains(err.Error(), "not everything it downloaded was kept") {
 		t.Fatalf("the download answered %v, want the part it did not keep\n%s", err, out)
 	}
+	wantNoStaging(t, f)
 }
 
 // ONLY A FIRECRACKER NODE'S PULL HAS AN IMPORT TO LEAVE OUT, so the others refuse the flag
