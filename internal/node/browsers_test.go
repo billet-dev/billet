@@ -132,9 +132,13 @@ func TestABrowserSessionsStreamsReachItsEnginesPortsAndNothingElse(t *testing.T)
 type heldEngine struct {
 	browserReaching
 	engine io.ReadWriteCloser
+	// dialTakes is how long its dial takes to answer.
+	dialTakes time.Duration
 }
 
 func (h heldEngine) DialBrowser(context.Context, string, string, int) (io.ReadWriteCloser, error) {
+	time.Sleep(h.dialTakes)
+
 	return h.engine, nil
 }
 
@@ -146,11 +150,13 @@ func TestAnInputStreamsHoldIsWrittenBeforeItsOpenIsAnswered(t *testing.T) {
 
 	session := strings.Repeat("a", workspace.IDLength)
 	a, host := newAllocatorWithHost(t)
+	var dialTakes time.Duration
+
 	runner := func(engine io.ReadWriteCloser) *Runner {
 		p := &reachingProvider{fakeProvider: &fakeProvider{kind: config.ProviderFirecracker}}
 
 		return New(workspaceLedger{Allocator: a, open: map[string]workspace.Kind{session: workspace.KindBrowserSession}},
-			host, &fakeJIT{setID: 7}, heldEngine{browserReaching{p}, engine}, nil)
+			host, &fakeJIT{setID: 7}, heldEngine{browserReaching{p}, engine, dialTakes}, nil)
 	}
 
 	for _, tc := range []struct {
@@ -186,8 +192,8 @@ func TestAnInputStreamsHoldIsWrittenBeforeItsOpenIsAnswered(t *testing.T) {
 		t.Errorf("an engine that reads nothing answered %s, want %s", got, nodeapi.StreamUnavailable)
 	}
 
-	if took := time.Since(began); took < holdInputWithin || took > 10*holdInputWithin {
-		t.Errorf("an engine that reads nothing was given %s, want %s", took, holdInputWithin)
+	if took := time.Since(began); took < nodeapi.BrowserInputHoldWithin || took > 10*nodeapi.BrowserInputHoldWithin {
+		t.Errorf("an engine that reads nothing was given %s, want %s", took, nodeapi.BrowserInputHoldWithin)
 	}
 
 	if _, err := far.Read(make([]byte, 1)); !errors.Is(err, io.EOF) {
@@ -205,10 +211,23 @@ func TestAnInputStreamsHoldIsWrittenBeforeItsOpenIsAnswered(t *testing.T) {
 	}
 
 	// AND THE BOUND IS UNDER THE ENGINE'S OWN, or a hold in time for the node is late for the engine.
-	if holdInputWithin >= guestbrowser.AdmitWait {
-		t.Errorf("a hold may take %s and the engine gives the input after %s", holdInputWithin, guestbrowser.AdmitWait)
+	if nodeapi.BrowserInputHoldWithin >= guestbrowser.AdmitWait {
+		t.Errorf("a hold may take %s and the engine gives the input after %s", nodeapi.BrowserInputHoldWithin, guestbrowser.AdmitWait)
 	}
 
+	// NOR IS ONE WHOSE DIAL TOOK THE ENGINE'S WHOLE WAIT, though its own write took no time: the engine's
+	// wait began somewhere in that dial.
+	dialTakes = guestbrowser.AdmitWait
+	slow := &refusesWrites{takes: true}
+
+	_, err = runner(slow).OpenStream(t.Context(), nodeapi.StreamOpen{Kind: nodeapi.StreamBrowserInput,
+		Compute: session, Session: aSession, Hold: true})
+	if got := refusalCode(t, err); got != nodeapi.StreamUnavailable || slow.closes != 1 {
+		t.Errorf("an engine dialled for its whole wait answered %s and was closed %d times, want %s and once", got,
+			slow.closes, nodeapi.StreamUnavailable)
+	}
+
+	dialTakes = 0
 	refusing := &refusesWrites{}
 
 	_, err = runner(refusing).OpenStream(t.Context(), nodeapi.StreamOpen{Kind: nodeapi.StreamBrowserInput,
@@ -241,13 +260,21 @@ func (c *finishesOnceClosed) Close() error {
 	return nil
 }
 
-// refusesWrites is a connection that takes nothing, and counts its closes.
+// refusesWrites is a connection that takes nothing, unless takes says it does, and counts its closes. Its
+// refusal is worded as a provider's of a session that is not there, which a write's never says.
 type refusesWrites struct {
 	bytes.Buffer
+	takes  bool
 	closes int
 }
 
-func (*refusesWrites) Write([]byte) (int, error) { return 0, errors.New("broken pipe") }
+func (r *refusesWrites) Write(p []byte) (int, error) {
+	if r.takes {
+		return len(p), nil
+	}
+
+	return 0, fmt.Errorf("broken pipe: %w", provider.ErrNotWorkspace)
+}
 
 func (r *refusesWrites) Close() error {
 	r.closes++

@@ -478,33 +478,29 @@ func (c *heldConn) Close() error {
 	return c.Conn.Close()
 }
 
-// THE PLANE'S HOLD WAITS NO LONGER THAN ITS OPEN (#2506): a connection held by another stream's write ends
-// it at the open's bound, as could-not-tell, with its stream gone; and a channel that ends meanwhile is said
+// THE PLANE'S HOLD WAITS NO LONGER THAN A NODE'S (#2506): a connection held by another stream's write ends
+// it at its own bound, as could-not-tell, with its stream gone; and a channel that ends meanwhile is said
 // to be no channel, at once.
 func TestAnInputStreamWhoseHoldStallsIsNotOpened(t *testing.T) {
 	t.Parallel()
 
-	t.Run("until the open's bound", func(t *testing.T) {
+	t.Run("until its bound", func(t *testing.T) {
 		t.Parallel()
-
-		const bound = 5 * time.Second
 
 		p, conn, session := aStalledHold(t)
 
-		ctx, cancel := context.WithTimeout(t.Context(), bound)
-		defer cancel()
-
+		// THE OPEN ITSELF HAS NO BOUND HERE: the hold's own ends it.
 		began := time.Now()
 
-		stream, err := p.OpenNodeStream(ctx, "n1", nodeapi.StreamOpen{Kind: nodeapi.StreamBrowserInput,
+		stream, err := p.OpenNodeStream(t.Context(), "n1", nodeapi.StreamOpen{Kind: nodeapi.StreamBrowserInput,
 			Compute: aCompute, Hold: true})
 		if stream != nil || !errors.Is(err, ErrStreamUnavailable) || !errors.Is(err, context.DeadlineExceeded) {
-			t.Errorf("an input stream whose hold stalled = %v, %v; want none, could-not-tell at the open's bound", stream, err)
+			t.Errorf("an input stream whose hold stalled = %v, %v; want none, could-not-tell at its bound", stream, err)
 		}
 
 		// WELL UNDER THE RELAY'S OWN GIVING UP on a connection that does not move, which would end it too.
-		if took := time.Since(began); took > 5*bound {
-			t.Errorf("the open waited %s for a hold bound to %s", took, bound)
+		if took := time.Since(began); took < nodeapi.BrowserInputHoldWithin || took > 8*nodeapi.BrowserInputHoldWithin {
+			t.Errorf("the open waited %s for a hold bound to %s", took, nodeapi.BrowserInputHoldWithin)
 		}
 
 		if n := session.Streams(); n != 1 {

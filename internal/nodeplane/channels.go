@@ -771,7 +771,7 @@ func (p *Plane) OpenNodeStream(ctx context.Context, nodeName string, open nodeap
 		if err := holdInput(ctx, stream); err != nil {
 			// A CHANNEL THAT ENDED IS NO CHANNEL, as at the open; anything else is could-not-tell.
 			kind := ErrStreamUnavailable
-			if ctx.Err() == nil && c.session.Err() != nil {
+			if errors.Is(err, mux.ErrClosed) || errors.Is(err, mux.ErrDead) || errors.Is(err, mux.ErrProtocol) {
 				kind = ErrNoChannel
 			}
 
@@ -782,10 +782,18 @@ func (p *Plane) OpenNodeStream(ctx context.Context, nodeName string, open nodeap
 	return stream, nil
 }
 
-// holdInput writes the hold of an input stream whose node does not. ctx's end resets the stream, which
-// ends a write waiting for the connection; a stream it could not write to is reset.
+// holdInput writes the hold of an input stream whose node does not, within the bound a node's own has
+// (nodeapi.BrowserInputHoldWithin). The bound's end resets the stream, which ends a write waiting for the
+// connection; a stream it could not write to is reset. What the relay takes to carry it is not bounded here.
 func holdInput(ctx context.Context, stream *mux.Stream) error {
-	stop := context.AfterFunc(ctx, func() { stream.Reset(mux.ResetLost) })
+	ctx, cancel := context.WithTimeout(ctx, nodeapi.BrowserInputHoldWithin)
+	defer cancel()
+
+	var once sync.Once
+
+	// ONCE, AND WAITED FOR: the bound's reset and this one's would each send the peer a frame.
+	end := func() { once.Do(func() { stream.Reset(mux.ResetLost) }) }
+	stop := context.AfterFunc(ctx, end)
 	_, err := stream.Write([]byte(nodeapi.BrowserInputHold))
 
 	stop()
@@ -796,7 +804,7 @@ func holdInput(ctx context.Context, stream *mux.Stream) error {
 	}
 
 	if err != nil {
-		stream.Reset(mux.ResetLost)
+		end()
 	}
 
 	return err

@@ -1801,7 +1801,7 @@ const (
 	// VersionBrowserInputHold is the version from which a node writes the hold an input stream's open
 	// asks for (StreamOpen.Hold, #2506) to its session's engine, before it answers the open.
 	//
-	// REPORTED, NEVER REFUSED: for a node below it, which ignores the field, the plane writes the hold
+	// NEITHER REFUSED NOR REPORTED: for a node below it, which ignores the field, the plane writes the hold
 	// itself once the stream is open, as its edge did, and a relay more than the engine's five seconds
 	// late leaves that engine to give the input unadmitted. MinVersion does not move.
 	VersionBrowserInputHold = 144

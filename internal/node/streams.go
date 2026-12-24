@@ -306,17 +306,20 @@ var browserPorts = map[nodeapi.StreamKind]int{
 	nodeapi.StreamBrowserInput: guestbrowser.InputPort,
 }
 
-// holdInputWithin bounds the hold's write, under the five seconds an engine told nothing waits before it
-// gives the input (guestbrowser.AdmitWait): a hold written later may have come too late, so its stream
-// is not one. IT COUNTS THE WRITE ALONE: the engine's wait began as it accepted, and what the dial took
-// to say so is not in it, so a host that stalls for seconds there can still tell the engine too late.
-const holdInputWithin = 3 * time.Second
-
 // holdInput tells the engine behind stream to give the input to nobody before the edge's word (#2506).
 // BEFORE THE OPEN IS ANSWERED, so no relay's delay comes between the engine and it. The bound's end closes
 // a stream the engine is not reading, and one that could not be told in time is closed.
-func holdInput(ctx context.Context, stream io.ReadWriteCloser) error {
-	ctx, cancel := context.WithTimeout(ctx, holdInputWithin)
+//
+// THE BOUND IS THE WRITE'S OWN (nodeapi.BrowserInputHoldWithin), and never past the engine's wait counted
+// from dialled, when its dial began: the engine's wait began somewhere in the dial, so a dial and a write
+// that took longer together may have told it too late, which cannot be told from here and is refused.
+func holdInput(ctx context.Context, stream io.ReadWriteCloser, dialled time.Time) error {
+	by := time.Now().Add(nodeapi.BrowserInputHoldWithin)
+	if engine := dialled.Add(guestbrowser.AdmitWait); engine.Before(by) {
+		by = engine
+	}
+
+	ctx, cancel := context.WithDeadline(ctx, by)
 	defer cancel()
 
 	var once sync.Once
@@ -380,9 +383,18 @@ func (r *Runner) openBrowserStream(ctx context.Context, open nodeapi.StreamOpen)
 		return nil, refuse(nodeapi.StreamNotFound, "the open names no session")
 	}
 
+	dialled := time.Now()
+
 	stream, err := host.DialBrowser(ctx, instance, open.Session, port)
 	if err == nil && open.Hold && open.Kind == nodeapi.StreamBrowserInput {
-		err = holdInput(ctx, stream)
+		// JUDGED APART FROM THE DIAL'S REFUSALS below, which say what the provider proved: a hold that did
+		// not go says only that this node could not tell the engine.
+		if err := holdInput(ctx, stream, dialled); err != nil {
+			r.log.Info("could not hold a browser session's input for a relay stream", "compute", open.Compute,
+				"error", err)
+
+			return nil, refuse(nodeapi.StreamUnavailable, "this node could not reach the browser session")
+		}
 	}
 
 	if err == nil {
