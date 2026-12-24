@@ -6,7 +6,9 @@ import (
 	"errors"
 	"net"
 	"net/netip"
+	"os"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"testing"
 	"time"
@@ -164,9 +166,26 @@ func TestAnAcceptRefusedForAMomentIsAskedAgain(t *testing.T) {
 }
 
 // A LISTENER LOST UNDER THE TUNNEL ENDS THE DIALS ITS CONNECTIONS ARE MAKING, before
-// their bound, while the tunnel itself stays open for the next.
+// their bound, while the tunnel itself stays open for the next; and so does one it drops.
 func TestALostListenerEndsTheDialsItAdmitted(t *testing.T) {
 	t.Parallel()
+
+	for name, lose := range map[string]func(*Tunnel, net.Listener){
+		"closed by another": func(_ *Tunnel, ln net.Listener) { _ = ln.Close() },
+		"dropped":           func(tun *Tunnel, ln net.Listener) { tun.Drop(ln) },
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			endsItsDials(t, lose)
+		})
+	}
+}
+
+// endsItsDials fails t unless lose, which loses a tunnel's listener, ends the dial a
+// connection it admitted is making.
+func endsItsDials(t *testing.T, lose func(*Tunnel, net.Listener)) {
+	t.Helper()
 
 	dialing := make(chan struct{}, 1)
 	cancelled := make(chan struct{}, 1)
@@ -205,7 +224,7 @@ func TestALostListenerEndsTheDialsItAdmitted(t *testing.T) {
 		t.Fatal("the guest's connection was never dialled onward")
 	}
 
-	_ = ln.Close()
+	lose(tun, ln)
 
 	select {
 	case <-cancelled:
@@ -347,5 +366,90 @@ func TestADroppedListenerCarriesNothingOnceDropReturns(t *testing.T) {
 
 	if got := roundTrip(t, second.Addr().String()); got == "" || !tun.Carrying(second) {
 		t.Error("dropping a listener already replaced took its successor's place")
+	}
+}
+
+// stuckConn is a connection whose peer, once stuck, takes nothing more: a write waits for
+// its deadline or its close.
+type stuckConn struct {
+	net.Conn
+
+	stuck    *atomic.Bool
+	deadline atomic.Int64
+	once     sync.Once
+	closed   chan struct{}
+}
+
+func (c *stuckConn) SetWriteDeadline(at time.Time) error {
+	c.deadline.Store(at.UnixNano())
+
+	return c.Conn.SetWriteDeadline(at)
+}
+
+func (c *stuckConn) Write(b []byte) (int, error) {
+	if !c.stuck.Load() {
+		return c.Conn.Write(b)
+	}
+
+	select {
+	case <-c.closed:
+		return 0, net.ErrClosed
+	case <-time.After(time.Until(time.Unix(0, c.deadline.Load()))):
+		return 0, os.ErrDeadlineExceeded
+	}
+}
+
+func (c *stuckConn) Close() error {
+	c.once.Do(func() { close(c.closed) })
+
+	return c.Conn.Close()
+}
+
+// A MOUNT TARGET THAT TAKES NOTHING HOLDS NO DROP: TLS's own close would wait 5 s for it to
+// take its goodbye, and a drop is made under the lease's lock.
+func TestADropWaitsOnNoMountTarget(t *testing.T) {
+	t.Parallel()
+
+	m := newMountTarget(t, identity().ServerName())
+	tun := testTunnel(t, m, false)
+	stuck := &atomic.Bool{}
+	dial := tun.dial
+	tun.dial = func(ctx context.Context, network, addr string) (net.Conn, error) {
+		c, err := dial(ctx, network, addr)
+		if err != nil {
+			return nil, err
+		}
+
+		return &stuckConn{Conn: c, stuck: stuck, closed: make(chan struct{})}, nil
+	}
+
+	ln := listenTest(t)
+
+	if err := tun.Carry(t.Context(), ln); err != nil {
+		t.Fatalf("Carry: %v", err)
+	}
+
+	held, err := dialTest(t, ln.Addr().String())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = held.Close() }()
+
+	if _, err := held.Write([]byte("hello\n")); err != nil {
+		t.Fatal(err)
+	}
+
+	if _, err := bufio.NewReader(held).ReadString('\n'); err != nil {
+		t.Fatalf("the listener carried nothing: %v", err)
+	}
+
+	stuck.Store(true)
+
+	began := time.Now()
+
+	tun.Drop(ln)
+
+	if took := time.Since(began); took > 2*time.Second {
+		t.Errorf("a drop took %s behind a mount target that takes nothing", took)
 	}
 }

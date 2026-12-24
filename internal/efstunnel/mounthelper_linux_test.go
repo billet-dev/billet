@@ -24,8 +24,9 @@ const mountHelperEnv = "BILLET_EFS_MOUNT_HELPER"
 // mountRequest is one mount for a helper process to make, look at and end.
 type mountRequest struct {
 	Source, Dir, FSType, Opts string
-	// Hold leaves the helper holding its mount until it is killed, answering nothing.
-	Hold bool
+	// Hold leaves the helper holding its mount until it is killed, having written what it saw
+	// to the file it names.
+	Hold string
 }
 
 // mountSeen is what the helper saw: why mount(2) refused, or the root of what it mounted
@@ -101,13 +102,17 @@ func TestMountHelperProcess(t *testing.T) {
 
 	seen := req.mountAndLook()
 
-	if req.Hold {
-		time.Sleep(time.Hour)
-	}
-
 	line, err := json.Marshal(seen)
 	if err != nil {
 		t.Fatal(err)
+	}
+
+	if req.Hold != "" {
+		if err := os.WriteFile(req.Hold, line, 0o600); err != nil {
+			t.Fatal(err)
+		}
+
+		time.Sleep(time.Hour)
 	}
 
 	fmt.Println(string(line))
@@ -147,7 +152,7 @@ func (req mountRequest) mountAndLook() mountSeen {
 		seen.Failed = "remove the file made in the mount: " + err.Error()
 	}
 
-	if req.Hold {
+	if req.Hold != "" {
 		return seen
 	}
 
@@ -175,7 +180,7 @@ func TestAHelpersMountEndsWithIt(t *testing.T) {
 		}
 
 		if strings.Contains(string(raw), " "+dir+" ") {
-			t.Errorf("%s is mounted once its helper was joined", dir)
+			t.Errorf("a helper's mount at %s is seen outside it", dir)
 		}
 	}
 
@@ -195,10 +200,44 @@ func TestAHelpersMountEndsWithIt(t *testing.T) {
 		t.Errorf("a filesystem the kernel has none of answered %+v, %v, want its refusal", seen, err)
 	}
 
-	_, err = mountInHelper(t.Context(), mountRequest{Source: "none", Dir: dir, FSType: "tmpfs", Hold: true},
-		2*time.Second)
-	if !errors.Is(err, context.DeadlineExceeded) {
-		t.Errorf("a mount that never answered gave %v, want its bound passed", err)
+	// ONE STILL MOUNTED WHEN IT IS KILLED, which its own record of the mount proves, and unseen
+	// here meanwhile.
+	report := filepath.Join(t.TempDir(), "seen")
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+
+	joined := make(chan error, 1)
+
+	go func() {
+		_, err := mountInHelper(ctx, mountRequest{Source: "none", Dir: dir, FSType: "tmpfs", Opts: "mode=0700,uid=4242",
+			Hold: report}, time.Minute)
+		joined <- err
+	}()
+
+	var held mountSeen
+
+	for {
+		raw, err := os.ReadFile(report)
+		if err == nil && json.Unmarshal(raw, &held) == nil {
+			break
+		}
+
+		select {
+		case err := <-joined:
+			t.Fatalf("the helper holding its mount ended first: %v", err)
+		case <-time.After(20 * time.Millisecond):
+		}
+	}
+
+	if held.Refused != "" || held.Failed != "" || held.RootUID != 4242 {
+		t.Fatalf("the helper holding its mount saw %+v, so this proves nothing", held)
+	}
+
+	unmounted(dir)
+	cancel()
+
+	if err := <-joined; !errors.Is(err, context.Canceled) {
+		t.Errorf("a mount that never answered gave %v, want its caller's end", err)
 	}
 
 	unmounted(dir)

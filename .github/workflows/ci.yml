@@ -1773,9 +1773,11 @@ jobs:
           cd ../..
           go test -c -o "$RUNNER_TEMP/efstunnel.test" ./internal/efstunnel
           cd internal/efstunnel
-          sudo env "PATH=/usr/bin:/bin:/usr/sbin:/sbin:$PATH" "$RUNNER_TEMP/efstunnel.test" -test.count=1 -test.v -test.run '^(TestATunnelsListenerTakesOnlyItsOwnWorkspacesGuest)$' > "$RUNNER_TEMP/efstunnel.out" 2>&1 || { cat "$RUNNER_TEMP/efstunnel.out"; exit 1; }
+          sudo env "PATH=/usr/bin:/bin:/usr/sbin:/sbin:$PATH" "$RUNNER_TEMP/efstunnel.test" -test.count=1 -test.v -test.run '^(TestATunnelsListenerTakesOnlyItsOwnWorkspacesGuest|TestAHelpersMountEndsWithIt)$' > "$RUNNER_TEMP/efstunnel.out" 2>&1 || { cat "$RUNNER_TEMP/efstunnel.out"; exit 1; }
           cat "$RUNNER_TEMP/efstunnel.out"
-          grep -q -- "^--- PASS: TestATunnelsListenerTakesOnlyItsOwnWorkspacesGuest " "$RUNNER_TEMP/efstunnel.out" || { echo "TestATunnelsListenerTakesOnlyItsOwnWorkspacesGuest did not pass"; exit 1; }
+          for t in TestATunnelsListenerTakesOnlyItsOwnWorkspacesGuest TestAHelpersMountEndsWithIt; do
+            grep -q -- "^--- PASS: $t " "$RUNNER_TEMP/efstunnel.out" || { echo "$t did not pass"; exit 1; }
+          done
 
       - name: Prove a node holds the browser gateway's socket and its peer apart
         if: matrix.group == 'policy'
