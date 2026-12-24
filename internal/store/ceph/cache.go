@@ -1117,8 +1117,8 @@ func (c *Client) removePartialCompaction(ctx context.Context, image string) erro
 // that this host maps, is kept and said; one that is gone, or was never made, is
 // nothing to remove.
 //
-// `rbd rm`, AS EVICTION REMOVES A GENERATION, never the trash: rbd refuses an image
-// another client has open, which the trash would not.
+// TO THE TRASH, AS EVICTION REMOVES A GENERATION (removeCacheImage), which keeps one a
+// clone reads or another client has open.
 func (c *Client) DiscardCandidate(ctx context.Context, key, name string) error {
 	// ONE CLUSTER FOR EVERY STEP (#2369): what it reads and what it removes are answered by the cluster
 	// it began on, or nothing is removed.
@@ -1472,7 +1472,7 @@ func (c *Client) Clone(
 
 		// THE GENERATION'S SNAPSHOT IS ASKED FOR FIRST, before anything is recorded. A
 		// record can outlive what it names: eviction purges a generation's snapshot
-		// before its `rbd rm`, which a child refuses, and can remove the image and then
+		// before it asks what reads it, which can keep it, and can remove the image and then
 		// fail to remove the record. Either is a miss, not an error, and no active
 		// record or refreshed pointer should name it; found only by the clone below,
 		// after the lock, its cleanup must take the lock again, which an eviction round
@@ -1768,22 +1768,22 @@ func (c *Client) removeCacheImage(ctx context.Context, handle string) error {
 // generationHeld answers an error for a generation a clone still reads or a client holds
 // open, or that could not be told, and whether it is gone already.
 func (c *Client) generationHeld(ctx context.Context, handle string) (bool, error) {
-	// A SNAPSHOT LEFT AFTER THE CALLER'S PURGE IS ONE A CLONE READS: rbd keeps it in the
-	// image's trash namespace, which only --all lists.
-	out, err := c.rbdCmd(ctx, true, "snap", "ls", "--all", handle)
+	// EVERY CHILD OF EVERY SNAPSHOT, one in the trash and one of a purged snapshot included,
+	// which only --all lists.
+	out, err := c.rbdCmd(ctx, true, "children", "--all", handle)
 	if err != nil {
 		if isNoSuchFile(err) {
 			return true, nil
 		}
 
-		return false, fmt.Errorf("ceph: list the snapshots of cache generation %s: %w", handle, err)
+		return false, fmt.Errorf("ceph: list the clones of cache generation %s: %w", handle, err)
 	}
 
-	var snapshots []json.RawMessage
-	if err := json.Unmarshal(out, &snapshots); err != nil || snapshots == nil {
-		return false, fmt.Errorf("ceph: %s did not answer with a json snapshot list for %s", c.bin, handle)
+	var clones []json.RawMessage
+	if err := json.Unmarshal(out, &clones); err != nil || clones == nil {
+		return false, fmt.Errorf("ceph: %s did not answer with a json list of the clones of %s", c.bin, handle)
 	}
-	if len(snapshots) > 0 {
+	if len(clones) > 0 {
 		return false, fmt.Errorf("ceph: remove cache generation %s: %w", handle, errStillCloned)
 	}
 
@@ -1930,7 +1930,7 @@ const openableRecheck = halfRemovedRecheck
 
 // trashHeldRecheck is how long PurgeTrash leaves a trash entry a copy-on-write
 // child held before asking again when this client has removed no cache image
-// since. A child is a generation, and generations leave by `rbd rm`; once one
+// since. A child is a generation, whose data this same purge deletes; once one
 // another node removed has been gone this long, its writer is asked about by the
 // next pass that reaches it. On the reference deployment on 2026-10-12
 // the trash held 1,364 retired writers whose generations were live, and asking
@@ -1968,7 +1968,7 @@ func (c *Client) holdTrash(handle string, hold trashHold) {
 // image has been removed since, or trashHeldRecheck has passed.
 //
 // A RECLAIMED GOLDEN IS ALSO DUE ONCE A ROOT DISK WAS PURGED SINCE: its children are
-// its forks' root disks, which leave the trash rather than by `rbd rm`, and the last
+// its forks' root disks, which count apart from the cache images, and the last
 // of them is often purged in the very pass that found the golden held (measured on
 // ubuntu-01, 2026-11-30), which would otherwise leave it for an hour.
 //
@@ -1999,20 +1999,20 @@ func (c *Client) trashHeldDue(hold trashHold, now time.Time) bool {
 // root disk made due.
 const goldenHeldRecheck = time.Minute
 
-// PurgeTrash deletes the per-job root disks and writable cache volumes discards
-// moved to the cache pool's trash, finishes the cache images an `rbd rm` left
-// half-removed, and reports how many it deleted.
+// PurgeTrash deletes the per-job root disks and writable cache volumes discards moved
+// to the cache pool's trash, and the generations eviction moved there, finishes the
+// cache images an `rbd rm` left half-removed, and reports how many it deleted.
 //
 // OFF THE COMMAND PATH and under its own bound, because deleting a large image's
 // objects takes minutes. ONLY WHAT BILLET NAMED: a root disk (billet-*), a
-// writable cache volume (cacheImageName) or a golden's disk a reclaim moved there
-// (goldenTrashName, ReclaimGolden), a generation eviction took (removeCacheImage); a name that is not billet's is never touched. An image
-// a copy-on-write child still reads (ENOTEMPTY), which is every retired writer
-// whose generation is live and every reclaimed golden a fork still runs from
-// (measured, 2026-11-30: exit 39 until the fork is gone), is left for a later
+// writable cache volume or a generation (cacheImageName), or a golden's disk a reclaim
+// moved there (goldenTrashName, ReclaimGolden). A name that is not billet's is never
+// touched. An image a copy-on-write child still reads (ENOTEMPTY), which is every
+// retired writer whose generation is live and every reclaimed golden a fork still runs
+// from (measured, 2026-11-30: exit 39 until the fork is gone), is left for a later
 // purge; a builder's clone refused the same way because it carries its capture
-// generations is settled by a claim instead (trashclaim.go, #1282); one already gone counts
-// as done, and one that fails for any other reason does not stop the rest: each
+// generations is settled by a claim instead (trashclaim.go, #1282); one already gone
+// counts as done, and one that fails for any other reason does not stop the rest: each
 // failure is reported together at the end.
 func (c *Client) PurgeTrash(ctx context.Context) (int, error) {
 	// ONE CLUSTER FOR EVERY STEP (#2369): what it reads and what it removes are answered by the cluster
@@ -2060,10 +2060,9 @@ func (c *Client) purgeTrashEntries(ctx context.Context, budget *yieldBudget) (in
 	type deletion = trashDeletion
 
 	var (
-		// generations are the trashed generations, deleted before the rest.
-		generations []deletion
-		deletions   []deletion
-		failures    []error
+		// roots and generations are deleted before the rest, some of which they free.
+		roots, generations, deletions []deletion
+		failures                      []error
 	)
 
 	// WHOSE EACH ENTRY IS (#1518): a registry that cannot be told holds the whole pass, so no
@@ -2134,10 +2133,15 @@ func (c *Client) purgeTrashEntries(ctx context.Context, budget *yieldBudget) (in
 			}
 		}
 
-		if generationTrashName(image.Name) {
-			generations = append(generations, deletion{name: image.Name, handle: handle})
-		} else {
-			deletions = append(deletions, deletion{name: image.Name, handle: handle})
+		d := deletion{name: image.Name, handle: handle}
+
+		switch {
+		case rootTrashName(image.Name):
+			roots = append(roots, d)
+		case generationTrashName(image.Name):
+			generations = append(generations, d)
+		default:
+			deletions = append(deletions, d)
 		}
 	}
 
@@ -2262,10 +2266,11 @@ func (c *Client) purgeTrashEntries(ctx context.Context, budget *yieldBudget) (in
 		mu.Unlock()
 	}
 
-	// THE GENERATIONS FIRST, AND ALL OF THEM ENDED BEFORE THE REST IS ASKED: each is a clone
-	// of a retired writer in this same trash, which its deletion frees, and a writer asked
-	// before it would wait for the next pass. Whether a held entry is due is judged then too.
-	for _, batch := range [][]deletion{generations, deletions} {
+	// THE GENERATIONS END BEFORE THE WRITERS ARE ASKED: each is a clone of a retired writer in
+	// this same trash, which its deletion frees, and a writer asked before it would wait for
+	// the next pass. Whether a held entry is due is judged then too. AND THE FINISHED JOBS'
+	// ROOT DISKS GO BEFORE THE GENERATIONS, one of which can take minutes to delete.
+	for _, batch := range [][]deletion{slices.Concat(roots, generations), deletions} {
 		next := make(chan deletion)
 
 		for range min(max(c.purgeWorkers, 1), len(batch)) {
@@ -2277,17 +2282,17 @@ func (c *Client) purgeTrashEntries(ctx context.Context, budget *yieldBudget) (in
 		}
 
 		for _, d := range batch {
-			if ctx.Err() != nil {
-				break
-			}
-
-			if hold, ok := held[d.handle]; ok && !c.trashHeldDue(hold, now) {
+			// A PASS CUT SHORT keeps what it knew of an entry it did not reach.
+			cut := ctx.Err() != nil
+			if hold, ok := held[d.handle]; ok && (cut || !c.trashHeldDue(hold, now)) {
 				c.holdTrash(d.handle, hold)
 
 				continue
 			}
 
-			next <- d
+			if !cut {
+				next <- d
+			}
 		}
 
 		close(next)
@@ -2570,11 +2575,10 @@ func (c *Client) retireCacheImage(ctx context.Context, handle string) error {
 // publication, and then moves expired writable volumes to the trash on the proof
 // ReclaimOrphans takes.
 //
-// A GENERATION IS REMOVED WITH `rbd rm`, NEVER THE TRASH. Only the evicting
-// host's mappings are checked, so what refuses a generation another node's job
-// still has open is rbd's own refusal to remove an image with watchers, which
-// `rbd trash mv` does not make. One removal cut short is finished by PurgeTrash
-// (finishHalfRemoved).
+// A GENERATION GOES TO THE TRASH, UNDER THE LOCK, NEVER BY `rbd rm`, which would hold the
+// lock while it deleted the data (#2583). This host's mappings do not show what another
+// node's job has open, and `rbd trash mv` refuses nothing, so what reads it is asked first
+// (removeCacheImage). A move cut short is finished by PurgeTrash (resumeTrashMove).
 //
 // A WRITABLE VOLUME GOES TO THE TRASH, AFTER THE LOCK. No index record names
 // one, and a large volume's `rbd rm` was routinely cut short by the command's
@@ -2705,9 +2709,16 @@ func (c *Client) EvictUnderPressure(ctx context.Context) (PressureReport, error)
 
 	report := PressureReport{Target: c.fillTarget(), Threshold: c.fillTarget()}
 
+	// THE TRASH FIRST, or what the sweep before this one took is counted as still filling the
+	// pool, and caches in use would go for room already on its way.
+	_, purgeErr := c.PurgeTrash(ctx)
+	if purgeErr != nil {
+		purgeErr = fmt.Errorf("ceph: purge the trash before reading the pool's fill: %w", purgeErr)
+	}
+
 	reading, err := c.PoolFill(ctx)
 	if err != nil {
-		return report, err
+		return report, errors.Join(purgeErr, err)
 	}
 
 	report.Read = true
@@ -2715,22 +2726,21 @@ func (c *Client) EvictUnderPressure(ctx context.Context) (PressureReport, error)
 	report.CeilingRead = reading.CeilingRead
 	report.Threshold = c.threshold(reading)
 	if !report.Pressed() {
-		return report, nil
+		return report, purgeErr
 	}
 
 	c.prunePressureDeferred()
 	c.prunePressureLineage()
 
-	report.Evicted, err = c.evictInRounds(ctx, pressureIdle, pressureSweepBudget, evictPressure, 0)
+	report.Evicted, err = c.evictInRounds(ctx, pressureIdle, pressureSweepBudget, evictPressure, pressureSweepLimit)
 	c.deferPressureTried()
 
-	return report, err
+	return report, errors.Join(purgeErr, err)
 }
 
 // supersededSweepBudget is how long one superseded sweep starts new work under the
 // cache lock, its rounds together, evictionHoldLimit at a time. As in the full pass, the
-// removal in hand when it is spent finishes under the command bound; a removal takes a
-// few seconds, so this is several a sweep.
+// removal in hand when it is spent finishes under the command bound.
 const supersededSweepBudget = 30 * time.Second
 
 // supersededSweepOnward is how long a superseded sweep holds the cache lock in all while no
@@ -3053,6 +3063,12 @@ const pressureIdle = supersededGrace
 // rounds together: about the full pass's reach per minute, every ten minutes
 // while the pool stays past pressureFill.
 const pressureSweepBudget = 2 * time.Minute
+
+// pressureSweepLimit is how many generations one pressure sweep takes on one reading of the
+// fill, whose bytes come back only as the trash is purged: a little over the 45 to 53 its
+// budget reached on the reference deployment on 2026-12-24, when each removal also deleted
+// the data, 65 to 85 GiB a sweep.
+const pressureSweepLimit = 64
 
 // pressureRetryAfter is how long pressure leaves a generation it could not
 // remove before trying it again. Pressure always starts from the least recently
@@ -3836,7 +3852,7 @@ func isTrashMovePending(err error) bool {
 // 2026-11-08: `rbd info` of its name answered ENOENT, `rbd trash mv` of the name
 // exited 0, and the purge's next `trash rm` of its id deleted it.
 //
-// ONLY FOR A WRITABLE CACHE VOLUME, AND ON PROOF ITS NAME IS GONE FROM THE POOL OR
+// ONLY FOR A CACHE VOLUME OR A GENERATION, AND ON PROOF ITS NAME IS GONE FROM THE POOL OR
 // STILL NAMES THE ENTRY ITSELF. A move can be interrupted before or after it takes
 // the name out of the directory, and `rbd trash mv` of the name finishes both:
 // measured 2026-11-15 against Ceph 20.2.0, with moves killed partway, an entry

@@ -258,6 +258,25 @@ func (f *cacheFake) run(ctx context.Context, _ string, args []string) ([]byte, e
 		return f.status(args[i+1])
 	}
 
+	// EVERY CLONE, whose snapshot's purge changes nothing of it, as `rbd children --all`
+	// answers (measured 2026-12-24, Ceph 20.2.3).
+	if i := slices.Index(args, "children"); i >= 0 {
+		image := args[len(args)-1]
+		if !f.images[image] {
+			return nil, errors.New("rbd: (2) No such file or directory")
+		}
+
+		children := []map[string]string{}
+		for child, parent := range f.parents {
+			// ONE IN THE TRASH IS NAMED ONLY WITH --all.
+			if strings.HasPrefix(parent, image+"@") && (f.images[child] || slices.Contains(args, "--all")) {
+				children = append(children, map[string]string{"image": child})
+			}
+		}
+
+		return json.Marshal(children)
+	}
+
 	// NO `cp`: a copy of a snapshot of an object-map clone loses what its parents
 	// hold (compactCacheImage), so a call to it is refused here as unknown.
 	for _, verb := range []string{"create", "clone", "flatten", "info", "rm", "ls", "du"} {
@@ -354,6 +373,12 @@ func (f *cacheFake) trashCommand(args []string) ([]byte, error) {
 		}
 
 		image := "billet-cache/" + name
+		// ONE HELD OPEN IS REFUSED BEFORE ANYTHING IS DELETED (measured 2026-12-24, Ceph 20.2.3).
+		if f.watchers[image] > 0 {
+			return nil, fmt.Errorf("exit status 16: %w", cacheExitError{
+				code: 16, message: "rbd: error: image still has watchers",
+			})
+		}
 		for snapshot := range f.snapshots {
 			if strings.HasPrefix(snapshot, image+"@") {
 				return nil, fmt.Errorf("exit status 39: %w", cacheExitError{
@@ -641,18 +666,6 @@ func (f *cacheFake) snap(args []string) ([]byte, error) {
 			for snapshot := range set {
 				if name, ok := strings.CutPrefix(snapshot, image+"@"); ok {
 					snapshots = append(snapshots, entry{Name: name})
-				}
-			}
-		}
-
-		// A SNAPSHOT A CLONE READS OUTLIVES ITS PURGE, in the image's trash namespace, which
-		// only --all lists (measured 2026-12-24, Ceph 20.2.3).
-		if slices.Contains(args, "--all") && len(snapshots) == 0 {
-			for _, parent := range f.parents {
-				if strings.HasPrefix(parent, image+"@") {
-					snapshots = append(snapshots, entry{Name: "trashed-" + strings.TrimPrefix(parent, image+"@")})
-
-					break
 				}
 			}
 		}

@@ -37,12 +37,13 @@ func TestAHeldTrashEntryIsAskedAboutAgainOnlyWhenItCanHaveChanged(t *testing.T) 
 	clock := time.Now()
 	c.clock = func() time.Time { return clock }
 
-	f.trash["id-held"] = "billet-held"
+	held, timed := orphanVolume(clock, 'b'), orphanVolume(clock, 'c')
+	f.trash["id-held"] = strings.TrimPrefix(held, "billet-cache/")
 	child := expiredGeneration(clock, 'a')
 	f.addVolume(child)
-	f.parents[child] = "billet-cache/billet-held@g1"
-	f.trash["id-timed"] = "billet-timed"
-	f.parents["billet-cache/other-child"] = "billet-cache/billet-timed@g1"
+	f.parents[child] = held + "@g1"
+	f.trash["id-timed"] = strings.TrimPrefix(timed, "billet-cache/")
+	f.parents["billet-cache/other-child"] = timed + "@g1"
 
 	asks := func(id string) int { return f.countCalls("trash", "rm", "billet-cache/"+id) }
 

@@ -214,7 +214,7 @@ func TestAGenerationPressureDidNotRemoveWaitsItsTurn(t *testing.T) {
 	for name, tc := range map[string]struct {
 		verb   string
 		answer error
-		// held says a clone reads the generation, which its snapshot's outliving its purge says.
+		// held says a clone reads the generation.
 		held    bool
 		wantErr string
 	}{
@@ -238,10 +238,10 @@ func TestAGenerationPressureDidNotRemoveWaitsItsTurn(t *testing.T) {
 			stuck := expiredGeneration(threeDays, 'a')
 			attempts := 0
 			run := func(ctx context.Context, bin string, args []string) ([]byte, error) {
-				if tc.held && slices.Contains(args, "--all") && slices.Contains(args, stuck) {
+				if tc.held && slices.Contains(args, "children") && slices.Contains(args, stuck) {
 					attempts++
 
-					return []byte(`[{"id":4,"name":"59f466ae","namespace":{"type":"trash"}}]`), nil
+					return []byte(`[{"pool":"billet-cache","image":"cache-v-1","id":"3f4f","trash":true}]`), nil
 				}
 				if !tc.held && slices.Contains(args, tc.verb) && slices.Contains(args, stuck) {
 					attempts++

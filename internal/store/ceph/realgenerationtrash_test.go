@@ -70,6 +70,22 @@ func TestARealGenerationInTheTrashIsKeptWhileAnythingReadsIt(t *testing.T) {
 
 		return slices.ContainsFunc(entries, func(e cacheTrashImage) bool { return cfg.CachePool+"/"+e.Name == image })
 	}
+	trashID := func(image string) string {
+		t.Helper()
+
+		entries, err := c.trashEntries(t.Context())
+		if err != nil {
+			t.Fatalf("list the trash: %v", err)
+		}
+		for _, e := range entries {
+			if cfg.CachePool+"/"+e.Name == image {
+				return e.ID
+			}
+		}
+		t.Fatalf("%s is not in the trash", image)
+
+		return ""
+	}
 	filled := func(kind string) string {
 		image := name(kind)
 		must("create", image, "--size", "64M", "--image-feature", cacheImageFeatures)
@@ -99,6 +115,13 @@ func TestARealGenerationInTheTrashIsKeptWhileAnythingReadsIt(t *testing.T) {
 		t.Fatalf("evictGeneration of one a clone reads = %v, %v; want it kept and nothing said", gone, err)
 	}
 	must("info", generation)
+
+	// A CLONE IN THE TRASH READS IT STILL.
+	must("trash", "mv", child)
+	if err := c.removeCacheImage(t.Context(), generation); !isImageNotEmpty(err) {
+		t.Fatalf("removeCacheImage with its clone in the trash = %v, want it said still cloned", err)
+	}
+	must("trash", "restore", "--pool", cfg.CachePool, "--image-id", trashID(child))
 
 	must("trash", "mv", generation)
 	if err := purge(); err != nil {

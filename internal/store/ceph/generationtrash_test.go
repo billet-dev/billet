@@ -3,6 +3,7 @@ package ceph
 import (
 	"context"
 	"errors"
+	"fmt"
 	"slices"
 	"strings"
 	"testing"
@@ -91,6 +92,137 @@ func TestAPurgeDeletesAGenerationBeforeItsWriter(t *testing.T) {
 	}
 }
 
+// A FINISHED JOB'S ROOT DISK DOES NOT WAIT FOR A GENERATION, which can take minutes to
+// delete, though the trash lists the generation first.
+func TestAPurgeDeletesRootDisksBeforeGenerations(t *testing.T) {
+	t.Parallel()
+
+	f := newCacheFake()
+	c := cacheClient(t, f)
+	c.purgeWorkers = 1
+	f.trash["id-0-generation"] = strings.TrimPrefix(expiredGeneration(time.Now(), 'a'), "billet-cache/")
+	f.trash["id-1-root"] = "billet-624131f5"
+
+	if n, err := c.PurgeTrash(t.Context()); n != 2 || err != nil {
+		t.Fatalf("PurgeTrash = %d, %v, want both deleted", n, err)
+	}
+
+	root, generation := f.callIndex("trash", "rm", "billet-cache/id-1-root"), f.callIndex("trash", "rm", "billet-cache/id-0-generation")
+	if root < 0 || generation < root {
+		t.Errorf("the root disk was deleted at call %d and the generation at %d, want the root disk first", root, generation)
+	}
+}
+
+// ONE OPENED BETWEEN THE ANSWER AND THE MOVE IS KEPT BY THE PURGE AND SAID, and goes once
+// nothing holds it.
+func TestAPurgeKeepsAGenerationOpenedAsItWasMoved(t *testing.T) {
+	t.Parallel()
+
+	generation := expiredGeneration(time.Now(), 'a')
+	f := newCacheFake()
+	c := cacheClient(t, f)
+	f.trash["id-open"] = strings.TrimPrefix(generation, "billet-cache/")
+	f.watchers[generation] = 1
+
+	if n, err := c.PurgeTrash(t.Context()); n != 0 || err == nil || !strings.Contains(err.Error(), "still has watchers") {
+		t.Errorf("PurgeTrash = %d, %v, want the generation kept and said", n, err)
+	}
+
+	f.watchers[generation] = 0
+
+	if n, err := c.PurgeTrash(t.Context()); n != 1 || err != nil {
+		t.Errorf("PurgeTrash = %d, %v once nothing holds it, want it deleted", n, err)
+	}
+}
+
+// A PASS CUT SHORT WHILE IT DELETES A GENERATION keeps what it knew of the entries it did
+// not reach, or the next would ask about every retired writer in the trash.
+func TestAPurgeCutShortKeepsWhatItKnewOfTheRest(t *testing.T) {
+	t.Parallel()
+
+	ctx, stop := context.WithCancel(t.Context())
+	defer stop()
+
+	f := newCacheFake()
+	c := evictingClient(t, f, func(ctx context.Context, bin string, args []string) ([]byte, error) {
+		if slices.Contains(args, "billet-cache/id-0-generation") {
+			stop()
+		}
+
+		return f.run(ctx, bin, args)
+	})
+	writer := orphanVolume(time.Now(), 'b')
+	f.trash["id-1-writer"] = strings.TrimPrefix(writer, "billet-cache/")
+	f.parents["billet-cache/child"] = writer + "@g1"
+
+	if _, err := c.PurgeTrash(t.Context()); err != nil {
+		t.Fatalf("PurgeTrash: %v", err)
+	}
+
+	f.trash["id-0-generation"] = strings.TrimPrefix(expiredGeneration(time.Now(), 'a'), "billet-cache/")
+	if _, err := c.PurgeTrash(ctx); !errors.Is(err, context.Canceled) {
+		t.Fatalf("PurgeTrash = %v, want its cancellation", err)
+	}
+
+	delete(f.trash, "id-0-generation")
+	if _, err := c.PurgeTrash(t.Context()); err != nil {
+		t.Fatalf("PurgeTrash: %v", err)
+	}
+	if asks := f.countCalls("trash", "rm", "billet-cache/id-1-writer"); asks != 1 {
+		t.Errorf("the held writer was asked about %d times, want once", asks)
+	}
+}
+
+// PRESSURE COUNTS NO ROOM ALREADY ON ITS WAY: what an earlier sweep left in the trash is
+// deleted before the fill is read, so no cache in use goes for it.
+func TestPressureReadsTheFillAfterTheTrashIsPurged(t *testing.T) {
+	t.Parallel()
+
+	f := newCacheFake()
+	c := cacheClient(t, f)
+	f.trash["id-moved"] = strings.TrimPrefix(expiredGeneration(time.Now(), 'a'), "billet-cache/")
+	f.dfAnswer = func() string {
+		fill := "0.6"
+		if len(f.trash) > 0 {
+			fill = "0.9"
+		}
+
+		return `{"pools":[{"name":"billet-cache","stats":{"percent_used":` + fill + `}}]}`
+	}
+
+	report, err := c.EvictUnderPressure(t.Context())
+	if err != nil || !report.Read || report.Pressed() {
+		t.Errorf("EvictUnderPressure = %+v, %v, want the pool read with its trash gone", report, err)
+	}
+}
+
+// ONE READING OF THE FILL TAKES A BOUNDED NUMBER, because what it moves frees nothing until
+// the trash is purged and the fill read again.
+func TestPressureTakesABoundedNumberOnOneReading(t *testing.T) {
+	t.Parallel()
+
+	f := newCacheFake()
+	f.poolFill = 0.9
+	c := cacheClient(t, f)
+	f.freshVolume(time.Now().UTC())
+
+	for i := range pressureSweepLimit + 6 {
+		used := time.Now().UTC().Add(-72*time.Hour + time.Duration(i)*time.Minute)
+		handle := expiredGeneration(used, 'a')
+		f.addVolume(handle)
+		f.metadata[handle] = map[string]string{cacheMetaPrefix + "used_at": used.Format(time.RFC3339Nano)}
+		record := cachePointer{Key: fmt.Sprintf("acme/api/%d", i), Generation: "gen-" + handle, Handle: handle,
+			UsedAt: used, RetentionHours: 7 * 24}
+		setIndexRecord(t, f, c, pointerKey(record.Key), record)
+		setIndexRecord(t, f, c, generationKey(record.Key, record.Generation), record)
+	}
+
+	report, err := c.EvictUnderPressure(t.Context())
+	if err != nil || report.Evicted != pressureSweepLimit {
+		t.Errorf("EvictUnderPressure = %+v, %v, want %d taken", report, err, pressureSweepLimit)
+	}
+}
+
 // WHAT CANNOT BE PROVED FREE STAYS IN THE POOL: `rbd trash mv` refuses nothing itself.
 func TestAGenerationIsMovedOnlyOnProofNothingReadsIt(t *testing.T) {
 	t.Parallel()
@@ -108,15 +240,15 @@ func TestAGenerationIsMovedOnlyOnProofNothingReadsIt(t *testing.T) {
 		cloned bool
 		gone   bool
 	}{
-		"a clone reads it":           {stage: func(f *cacheFake) { f.parents["billet-cache/child"] = generation + "@g1" }, cloned: true},
-		"a client holds it open":     {stage: func(f *cacheFake) { f.watchers[generation] = 1 }},
-		"its snapshots are unread":   {verb: "snap", err: errors.New("exit status 5")},
-		"its snapshots are no list":  {verb: "snap", out: "null"},
-		"its watchers are unread":    {verb: "status", err: errors.New("exit status 5")},
-		"its watchers are not named": {verb: "status", out: "{}"},
-		"it is not billet's":         {handle: "billet-cache/by-hand"},
-		"it is a writable volume":    {handle: orphanVolume(time.Now(), 'c')},
-		"it is gone":                 {stage: func(f *cacheFake) { delete(f.images, generation) }, gone: true},
+		"a clone in the trash reads it": {stage: func(f *cacheFake) { f.parents["billet-cache/child"] = generation + "@g1" }, cloned: true},
+		"a client holds it open":        {stage: func(f *cacheFake) { f.watchers[generation] = 1 }},
+		"its clones are unread":         {verb: "children", err: errors.New("exit status 5")},
+		"its clones are no list":        {verb: "children", out: "null"},
+		"its watchers are unread":       {verb: "status", err: errors.New("exit status 5")},
+		"its watchers are not named":    {verb: "status", out: "{}"},
+		"it is not billet's":            {handle: "billet-cache/by-hand"},
+		"it is a writable volume":       {handle: orphanVolume(time.Now(), 'c')},
+		"it is gone":                    {stage: func(f *cacheFake) { delete(f.images, generation) }, gone: true},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
