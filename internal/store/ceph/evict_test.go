@@ -728,7 +728,7 @@ func cutOffLineage(t *testing.T, f *cacheFake, c *Client, key string) []storecon
 	var previous string
 	var generations []storecontract.Candidate
 
-	for i := range 5 {
+	for i := range publicationsToCompact {
 		var volume storecontract.Volume
 		var err error
 		if i == 0 {

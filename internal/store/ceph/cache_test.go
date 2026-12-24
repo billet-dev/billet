@@ -735,6 +735,30 @@ func (f *cacheFake) image(verb string, tail, all []string) ([]byte, error) {
 
 		return nil, nil
 	case "info":
+		// ONE IN THE TRASH IS OPENED BY ITS ID, and says what it was cloned from by id too
+		// (measured 2026-12-24, Ceph 20.2.3).
+		if i := slices.Index(all, "--image-id"); i >= 0 {
+			if err, ok := f.infoFailures["billet-cache/"+all[i+1]]; ok {
+				return nil, err
+			}
+			name, ok := f.trash[all[i+1]]
+			if !ok {
+				return nil, cacheExitError{code: 2, message: "rbd: (2) No such file or directory"}
+			}
+			info := map[string]any{"name": name, "id": all[i+1]}
+			if parent, ok := f.parents["billet-cache/"+name]; ok {
+				parent, _, _ = strings.Cut(parent, "@")
+				id := fakeImageID(parent)
+				for trashed, was := range f.trash {
+					if "billet-cache/"+was == parent {
+						id = trashed
+					}
+				}
+				info["parent"] = map[string]any{"pool": "billet-cache", "image": parent, "id": id}
+			}
+
+			return json.Marshal(info)
+		}
 		if err, ok := f.infoFailures[tail[0]]; ok {
 			return nil, err
 		}
@@ -2465,7 +2489,7 @@ func TestLineageCompactionLetsEvictionReclaimHistoryBehindAnActiveCache(t *testi
 	var previous string
 	var generations []storecontract.Candidate
 
-	for i := range 5 {
+	for i := range publicationsToCompact {
 		var volume storecontract.Volume
 		var err error
 		if i == 0 {
