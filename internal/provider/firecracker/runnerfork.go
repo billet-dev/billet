@@ -41,16 +41,16 @@ func runnerFork(spec provider.Spec, snapshot string) bool {
 // otherwise. Both proofs, under the lease's lock (taken here unless the caller holds it):
 //   - its release never began, nor did its guest say it was released (errReleaseBegun);
 //   - nothing of the lease is on this host: no jail of its name under any of Firecracker's
-//     executables' directories (findJail, as the lifecycle's reservation looks) and no
-//     cgroup at its jail's path, where a VMM would be.
+//     executables' directories (findJail, as the lifecycle's reservation looks), no
+//     cgroup at its jail's path, where a VMM would be, and none of its name under any other
+//     executable's that holds a process (vmmGoneWithJail).
 //
 // ANYTHING ELSE IS SOMEONE'S, AND SAYS NOTHING: a name that is no lease's, a jail found
 // elsewhere, a refusal naming one (ErrJailExists), a lock that could not be taken, or a look
 // that could not tell.
 //
-// THE CGROUP IS ASKED UNDER THIS EXECUTABLE'S DIRECTORY ALONE, and that is enough because a
-// teardown removes a jail before its cgroup, and only once its stop proved the cgroup empty:
-// a cgroup under another executable's directory with no jail beside it holds no VMM.
+// AT ITS JAIL'S PATH EVEN AN EMPTIED CGROUP REFUSES, since a VMM was there; under another
+// executable's one that holds nothing is a teardown's remainder.
 func (p *Provider) neverReleased(ctx context.Context, name string, held bool, err error) error {
 	if err == nil || errors.Is(err, errReleaseBegun) || errors.Is(err, provider.ErrNeverReleased) ||
 		errors.Is(err, ErrJailExists) {
@@ -78,6 +78,10 @@ func (p *Provider) neverReleased(ctx context.Context, name string, held bool, er
 	}
 
 	if state, stateErr := p.cgroupStateFn(p.jailFor(name)); stateErr != nil || state != cgroupAbsent {
+		return err
+	}
+
+	if p.vmmGoneWithJail(name) != nil {
 		return err
 	}
 

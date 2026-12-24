@@ -210,11 +210,26 @@ func TestTheLaunchdHostRefreshesImagesOnlyForTart(t *testing.T) {
 		t.Errorf("a tart node did not reach the pull: %v", err)
 	}
 
+	// AND BEFORE THE STOP, where a failure is only said (#2558).
+	var out strings.Builder
+	h.env.Stdout = &out
+	h.DownloadImages(t.Context())
+	if !strings.Contains(out.String(), "tart was reached") {
+		t.Errorf("before the stop a tart node said %q, want the pull reached", out.String())
+	}
+
 	docker := &config.Config{Node: &config.NodeConfig{Provider: config.ProviderDocker}}
 
 	h, _ = macHost(t, docker)
 	if err := h.PrepareImages(t.Context()); err != nil {
 		t.Errorf("a docker node reached the tart pull: %v", err)
+	}
+
+	out.Reset()
+	h.env.Stdout = &out
+	h.DownloadImages(t.Context())
+	if out.Len() != 0 {
+		t.Errorf("a docker node said %q before the stop, want no pull", out.String())
 	}
 }
 

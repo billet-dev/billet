@@ -3,6 +3,8 @@ package app
 import (
 	"context"
 	"errors"
+	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -82,6 +84,8 @@ func TestAHomeKeyIsSettledOnlyOnProofAndOnlyWhereTheControllerCannot(t *testing.
 		"one of two not proved gone": {places: []string{oldPlace, group},
 			reader: fakeKeyReader{fsid: oldFSID, gone: map[string]error{group: silent}}, says: silent.Error(), asked: 2,
 			left: []string{oldPlace, group}},
+		"a place billet never writes": {places: []string{"cephfs nowhere"}, reader: fakeKeyReader{fsid: oldFSID},
+			says: ErrHomeKeyNotSettled.Error(), left: []string{"cephfs nowhere"}},
 		"no key": {reader: fakeKeyReader{fsid: oldFSID}, says: "holds no home key of compute"},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -180,14 +184,57 @@ func TestARunningComputesHomeKeyIsNeverSettled(t *testing.T) {
 	}
 }
 
-// A LEDGER NOT PROVED THIS DEPLOYMENT'S SETTLES NOTHING.
+// fakeBinding is a ledger bound to deployment id, or one that could not say.
+type fakeBinding struct {
+	id  string
+	err error
+}
+
+func (f fakeBinding) DeploymentBinding(context.Context) (string, error) { return f.id, f.err }
+
+// A LEDGER NOT PROVED THIS DEPLOYMENT'S, OR A CLUSTER NOT NAMED, SETTLES NOTHING: each is refused before the ledger's
+// keys are read, which the nil allocator holds.
 func TestAHomeKeyIsSettledOnlyInThisDeploymentsLedger(t *testing.T) {
 	t.Parallel()
 
-	cfg := &config.Config{Server: &config.ServerConfig{IdentityDir: t.TempDir()}}
+	const deployment = "8c6bd57a5fd54e27a5e2f0f3f1a2b3c4"
 
-	if _, err := SettleHomeKey(t.Context(), cfg, nil, nil, cephCompute, HomeKeyCluster{}, "operator ana"); err == nil ||
-		!strings.Contains(err.Error(), "holds no deployment identity") {
-		t.Fatalf("a host with no identity: %v", err)
+	conf := filepath.Join(t.TempDir(), "old.conf")
+	if err := os.WriteFile(conf, []byte("[global]\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	for name, tc := range map[string]struct {
+		identity string
+		ledger   fakeBinding
+		cluster  HomeKeyCluster
+		says     string
+	}{
+		"no identity":          {says: "holds no deployment identity"},
+		"an identity unread":   {identity: "hush\n", says: "deployment identity could not be read"},
+		"a binding unread":     {identity: deployment, ledger: fakeBinding{err: errors.New("no answer")}, says: "bound to could not be read"},
+		"another deployment's": {identity: deployment, ledger: fakeBinding{id: "f" + deployment[1:]}, says: "this host's identity is " + deployment},
+		"a conf unread": {identity: deployment, ledger: fakeBinding{id: deployment},
+			cluster: HomeKeyCluster{Conf: conf + ".gone", ID: "admin"}, says: "--conf: read the homes cluster's ceph.conf"},
+		"an identity written with its type": {identity: deployment, ledger: fakeBinding{id: deployment},
+			cluster: HomeKeyCluster{Conf: conf, ID: "client.admin"}, says: "without `client.`"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			dir := t.TempDir()
+			if tc.identity != "" {
+				if err := os.WriteFile(filepath.Join(dir, "deployment-id"), []byte(tc.identity), 0o600); err != nil {
+					t.Fatal(err)
+				}
+			}
+
+			cfg := &config.Config{Server: &config.ServerConfig{IdentityDir: dir}}
+
+			if _, err := SettleHomeKey(t.Context(), cfg, nil, tc.ledger, cephCompute, tc.cluster,
+				"operator ana"); !errors.Is(err, ErrHomeKeyNotSettled) || !strings.Contains(err.Error(), tc.says) {
+				t.Fatalf("SettleHomeKey = %v, want it refused saying %q", err, tc.says)
+			}
+		})
 	}
 }

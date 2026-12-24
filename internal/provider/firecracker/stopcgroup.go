@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/billet-dev/billet/internal/durablefile"
+	"github.com/billet-dev/billet/internal/provider"
 	"github.com/billet-dev/billet/internal/regularfile"
 )
 
@@ -713,4 +714,90 @@ func (p *Provider) cgroupKnown(j jail) cgroupState {
 	}
 
 	return cgroupAbsent
+}
+
+// ErrVMMWithoutJail is a microVM whose jail is not there and whose cgroup still holds a process.
+var ErrVMMWithoutJail = errors.New("its jail is gone and its cgroup still holds a process, so its VMM may still run")
+
+// vmmGoneWithJail is nil only once name, which has no jail, is proved to have no VMM either (#1212):
+// no cgroup of exactly that name holds a process, in it or beneath it, under any executable's
+// directory on the hierarchy.
+//
+// A MISSING JAIL IS A FACT ABOUT FILES. One removed, or a chroot base unmounted, under a running VMM
+// leaves it running, and a caller told there is none gives its checkout to another VMM. The
+// directories are the hierarchy's own rather than the chroot base's, which may be what is gone. A
+// hierarchy that is missing, not cgroup v2 or not the host's whole one is could-not-tell; one that
+// holds nothing by the name, as after a boot, is absence.
+func (p *Provider) vmmGoneWithJail(name string) error {
+	root, dirs, err := p.cgroupExecDirs()
+	if err != nil {
+		return fmt.Errorf("firecracker: there is no jail of %s, and whether its VMM still runs could not be told: %w",
+			name, err)
+	}
+
+	for _, dir := range dirs {
+		state, err := p.cgroupStateFn(jail{base: p.cfg.ChrootBase, execName: dir, id: name})
+		if err != nil {
+			return fmt.Errorf("firecracker: there is no jail of %s, and whether its VMM still runs could not be told: %w",
+				name, err)
+		}
+
+		if state == cgroupPopulated {
+			return fmt.Errorf("firecracker: %s: %w; nothing it holds is released until %s is empty "+
+				"(docs/operating/workspaces.md, \"A VMM whose jail is gone\")", name, ErrVMMWithoutJail,
+				filepath.Join(root, dir, name))
+		}
+	}
+
+	return nil
+}
+
+// VMMsWithoutJail is the cgroup of every microVM on this host that still holds a process and has no
+// jail under this node's chroot base: one whose jail was taken from under it, or another deployment's,
+// whose jails are under a base of its own. Read only.
+func (p *Provider) VMMsWithoutJail() ([]string, error) {
+	root, dirs, err := p.cgroupExecDirs()
+	if err != nil {
+		return nil, err
+	}
+
+	var strays []string
+
+	for _, dir := range dirs {
+		entries, err := os.ReadDir(filepath.Join(root, dir))
+		if err != nil {
+			return nil, fmt.Errorf("firecracker: list the microVMs' cgroups: %w", err)
+		}
+
+		for _, entry := range entries {
+			name := entry.Name()
+			if _, ours := provider.LeaseOf(name); !ours || !entry.IsDir() {
+				continue
+			}
+
+			// ITS CGROUP READ ON BOTH SIDES OF ITS JAIL: a launch makes the jail before the VMM and a
+			// teardown empties the cgroup before the jail goes, so one running at both reads with no
+			// jail between them ran without it.
+			j := jail{base: p.cfg.ChrootBase, execName: dir, id: name}
+			if state, err := p.cgroupStateFn(j); err != nil {
+				return nil, err
+			} else if state != cgroupPopulated {
+				continue
+			}
+
+			if _, found, err := p.findJail(name); err != nil {
+				return nil, err
+			} else if found {
+				continue
+			}
+
+			if state, err := p.cgroupStateFn(j); err != nil {
+				return nil, err
+			} else if state == cgroupPopulated {
+				strays = append(strays, filepath.Join(root, dir, name))
+			}
+		}
+	}
+
+	return strays, nil
 }

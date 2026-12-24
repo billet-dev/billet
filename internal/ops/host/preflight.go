@@ -653,6 +653,9 @@ func checkFirecrackerHost(ctx context.Context, env cli.Env, cfg *config.Config, 
 	// kernel or CPU cannot resume here, which the role refuses to cause where it links Firecracker.
 	fmt.Fprintf(env.Stdout, "         %s\n", heldSummary(p.HeldDrift()))
 
+	// A VMM WHOSE JAIL IS GONE (#1212), SAID AND NEVER FATAL: what it holds stays charged until it ends.
+	fmt.Fprintf(env.Stdout, "         %s\n", withoutJailSummary(p.VMMsWithoutJail()))
+
 	// SAID, BECAUSE THE CHECK IS NARROWER THAN IT LOOKS. Opening /dev/kvm says
 	// nothing about the jailer's ability to chroot, mknod or place a cgroup, all of
 	// which need root — and an operator who reads "ok" and then watches every
@@ -1670,4 +1673,19 @@ func heldSummary(drift firecracker.HeldDrift, err error) string {
 		"their owners remove them, or the host goes back to the "+
 		"Firecracker, kernel and CPU they were captured under", len(drift.Held), len(drift.Stranded),
 		strings.Join(names, "; "))
+}
+
+// withoutJailSummary says which microVMs still run here with no jail under this node's chroot base
+// (#1212), and where an operator reads what to do; could-not-tell is said as such, never as none.
+func withoutJailSummary(cgroups []string, err error) string {
+	switch {
+	case err != nil:
+		return fmt.Sprintf("WARNING: whether a microVM runs here without its jail could not be told: %v", err)
+	case len(cgroups) == 0:
+		return "microVMs without a jail: none"
+	}
+
+	return fmt.Sprintf("WARNING: microVMs without a jail: %d still run with none under this node's chroot base, so "+
+		"what they hold stays charged until they end (another deployment's on this host has its jail under its own "+
+		"base): %s; docs/operating/workspaces.md, \"A VMM whose jail is gone\"", len(cgroups), strings.Join(cgroups, ", "))
 }
