@@ -175,14 +175,16 @@ func TestRealChromeJoinsTheInputABusyPageKeepsWaiting(t *testing.T) {
 				t.Errorf("the path ends other than where the drag did: %v", g.Path)
 			}
 
-			if busy == 0 && len(g.Path) < 50 {
+			// FEWER THAN WERE SENT EVEN HERE: Chrome gives a page one a frame of its own.
+			if busy == 0 && len(g.Path) < 20 {
 				t.Errorf("a page that keeps up was given %d points of 60 moves", len(g.Path))
 			}
 
 			drag(50, 100, 150, 170)
 			until("the drop", func(g got) bool { return g.Dropped == 1 })
 
-			// A FLICK, its distance said and not judged: Chrome reads its speed from the last moves.
+			// A FLICK, judged only to go about as far as the finger, its own distance said: how much
+			// further it carries on varies from run to run.
 			var from, to float64
 
 			r.eval(t, session, `scrollY`, &from)

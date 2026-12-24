@@ -142,10 +142,11 @@ func (q *inputQueue) drop() {
 // and its document, the modifiers, the buttons, the fingers), so nothing is joined across a press, a
 // lift, a key or a document.
 func joinInputs(last, next queuedInput) (queuedInput, bool) {
+	// AN ACT HAS NONE, and so is joined to nothing.
 	a, isEvent := last.params.(map[string]any)
 	b, isNextEvent := next.params.(map[string]any)
 
-	if !isEvent || !isNextEvent || last.act != nil || next.act != nil || last.target != next.target ||
+	if !isEvent || !isNextEvent || last.target != next.target ||
 		last.method != next.method || a["type"] != b["type"] || a["modifiers"] != b["modifiers"] {
 		return queuedInput{}, false
 	}

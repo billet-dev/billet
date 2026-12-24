@@ -390,3 +390,139 @@ func TestAWaitingFingerKeepsItsLastTwoMovesAndTheirTimes(t *testing.T) {
 		<-in.served
 	})
 }
+
+// A CHOICE OF PAGE KEEPS ITS PLACE among the inputs waiting, and nothing is joined across it.
+func TestAChoiceOfPageWaitsItsTurn(t *testing.T) {
+	t.Parallel()
+
+	synctest.Test(t, func(t *testing.T) {
+		answered := make(chan struct{})
+		in := holdInput(t, &fakeCaller{reply: map[string]chan struct{}{"Input.dispatchMouseEvent": answered}})
+		in.h.addPage("S2", "T2", "", "")
+
+		// THE FIRST PAGE IS WATCHED AGAIN, since a page just opened is watched as it comes.
+		if err := writeLiveFrame(in.node, kindSelect, []byte(`{"id":"T1"}`)); err != nil {
+			t.Fatal(err)
+		}
+
+		synctest.Wait()
+		show(t, in.ctx, in.h, "S1")
+
+		selected := func() string {
+			in.h.mu.Lock()
+			defer in.h.mu.Unlock()
+
+			return in.h.selected
+		}
+
+		in.send(t, kindPointer, turn)
+		synctest.Wait()
+		in.send(t, kindPointer, turn)
+
+		if err := writeLiveFrame(in.node, kindSelect, []byte(`{"id":"T2"}`)); err != nil {
+			t.Fatal(err)
+		}
+
+		in.send(t, kindPointer, turn)
+		synctest.Wait()
+
+		if got := selected(); got != "T1" {
+			t.Errorf("%q was chosen while the inputs before the choice waited, want T1 still", got)
+		}
+
+		close(answered)
+		synctest.Wait()
+
+		// THE LAST TURN may find the first page still shown or not, and is one turn if it does.
+		if got := in.did(); len(got) < 2 || slices.ContainsFunc(got, func(s string) bool { return s != "mouseWheel 1,2 30" }) {
+			t.Errorf("the page was sent %q, want single turns", got)
+		}
+
+		if got := selected(); got != "T2" {
+			t.Errorf("%q is chosen, want T2", got)
+		}
+
+		_ = in.node.Close()
+		<-in.served
+	})
+}
+
+// A VIEWER ENDED WITH ITS QUEUE FULL and its reader held back is gone once the input in flight is.
+func TestAViewerEndsWithItsQueueFull(t *testing.T) {
+	t.Parallel()
+
+	synctest.Test(t, func(t *testing.T) {
+		answered := make(chan struct{})
+		in := holdInput(t, &fakeCaller{reply: map[string]chan struct{}{"Input.dispatchMouseEvent": answered}})
+
+		in.send(t, kindPointer, turn)
+		synctest.Wait()
+
+		// ONE MORE THAN WAITS, which its reader is held with.
+		for range maxQueued + 1 {
+			in.send(t, kindText, `"text":"a"`)
+		}
+
+		synctest.Wait()
+		in.h.close()
+		synctest.Wait()
+		close(answered)
+		<-in.served
+
+		if got := in.did(); !slices.Equal(got, []string{"mouseWheel 1,2 30"}) {
+			t.Errorf("the page was sent %q after its viewer ended", got)
+		}
+	})
+}
+
+// A TOUCH'S TIMES NEVER GO BACK, and a new touch's are by the clock as it is then: the end owed to the finger of a viewer who lost the
+// input is made of that finger's beginning, and was sent the time of it.
+func TestAnOwedTouchEndIsNotSentAnEarlierTime(t *testing.T) {
+	t.Parallel()
+
+	synctest.Test(t, func(t *testing.T) {
+		in := holdInput(t, &fakeCaller{})
+		began := time.Now()
+
+		in.send(t, kindTouch, `"type":"start","points":[{"x":1,"y":0,"id":3}]`)
+		time.Sleep(5 * time.Second)
+		in.send(t, kindTouch, `"type":"move","points":[{"x":1,"y":9,"id":3}]`)
+		synctest.Wait()
+
+		next, why := in.h.join(true)
+		if next == nil {
+			t.Fatalf("the next viewer did not join: %d", why)
+		}
+
+		// ITS TOUCH IS BY A CLOCK SET BACK two seconds since.
+		in.h.dispatch(in.ctx, next, inputTarget{"T1", castDoc(in.h)}, "Input.dispatchTouchEvent", map[string]any{
+			"type": "touchStart", "touchPoints": []map[string]any{{"x": 1.0, "y": 1.0, "id": 1}},
+			"timestamp": float64(began.Add(3 * time.Second).Unix()),
+		})
+
+		var got []string
+
+		in.f.mu.Lock()
+		for _, c := range in.f.calls {
+			p, ok := c.params.(map[string]any)
+			if !ok || c.method != "Input.dispatchTouchEvent" {
+				continue
+			}
+
+			at, ok := p["timestamp"].(float64)
+			if !ok {
+				t.Fatalf("%v says no time it came", p["type"])
+			}
+
+			got = append(got, fmt.Sprintf("%v +%.0fs", p["type"], at-float64(began.Unix())))
+		}
+		in.f.mu.Unlock()
+
+		if want := []string{"touchStart +0s", "touchMove +5s", "touchCancel +5s", "touchStart +3s"}; !slices.Equal(got, want) {
+			t.Errorf("the page was sent %q, want %q", got, want)
+		}
+
+		_ = in.node.Close()
+		<-in.served
+	})
+}

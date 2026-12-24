@@ -10,6 +10,7 @@ import (
 	"errors"
 	"io"
 	"log/slog"
+	"maps"
 	"math"
 	"net"
 	"os"
@@ -291,6 +292,8 @@ type hub struct {
 	// pages were sent the beginning of, held by input.
 	early    map[string]*liveDialog
 	gestures []gesture
+	// touchedAt is the time the last touch written to Chrome was said to come. Under the input lock.
+	touchedAt float64
 	// signIns are the pages' HTTP sign-ins, by target (#2452).
 	signIns map[string]*signIns
 	// accounts are what Chrome asks about an account, by the page's session (#2452), and frames the
@@ -1225,6 +1228,18 @@ func (h *hub) dispatch(ctx context.Context, v *viewer, ev inputTarget, method st
 
 		p, ok := params.(map[string]any)
 		pressing := ok && begins(p)
+
+		// A TOUCH'S TIMES NEVER GO BACK: an owed end is made of its touch's beginning, and the wall clock
+		// may be set back between two moves. A new touch is by the clock as it is then.
+		if came, ok := p["timestamp"].(float64); ok {
+			if begins(p) || came > h.touchedAt {
+				h.touchedAt = came
+			}
+
+			stamped := maps.Clone(p)
+			stamped["timestamp"] = h.touchedAt
+			params = stamped
+		}
 
 		err := h.cdp.CallIf(cctx, func() bool {
 			// NOTED BEFORE IT IS WRITTEN, by the wall clock the page reads too: its reply may be long in
