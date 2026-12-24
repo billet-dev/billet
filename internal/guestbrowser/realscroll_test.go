@@ -39,7 +39,7 @@ if (busy) (function f() { const t = performance.now(); while (performance.now() 
 // A BUSY PAGE'S SCROLL ENDS WITH THE PERSON'S (#2600), and a drag still means what it did, on a real
 // Chrome: on a page that keeps up and on one whose main thread is busy, each turn of a wheel is counted and
 // the last is there within two seconds of its sending, a slider ends where it was let go, a drag is dropped, and
-// a drawn path ends where the finger did, whole on the page that keeps up.
+// a drawn path ends where the finger did, with most of its points on the page that keeps up.
 func TestRealChromeJoinsTheInputABusyPageKeepsWaiting(t *testing.T) {
 	r := newRealEngine(t)
 	addrs := serveReal(t, r)
@@ -176,7 +176,7 @@ func TestRealChromeJoinsTheInputABusyPageKeepsWaiting(t *testing.T) {
 			}
 
 			// FEWER THAN WERE SENT EVEN HERE: Chrome gives a page one a frame of its own.
-			if busy == 0 && len(g.Path) < 20 {
+			if busy == 0 && len(g.Path) <= 30 {
 				t.Errorf("a page that keeps up was given %d points of 60 moves", len(g.Path))
 			}
 

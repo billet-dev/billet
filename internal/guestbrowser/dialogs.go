@@ -229,6 +229,33 @@ type gesture struct {
 	// while it goes on.
 	began map[string]any
 	end   map[string]any
+	// at is the time the last of a touch written to Chrome was said to come.
+	at float64
+}
+
+// lastAt is the time the last of the touch p goes on with, in document ev, was said to come, or 0 for
+// one p begins. Under the input lock.
+func (h *hub) lastAt(ev inputTarget, method string, p map[string]any) float64 {
+	for _, g := range h.gestures {
+		if g.end == nil && g.is(ev, method, p) {
+			return g.at
+		}
+	}
+
+	return 0
+}
+
+// notBefore is p, said to come at no time before at. A TOUCH'S TIMES NEVER GO BACK: an end owed is made
+// of its touch's beginning, and the wall clock may be set back between two moves.
+func notBefore(p map[string]any, at float64) map[string]any {
+	if came, ok := p["timestamp"].(float64); !ok || came >= at {
+		return p
+	}
+
+	p = maps.Clone(p)
+	p["timestamp"] = at
+
+	return p
 }
 
 // begins and ends say whether an input event's parameters are a gesture's beginning or its end.
@@ -249,11 +276,16 @@ func (h *hub) followGesture(v *viewer, session string, ev inputTarget, method st
 	}
 
 	same := func(g gesture) bool { return g.is(ev, method, p) }
+	at, _ := p["timestamp"].(float64) //nolint:errcheck // a touch's alone has one
+
+	if i := slices.IndexFunc(h.gestures, same); reached && i >= 0 && h.gestures[i].end == nil {
+		h.gestures[i].at = at
+	}
 
 	switch {
 	case reached && begins(p):
 		h.gestures = append(slices.DeleteFunc(h.gestures, same),
-			gesture{by: v, began: p, session: session, doc: ev.doc, method: method, button: p["button"]})
+			gesture{by: v, began: p, session: session, doc: ev.doc, method: method, button: p["button"], at: at})
 	case reached && ends(p):
 		h.gestures = slices.DeleteFunc(h.gestures, same)
 	case ends(p):

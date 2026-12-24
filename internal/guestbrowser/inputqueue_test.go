@@ -526,3 +526,80 @@ func TestAnOwedTouchEndIsNotSentAnEarlierTime(t *testing.T) {
 		<-in.served
 	})
 }
+
+// A TOUCH'S TIMES NEVER GO BACK THOUGH THE CLOCK DOES, a second finger's beginning among them, a new touch
+// is by the clock as it is, another page's touch changes none of it, and what was handed over is as it was.
+func TestATouchsTimesNeverGoBack(t *testing.T) {
+	t.Parallel()
+
+	synctest.Test(t, func(t *testing.T) {
+		f := &fakeCaller{}
+		h, ctx := startedHub(t, f)
+		h.addPage("S2", "T2", "", "")
+		h.addPage("S1", "T1", "", "")
+
+		v, why := h.join(true)
+		if v == nil {
+			t.Fatalf("the viewer did not join: %d", why)
+		}
+
+		synctest.Wait()
+		show(t, ctx, h, "S1")
+
+		on := inputTarget{"T1", castDoc(h)}
+
+		var given []map[string]any
+
+		touch := func(kind string, at float64) {
+			p := map[string]any{"type": kind, "touchPoints": []map[string]any{{"x": 1.0, "y": 1.0, "id": 1}}, "timestamp": at}
+			given = append(given, p)
+			h.dispatch(ctx, v, on, "Input.dispatchTouchEvent", p)
+		}
+
+		touch("touchStart", 100)
+		touch("touchMove", 105)
+		touch("touchMove", 103)
+		touch("touchStart", 102)
+
+		// ONE THAT WAS NEVER WRITTEN moves no time.
+		f.mu.Lock()
+		f.unwritten = map[string]int{"Input.dispatchTouchEvent": 1}
+		f.mu.Unlock()
+		touch("touchMove", 200)
+
+		// ANOTHER PAGE'S, its own document's.
+		h.mu.Lock()
+		h.gestures = append([]gesture{{by: v, session: "S2", doc: h.pages[0].doc, method: "Input.dispatchTouchEvent", at: 900}},
+			h.gestures...)
+		h.mu.Unlock()
+
+		touch("touchEnd", 104)
+		touch("touchStart", 50)
+
+		var got []float64
+
+		f.mu.Lock()
+		for _, c := range f.calls {
+			if p, ok := c.params.(map[string]any); ok && c.method == "Input.dispatchTouchEvent" {
+				at, _ := p["timestamp"].(float64) //nolint:errcheck // none is 0, which none here is
+				got = append(got, at)
+			}
+		}
+		f.mu.Unlock()
+
+		if want := []float64{100, 105, 105, 105, 105, 50}; !slices.Equal(got, want) {
+			t.Errorf("the page was sent the times %v, want %v", got, want)
+		}
+
+		var kept []float64
+
+		for _, p := range given {
+			at, _ := p["timestamp"].(float64) //nolint:errcheck // as above
+			kept = append(kept, at)
+		}
+
+		if want := []float64{100, 105, 103, 102, 200, 104, 50}; !slices.Equal(kept, want) {
+			t.Errorf("what was handed over says %v, want %v", kept, want)
+		}
+	})
+}

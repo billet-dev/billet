@@ -7,8 +7,9 @@ import (
 	"sync"
 )
 
-// maxQueued is how many of a viewer's inputs wait at once. One more is not read until one has gone, so
-// a viewer that sends faster than the page takes is held back by its connection.
+// maxQueued is how many of a viewer's inputs wait at once. One more is held by the reader, which reads
+// nothing after it until one has gone, so a viewer that sends faster than the page takes is held back by
+// its connection.
 const maxQueued = 64
 
 // queuedInput is one thing a viewer asked for, waiting its turn: an input event, or act, which is
