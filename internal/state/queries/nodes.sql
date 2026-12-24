@@ -684,8 +684,8 @@ SELECT name, live, cordoned_at, cordon_actor FROM nodes WHERE cordoned_at != '' 
 
 -- name: ListNodeOpenComputes :many
 -- Every workspace compute still charged to one host, by kind (a workspace's VMM, a golden's
--- build, a browser session): what a drain of the host names rather than waits on, since
--- only an explicit request ends one (#1673).
+-- build, a browser session): what a drain of the host names, waiting on none but the
+-- browser sessions already asked to release, since only an explicit request ends one (#1673).
 SELECT id, kind, workspace_id, golden_id, phase
   FROM workspace_computes
  WHERE node = @node AND phase NOT IN ('gone', 'refused')

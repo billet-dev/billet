@@ -1,6 +1,8 @@
 package app
 
 import (
+	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
 	"strings"
@@ -130,6 +132,94 @@ type fixedRunning []string
 
 func (f fixedRunning) RunningLeases() []string { return f }
 
+func (f fixedRunning) AdoptedMemory() map[string]int64 { return map[string]int64{"adopted": 3 << 30} }
+
+// changingGuests is a runner whose adopted guests are read differently each time: asked
+// is called with how often they were read before, and answers what they hold.
+type changingGuests struct {
+	fixedRunning
+	reads *int
+	asked func(read int) map[string]int64
+}
+
+func (g changingGuests) AdoptedMemory() map[string]int64 {
+	*g.reads++
+
+	return g.asked(*g.reads - 1)
+}
+
+// WHAT ADOPTED GUESTS HOLD IS READ ON BOTH SIDES OF MemAvailable (#2564): what one takes
+// in between is counted against the reading, and what one gives back, which the host then
+// has available, is not taken as held too. A guest not read both times is left out.
+func TestAdoptedMemoryIsWhatWasHeldThroughout(t *testing.T) {
+	t.Parallel()
+
+	for name, tc := range map[string]struct{ before, after, want map[string]int64 }{
+		"grew":           {map[string]int64{"a": 3}, map[string]int64{"a": 9}, map[string]int64{"a": 3}},
+		"gave some back": {map[string]int64{"a": 9}, map[string]int64{"a": 3}, map[string]int64{"a": 3}},
+		"ended, and another began": {map[string]int64{"a": 9, "b": 1}, map[string]int64{"b": 1, "c": 4},
+			map[string]int64{"b": 1}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			info, pressure := procFiles(t, meminfo, memoryPressure)
+			guests := changingGuests{reads: new(int), asked: func(read int) map[string]int64 {
+				// THE HOST CHANGES AS EACH READ ENDS, so only a MemAvailable read between the
+				// two says 1 MiB.
+				if err := os.WriteFile(info, fmt.Appendf(nil, "MemAvailable: %d kB\n", 1024*(read+1)), 0o600); err != nil {
+					t.Error(err)
+				}
+				if read > 0 {
+					return tc.after
+				}
+
+				return tc.before
+			}}
+			r, ok := nodeMemoryReading(guests, info, pressure, time.Minute)
+			if !ok || r.AvailableBytes != 1<<20 || !maps.Equal(r.AdoptedMemory, tc.want) {
+				t.Fatalf("read %+v, %v; want %v held beside 1 MiB available", r, ok, tc.want)
+			}
+		})
+	}
+}
+
+// READING THE GUESTS COUNTS AGAINST THE BOUND, the first time and the second.
+func TestASlowReadOfAdoptedGuestsIsNotSent(t *testing.T) {
+	t.Parallel()
+
+	for slow := range 2 {
+		info, pressure := procFiles(t, meminfo, memoryPressure)
+		guests := changingGuests{reads: new(int), asked: func(read int) map[string]int64 {
+			if read == slow {
+				time.Sleep(20 * time.Millisecond)
+			}
+
+			return map[string]int64{"adopted": 1}
+		}}
+		if _, ok := nodeMemoryReading(guests, info, pressure, 10*time.Millisecond); ok {
+			t.Errorf("a sampling whose read %d took twice its bound was sent", slow)
+		}
+	}
+}
+
+// NOTHING IS READ AGAIN WHERE THE FIRST READ FOUND NOTHING, which every node with no
+// adopted guest does every five seconds.
+func TestAReadingWithNothingHeldReadsOnce(t *testing.T) {
+	t.Parallel()
+
+	info, pressure := procFiles(t, meminfo, memoryPressure)
+	asked := 0
+	guests := changingGuests{reads: new(int), asked: func(int) map[string]int64 {
+		asked++
+
+		return nil
+	}}
+	if r, ok := nodeMemoryReading(guests, info, pressure, time.Minute); !ok || len(r.AdoptedMemory) != 0 || asked != 1 {
+		t.Errorf("read %+v, %v after %d reads of the guests; want one read and nothing held", r, ok, asked)
+	}
+}
+
 // A NODE'S READING NAMES THE LEASES WHOSE GUESTS IT HAS RUNNING, beside MemAvailable
 // and pressure, and none when it cannot read its memory or took too long to.
 func TestANodesReadingNamesItsRunningGuests(t *testing.T) {
@@ -137,7 +227,8 @@ func TestANodesReadingNamesItsRunningGuests(t *testing.T) {
 
 	info, pressure := procFiles(t, meminfo, memoryPressure)
 	r, ok := nodeMemoryReading(fixedRunning{"l1", "l2"}, info, pressure, time.Minute)
-	if !ok || len(r.RunningLeases) != 2 || r.AvailableBytes != 297828744*1024 || r.FullPressure != 0.12 {
+	if !ok || len(r.RunningLeases) != 2 || r.AvailableBytes != 297828744*1024 || r.FullPressure != 0.12 ||
+		r.AdoptedMemory["adopted"] != 3<<30 {
 		t.Fatalf("read %+v, %v", r, ok)
 	}
 

@@ -678,8 +678,8 @@ type ListNodeOpenComputesRow struct {
 }
 
 // Every workspace compute still charged to one host, by kind (a workspace's VMM, a golden's
-// build, a browser session): what a drain of the host names rather than waits on, since
-// only an explicit request ends one (#1673).
+// build, a browser session): what a drain of the host names, waiting on none but the
+// browser sessions already asked to release, since only an explicit request ends one (#1673).
 func (q *Queries) ListNodeOpenComputes(ctx context.Context, node string) ([]ListNodeOpenComputesRow, error) {
 	rows, err := q.db.QueryContext(ctx, listNodeOpenComputes, node)
 	if err != nil {
