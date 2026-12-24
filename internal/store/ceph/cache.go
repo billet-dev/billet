@@ -1729,17 +1729,84 @@ func (c *Client) Discard(ctx context.Context, volume storecontract.Volume) error
 	return nil
 }
 
-// removeCacheImage deletes a cache image with `rbd rm`, which refuses a parent a
-// copy-on-write child still reads, or an image still open, before it deletes
-// anything. A generation never goes to the trash, where neither is refused.
+// errStillCloned says a copy-on-write child still reads an image, so it was not removed.
+var errStillCloned = errors.New("a clone still reads it")
+
+// removeCacheImage takes a generation out of the cache pool, whose snapshots the caller
+// purged, by moving it to the pool's trash, where the purge deletes its data. It refuses
+// one a copy-on-write child still reads (errStillCloned) and one any client holds open.
+//
+// NEVER `rbd rm`, WHICH DELETES EVERY DATA OBJECT BEFORE IT RETURNS (#2583): eviction runs
+// this under the lock every clone waits on, and a compacted generation holds all its bytes
+// itself, tens of GiB of them for a Go build cache. The removal ran to its bound, ended the
+// sweep's budget and left the largest generations of the pool to pile up.
+//
+// THE MOVE REFUSES NOTHING, so what `rbd rm` refused is asked first. One opened or cloned
+// between the answer and the move loses nothing: a client that has it open reads on by its
+// id, a clone reads its parent in the trash, and `rbd trash rm` refuses both before it
+// deletes an object (EBUSY and ENOTEMPTY, measured 2026-12-24, Ceph 20.2.3), so the purge
+// keeps it until neither is left.
 func (c *Client) removeCacheImage(ctx context.Context, handle string) error {
-	if _, err := c.rbdCmd(ctx, false, noBlocklist("rm", handle)...); err != nil && !isNoSuchFile(err) {
-		return fmt.Errorf("ceph: remove cache image %s: %w", handle, err)
+	kind, _, named := cacheImageName(strings.TrimPrefix(handle, c.cfg.CachePool+"/"))
+	if !named || kind != "g" {
+		return fmt.Errorf("ceph: refusing to remove %s: it is not a cache generation billet named",
+			bounded(handle))
 	}
 
-	c.cacheRemovals.Add(1)
+	gone, err := c.generationHeld(ctx, handle)
+	if err != nil || gone {
+		return err
+	}
+
+	if _, err := c.rbdCmd(ctx, false, noBlocklist("trash", "mv", handle)...); err != nil && !isNoSuchFile(err) {
+		return fmt.Errorf("ceph: move cache generation %s to the trash: %w", handle, err)
+	}
 
 	return nil
+}
+
+// generationHeld answers an error for a generation a clone still reads or a client holds
+// open, or that could not be told, and whether it is gone already.
+func (c *Client) generationHeld(ctx context.Context, handle string) (bool, error) {
+	// A SNAPSHOT LEFT AFTER THE CALLER'S PURGE IS ONE A CLONE READS: rbd keeps it in the
+	// image's trash namespace, which only --all lists.
+	out, err := c.rbdCmd(ctx, true, "snap", "ls", "--all", handle)
+	if err != nil {
+		if isNoSuchFile(err) {
+			return true, nil
+		}
+
+		return false, fmt.Errorf("ceph: list the snapshots of cache generation %s: %w", handle, err)
+	}
+
+	var snapshots []json.RawMessage
+	if err := json.Unmarshal(out, &snapshots); err != nil || snapshots == nil {
+		return false, fmt.Errorf("ceph: %s did not answer with a json snapshot list for %s", c.bin, handle)
+	}
+	if len(snapshots) > 0 {
+		return false, fmt.Errorf("ceph: remove cache generation %s: %w", handle, errStillCloned)
+	}
+
+	out, err = c.rbdCmd(ctx, true, "status", handle)
+	if err != nil {
+		if isNoSuchFile(err) {
+			return true, nil
+		}
+
+		return false, fmt.Errorf("ceph: read the watchers of cache generation %s: %w", handle, err)
+	}
+
+	var status struct {
+		Watchers *[]json.RawMessage `json:"watchers"`
+	}
+	if err := json.Unmarshal(out, &status); err != nil || status.Watchers == nil {
+		return false, fmt.Errorf("ceph: %s did not name the watchers of %s", c.bin, handle)
+	}
+	if len(*status.Watchers) > 0 {
+		return false, fmt.Errorf("ceph: cache generation %s still has watchers, so it is kept", handle)
+	}
+
+	return false, nil
 }
 
 // discardCacheVolume moves a writable cache volume to the cache pool's trash,
@@ -1939,8 +2006,7 @@ const goldenHeldRecheck = time.Minute
 // OFF THE COMMAND PATH and under its own bound, because deleting a large image's
 // objects takes minutes. ONLY WHAT BILLET NAMED: a root disk (billet-*), a
 // writable cache volume (cacheImageName) or a golden's disk a reclaim moved there
-// (goldenTrashName, ReclaimGolden); a generation never reaches the trash
-// (removeCacheImage) and a name that is not billet's is never touched. An image
+// (goldenTrashName, ReclaimGolden), a generation eviction took (removeCacheImage); a name that is not billet's is never touched. An image
 // a copy-on-write child still reads (ENOTEMPTY), which is every retired writer
 // whose generation is live and every reclaimed golden a fork still runs from
 // (measured, 2026-11-30: exit 39 until the fork is gone), is left for a later
@@ -1994,8 +2060,10 @@ func (c *Client) purgeTrashEntries(ctx context.Context, budget *yieldBudget) (in
 	type deletion = trashDeletion
 
 	var (
-		deletions []deletion
-		failures  []error
+		// generations are the trashed generations, deleted before the rest.
+		generations []deletion
+		deletions   []deletion
+		failures    []error
 	)
 
 	// WHOSE EACH ENTRY IS (#1518): a registry that cannot be told holds the whole pass, so no
@@ -2019,8 +2087,8 @@ func (c *Client) purgeTrashEntries(ctx context.Context, budget *yieldBudget) (in
 	now := c.now()
 
 	for _, image := range images {
-		if kind, _, ok := cacheImageName(image.Name); !rootTrashName(image.Name) &&
-			!goldenTrashName(image.Name) && !workspaceTrashName(image.Name) && (!ok || kind != "v") {
+		if _, _, ok := cacheImageName(image.Name); !rootTrashName(image.Name) &&
+			!goldenTrashName(image.Name) && !workspaceTrashName(image.Name) && !ok {
 			continue
 		}
 
@@ -2066,13 +2134,11 @@ func (c *Client) purgeTrashEntries(ctx context.Context, budget *yieldBudget) (in
 			}
 		}
 
-		if hold, ok := held[handle]; ok && !c.trashHeldDue(hold, now) {
-			c.holdTrash(handle, hold)
-
-			continue
+		if generationTrashName(image.Name) {
+			generations = append(generations, deletion{name: image.Name, handle: handle})
+		} else {
+			deletions = append(deletions, deletion{name: image.Name, handle: handle})
 		}
-
-		deletions = append(deletions, deletion{name: image.Name, handle: handle})
 	}
 
 	// SEVERAL AT ONCE, each under its own PurgeTimeout: the deletions are of
@@ -2088,126 +2154,145 @@ func (c *Client) purgeTrashEntries(ctx context.Context, budget *yieldBudget) (in
 		absent   []error
 	)
 
-	next := make(chan deletion)
+	remove := func(d deletion) {
+		c.waitForQuietIO(ctx, budget)
 
-	for range min(max(c.purgeWorkers, 1), len(deletions)) {
-		wg.Go(func() {
-			for d := range next {
-				c.waitForQuietIO(ctx, budget)
+		// READ BEFORE THE ASK, so a removal racing it makes the entry due.
+		removals, rootPurges := c.cacheRemovals.Load(), c.rootPurges.Load()
+		hold := trashHold{removals: removals, golden: goldenTrashName(d.name), rootPurges: rootPurges}
 
-				// READ BEFORE THE ASK, so a removal racing it makes the entry due.
-				removals, rootPurges := c.cacheRemovals.Load(), c.rootPurges.Load()
-				hold := trashHold{removals: removals, golden: goldenTrashName(d.name), rootPurges: rootPurges}
+		err := c.rbdCmdWithin(ctx, PurgeTimeout, noBlocklist("trash", "rm", d.handle)...)
 
-				err := c.rbdCmdWithin(ctx, PurgeTimeout, noBlocklist("trash", "rm", d.handle)...)
+		// A MOVE INTO THE TRASH THAT WAS INTERRUPTED is finished, then
+		// deleted: librbd refuses to remove an entry still marked moving,
+		// every pass, for as long as nobody completes the move. One that
+		// cannot be finished is reported and held, as one a child holds
+		// is, so it is not asked about again every pass.
+		if isTrashMovePending(err) {
+			id := strings.TrimPrefix(d.handle, c.cfg.CachePool+"/")
 
-				// A MOVE INTO THE TRASH THAT WAS INTERRUPTED is finished, then
-				// deleted: librbd refuses to remove an entry still marked moving,
-				// every pass, for as long as nobody completes the move. One that
-				// cannot be finished is reported and held, as one a child holds
-				// is, so it is not asked about again every pass.
-				if isTrashMovePending(err) {
-					id := strings.TrimPrefix(d.handle, c.cfg.CachePool+"/")
-
-					resume := c.resumeTrashMove
-					// A CLAIM OF THIS CLIENT'S WHOSE INTENT SAYS ITS MOVE BACK LANDED (#1443): its own
-					// move, killed partway, finished by its name.
-					if _, _, own := c.ownTrashClaim(d.name); own && c.intentKeys.step(id) == stepReturned &&
-						!c.intentsHeld.holds(id) {
-						resume = c.finishTrashMove
-					}
-
-					if resumeErr := resume(ctx, d.name, id); resumeErr != nil {
-						mu.Lock()
-						failures = append(failures, fmt.Errorf("ceph: delete %s (%s) from the trash: %w",
-							d.name, d.handle, resumeErr))
-						hold.at = c.now()
-						c.holdTrash(d.handle, hold)
-						mu.Unlock()
-
-						continue
-					}
-					err = c.rbdCmdWithin(ctx, PurgeTimeout, noBlocklist("trash", "rm", d.handle)...)
-				}
-
-				// A BUILDER'S CLONE CARRYING ITS CAPTURE GENERATIONS is settled and deleted, not
-				// held as one a child reads (#1282, trashclaim.go). One that cannot be settled is
-				// reported and held, as one a child holds is.
-				// A CLAIM OF THIS CLIENT'S, LISTED UNDER ITS NAME OR SETTLED NOW, whose intent its
-				// delete by the id spends (#1443).
-				_, _, claimed := c.ownTrashClaim(d.name)
-
-				if _, settleable := settleableName(d.name); isImageNotEmpty(err) && settleable {
-					id := strings.TrimPrefix(d.handle, c.cfg.CachePool+"/")
-
-					settled, settleErr := c.settleCarriedGenerations(ctx, d.name, id)
-					if settleErr != nil {
-						mu.Lock()
-						failures = append(failures, fmt.Errorf("ceph: delete %s (%s) from the trash: %w",
-							d.name, d.handle, settleErr))
-						// ASKED AGAIN BY THE HOUR, NOT AT EVERY REMOVAL: a settlement refused
-						// costs a claim each time it is asked.
-						hold.at, hold.settleRefused = c.now(), true
-						c.holdTrash(d.handle, hold)
-						mu.Unlock()
-
-						continue
-					}
-
-					if settled {
-						claimed = true
-						err = c.rbdCmdWithin(ctx, PurgeTimeout, noBlocklist("trash", "rm", d.handle)...)
-					}
-				}
-
-				// A CLAIM OF THIS CLIENT'S DELETED BY ITS ID, ITS PROOF: an intent that outlived
-				// its move is spent (#1443).
-				var forgetErr error
-				if id := strings.TrimPrefix(d.handle, c.cfg.CachePool+"/"); err == nil && claimed &&
-					!c.intentsHeld.holds(id) {
-					forgetErr = c.forgetClaimIntent(ctx, id)
-				}
-
-				mu.Lock()
-				if forgetErr != nil {
-					failures = append(failures, forgetErr)
-				}
-
-				switch {
-				case err == nil:
-					purged++
-
-					if rootTrashName(d.name) {
-						c.rootPurges.Add(1)
-					}
-				case isImageNotEmpty(err):
-					hold.at = c.now()
-					c.holdTrash(d.handle, hold)
-				// AN ENOENT BY ITS EXIT STATUS OR ITS WORDS, proved by the trash's listing either
-				// way: rbd prints `(2) No such file or directory` for a keyring it cannot find too.
-				case exitedWith(err, enoent) || isNoSuchFile(err):
-					vanished = append(vanished, d)
-					absent = append(absent, fmt.Errorf("ceph: delete %s (%s) from the trash: %w",
-						d.name, d.handle, err))
-				default:
-					failures = append(failures, fmt.Errorf("ceph: delete %s (%s) from the trash: %w",
-						d.name, d.handle, err))
-				}
-				mu.Unlock()
+			resume := c.resumeTrashMove
+			// A CLAIM OF THIS CLIENT'S WHOSE INTENT SAYS ITS MOVE BACK LANDED (#1443): its own
+			// move, killed partway, finished by its name.
+			if _, _, own := c.ownTrashClaim(d.name); own && c.intentKeys.step(id) == stepReturned &&
+				!c.intentsHeld.holds(id) {
+				resume = c.finishTrashMove
 			}
-		})
-	}
 
-	for _, d := range deletions {
-		if ctx.Err() != nil {
-			break
+			if resumeErr := resume(ctx, d.name, id); resumeErr != nil {
+				mu.Lock()
+				failures = append(failures, fmt.Errorf("ceph: delete %s (%s) from the trash: %w",
+					d.name, d.handle, resumeErr))
+				hold.at = c.now()
+				c.holdTrash(d.handle, hold)
+				mu.Unlock()
+
+				return
+			}
+			err = c.rbdCmdWithin(ctx, PurgeTimeout, noBlocklist("trash", "rm", d.handle)...)
 		}
 
-		next <- d
+		// A BUILDER'S CLONE CARRYING ITS CAPTURE GENERATIONS is settled and deleted, not
+		// held as one a child reads (#1282, trashclaim.go). One that cannot be settled is
+		// reported and held, as one a child holds is.
+		// A CLAIM OF THIS CLIENT'S, LISTED UNDER ITS NAME OR SETTLED NOW, whose intent its
+		// delete by the id spends (#1443).
+		_, _, claimed := c.ownTrashClaim(d.name)
+
+		if _, settleable := settleableName(d.name); isImageNotEmpty(err) && settleable {
+			id := strings.TrimPrefix(d.handle, c.cfg.CachePool+"/")
+
+			settled, settleErr := c.settleCarriedGenerations(ctx, d.name, id)
+			if settleErr != nil {
+				mu.Lock()
+				failures = append(failures, fmt.Errorf("ceph: delete %s (%s) from the trash: %w",
+					d.name, d.handle, settleErr))
+				// ASKED AGAIN BY THE HOUR, NOT AT EVERY REMOVAL: a settlement refused
+				// costs a claim each time it is asked.
+				hold.at, hold.settleRefused = c.now(), true
+				c.holdTrash(d.handle, hold)
+				mu.Unlock()
+
+				return
+			}
+
+			if settled {
+				claimed = true
+				err = c.rbdCmdWithin(ctx, PurgeTimeout, noBlocklist("trash", "rm", d.handle)...)
+			}
+		}
+
+		// A CLAIM OF THIS CLIENT'S DELETED BY ITS ID, ITS PROOF: an intent that outlived
+		// its move is spent (#1443).
+		var forgetErr error
+		if id := strings.TrimPrefix(d.handle, c.cfg.CachePool+"/"); err == nil && claimed &&
+			!c.intentsHeld.holds(id) {
+			forgetErr = c.forgetClaimIntent(ctx, id)
+		}
+
+		mu.Lock()
+		if forgetErr != nil {
+			failures = append(failures, forgetErr)
+		}
+
+		switch {
+		case err == nil:
+			purged++
+
+			if rootTrashName(d.name) {
+				c.rootPurges.Add(1)
+			}
+			// A GENERATION'S DATA GONE FREES THE WRITER IT WAS CLONED FROM, which its move did not.
+			if generationTrashName(d.name) {
+				c.cacheRemovals.Add(1)
+			}
+		case isImageNotEmpty(err):
+			hold.at = c.now()
+			c.holdTrash(d.handle, hold)
+		// AN ENOENT BY ITS EXIT STATUS OR ITS WORDS, proved by the trash's listing either
+		// way: rbd prints `(2) No such file or directory` for a keyring it cannot find too.
+		case exitedWith(err, enoent) || isNoSuchFile(err):
+			vanished = append(vanished, d)
+			absent = append(absent, fmt.Errorf("ceph: delete %s (%s) from the trash: %w",
+				d.name, d.handle, err))
+		default:
+			failures = append(failures, fmt.Errorf("ceph: delete %s (%s) from the trash: %w",
+				d.name, d.handle, err))
+		}
+		mu.Unlock()
 	}
 
-	close(next)
-	wg.Wait()
+	// THE GENERATIONS FIRST, AND ALL OF THEM ENDED BEFORE THE REST IS ASKED: each is a clone
+	// of a retired writer in this same trash, which its deletion frees, and a writer asked
+	// before it would wait for the next pass. Whether a held entry is due is judged then too.
+	for _, batch := range [][]deletion{generations, deletions} {
+		next := make(chan deletion)
+
+		for range min(max(c.purgeWorkers, 1), len(batch)) {
+			wg.Go(func() {
+				for d := range next {
+					remove(d)
+				}
+			})
+		}
+
+		for _, d := range batch {
+			if ctx.Err() != nil {
+				break
+			}
+
+			if hold, ok := held[d.handle]; ok && !c.trashHeldDue(hold, now) {
+				c.holdTrash(d.handle, hold)
+
+				continue
+			}
+
+			next <- d
+		}
+
+		close(next)
+		wg.Wait()
+	}
 
 	gone, unproved := c.goneFromTrash(ctx, vanished, absent)
 	purged += gone
@@ -2229,6 +2314,13 @@ func (c *Client) purgeTrashEntries(ctx context.Context, budget *yieldBudget) (in
 	}
 
 	return purged, failures
+}
+
+// generationTrashName reports whether a trash entry is a generation removeCacheImage moved.
+func generationTrashName(name string) bool {
+	kind, _, ok := cacheImageName(name)
+
+	return ok && kind == "g"
 }
 
 // enoent is the exit status rbd answers ENOENT with.
@@ -3768,9 +3860,8 @@ func (c *Client) resumeTrashMove(ctx context.Context, name, idInTrash string) er
 		}
 	}
 
-	if kind, _, ok := cacheImageName(name); !goldenTrashName(name) && (!ok || kind != "v") &&
-		!originName.MatchString(name) {
-		return fmt.Errorf("ceph: %s is not a cache volume, whose name is never made again, so its "+
+	if _, _, ok := cacheImageName(name); !goldenTrashName(name) && !ok && !originName.MatchString(name) {
+		return fmt.Errorf("ceph: %s is not a cache image, whose name is never made again, so its "+
 			"interrupted trash move is left for an operator (`rbd trash mv` of the name, once nothing can "+
 			"make it again)", bounded(name))
 	}
@@ -3815,7 +3906,7 @@ func (c *Client) finishTrashMove(ctx context.Context, name, idInTrash string) er
 // image. `rbd trash rm` prints different prose than `rbd rm`, so the errno is the
 // stable part measured against both commands.
 func isImageNotEmpty(err error) bool {
-	return exitedWith(err, 39)
+	return exitedWith(err, 39) || errors.Is(err, errStillCloned)
 }
 
 func retentionHours(key string) int {

@@ -375,7 +375,7 @@ func TestEvictingToAGoalStopsWithinAStepOfIt(t *testing.T) {
 	// THE ORDER THE PLAN SAID, which is the oldest unused first.
 	var removed []string
 	for _, call := range f.calls {
-		if slices.Contains(call, "rm") && !slices.Contains(call, "lock") {
+		if removesGeneration(call) {
 			removed = append(removed, call[len(call)-1])
 		}
 	}
@@ -528,7 +528,7 @@ func TestEveryEvictionStepIsPurgedBeforeThePoolIsRead(t *testing.T) {
 	run := c.run
 	c.run = func(ctx context.Context, bin string, args []string) ([]byte, error) {
 		switch {
-		case slices.Contains(args, "rm") && !slices.Contains(args, "lock"):
+		case removesGeneration(args):
 			removedSince = true
 		case slices.Contains(args, "trash") && slices.Contains(args, "list"):
 			removedSince = false

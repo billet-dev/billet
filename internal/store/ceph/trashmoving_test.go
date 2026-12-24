@@ -14,20 +14,28 @@ import (
 func TestAnInterruptedTrashMoveIsFinishedAndDeleted(t *testing.T) {
 	t.Parallel()
 
-	f := newCacheFake()
-	f.trashMoving = map[string]bool{"id-moving": true}
-	f.trash["id-moving"] = "cache-v-1794148981-5ffb13c7646acb490f1ceff2"
-	c := cacheClient(t, f)
+	for _, name := range []string{
+		"cache-v-1794148981-5ffb13c7646acb490f1ceff2", "cache-g-1794148981-5ffb13c7646acb490f1ceff2",
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
 
-	purged, err := c.PurgeTrash(t.Context())
-	if err != nil || purged != 1 {
-		t.Fatalf("PurgeTrash = %d, %v; want the interrupted move finished and deleted", purged, err)
-	}
-	if _, ok := f.trash["id-moving"]; ok {
-		t.Fatal("the entry is still in the trash")
-	}
-	if f.countCalls("trash", "mv", "billet-cache/cache-v-1794148981-5ffb13c7646acb490f1ceff2") != 1 {
-		t.Fatal("the interrupted move was not resumed by its name")
+			f := newCacheFake()
+			f.trashMoving = map[string]bool{"id-moving": true}
+			f.trash["id-moving"] = name
+			c := cacheClient(t, f)
+
+			purged, err := c.PurgeTrash(t.Context())
+			if err != nil || purged != 1 {
+				t.Fatalf("PurgeTrash = %d, %v; want the interrupted move finished and deleted", purged, err)
+			}
+			if _, ok := f.trash["id-moving"]; ok {
+				t.Fatal("the entry is still in the trash")
+			}
+			if f.countCalls("trash", "mv", "billet-cache/"+name) != 1 {
+				t.Fatal("the interrupted move was not resumed by its name")
+			}
+		})
 	}
 }
 

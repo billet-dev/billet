@@ -645,6 +645,18 @@ func (f *cacheFake) snap(args []string) ([]byte, error) {
 			}
 		}
 
+		// A SNAPSHOT A CLONE READS OUTLIVES ITS PURGE, in the image's trash namespace, which
+		// only --all lists (measured 2026-12-24, Ceph 20.2.3).
+		if slices.Contains(args, "--all") && len(snapshots) == 0 {
+			for _, parent := range f.parents {
+				if strings.HasPrefix(parent, image+"@") {
+					snapshots = append(snapshots, entry{Name: "trashed-" + strings.TrimPrefix(parent, image+"@")})
+
+					break
+				}
+			}
+		}
+
 		return json.Marshal(snapshots)
 	case "create":
 		f.snapshots[args[1]] = true
@@ -2900,8 +2912,8 @@ func TestPurgeTrashDeletesDiscardedRootDisksAndCacheVolumesUnderItsOwnBound(t *t
 		}
 	}
 
-	if n != 2 {
-		t.Errorf("purged %d, want the root disk and the cache volume that could be deleted", n)
+	if n != 3 {
+		t.Errorf("purged %d, want the root disk, the cache volume and the generation that could be deleted", n)
 	}
 
 	if _, ok := f.trash["id-b-root"]; ok {
@@ -2912,14 +2924,17 @@ func TestPurgeTrashDeletesDiscardedRootDisksAndCacheVolumesUnderItsOwnBound(t *t
 		t.Error("a discarded cache volume was left in the trash")
 	}
 
+	if _, ok := f.trash["id-f-generation"]; ok {
+		t.Error("a generation eviction moved there was left in the trash")
+	}
+
 	for id, why := range map[string]string{
-		"id-c-parent":     "a parent a child still reads",
-		"id-e-other":      "an image that is not billet's",
-		"id-f-generation": "a cache generation, which the purge never deletes",
-		"id-g-lookalike":  "a name shaped like a cache volume that billet did not give",
-		"id-h-padded":     "a zero-padded second, which billet never prints",
-		"id-0refused":     "the first refused image",
-		"id-1refused":     "the second refused image",
+		"id-c-parent":    "a parent a child still reads",
+		"id-e-other":     "an image that is not billet's",
+		"id-g-lookalike": "a name shaped like a cache volume that billet did not give",
+		"id-h-padded":    "a zero-padded second, which billet never prints",
+		"id-0refused":    "the first refused image",
+		"id-1refused":    "the second refused image",
 	} {
 		if _, ok := f.trash[id]; !ok {
 			t.Errorf("%s was deleted from the trash", why)
@@ -2960,6 +2975,24 @@ func TestPurgeTrashLeavesAReferencedParentWithoutAnError(t *testing.T) {
 	if _, ok := f.trash["id-parent"]; !ok {
 		t.Error("a parent a child still reads was deleted")
 	}
+}
+
+// removesGeneration reports whether an rbd call takes a generation out of the pool: its move
+// to the trash, or the `rbd rm` eviction no longer runs, never a purge's `trash rm`.
+func removesGeneration(call []string) bool {
+	if !slices.ContainsFunc(call, func(arg string) bool { return strings.HasPrefix(arg, "billet-cache/cache-g-") }) {
+		return false
+	}
+
+	return slices.Contains(call, "trash") && slices.Contains(call, "mv") ||
+		slices.Contains(call, "rm") && !slices.Contains(call, "trash") && !slices.Contains(call, "snap")
+}
+
+// generationRemoved reports whether any call took handle out of the pool.
+func generationRemoved(f *cacheFake, handle string) bool {
+	return slices.ContainsFunc(f.calls, func(call []string) bool {
+		return removesGeneration(call) && slices.Contains(call, handle)
+	})
 }
 
 // isRemoval reports whether an rbd call deletes an image's data: `rbd rm` or
@@ -3261,18 +3294,14 @@ func TestFailedCreateAndSnapshotCleanupTrashTheVolumeAndRemoveTheCandidate(t *te
 					continue
 				}
 
-				if slices.Contains(call, "trash") {
-					t.Errorf("the candidate generation went to the trash: %v", call)
-				}
-
-				if slices.Contains(call, "rm") {
+				if removesGeneration(call) {
 					candidates++
 				}
 			}
 		}
 
 		if candidates != 1 {
-			t.Errorf("the candidate generation was removed with rbd rm %d times, want 1", candidates)
+			t.Errorf("the candidate generation was removed %d times, want 1", candidates)
 		}
 
 		for snapshot := range f.snapshots {
@@ -3281,8 +3310,8 @@ func TestFailedCreateAndSnapshotCleanupTrashTheVolumeAndRemoveTheCandidate(t *te
 			}
 		}
 
-		if n, err := c.PurgeTrash(t.Context()); err != nil || n != 1 || len(f.trash) != 0 {
-			t.Errorf("PurgeTrash = %d, %v, trash %v; want the volume deleted", n, err, f.trash)
+		if n, err := c.PurgeTrash(t.Context()); err != nil || n != 2 || len(f.trash) != 0 {
+			t.Errorf("PurgeTrash = %d, %v, trash %v; want the volume and the candidate deleted", n, err, f.trash)
 		}
 
 		requireCacheImageRules(t, f.calls, "snap purge", "trash mv")
@@ -3351,8 +3380,8 @@ func TestFailedCreateAndSnapshotCleanupTrashTheVolumeAndRemoveTheCandidate(t *te
 			t.Fatalf("Discard once the snapshot could be purged: %v", err)
 		}
 
-		if n, err := c.PurgeTrash(t.Context()); err != nil || n != 1 || len(f.trash) != 0 {
-			t.Errorf("PurgeTrash = %d, %v, trash %v; want the volume deleted", n, err, f.trash)
+		if n, err := c.PurgeTrash(t.Context()); err != nil || n != 2 || len(f.trash) != 0 {
+			t.Errorf("PurgeTrash = %d, %v, trash %v; want the volume and the candidate deleted", n, err, f.trash)
 		}
 	})
 }

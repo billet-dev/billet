@@ -767,7 +767,7 @@ func TestTheSweepTakesTheSupersededBeforeTheMarked(t *testing.T) {
 
 	c := evictingClient(t, f, func(ctx context.Context, bin string, args []string) ([]byte, error) {
 		if i := slices.IndexFunc(args, func(a string) bool { return strings.Contains(a, "/cache-g-") }); i > 0 &&
-			slices.Contains(args, "rm") && !slices.Contains(args, "snap") {
+			removesGeneration(args) {
 			removed = append(removed, args[i])
 		}
 
