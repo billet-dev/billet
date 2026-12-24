@@ -69,7 +69,7 @@ func (c *Client) waitForQuietIO(ctx context.Context, budget *yieldBudget) {
 	}
 
 	waited := time.Duration(0)
-	for waited < purgeQuietMax {
+	for waited < purgeQuietMax && !c.sweepOver(ctx) {
 		full, known := c.ioPressure()
 		if !known || full < purgePressureLimit || !budget.take(purgeQuietPoll) {
 			return
