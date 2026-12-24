@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"slices"
 	"strconv"
 	"strings"
@@ -717,6 +718,8 @@ func (f *cacheFake) image(verb string, tail, all []string) ([]byte, error) {
 		f.images[tail[1]] = true
 		f.parents[tail[1]] = tail[0]
 		f.depths[tail[1]] = depth
+		// A CLONE TAKES ITS PARENT'S METADATA, as rbd's does.
+		f.metadata[tail[1]] = maps.Clone(f.metadata[parent])
 
 		return nil, nil
 	case "flatten":

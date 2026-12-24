@@ -1,6 +1,8 @@
 package ceph
 
 import (
+	"context"
+	"errors"
 	"fmt"
 	"slices"
 	"strconv"
@@ -64,9 +66,10 @@ func TestAKeyIsWrittenWholeEveryEighthPublication(t *testing.T) {
 		if got, found, err := c.cloneDepth(t.Context(), candidate.Handle); got != depth || !found || err != nil {
 			t.Errorf("publication %d records depth %d, %v, %v, want %d", i+1, got, found, err, depth)
 		}
-		// WHAT AN OLDER BILLET READS, which refuses a cache recorded deeper than eight.
-		if got := f.metadata[candidate.Handle][lineageField]; got != strconv.Itoa(min(depth, 8)) {
-			t.Errorf("publication %d tells an older billet its depth is %q, want %d", i+1, got, min(depth, 8))
+		// WHAT AN OLDER BILLET READS: one at eight it copies whole for every job that clones
+		// it, and one deeper it refuses.
+		if got := f.metadata[candidate.Handle][lineageField]; got != strconv.Itoa(min(depth, 7)) {
+			t.Errorf("publication %d tells an older billet its depth is %q, want %d", i+1, got, min(depth, 7))
 		}
 	}
 
@@ -91,14 +94,16 @@ func TestACloneDepthIsReadAsNoLessThanItIs(t *testing.T) {
 		unrecorded    bool
 		refused       bool
 	}{
-		"shallow":                                  {lineage: "7", want: 7},
-		"deep":                                     {lineage: "8", deep: "13", want: 13},
-		"an older billet's at its own limit":       {lineage: "8", want: 8},
+		"shallow":                                  {lineage: "6", want: 6},
+		"deep":                                     {lineage: "7", deep: "13", want: 13},
+		"an older billet's as deep as it says":     {lineage: "7", want: 7},
+		"an older billet's clone of a deep one":    {lineage: "8", deep: "14", want: maxCacheCloneDepth},
+		"an older billet's clone of its own":       {lineage: "8", want: maxCacheCloneDepth},
 		"written whole by an older one":            {lineage: "0", deep: "12", want: 0},
 		"grown by an older one":                    {lineage: "3", deep: "12", want: 3},
-		"a stale depth under the limit":            {lineage: "8", deep: "2", want: 8},
-		"a depth nothing can read":                 {lineage: "8", deep: "many", want: maxCacheCloneDepth},
-		"a depth past the limit":                   {lineage: "8", deep: "99", want: maxCacheCloneDepth},
+		"a stale depth under the limit":            {lineage: "7", deep: "2", want: 7},
+		"a depth nothing can read":                 {lineage: "7", deep: "many", want: maxCacheCloneDepth},
+		"a depth past the limit":                   {lineage: "7", deep: "99", want: maxCacheCloneDepth},
 		"no depth recorded":                        {deep: "12", unrecorded: true},
 		"a lineage past what any billet writes":    {lineage: "9", refused: true},
 		"a lineage that is not a number of clones": {lineage: "-1", refused: true},
@@ -171,5 +176,44 @@ func TestAPurgeAsksOnlyAboutTheWriterItFreed(t *testing.T) {
 				t.Errorf("the other writer was asked about %d times, want %d", asks, tc.others)
 			}
 		})
+	}
+}
+
+// A PASS CUT SHORT KEEPS WHAT WAS FREED: the writer it did not reach is asked about by the next.
+func TestACutPassKeepsWhatADeletionFreed(t *testing.T) {
+	t.Parallel()
+
+	f := newCacheFake()
+	var stop context.CancelFunc
+	c := cacheClient(t, f, withRunner(func(ctx context.Context, bin string, args []string) ([]byte, error) {
+		out, err := f.run(ctx, bin, args)
+		if stop != nil && slices.Contains(args, "billet-cache/id-root") {
+			stop()
+		}
+
+		return out, err
+	}))
+	writer := orphanVolume(time.Now(), 'b')
+	f.trash["id-writer"] = strings.TrimPrefix(writer, "billet-cache/")
+	f.parents["billet-cache/child"] = writer + "@g1"
+	if _, err := c.PurgeTrash(t.Context()); err != nil {
+		t.Fatalf("PurgeTrash: %v", err)
+	}
+
+	delete(f.parents, "billet-cache/child")
+	c.freeParentOf("billet-cache/id-writer", true)
+
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	stop = cancel
+	// CUT WHILE A FINISHED JOB'S ROOT DISK IS DELETED, which goes before the writers.
+	f.trash["id-root"] = "billet-624131f5"
+	if n, err := c.PurgeTrash(ctx); n != 1 || !errors.Is(err, context.Canceled) {
+		t.Fatalf("PurgeTrash = %d, %v; want it cut before the writer", n, err)
+	}
+	stop = nil
+
+	if n, err := c.PurgeTrash(t.Context()); n != 1 || err != nil {
+		t.Errorf("PurgeTrash = %d, %v, want the freed writer deleted", n, err)
 	}
 }

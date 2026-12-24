@@ -9,7 +9,6 @@ import (
 	"encoding/json"
 	"os"
 	"os/exec"
-	"strings"
 	"testing"
 	"time"
 
@@ -50,10 +49,6 @@ func TestARealKeysChainStaysInsideTheKernels(t *testing.T) {
 		ctx, cancel := context.WithTimeout(context.WithoutCancel(t.Context()), 5*time.Minute)
 		defer cancel()
 
-		// THE CHAIN IS DEEPER THAN realRemoveKeys' OWN ROUNDS, so eviction unwinds it first.
-		if err := c.Evict(ctx, 0); err != nil {
-			t.Logf("cleanup: evict: %v", err)
-		}
 		realRemoveKeys(ctx, t, bin, cfg.CachePool, c, handles, key)
 	})
 
@@ -130,7 +125,21 @@ func TestARealKeysChainStaysInsideTheKernels(t *testing.T) {
 	if deepest != maxCacheCloneDepth {
 		t.Errorf("the deepest image mapped had %d ancestors, want %d", deepest, maxCacheCloneDepth)
 	}
-	if got := strings.TrimSpace(previous); got == "" {
-		t.Error("nothing was published")
+
+	// ONE PASS UNWINDS BOTH CHAINS, asking after each generation only about the writer it was
+	// cloned from, which the parent rbd names in the trash is.
+	began := time.Now()
+	if err := c.Evict(t.Context(), time.Nanosecond); err != nil {
+		t.Errorf("Evict: %v", err)
+	}
+	entries, err := c.trashEntries(t.Context())
+	if err != nil {
+		t.Fatalf("list the trash: %v", err)
+	}
+	t.Logf("MEASURED: one pass took %s and left %d in the trash", time.Since(began).Round(time.Second), len(entries))
+	// THE CURRENT GENERATION'S OWN CHAIN STAYS: a writer and a generation below it, and its writer.
+	if len(entries) > 3 {
+		t.Errorf("one pass left %d entries in the trash, want the current generation's own chain alone: %+v",
+			len(entries), entries)
 	}
 }

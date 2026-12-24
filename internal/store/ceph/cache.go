@@ -39,9 +39,11 @@ const (
 	// at most, or at 13 in a key's first chain, whose first one has one ancestor, so the volume
 	// a job maps has 15 at most.
 	maxCacheCloneDepth = 15
-	// recordedCloneDepth is the deepest an older billet reads from the lineage field, and
-	// refuses a cache past, so a deeper one is recorded in deepCloneField too.
-	recordedCloneDepth   = 8
+	// recordedCloneDepth is the most the lineage field says, whose readers include an older
+	// billet: it refuses a cache recorded deeper than 8, and copies one recorded at 8 whole for
+	// every job that clones it, while the job waits. At 7 it clones, and writes whole only what
+	// it publishes. The depth from there on is in deepCloneField.
+	recordedCloneDepth   = 7
 	lineageField         = cacheMetaPrefix + "lineage"
 	deepCloneField       = cacheMetaPrefix + "clone_depth"
 	cacheCompactionLimit = 10 * time.Minute
@@ -991,7 +993,9 @@ func (c *Client) snapshotNamedAt(
 //
 // THE LINEAGE FIELD DECIDES BELOW ITS LIMIT, whatever the other says: a clone takes its parent's
 // metadata, so an older billet's clone carries a clone_depth nobody updated. One that is missing,
-// stale or unreadable at the limit reads as the limit or as the deepest, never as less.
+// stale or unreadable at the limit reads as the limit or as the deepest, never as less. A lineage
+// past the limit is an older billet's clone of a cache at it, whose clone_depth is its parent's,
+// so it reads as the deepest.
 func (c *Client) cloneDepth(ctx context.Context, handle string) (int, bool, error) {
 	value, found, err := c.metaGet(ctx, handle, lineageField)
 	if err != nil || !found {
@@ -999,11 +1003,14 @@ func (c *Client) cloneDepth(ctx context.Context, handle string) (int, bool, erro
 	}
 
 	depth, err := strconv.Atoi(value)
-	if err != nil || depth < 0 || depth > recordedCloneDepth {
+	if err != nil || depth < 0 || depth > recordedCloneDepth+1 {
 		return 0, false, fmt.Errorf("invalid lineage depth %q", bounded(value))
 	}
 	if depth < recordedCloneDepth {
 		return depth, true, nil
+	}
+	if depth > recordedCloneDepth {
+		return maxCacheCloneDepth, true, nil
 	}
 
 	value, found, err = c.metaGet(ctx, handle, deepCloneField)
@@ -2008,7 +2015,8 @@ func (c *Client) holdTrash(handle string, hold trashHold) {
 //
 // THE ONE WRITER, NOT ALL OF THEM: eviction purges between its rounds, and on the reference
 // deployment on 2026-12-24 the trash held 3,389 writers, so asking each again after every
-// removal kept a sweep from unwinding a lineage within its time.
+// removal kept a sweep from unwinding a lineage within its time. An entry anything else held, or
+// one whose child another node deleted, is asked about within trashHeldRecheck.
 func (c *Client) freeParentOf(parent string, known bool) {
 	if !known {
 		c.cacheRemovals.Add(1)
@@ -3272,7 +3280,7 @@ func evictionRoundGap(retry time.Duration) time.Duration {
 // compacted at maxCacheCloneDepth levels, a writer and a generation per
 // publication, so a lineage a compaction cut off is at most half that many
 // generations deep, and each round unwinds one.
-const evictionRounds = (maxCacheCloneDepth + 1) / 2
+const evictionRounds = (maxCacheCloneDepth+1)/2 + 1
 
 // supersededGrace is how long a generation its key's pointer has moved past is
 // kept after its last use. What it covers is a job that read the old pointer,
