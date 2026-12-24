@@ -97,6 +97,11 @@ func Init(ctx context.Context, env cli.Env, args []string) error {
 		return cmdInitHomes(ctx, env, args[1:])
 	}
 
+	// `billet init waker-token` makes the token a browser deployment's waker is called with.
+	if len(args) > 0 && args[0] == "waker-token" {
+		return cmdInitWakerToken(ctx, env, args[1:])
+	}
+
 	// `billet init hybrid` writes a DIRECTORY -- a Terraform root, an inventory
 	// with both hosts, a playbook, the collection pin and a runbook -- rather
 	// than one config, so it is its own command with its own flags.

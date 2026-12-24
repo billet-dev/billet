@@ -37,9 +37,6 @@ type StartAgentResult struct {
 // reads the rest from get_workspace. internal/app holds it within the edge's write timeout.
 const StartCallFor = 45 * time.Second
 
-// startCallFor is StartCallFor, a test's to shorten.
-var startCallFor = StartCallFor
-
 // startNotFollowed answers a call whose caller stopped asking while its start was followed: the
 // start was accepted, and its workspace's agent shows what became of it.
 var startNotFollowed = &api.Refusal{Status: http.StatusServiceUnavailable, Code: api.CodeUnavailable,
@@ -63,7 +60,7 @@ func startAgentTool(ops *api.WorkspaceOps) tool {
 		Annotations: &sdk.ToolAnnotations{Title: "Start a workspace's agent", DestructiveHint: boolPtr(true),
 			OpenWorldHint: boolPtr(false)}},
 		func(ctx context.Context, g *webauth.Grant, in startAgentArgs) (StartAgentResult, *api.Refusal) {
-			deadline := time.Now().Add(startCallFor)
+			deadline := time.Now().Add(StartCallFor)
 
 			started, refused := ops.StartAgent(ctx, g, in.ID, in.Restart, in.NewConversation)
 			if refused != nil {

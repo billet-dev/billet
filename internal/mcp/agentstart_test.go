@@ -6,6 +6,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/billet-dev/billet/internal/api"
@@ -119,52 +120,53 @@ func TestTheToolStartsAnAgentAndSaysWhatBecameOfIt(t *testing.T) {
 
 // A CALL FOLLOWS ITS START ONLY FOR WHAT IS LEFT OF ITS OWN BOUND once its proofs and its ask are
 // done: none where they spent it, answering the start accepted and starting at once, and the rest
-// where some is left, at least one show among it. Not parallel: it shortens the bound every call
-// reads.
+// where some is left, a show at once and one every two seconds. On a bubble's clock, so the times
+// are exact however busy the machine is.
 func TestACallFollowsOnlyWhatIsLeftOfItsBound(t *testing.T) {
-	kept := startCallFor
-
-	t.Cleanup(func() { startCallFor = kept })
+	t.Parallel()
 
 	for name, c := range map[string]struct {
-		bound, ask time.Duration
-		shown      bool
+		ask, took time.Duration
+		shows     int32
 	}{
-		"its ask spent it":   {bound: 50 * time.Millisecond, ask: 100 * time.Millisecond},
-		"some of it is left": {bound: 6 * time.Second, ask: 3 * time.Second, shown: true},
+		"its ask spent it":     {ask: StartCallFor + 5*time.Second, took: StartCallFor + 5*time.Second},
+		"its ask spent it all": {ask: StartCallFor, took: StartCallFor},
+		"some of it is left":   {ask: StartCallFor - 5*time.Second, took: StartCallFor, shows: 3},
 	} {
-		startCallFor = c.bound
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
 
-		b := startingOf(apiwire.AgentStartStarting)
-		b.slow = c.ask
+			synctest.Test(t, func(t *testing.T) {
+				b := startingOf(apiwire.AgentStartStarting)
+				b.slow = c.ask
 
-		var shows atomic.Int32
+				var shows atomic.Int32
 
-		b.shown = func(*startingBackend) { shows.Add(1) }
+				b.shown = func(*startingBackend) { shows.Add(1) }
 
-		srv := edge(t, Handler(api.NewWorkspaceOps(b), api.NewScheduleOps(nil, time.Now), "test"),
-			grants{"me": token(t, "1001")})
-		me := session(t, srv, "me", "", nil)
+				h := Handler(api.NewWorkspaceOps(b), api.NewScheduleOps(nil, time.Now), "test")
+				me := connect(t, "http://billet.example.com", headers{set: map[string]string{"X-Person": "me"},
+					over: inProcess{authenticated(h, grants{"me": token(t, "1001")}, true)}})
 
-		asked := time.Now()
-		res := call(t, me, "start_workspace_agent", map[string]any{"id": mine})
-		took := time.Since(asked)
+				asked := time.Now()
+				res := call(t, me, "start_workspace_agent", map[string]any{"id": mine})
+				took := time.Since(asked)
 
-		if res.IsError {
-			t.Fatalf("%s: the start was refused: %+v", name, res)
-		}
+				if res.IsError {
+					t.Fatalf("the start was refused: %+v", res)
+				}
 
-		var got StartAgentResult
+				var got StartAgentResult
 
-		structured(t, res, &got)
+				structured(t, res, &got)
 
-		// NEVER PAST ITS OWN BOUND, counted from the call's start, its ask spent among it, by more than the
-		// answer's own writing.
-		limit := max(c.bound, c.ask) + 1500*time.Millisecond
-		if got.Request != aStart || got.Outcome != apiwire.AgentStartStarting || got.Agent != nil ||
-			(shows.Load() > 0) != c.shown || took > limit {
-			t.Fatalf("%s: answered %+v after %d shows and %v", name, got, shows.Load(), took)
-		}
+				if got.Request != aStart || got.Outcome != apiwire.AgentStartStarting || got.Agent != nil ||
+					shows.Load() != c.shows || took != c.took {
+					t.Fatalf("answered %+v after %d shows and %v, want %d shows and %v",
+						got, shows.Load(), took, c.shows, c.took)
+				}
+			})
+		})
 	}
 }
 

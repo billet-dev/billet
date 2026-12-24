@@ -114,7 +114,7 @@ output "billet_config" {
           store = { s3 = { bucket = aws_s3_bucket.contexts.bucket, region = local.region, prefix = "contexts" } }
         }
       }
-    }, jsondecode(local.ledger ? jsonencode({ identity_dir = "/var/lib/billet/server", state = local.ledger_state }) : "{}"))
+    }, local.server_idle_stop, jsondecode(local.ledger ? jsonencode({ identity_dir = "/var/lib/billet/server", state = local.ledger_state }) : "{}"))
 
     # WHERE billet-backup.timer'S ARCHIVES GO (#2237): this module's backups bucket, under its own key.
     backup = {
@@ -180,7 +180,7 @@ output "converge_inventory" {
       {
         release = { version = var.billet_version, automatic = false }
 
-        server = merge(local.server_ledger, {
+        server = merge(local.server_ledger, local.server_idle_stop, {
           listen        = "127.0.0.1:7717"
           max_vcpu      = var.max_vcpu
           max_memory    = var.max_memory
@@ -314,4 +314,19 @@ output "deployment_id" {
     condition     = var.deployment_id == null || var.deployment_id == local.deployment_id
     error_message = "deployment_id names another identity than the one this deployment was given at its first apply, which billet holds and will not change. Pass that one (the deployment_id output), or none."
   }
+}
+
+output "waker_url" {
+  description = "Where a client POSTs to wake a stopped host before it connects to the edge; null without scale_to_zero."
+  value       = one(aws_lambda_function_url.waker[*].function_url)
+}
+
+output "waker_function_arn" {
+  description = "The waker's function, on which an AWS_IAM caller in this account needs lambda:InvokeFunctionUrl and lambda:InvokeFunction; null without scale_to_zero."
+  value       = one(aws_lambda_function.waker[*].arn)
+}
+
+output "waker_log_group" {
+  description = "The log group holding one line for each call to the waker: who called, and whether it started the host; null without scale_to_zero."
+  value       = one(aws_cloudwatch_log_group.waker[*].name)
 }

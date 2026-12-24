@@ -128,7 +128,7 @@ override_resource {
 override_resource {
   target          = aws_instance.host
   override_during = plan
-  values          = { id = "i-0host" }
+  values          = { id = "i-0host", instance_state = "running" }
 }
 
 override_resource {
@@ -1552,5 +1552,292 @@ run "a_name_spelling_the_owner_placeholder_is_kept" {
       ["arn:aws:s3:::decafbaddecafbaddecafbaddecafbad-artifacts-123456789012/billet-microvm-images/5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e/billet-*"]
     )
     error_message = "a deployment named the owner placeholder had its bucket's name rewritten in its grant"
+  }
+}
+
+# SCALE TO ZERO (#2256): nothing of it unless asked for.
+run "a_deployment_stops_nothing_by_default" {
+  command = plan
+
+  assert {
+    condition     = length(aws_iam_role_policy.host_idle_stop) == 0 && length(aws_lambda_function.waker) == 0 && length(aws_lambda_function_url.waker) == 0 && length(aws_iam_role.wake) == 0 && length(aws_iam_role.waker) == 0 && length(aws_sqs_queue.wake_failed) == 0 && length(aws_scheduler_schedule_group.wake) == 0
+    error_message = "a deployment that did not ask for scale_to_zero is given some of it"
+  }
+
+  assert {
+    condition     = !contains(keys(output.converge_inventory.billet_config.server), "idle_stop") && output.waker_url == null
+    error_message = "a deployment that did not ask for scale_to_zero is configured to stop its host"
+  }
+}
+
+run "scale_to_zero_stops_one_host_and_wakes_it" {
+  command = plan
+
+  variables {
+    scale_to_zero       = true
+    edge_url            = "https://browsers.example.com"
+    waker_token_sha256s = ["1111111111111111111111111111111111111111111111111111111111111111", "2222222222222222222222222222222222222222222222222222222222222222"]
+  }
+
+  override_resource {
+    target          = aws_sqs_queue.wake_failed
+    override_during = plan
+    values          = { arn = "arn:aws:sqs:eu-west-1:123456789012:browsers-test-wake-failed" }
+  }
+
+  override_resource {
+    target          = aws_iam_role.wake
+    override_during = plan
+    values          = { arn = "arn:aws:iam::123456789012:role/browsers-test-wake" }
+  }
+
+  override_resource {
+    target          = aws_cloudwatch_log_group.waker
+    override_during = plan
+    values          = { arn = "arn:aws:logs:eu-west-1:123456789012:log-group:/aws/lambda/browsers-test-waker" }
+  }
+
+  assert {
+    condition = { for s in jsondecode(aws_iam_role_policy.host_idle_stop[0].policy).Statement : s.Sid => s.Resource } == {
+      BilletIdleStopHost         = ["arn:aws:ec2:eu-west-1:123456789012:instance/i-0host"]
+      BilletIdleStopWake         = ["arn:aws:scheduler:eu-west-1:123456789012:schedule/browsers-test-wake/browsers-test-????????????????????"]
+      BilletIdleStopPassWakeRole = ["arn:aws:iam::123456789012:role/browsers-test-wake"]
+      BilletIdleStopFailedWakes  = ["arn:aws:sqs:eu-west-1:123456789012:browsers-test-wake-failed"]
+    }
+    error_message = "the host's idle-stop grant is not on its own instance, schedules, wake role and queue"
+  }
+
+  assert {
+    condition     = !strcontains(aws_iam_role_policy.host_idle_stop[0].policy, "StartInstances")
+    error_message = "the host may start an instance"
+  }
+
+  assert {
+    condition = { for s in jsondecode(aws_iam_role_policy.wake[0].policy).Statement : s.Action => s.Resource } == {
+      "ec2:StartInstances" = "arn:aws:ec2:eu-west-1:123456789012:instance/i-0host"
+      "sqs:SendMessage"    = "arn:aws:sqs:eu-west-1:123456789012:browsers-test-wake-failed"
+    }
+    error_message = "the wake's role does more than start the host and say what failed"
+  }
+
+  assert {
+    condition = jsondecode(aws_iam_role.wake[0].assume_role_policy).Statement[0].Principal.Service == "scheduler.amazonaws.com" && jsondecode(aws_iam_role.wake[0].assume_role_policy).Statement[0].Condition.StringEquals == {
+      "aws:SourceAccount" = "123456789012"
+      "aws:SourceArn"     = "arn:aws:scheduler:eu-west-1:123456789012:schedule-group/browsers-test-wake"
+    }
+    error_message = "the wake's role trusts something besides this deployment's own schedules"
+  }
+
+  assert {
+    condition = { for s in jsondecode(aws_iam_role_policy.waker[0].policy).Statement : s.Sid => s } == {
+      ReadTheHostsState = { Sid = "ReadTheHostsState", Effect = "Allow", Action = "ec2:DescribeInstances", Resource = "*" }
+      StartTheHost      = { Sid = "StartTheHost", Effect = "Allow", Action = "ec2:StartInstances", Resource = "arn:aws:ec2:eu-west-1:123456789012:instance/i-0host" }
+      Logs              = { Sid = "Logs", Effect = "Allow", Action = ["logs:CreateLogStream", "logs:PutLogEvents"], Resource = "arn:aws:logs:eu-west-1:123456789012:log-group:/aws/lambda/browsers-test-waker:*" }
+    }
+    error_message = "the waker does more than read and start the host, and log"
+  }
+
+  assert {
+    condition = aws_lambda_function.waker[0].environment[0].variables == tomap({
+      BILLET_INSTANCE_ID         = "i-0host"
+      BILLET_EDGE_URL            = "https://browsers.example.com"
+      BILLET_WAKER_TOKEN_SHA256S = "1111111111111111111111111111111111111111111111111111111111111111,2222222222222222222222222222222222222222222222222222222222222222"
+    })
+    error_message = "the waker is not given this host, its edge and both tokens' hashes"
+  }
+
+  assert {
+    condition = (aws_lambda_function_url.waker[0].authorization_type == "NONE"
+      && aws_lambda_permission.waker_public_url[0].action == "lambda:InvokeFunctionUrl" && aws_lambda_permission.waker_public_url[0].principal == "*" && aws_lambda_permission.waker_public_url[0].function_url_auth_type == "NONE"
+    && aws_lambda_permission.waker_public_invoke[0].action == "lambda:InvokeFunction" && aws_lambda_permission.waker_public_invoke[0].principal == "*" && aws_lambda_permission.waker_public_invoke[0].invoked_via_function_url == true)
+    error_message = "a waker with tokens is not reachable, through its URL alone, by a client with no AWS credentials"
+  }
+
+  assert {
+    condition = output.converge_inventory.billet_config.server.idle_stop == {
+      after = "15m"
+      wake = {
+        role        = "arn:aws:iam::123456789012:role/browsers-test-wake"
+        group       = "browsers-test-wake"
+        prefix      = "browsers-test"
+        dead_letter = "arn:aws:sqs:eu-west-1:123456789012:browsers-test-wake-failed"
+      }
+    }
+    error_message = "the host is not configured to stop when idle and be woken by this module's schedules"
+  }
+
+  assert {
+    condition     = yamldecode(output.billet_config).server.idle_stop == output.converge_inventory.billet_config.server.idle_stop
+    error_message = "billet_config does not say what the converge's inventory says of the idle stop"
+  }
+}
+
+# WITHOUT A TOKEN THE URL IS NEVER PUBLIC.
+run "a_waker_with_no_token_takes_iam_callers_alone" {
+  command = plan
+
+  variables {
+    scale_to_zero = true
+  }
+
+  assert {
+    condition     = aws_lambda_function_url.waker[0].authorization_type == "AWS_IAM" && !contains(keys(aws_lambda_function.waker[0].environment[0].variables), "BILLET_WAKER_TOKEN_SHA256S")
+    error_message = "a waker given no token is open to anyone"
+  }
+
+  assert {
+    condition     = length(aws_lambda_permission.waker_public_url) == 0 && length(aws_lambda_permission.waker_public_invoke) == 0
+    error_message = "a waker given no token grants everyone its invocation"
+  }
+}
+
+run "scale_to_zero_is_refused_beside_a_gateway_of_its_own" {
+  command = plan
+
+  variables {
+    scale_to_zero         = true
+    gateway_instance      = true
+    gateway_instance_type = "t4g.nano"
+  }
+
+  expect_failures = [var.scale_to_zero]
+}
+
+run "scale_to_zero_is_refused_with_a_postgresql_ledger" {
+  command = plan
+
+  variables {
+    scale_to_zero = true
+    ledger        = { engine_version = "18", dsn_parameter = "/browsers/ledger-dsn" }
+  }
+
+  expect_failures = [var.scale_to_zero]
+}
+
+run "a_waker_token_is_never_taken_for_its_hash" {
+  command = plan
+
+  variables {
+    scale_to_zero       = true
+    waker_token_sha256s = ["q8Zr1n0wP2vXk9fJt3LmYb7cHs5dGa4eUi6oTzRxWQE"]
+  }
+
+  expect_failures = [var.waker_token_sha256s]
+}
+
+run "at_most_two_waker_tokens" {
+  command = plan
+
+  variables {
+    scale_to_zero = true
+    waker_token_sha256s = ["1111111111111111111111111111111111111111111111111111111111111111",
+    "2222222222222222222222222222222222222222222222222222222222222222", "3333333333333333333333333333333333333333333333333333333333333333"]
+  }
+
+  expect_failures = [var.waker_token_sha256s]
+}
+
+run "no_idle_window_under_five_minutes" {
+  command = plan
+
+  variables {
+    scale_to_zero       = true
+    scale_to_zero_after = "4m"
+  }
+
+  expect_failures = [var.scale_to_zero_after]
+}
+
+run "no_idle_window_over_a_day" {
+  command = plan
+
+  variables {
+    scale_to_zero       = true
+    scale_to_zero_after = "24h1m"
+  }
+
+  expect_failures = [var.scale_to_zero_after]
+}
+
+run "no_idle_window_of_a_day_and_an_hour" {
+  command = plan
+
+  variables {
+    scale_to_zero       = true
+    scale_to_zero_after = "25h"
+  }
+
+  expect_failures = [var.scale_to_zero_after]
+}
+
+run "an_idle_window_of_five_minutes" {
+  command = plan
+
+  variables {
+    scale_to_zero       = true
+    scale_to_zero_after = "5m"
+  }
+
+  assert {
+    condition     = output.converge_inventory.billet_config.server.idle_stop.after == "5m"
+    error_message = "the idle window asked for does not reach billet.yaml"
+  }
+}
+
+run "an_idle_window_of_a_day" {
+  command = plan
+
+  variables {
+    scale_to_zero       = true
+    scale_to_zero_after = "24h"
+  }
+
+  assert {
+    condition     = output.converge_inventory.billet_config.server.idle_stop.after == "24h"
+    error_message = "the idle window asked for does not reach billet.yaml"
+  }
+}
+
+run "an_idle_window_of_hours_and_minutes" {
+  command = plan
+
+  variables {
+    scale_to_zero       = true
+    scale_to_zero_after = "1h30m"
+  }
+
+  assert {
+    condition     = output.converge_inventory.billet_config.server.idle_stop.after == "1h30m"
+    error_message = "the idle window asked for does not reach billet.yaml"
+  }
+}
+
+run "turning_it_off_under_a_stopped_host_is_said" {
+  command = plan
+
+  variables {
+    scale_to_zero = false
+  }
+
+  override_resource {
+    target          = aws_instance.host
+    override_during = plan
+    values          = { id = "i-0host", instance_state = "stopped" }
+  }
+
+  expect_failures = [check.the_host_can_be_woken]
+}
+
+run "a_stopped_host_that_can_be_woken_is_no_warning" {
+  command = plan
+
+  variables {
+    scale_to_zero = true
+  }
+
+  override_resource {
+    target          = aws_instance.host
+    override_during = plan
+    values          = { id = "i-0host", instance_state = "stopped" }
   }
 }

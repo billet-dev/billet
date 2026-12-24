@@ -100,12 +100,17 @@ func (a *Allocator) SetKeepAlive(ctx context.Context, set KeepAliveSet) (browser
 			return err
 		}
 
+		first, err := unusedSlotTx(ctx, q, set.ContextID, set.NextAt, set.Every)
+		if err != nil {
+			return err
+		}
+
 		at := ts(a.now())
 
 		if err := q.UpsertBrowserKeepAlive(ctx, ledgerdb.UpsertBrowserKeepAliveParams{
 			ContextID: set.ContextID, ApplicationID: set.ApplicationID, EveryS: int64(set.Every / time.Second),
 			ProbeUrl: set.Probe.URL, ProbeSignedIn: set.Probe.SignedIn, ProbeSignedOut: set.Probe.SignedOut,
-			NextAt: ts(set.NextAt), Settings: settings, At: at, By: set.By,
+			NextAt: ts(first), Settings: settings, At: at, By: set.By,
 		}); err != nil {
 			return fmt.Errorf("alloc: record browser context %s's keep-alive: %w", set.ContextID, err)
 		}
@@ -121,6 +126,24 @@ func (a *Allocator) SetKeepAlive(ctx context.Context, set KeepAliveSet) (browser
 	})
 
 	return out, err
+}
+
+// unusedSlotTx is slot, or the first whole intervals past it that has no run. A slot has one run for
+// good, so one fired since it was chosen, or before the clock stepped back, put on the schedule could
+// never be fired or skipped again and would stay due.
+func unusedSlotTx(ctx context.Context, q state.ReadOps, contextID string, slot time.Time, every time.Duration,
+) (time.Time, error) {
+	for ; ; slot = slot.Add(every) {
+		used, err := q.CountBrowserKeepAliveRunsOfSlot(ctx,
+			ledgerdb.CountBrowserKeepAliveRunsOfSlotParams{ContextID: contextID, Slot: ts(slot)})
+		if err != nil {
+			return time.Time{}, fmt.Errorf("alloc: read whether browser context %s's slot has run: %w", contextID, err)
+		}
+
+		if used == 0 {
+			return slot, nil
+		}
+	}
 }
 
 // ClearKeepAlive stops keeping one of an application's contexts alive: ErrKeepAliveNotFound
@@ -624,10 +647,16 @@ func standingContextTx(ctx context.Context, q state.ReadOps, applicationID, cont
 	return row, nil
 }
 
-// setKeepAliveTx writes a keep-alive's state, fenced on the epoch it carries.
+// setKeepAliveTx writes a keep-alive's state, fenced on the epoch it carries, its next slot one that
+// has not run.
 func setKeepAliveTx(ctx context.Context, q state.WriteOps, k browser.KeepAlive, now time.Time) error {
+	next, err := unusedSlotTx(ctx, q, k.ContextID, k.NextAt, k.Every)
+	if err != nil {
+		return err
+	}
+
 	n, err := q.SetBrowserKeepAliveState(ctx, ledgerdb.SetBrowserKeepAliveStateParams{
-		ContextID: k.ContextID, Epoch: k.Epoch, NextAt: ts(k.NextAt), Attempts: int64(k.Attempts),
+		ContextID: k.ContextID, Epoch: k.Epoch, NextAt: ts(next), Attempts: int64(k.Attempts),
 		PausedReason: string(k.Paused), SignIn: string(k.SignIn), ProbedAt: stampOrEmpty(k.ProbedAt),
 		SignOutVersion: k.SignOutVersion, NeedsSignInAt: stampOrEmpty(k.NeedsSignInAt), UpdatedAt: ts(now),
 	})

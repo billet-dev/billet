@@ -316,6 +316,26 @@ A root volume restored from a snapshot reads its blocks lazily on first boot, wh
 
 No timed cycle completed.
 
+## A host that stops itself and is woken, measured for #2256
+
+One throwaway deployment from `terraform/modules/browser-deployment` with `scale_to_zero` on, on 2026-12-23 and 2026-12-24 in the development AWS account, us-west-2: one t4g.small host, converged over SSM, one golden, the waker with two tokens. Each row is one wake, not a median. Times inside the host are a probe unit's, which creates one session at each boot; the client's are the operator's machine's.
+
+| Woken by | Commit | Wake asked → session accepted | → session running |
+|---|---|---|---|
+| the waker | f165f744b | 199.0 s | 219.0 s |
+| the waker | 969ccccac | 17.8 s | 36.8 s |
+| the waker | 969ccccac | 21.3 s | 37.9 s |
+
+**What the first row found.** f165f744b is the change before its fix, and 969ccccac after it. A host that boots with a stop recorded held its own cordon for the three minutes a stop may take to land, so it refused every session while it was plainly up. billet now records when EC2 last started the host as a stop begins, and settles that stop at once where EC2 names a later start.
+
+**EC2's own start time tells a stop from a reboot.** The instance identity document's `pendingTime` was 21:47:40 at the launch and 22:53:11 after a stop and a start, and still 22:53:11 after a reboot at 23:01:46 (a new boot id). `LaunchTime` read the same.
+
+**The waker.** No token or an unknown one was answered `401`, a `GET` `405`, and both tokens `200` with the host running. Two callers at once were both answered `202` `starting`, and one call while the host was stopping `202` `stopping`. EC2 had stopped the host about 20 seconds after it began to.
+
+**billet's own schedule.** With only its time brought forward, the schedule billet wrote as it stopped started the host with nobody calling: the edge answered 6 seconds after EC2 said the host was running, and a session was running 22 seconds after that.
+
+**A wake that fails.** The schedule's role was denied `ec2:StartInstances`, and the next stop's schedule brought forward with no retries. Its letter was in the dead-letter queue within the minute, naming `SCHEDULE_ARN`, `SCHEDULED_TIME`, `ERROR_CODE` (`UnauthorizedOperation`), `ERROR_MESSAGE`, `RETRY_ATTEMPTS` and `EXHAUSTED_RETRY_CONDITION` as message attributes. The host stayed stopped until the waker started it. 35 seconds after EC2 said it was running, billet had logged the failed wake as an error, and `billet status` showed it with its due time and `UnauthorizedOperation`.
+
 ## Not measured
 
 - **Nested EC2**, measured for #1030 and cited from [the browser sessions record](browser-sessions.md); its cost and idle rows above are derived from its prices, not measured here.

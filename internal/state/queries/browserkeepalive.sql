@@ -95,6 +95,10 @@ VALUES (@id, @context_id, @application_id, @slot, @settings, @session_id, @answe
 SELECT id, context_id, application_id, slot, settings, session_id, answer, reason, created_at, ended_at
   FROM browser_keepalive_runs WHERE id = @id;
 
+-- name: CountBrowserKeepAliveRunsOfSlot :one
+-- Whether a context's slot was fired or skipped already: one or none, since a slot has one run.
+SELECT CAST(COUNT(*) AS BIGINT) FROM browser_keepalive_runs WHERE context_id = @context_id AND slot = @slot;
+
 -- name: LatestBrowserKeepAliveRun :one
 -- A context's newest run, which its view shows.
 SELECT id, context_id, application_id, slot, settings, session_id, answer, reason, created_at, ended_at

@@ -59,6 +59,9 @@ type Requests struct {
 	kick chan struct{}
 	// profiles carries a context's profiles (#1023), nil where none are kept.
 	profiles Profiles
+	// shareSlots is how close together contexts' keep-alive slots fall, zero for slots spread
+	// across the window (WithSharedSlots).
+	shareSlots time.Duration
 }
 
 // Option configures Requests and a Controller.
@@ -72,6 +75,7 @@ type options struct {
 	profiles         Profiles
 	deny             []string
 	egressProbe      string
+	shareSlots       time.Duration
 }
 
 // WithClock replaces the clock.
@@ -100,6 +104,11 @@ func WithDeny(deny []string) Option { return func(o *options) { o.deny = slices.
 // its node measures the session's egress address; empty, none is measured.
 func WithEgressProbe(url string) Option { return func(o *options) { o.egressProbe = url } }
 
+// WithSharedSlots puts keep-alive slots at whole intervals of the clock, each within within of the
+// others, instead of an interval from when each was set (#2256): a host that stops when idle is
+// woken for its slots, so contexts set hours apart would otherwise each wake it. Zero spreads them.
+func WithSharedSlots(within time.Duration) Option { return func(o *options) { o.shareSlots = within } }
+
 func resolve(opts []Option) options {
 	o := options{now: time.Now, every: 2 * time.Second, findEvery: 30 * time.Second, grace: 2 * time.Minute}
 	for _, opt := range opts {
@@ -122,7 +131,8 @@ func NewRequests(a *alloc.Allocator, cfg *config.BrowsersConfig, opts ...Option)
 
 	o := resolve(opts)
 
-	return &Requests{alloc: a, cfg: cfg, now: o.now, kick: o.kick, profiles: o.profiles}, nil
+	return &Requests{alloc: a, cfg: cfg, now: o.now, kick: o.kick, profiles: o.profiles,
+		shareSlots: o.shareSlots}, nil
 }
 
 // Configured reports whether this control plane starts sessions.
@@ -529,6 +539,9 @@ type Controller struct {
 	wire  workspacectl.Wire
 	log   *slog.Logger
 	every time.Duration
+	// began is when this controller was built, from which a slot overdue since before it waits its
+	// turn (turnWait).
+	began time.Time
 	// deny is the operator's deny list every session's start carries (#1469).
 	deny []string
 	// egressProbe is the edge's probe URL a start carries (#1565), empty for none.
@@ -596,8 +609,9 @@ func New(a *alloc.Allocator, wire workspacectl.Wire, cfg *config.BrowsersConfig,
 	}
 
 	return &Controller{
-		Requests: &Requests{alloc: a, cfg: cfg, now: o.now, kick: o.kick, profiles: o.profiles},
-		computes: computes, wire: wire, log: log, every: o.every, deny: o.deny, egressProbe: o.egressProbe,
+		Requests: &Requests{alloc: a, cfg: cfg, now: o.now, kick: o.kick, profiles: o.profiles,
+			shareSlots: o.shareSlots},
+		computes: computes, wire: wire, log: log, every: o.every, began: o.now(), deny: o.deny, egressProbe: o.egressProbe,
 		busy:         map[string]bool{},
 		busySessions: map[string]bool{}, startingOn: map[string]int{}, startsPerHost: StartsPerHost,
 		pushed:   map[string]nodeapi.BrowserProfile{},

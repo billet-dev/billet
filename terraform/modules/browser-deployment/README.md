@@ -44,6 +44,7 @@ module "browsers" {
 - **Two KMS keys**: one for the control plane's sealing key, and one the backups bucket encrypts with.
 - **The host**: an Ubuntu 24.04 instance at a fixed private address, IMDSv2 alone, its root encrypted, and its Elastic IP, the deployment's fixed egress address. An operator reaches it through SSM Session Manager (`session_manager`), never SSH.
 - **The host's state volume**, encrypted and attached as `/dev/sdf`, kept when the host is replaced (a detach stops the host first, through its own shutdown; see [Replacing the host](#replacing-the-host)): billet's state directory, and in the beta shape its SQLite ledger and identity, on which every sealed context's keys depend. It carries no `prevent_destroy`, so a throwaway deployment is destroyed whole: see [Every plan is read by hand](#every-plan-is-read-by-hand) and [Backups](#backups).
+- **With `scale_to_zero`, and only then**, what stops and wakes an idle development host: the host's grant to stop itself, a schedule group with the role that starts it and a queue for wakes that failed, and the waker, a Lambda function with a URL, a role and a log group of its own ([Scale to zero](#scale-to-zero-for-development-only)).
 
 ## It upgrades only when its operator's pin moves
 
@@ -105,6 +106,50 @@ The `browser_gateway` role converges the instance (`playbooks/browser_gateway.ym
 5. The third apply names `gateway_identity` that identity and `gateway_nodes` the node under a name of the gateway's grammar (at most 63 lower-case letters, digits, dots, dashes and underscores, beginning with a letter or digit; the node's own `node_name` in lower case where it fits, else a name of its own) with that digest. Converge the instance again: a reload, which admits the node.
 6. On the host, take its own gateway away, which the `host` role refuses to leave beside a node whose gateway is elsewhere: `sudo systemctl disable --now billet-gateway.socket billet-gateway.service`, remove `/etc/systemd/system/billet-gateway.service`, `billet-gateway.socket` and `billet-gateway.service.d`, and `sudo systemctl daemon-reload`. Then converge the host from `converge_inventory`: its `billet check` proves the gateway's key, its admission of the node and its refusals.
 7. Run `env -u BILLET_MAINTENANCE billet check --config /etc/billet/billet.yaml` on the host, as root, and go on only where it succeeds (`BILLET_MAINTENANCE` skips the gateway's proof), which a converge that also replaced billet skipped for its maintenance probe, and which proves the gateway admits the node; then lift the cordon you took (`billet resume --node <name> --cordoned-at <cordoned_at> --config /etc/billet/billet.yaml`).
+
+## Scale to zero, for development only
+
+`scale_to_zero = true` stops the host when the deployment is idle and starts it again when it is needed (#2256). It is for a development deployment and nothing else: a session asked of a stopped host waits for it to boot, 27 to 38 seconds to its browser (ten starts, measured on 2026-12-17), and a stopped host answers nothing at all, its edge included. It is off by default, and refused with `gateway_instance` and with `ledger`.
+
+**What stops it.** billet itself, once nothing has happened for `scale_to_zero_after` (15 minutes) and nothing is due soon; it writes a schedule that starts the host again, backs the deployment up off the host, checks the schedule is still there, and only then stops its own instance; whatever of that fails, the host stays up. The host's role may stop that one instance and start none.
+
+**What starts it.** Two things, each allowed to start that one instance and to stop none:
+
+- The schedule, five minutes before the next due work (a keep-alive, a webhook's retry or an alert), or after a day at the latest. A wake that kept failing lands in a queue billet reads when its host is next up, and says.
+- The waker, a Lambda function a client calls before it connects. `POST` to `waker_url` answers `200` with `{"state": "running"}` once EC2 says the host is running, or `202` with `starting` or `stopping` and a `Retry-After`; with `edge_url` set, the answer names the edge too. Running is EC2's word, not a promise the edge answers: the host may still be booting, or billet may be about to stop it. So a client that cannot connect to the edge calls the waker again, after a `200` too, every few seconds and for a bounded time. Any other answer, a `502` among them, is a failure to try again later.
+
+**Who may call the waker.** By default a caller AWS has authenticated (`AWS_IAM`), whose own policy allows both actions below on `waker_function_arn`. Keep both conditions: a caller who may also invoke the function directly writes its own event, and could name anyone in the log.
+
+```json
+[
+  {"Effect": "Allow", "Action": "lambda:InvokeFunctionUrl", "Resource": "<waker_function_arn>", "Condition": {"StringEquals": {"lambda:FunctionUrlAuthType": "AWS_IAM"}}},
+  {"Effect": "Allow", "Action": "lambda:InvokeFunction", "Resource": "<waker_function_arn>", "Condition": {"Bool": {"lambda:InvokedViaFunctionUrl": "true"}}}
+]
+```
+
+While the waker takes a token, both are also granted to everyone, through the URL alone. If you later take the tokens away from a waker whose first apply had one, the second grant stays behind, so a caller with the first action alone may then call it; a caller without the first is always refused. Give an IAM caller both.
+
+For a client with no AWS credentials, use a waker token. A waker token can only start the host; an application's key is never one.
+
+1. `billet init waker-token --out waker-token` makes a token of 256 random bits in a file only you can read, and prints its SHA-256. The token itself is printed nowhere.
+2. Put the file's contents in your application's secret store, by the store's own way of taking a file, and delete the file. The application sends it as `Authorization: Bearer <token>`.
+3. Put the SHA-256 in `waker_token_sha256s` and apply. Terraform, its state and the function hold only the hash.
+
+To replace a token without an outage, make a second one, add its hash beside the first and apply, move the application to the new token, then remove the first hash and apply again. The function compares every hash in constant time.
+
+**What is logged.** Each `POST` is one line in `waker_log_group`, kept 90 days: the caller's IAM ARN, or `token` and the first eight characters of its hash, never the token; the state it was answered; and whether it started the host, null where a failure left that unknown. A leaked token can keep the host awake and nothing more, and that shows there.
+
+**Converging it.** A stopped host answers no converge: wake it first. While a converge holds the host, billet does not stop it.
+
+**Turning it off, or destroying it.** The apply that sets `scale_to_zero = false` removes what wakes the host, so it is run with the host up and held up:
+
+1. Wake the host, then run `billet drain --node <node_name> --json` on it. billet never stops a host an operator has cordoned. Go on only if it answers `"already": false`, and keep its `cordoned_at`. `"already": true` is somebody else's cordon, which may be an idle stop's own, already under way: wait for the host to stop or for that cordon to be lifted, wake the host, and run it again.
+2. Apply with `scale_to_zero = false`. From here the host cannot stop itself. The plan warns if the host is stopped.
+3. Converge the host, which takes `idle_stop` out of its `billet.yaml`, then `billet resume --node <node_name> --cordoned-at <cordoned_at>`, which lifts that cordon alone.
+
+A host left stopped by another order has only its operator to start it (`aws ec2 start-instances`). A destroy needs none of this: it removes the host stopped or running.
+
+**What it costs while stopped.** The host's disks and its Elastic IP, and the keys and stored objects as ever; nothing for the instance.
 
 ## After the apply
 
@@ -208,5 +253,7 @@ Never replace the state volume itself: a new one is empty, and the ledger, ident
 Install or converge billet on the host (ADR-004 keeps that out of Terraform), change the deployment's identity once billet holds one (the module chooses it and keeps it, and a pinned `deployment_id` stays pinned across every later apply), make the PostgreSQL ledger's login or write its DSN ([A ledger in PostgreSQL](#a-ledger-in-postgresql); a deployment with two controllers uses the `billet` module's `state-rds-postgres` itself), or make a golden's MicroVM images: the node makes those, and they are not this module's to destroy. Before a destroy, retire the deployment's browser goldens, or delete the `billet-*` MicroVM images the node made. The connector's network interfaces outlive its delete by about 40 s (measured); the subnets and the sessions' group are deleted after them, the operator's grant kept until then, which the provider's retries on the subnets' delete wait out (inferred, not measured).
 
 ## Outputs
+
+With `scale_to_zero`, `waker_url` is where a client wakes the host, `waker_function_arn` the function an `AWS_IAM` caller's policy names, and `waker_log_group` where each call is logged; all three are null without it.
 
 `billet_config` is `node.provider: lambda-microvm` and the `node.lambda_microvm` block, `server.jobs: false`, the `server.browsers.contexts` block, the `backup` block and the `release` block pinned to `billet_version`, to merge into the host's `billet.yaml`; the rest (the node's name and budgets, the gateway's socket and account, the `linux/amd64` billet's path) is the operator's. `gateway_converge_inventory` is the `browser_gateway` role's inventory for the gateway's instance, null where the gateway is on the host ([A gateway of its own](#a-gateway-of-its-own)). `converge_inventory` is all of it for the host role: the connection by SSM (`ansible_connection`, `ansible_aws_ssm_instance_id`, `ansible_aws_ssm_region`, only where `session_manager` grants it), `billet_version`, the state volume, the gateway's configuration and this host's own addresses, and the whole `billet.yaml` the module can write, with the node's name and budgets from `node_name`, `max_vcpu` and `max_memory` and the licences `image_components_accepted` names. It holds no secret, since Terraform prints outputs; the converge module's transfer bucket and the control plane's edge are yours to merge over it. With a ledger, `ledger_endpoint`, `ledger_master_secret_arn` and `ledger_dsn_parameter_arn` say where it is, the credential its login is made with, and the parameter `converge-aws-ssm`'s `readable_parameters` names. The other outputs name each resource.

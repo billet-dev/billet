@@ -25,6 +25,9 @@ const (
 	ActionDelete  = "sqs:DeleteMessage"
 )
 
+// IAMActions is every action this client calls.
+func IAMActions() []string { return []string{ActionReceive, ActionDelete} }
+
 const (
 	service      = "sqs"
 	targetPrefix = "AmazonSQS."

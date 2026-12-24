@@ -116,6 +116,14 @@ Print the `homes:` block for where workspace owners' credential homes live, to p
 | `--keyring-path <file>` | `cephfs`: the provisioning identity's keyring on the control plane's host; absent, Ceph's search path |
 | `--terraform-output <file>` | `efs`: the file `terraform output -json` wrote after the apply; refused for `cephfs` |
 
+### `billet init waker-token --out FILE`
+
+Make a token for a browser deployment's waker, the function that starts a stopped development host for a client (the `browser-deployment` module's `scale_to_zero`). It writes 256 random bits, in base64url, to a new file only you can read, and prints the token's SHA-256 on standard output for the module's `waker_token_sha256s`. The token itself is printed nowhere, and a file that exists is refused. Put the file's contents in your application's secret store and delete the file; the application sends it as `Authorization: Bearer <token>`.
+
+| Flag | Meaning |
+|---|---|
+| `--out <file>` | the file to write the token to, required; it must not exist |
+
 ### `billet migrate workflows [--path DIR] [--repo OWNER/NAME] [--map LABEL=TIER]... [--rightsize FILE] [--public] [--write] [--open-pr]`
 
 Point a repository's workflows at this deployment's tiers. It reads `.github/workflows/*.yml` and `*.yaml` in a local checkout (`--path`, default the current directory) and rewrites each `runs-on` that names a GitHub-hosted label to the tier that matches it. It edits the value's bytes and nothing else, never re-serializing the YAML, so comments, quoting and formatting survive; a value whose bytes are not the label where the parser says it is (an escape, a block scalar) is left alone and said. With neither `--write` nor `--open-pr` nothing is written: the diff, which `git apply` takes, goes to stdout and the report of every `runs-on` to stderr.

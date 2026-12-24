@@ -900,7 +900,8 @@ func (c *Controller) Schedule(
 		host, dir := newIdleStopHost(), cp.cfg.Server.IdentityDir
 		stopper := &idleStopper{
 			ledger: cp.allocator, wake: host, ec2: host, instance: host.Instance, bootID: thisBootID,
-			now: time.Now, started: time.Now(), sleep: sleepCtx, log: slog.Default().With("loop", "idle stop"),
+			instanceStarted: func(ctx context.Context) (string, time.Time, error) { return awscreds.InstanceStarted(ctx, "") },
+			now:             time.Now, started: time.Now(), sleep: sleepCtx, log: slog.Default().With("loop", "idle stop"),
 			marks: marksFor(dir),
 			exclusion: func(ctx context.Context) (func() error, *wirecert.AuthorityLock, error) {
 				return cp.host.IdleStopAccess(ctx, dir)
