@@ -85,7 +85,7 @@ A session is charged to its node as a workspace compute of kind `browser_session
 It moves through `starting`, `running`, `releasing` and then `released`; one whose VMM is proved gone with no start ever recorded for it ends `failed`, whether its node proved it started nothing or its release was carried out before a start was proved; one whose start proof arrives while its release is under way records the start and ends `released`. It is asked to release:
 
 - on its application's request;
-- after its idle timeout, the time since its last activity (a CDP connection open or in use, or a live view open);
+- after its idle timeout, the time since its last activity (a CDP connection open or in use, or a live view open), or since its node came back, whichever is later ([While its node restarts](#while-its-node-restarts));
 - at its lifetime;
 - when its start is not proved within `start_timeout`;
 - when its application is removed;
@@ -93,6 +93,16 @@ It moves through `starting`, `running`, `releasing` and then `released`; one who
 - when the saved version its start is to restore went with its deleted context, or is kept in a store whose identity is not this control plane's (`context_unavailable`); a store this plane is no longer configured with at all is could-not-tell, and asked again.
 
 Deleting a context ends what its saved versions can give: a session admitted to start from one is released when its start finds it gone (`context_deleted`). It releases nothing else: a session already running from the context runs on, and one admitted from a context with no saved version yet may still start, until something above asks for its release, so release them explicitly when you mean them to stop. A context whose persisting session is running cannot be deleted.
+
+### While its node restarts
+
+A running session's browser runs on while its node's process, or the control plane, restarts (a Firecracker host's own reboot ends it), but nobody can reach it: its connections and live views close, and can be opened again once the node is back. What its deadlines do meanwhile ([#2318](https://github.com/billet-dev/billet/issues/2318)):
+
+- **Its idle timeout** never passes while the control plane holds its node out of contact, and starts again, whole, when the node registers: after its own restart, the control plane's, or a silence, or to say it can do more than before. A session nobody comes back to is asked to release one idle timeout after that, and a host that sleeps when idle may sleep once it has saved and stopped. A node that goes silent without saying it stops (its network lost) is held in contact until the control plane gives it up, after three to five minutes, and a session's idle timeout may still pass in that time.
+- **Its lifetime** runs on. A session that reaches it while its node is away is asked to release then, and ends once its node is back to prove it.
+- **A release's save** has `save_timeout` from when the release was asked, and that runs on too. A persisting session whose node stays away longer loses that save (`save_lost`), and its context keeps the version it had.
+
+So before a planned upgrade, restart or reboot, end the persisting sessions whose sign-ins matter and wait until each reads `released` and its context's new version is ready. `billet drain --node NAME` stops new sessions being placed there meanwhile, but a drain asks no session to release and does not wait for a save under way: with `--wait` it waits for the host's jobs, then names the sessions still there and exits 3.
 
 Its application is told each of these as an event, in the transaction that records it: its start, a release its idle timeout asked for, its end (`session.ended`, or `session.failed` for one that never ran), a save made ready or lost, and a live view opened ([Events and webhooks](applications.md#events-and-webhooks)).
 

@@ -128,6 +128,139 @@ func TestABrowserSessionsStreamsReachItsEnginesPortsAndNothingElse(t *testing.T)
 	}
 }
 
+// heldEngine is a provider whose browser dials reach engine.
+type heldEngine struct {
+	browserReaching
+	engine io.ReadWriteCloser
+}
+
+func (h heldEngine) DialBrowser(context.Context, string, string, int) (io.ReadWriteCloser, error) {
+	return h.engine, nil
+}
+
+// AN INPUT STREAM'S HOLD IS AT THE ENGINE BEFORE ITS OPEN IS ANSWERED (#2506), only where the open asks for
+// it and only on the input; an engine that does not take it within the open's time is not reached, and its
+// connection is closed.
+func TestAnInputStreamsHoldIsWrittenBeforeItsOpenIsAnswered(t *testing.T) {
+	t.Parallel()
+
+	session := strings.Repeat("a", workspace.IDLength)
+	a, host := newAllocatorWithHost(t)
+	runner := func(engine io.ReadWriteCloser) *Runner {
+		p := &reachingProvider{fakeProvider: &fakeProvider{kind: config.ProviderFirecracker}}
+
+		return New(workspaceLedger{Allocator: a, open: map[string]workspace.Kind{session: workspace.KindBrowserSession}},
+			host, &fakeJIT{setID: 7}, heldEngine{browserReaching{p}, engine}, nil)
+	}
+
+	for _, tc := range []struct {
+		kind nodeapi.StreamKind
+		hold bool
+		want string
+	}{
+		{nodeapi.StreamBrowserInput, true, nodeapi.BrowserInputHold},
+		{nodeapi.StreamBrowserInput, false, ""},
+		{nodeapi.StreamBrowserView, true, ""},
+	} {
+		engine := &writtenTo{}
+
+		if _, err := runner(engine).OpenStream(t.Context(), nodeapi.StreamOpen{Kind: tc.kind, Compute: session,
+			Session: aSession, Hold: tc.hold}); err != nil {
+			t.Fatalf("%s, held %t: %v", tc.kind, tc.hold, err)
+		}
+
+		if got := engine.String(); got != tc.want {
+			t.Errorf("%s, held %t: as its open was answered the engine held %q, want %q", tc.kind, tc.hold, got, tc.want)
+		}
+	}
+
+	near, far := net.Pipe()
+	defer far.Close()
+
+	// THE OPEN ITSELF HAS NO BOUND HERE, as the relay's own has none under the engine's five seconds.
+	began := time.Now()
+
+	_, err := runner(near).OpenStream(t.Context(), nodeapi.StreamOpen{Kind: nodeapi.StreamBrowserInput,
+		Compute: session, Session: aSession, Hold: true})
+	if got := refusalCode(t, err); got != nodeapi.StreamUnavailable {
+		t.Errorf("an engine that reads nothing answered %s, want %s", got, nodeapi.StreamUnavailable)
+	}
+
+	if took := time.Since(began); took < nodeapi.BrowserInputHoldWithin || took > 10*nodeapi.BrowserInputHoldWithin {
+		t.Errorf("an engine that reads nothing was given %s, want %s", took, nodeapi.BrowserInputHoldWithin)
+	}
+
+	if _, err := far.Read(make([]byte, 1)); !errors.Is(err, io.EOF) {
+		t.Errorf("the connection to an engine that was not told is still open: %v", err)
+	}
+
+	// A HOLD THAT FINISHED PAST ITS BOUND IS NOT ONE, though its write says it went.
+	late := &finishesOnceClosed{closed: make(chan struct{})}
+
+	_, err = runner(late).OpenStream(t.Context(), nodeapi.StreamOpen{Kind: nodeapi.StreamBrowserInput,
+		Compute: session, Session: aSession, Hold: true})
+	if got := refusalCode(t, err); got != nodeapi.StreamUnavailable || late.closes.Load() != 1 {
+		t.Errorf("an engine told past the bound answered %s and was closed %d times, want %s and once", got, late.closes.Load(),
+			nodeapi.StreamUnavailable)
+	}
+
+	// AND THE BOUND IS UNDER THE ENGINE'S OWN, or a hold in time for the node is late for the engine.
+	if nodeapi.BrowserInputHoldWithin >= guestbrowser.AdmitWait {
+		t.Errorf("a hold may take %s and the engine gives the input after %s", nodeapi.BrowserInputHoldWithin, guestbrowser.AdmitWait)
+	}
+
+	refusing := &refusesWrites{}
+
+	_, err = runner(refusing).OpenStream(t.Context(), nodeapi.StreamOpen{Kind: nodeapi.StreamBrowserInput,
+		Compute: session, Session: aSession, Hold: true})
+	if got := refusalCode(t, err); got != nodeapi.StreamUnavailable || refusing.closes.Load() != 1 {
+		t.Errorf("an engine whose connection refused the hold answered %s and was closed %d times, want %s and once", got,
+			refusing.closes.Load(), nodeapi.StreamUnavailable)
+	}
+}
+
+// finishesOnceClosed is a connection whose write succeeds only once it has been closed.
+type finishesOnceClosed struct {
+	bytes.Buffer
+	closed chan struct{}
+	closes atomic.Int32
+}
+
+func (c *finishesOnceClosed) Write(p []byte) (int, error) {
+	<-c.closed
+
+	return len(p), nil
+}
+
+func (c *finishesOnceClosed) Close() error {
+	if c.closes.Add(1) == 1 {
+		close(c.closed)
+	}
+
+	return nil
+}
+
+// refusesWrites is a connection that takes nothing, and counts its closes. Its refusal is worded as a provider's of a session that is not there, which a write's never says.
+type refusesWrites struct {
+	bytes.Buffer
+	closes atomic.Int32
+}
+
+func (*refusesWrites) Write([]byte) (int, error) {
+	return 0, fmt.Errorf("broken pipe: %w", provider.ErrNotWorkspace)
+}
+
+func (r *refusesWrites) Close() error {
+	r.closes.Add(1)
+
+	return nil
+}
+
+// writtenTo is a connection that keeps what it is sent.
+type writtenTo struct{ bytes.Buffer }
+
+func (*writtenTo) Close() error { return nil }
+
 // A BROWSER SESSION'S STREAM BEFORE ITS FORK IS PROVED IS NOT A NO (#938): the provider's
 // refusal of every port but the hold's until the fork is released is answered as not running
 // yet, asked again later, and nothing it said crosses.

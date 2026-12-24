@@ -188,7 +188,7 @@ const (
 	MinVersion = 12
 
 	// Version is the newest wire this build speaks, and the one it prefers.
-	Version = 143
+	Version = 144
 
 	// VersionNodeRelease is the version from which a registration names the
 	// node's release.
@@ -1797,6 +1797,14 @@ const (
 	// REPORTED, NEVER REFUSED: a node below it is asked nothing, and its golden stays could-not-tell,
 	// which refuses no session. MinVersion does not move.
 	VersionBrowserPasskeys = 143
+
+	// VersionBrowserInputHold is the version from which a node writes the hold an input stream's open
+	// asks for (StreamOpen.Hold, #2506) to its session's engine, before it answers the open.
+	//
+	// NEITHER REFUSED NOR REPORTED: for a node below it, which ignores the field, the plane writes the hold
+	// itself once the stream is open, as its edge did, and a relay more than the engine's five seconds
+	// late leaves that engine to give the input unadmitted. MinVersion does not move.
+	VersionBrowserInputHold = 144
 )
 
 // FormatListedAfter is an inventory's marker (VersionInventoryDated): the issuing plane's own id

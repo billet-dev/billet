@@ -635,7 +635,12 @@ func (a *Allocator) RequestBrowserRelease(ctx context.Context, id string, reason
 			// activity committed since the caller read the session moves it on, and the
 			// timeout recorded is the one due now, which may have changed meanwhile.
 			if timeoutReason(reason) {
-				due, ok := s.Due(a.now())
+				node, err := nodeContactTx(ctx, q, s.ComputeID)
+				if err != nil {
+					return err
+				}
+
+				due, ok := s.Due(a.now(), node)
 				if !ok {
 					return errNoLongerDue
 				}
@@ -690,6 +695,40 @@ var errNoLongerDue = errors.New("alloc: the timeout is no longer due")
 func timeoutReason(reason browser.ReleaseReason) bool {
 	return reason == browser.ReleaseIdleTimeout || reason == browser.ReleaseAbsoluteTimeout ||
 		reason == browser.ReleaseFailedStart
+}
+
+// SessionNodeContact is whether s's node is in contact, and since when, as this ledger holds it.
+func (a *Allocator) SessionNodeContact(ctx context.Context, s browser.Session) (browser.NodeContact, error) {
+	var out browser.NodeContact
+
+	err := a.db.View(ctx, func(q querier) error {
+		var err error
+		out, err = nodeContactTx(ctx, state.ReadQueries(q), s.ComputeID)
+
+		return err
+	})
+
+	return out, err
+}
+
+// nodeContactTx reads the contact of the node a compute was placed on. A node the ledger does
+// not hold is out of contact.
+func nodeContactTx(ctx context.Context, q state.ReadOps, compute string) (browser.NodeContact, error) {
+	row, err := q.ReadComputeNodeContact(ctx, compute)
+	if errors.Is(err, sql.ErrNoRows) {
+		return browser.NodeContact{}, nil
+	}
+
+	if err != nil {
+		return browser.NodeContact{}, fmt.Errorf("alloc: read the contact of compute %s's node: %w", compute, err)
+	}
+
+	since, err := time.Parse(timestampFormat, row.LastSeenAt)
+	if err != nil {
+		return browser.NodeContact{}, fmt.Errorf("alloc: read when compute %s's node last registered: %w", compute, err)
+	}
+
+	return browser.NodeContact{Live: row.Live == 1, Since: since}, nil
 }
 
 // RecordBrowserActivity moves a session's last activity forward to at, while it is

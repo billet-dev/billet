@@ -138,7 +138,7 @@ func TestARecordAnEarlierReleaseWroteAgainDoesNotCarryTheFenceBack(t *testing.T)
 	}
 }
 
-// ONE BATCH HOLDS THE LOCK FOR AT MOST fenceBatchHoldMax, however slow its
+// ONE BATCH HOLDS THE LOCK FOR AT MOST evictionHoldLimit, however slow its
 // removals, and the rest go in the next.
 func TestABatchStopsAtItsHoldOfTheLock(t *testing.T) {
 	t.Parallel()
@@ -156,7 +156,7 @@ func TestABatchStopsAtItsHoldOfTheLock(t *testing.T) {
 	c.clock = func() time.Time { return clock }
 
 	f.onMetaRemove = func(string) error {
-		clock = clock.Add(fenceBatchHoldMax * 2 / 3)
+		clock = clock.Add(evictionHoldLimit * 2 / 3)
 
 		return nil
 	}
