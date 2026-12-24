@@ -17,6 +17,6 @@ var shared = clone()
 func Shared() *http.Transport { return shared }
 
 func clone() *http.Transport {
-	//nolint:forcetypeassert // net/http's own, before anything could replace it.
+	//nolint:errcheck // net/http's own type, read before anything could replace it.
 	return http.DefaultTransport.(*http.Transport).Clone()
 }
