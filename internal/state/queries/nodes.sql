@@ -88,6 +88,16 @@ SELECT highest_release FROM nodes WHERE name = @name;
 -- differently from a host that is simply not answering.
 SELECT live FROM nodes WHERE name = @name;
 
+-- name: ReadComputeNodeContact :one
+-- Whether the deployment can currently reach the host a workspace compute was placed on, and
+-- when that host last registered, which only a registration writes.
+--
+-- A host registers again only after contact was lost: its process or its control plane
+-- restarted, or it was silent. sql.ErrNoRows means no such compute, or no such host.
+SELECT n.live, n.last_seen_at
+  FROM workspace_computes c JOIN nodes n ON n.name = c.node
+ WHERE c.id = @compute_id;
+
 -- name: CountOutstandingLeasesOnNode :one
 -- How many leases still charge capacity against one host.
 --

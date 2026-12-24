@@ -196,10 +196,29 @@ func (s *Session) IdleSince() time.Time {
 	return s.LastActivity
 }
 
+// NodeContact is what the ledger holds of whether a session's node can be reached. The zero
+// value is a node out of contact.
+type NodeContact struct {
+	// Live is whether the control plane is in contact with the node.
+	Live bool
+	// Since is when the node last registered, which it does each time contact was lost: its own
+	// restart, its control plane's, or a silence.
+	Since time.Time
+}
+
 // Due says which timeout, if any, asks for its release at now: its start not proved by
 // StartBy, its deadline passed, or no activity for its idle timeout. A session already
 // asked to release, or ended, is due none.
-func (s *Session) Due(now time.Time) (ReleaseReason, bool) {
+//
+// NO SESSION IS IDLE WHILE ITS NODE IS AWAY (#2318), since nobody can use it, and its idle
+// timeout runs whole from its node's return. Its deadline runs on whatever its node does,
+// and so bounds both.
+func (s *Session) Due(now time.Time, node NodeContact) (ReleaseReason, bool) {
+	idleFrom := s.IdleSince()
+	if node.Since.After(idleFrom) {
+		idleFrom = node.Since
+	}
+
 	switch {
 	case s.Request == RequestRelease || s.State.Terminal() || s.State == StateReleasing:
 		return "", false
@@ -207,7 +226,7 @@ func (s *Session) Due(now time.Time) (ReleaseReason, bool) {
 		return ReleaseFailedStart, true
 	case !s.Deadline.IsZero() && !now.Before(s.Deadline):
 		return ReleaseAbsoluteTimeout, true
-	case s.State == StateRunning && s.IdleTimeout > 0 && !now.Before(s.IdleSince().Add(s.IdleTimeout)):
+	case s.State == StateRunning && s.IdleTimeout > 0 && node.Live && !now.Before(idleFrom.Add(s.IdleTimeout)):
 		return ReleaseIdleTimeout, true
 	}
 

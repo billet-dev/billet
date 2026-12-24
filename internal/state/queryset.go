@@ -298,6 +298,7 @@ type ReadOps interface {
 	ReadListenerCapacity(ctx context.Context, tier string) (ledgerdb.ListenerCapacity, error)
 	ReadNodeBarrierFence(ctx context.Context, name string) (ledgerdb.ReadNodeBarrierFenceRow, error)
 	ReadNodeCapacity(ctx context.Context, name string) (ledgerdb.ReadNodeCapacityRow, error)
+	ReadComputeNodeContact(ctx context.Context, id string) (ledgerdb.ReadComputeNodeContactRow, error)
 	ReadNodeEpoch(ctx context.Context, name string) (int64, error)
 	ReadNodeFence(ctx context.Context, name string) (ledgerdb.ReadNodeFenceRow, error)
 	ReadNodeIncarnation(ctx context.Context, name string) (string, error)

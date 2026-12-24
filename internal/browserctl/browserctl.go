@@ -704,7 +704,7 @@ func (c *Controller) Pass(ctx context.Context) error {
 		// its host's worker asks its release and stops a compute never delivered without asking the
 		// host anything, however many starts that host holds out.
 		starting := startsNow(s, cmp)
-		if _, due := c.dueWithoutAsking(s, cmp); due {
+		if _, due := c.dueWithoutAsking(s, cmp, browser.NodeContact{}); due {
 			starting = false
 		}
 
@@ -1066,7 +1066,14 @@ func (c *Controller) askForRelease(ctx context.Context, s browser.Session, cmp w
 		return s, nil
 	}
 
-	reason, due := c.dueWithoutAsking(s, cmp)
+	// READ AT EVERY PASS FROM THE LEDGER, never kept: a node or a control plane that restarts again
+	// gives its sessions their idle timeout again (#2318).
+	node, err := c.alloc.SessionNodeContact(ctx, s)
+	if err != nil {
+		return s, err
+	}
+
+	reason, due := c.dueWithoutAsking(s, cmp, node)
 
 	if !due {
 		app, err := c.alloc.Application(ctx, s.ApplicationID)
@@ -1110,14 +1117,15 @@ func (c *Controller) askForRelease(ctx context.Context, s browser.Session, cmp w
 	return c.alloc.BrowserSession(ctx, s.ID)
 }
 
-// dueWithoutAsking is the release s is due by its own record and its compute's site, asking
-// the ledger nothing.
-func (c *Controller) dueWithoutAsking(s browser.Session, cmp workspace.Compute) (browser.ReleaseReason, bool) {
+// dueWithoutAsking is the release s is due by its own record, its node's contact (which only a
+// running session's idle timeout reads) and its compute's site, asking the ledger nothing.
+func (c *Controller) dueWithoutAsking(s browser.Session, cmp workspace.Compute, node browser.NodeContact,
+) (browser.ReleaseReason, bool) {
 	if s.Request == browser.RequestRelease {
 		return "", false
 	}
 
-	reason, due := s.Due(c.now())
+	reason, due := s.Due(c.now(), node)
 
 	// A SESSION NOT YET RECORDED RUNNING, AT A SITE THE CONFIGURATION NO LONGER OFFERS, is released
 	// at once, whatever its compute's phase: its start is never delivered there, nor asked again,

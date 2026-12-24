@@ -1144,6 +1144,29 @@ func (q *Queries) PoolHostReleased(ctx context.Context, name string) (bool, erro
 	return exists, err
 }
 
+const readComputeNodeContact = `-- name: ReadComputeNodeContact :one
+SELECT n.live, n.last_seen_at
+  FROM workspace_computes c JOIN nodes n ON n.name = c.node
+ WHERE c.id = $1
+`
+
+type ReadComputeNodeContactRow struct {
+	Live       int64
+	LastSeenAt string
+}
+
+// Whether the deployment can currently reach the host a workspace compute was placed on, and
+// when that host last registered, which only a registration writes.
+//
+// A host registers again only after contact was lost: its process or its control plane
+// restarted, or it was silent. sql.ErrNoRows means no such compute, or no such host.
+func (q *Queries) ReadComputeNodeContact(ctx context.Context, computeID string) (ReadComputeNodeContactRow, error) {
+	row := q.db.QueryRowContext(ctx, readComputeNodeContact, computeID)
+	var i ReadComputeNodeContactRow
+	err := row.Scan(&i.Live, &i.LastSeenAt)
+	return i, err
+}
+
 const readLeaseTargetSize = `-- name: ReadLeaseTargetSize :one
 SELECT l.target_node, l.vcpu, l.memory, n.live
   FROM leases l LEFT JOIN nodes n ON n.name = l.target_node
