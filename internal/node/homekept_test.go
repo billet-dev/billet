@@ -208,7 +208,7 @@ func TestAnEarlierRemovalIsSettledBeforeItsHomeIsAsked(t *testing.T) {
 		ok      bool
 	}{
 		"nothing left":   {acts: "settle-earlier,sync,settle,destroy-saved", ok: true},
-		"proved stopped": {left: true, acts: "settle-earlier,destroy-saved", ok: true},
+		"proved stopped": {left: true, acts: "settle-earlier", ok: true},
 		"could not tell": {leftErr: errors.New("the VMM did not say"), acts: "settle-earlier"},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -230,6 +230,11 @@ func TestAnEarlierRemovalIsSettledBeforeItsHomeIsAsked(t *testing.T) {
 				Compute: compute, Provider: config.ProviderDocker, Home: aNamedHome(), KeepHome: &nodeapi.KeepHome{}}, false)
 			if got := p.done(); res.OK != tc.ok || tc.ok && !res.Workspace.Stopped || got != tc.acts {
 				t.Fatalf("answered %t %q after %q, want ok %t after %q", res.OK, res.Error, got, tc.ok, tc.acts)
+			}
+
+			// FINISHED, NEVER STOPPED AFRESH, only where it was proved stopped.
+			if finished := len(p.finished) == 1; finished != tc.left {
+				t.Fatalf("its earlier stop was finished %t, want %t", finished, tc.left)
 			}
 		})
 	}

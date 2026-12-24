@@ -1143,7 +1143,7 @@ func (c *Controller) carryRemoval(ctx context.Context, run schedule.Run) {
 
 	// A REFUSAL FOR ITS HOME THIS RUN NEVER RECORDED, the write that says it was asked lost: read as
 	// one it asked, so its owner's use since, and its wait, are judged before anything is asked again.
-	if err == nil && run.RemovalDetail == "" && ws.State == workspace.StateRunning &&
+	if err == nil && !keptForHome(run) && ws.State == workspace.StateRunning &&
 		ws.Request == workspace.RequestNone && ws.RemovalRefusal.OfHome() {
 		c.observeRemoval(ctx, run)
 
@@ -1240,7 +1240,8 @@ func (c *Controller) observeRemoval(ctx context.Context, run schedule.Run) {
 		removal = schedule.RemovalRemoved
 	case err != nil:
 		return
-	case ws.RemovalRefusal.OfHome() && usedSince(ws, run.EndedAt):
+	case ws.RemovalRefusal != "" && (ws.RemovalRefusal.OfHome() || keptForHome(run)) && usedSince(ws, run.EndedAt):
+		// WHATEVER REFUSED ONE KEPT FOR ITS HOME THIS TIME, its owner's use since ends its asking.
 		removal, detail = schedule.RemovalKept, string(ws.RemovalRefusal)
 	case ws.RemovalRefusal != "" && !definite(ws.RemovalRefusal) &&
 		(ws.RemovalRefusal.OfHome() || c.now().Sub(run.EndedAt) < unreadFor):
@@ -1278,12 +1279,14 @@ func (c *Controller) observeRemoval(ctx context.Context, run schedule.Run) {
 }
 
 // recordRemoval records what became of run's removal, and, for a run its time limit ended
-// whose removal was refused, its workspace's suspend due in the same write.
+// whose removal was refused, or not asked again, its workspace's suspend due in the same write.
 func (c *Controller) recordRemoval(ctx context.Context, run schedule.Run, removal schedule.Removal, detail string) {
 	if _, err := c.alloc.MoveRun(ctx, run.ID, run.Epoch, func(r *schedule.Run) error {
 		r.Removal, r.RemovalDetail = removal, detail
 
-		if removal == schedule.RemovalRefused && stopsItsAgent(r.Outcome) && r.Suspension == "" {
+		// ONE KEPT TOO: its time limit stops its agent whoever has used the workspace since.
+		if (removal == schedule.RemovalRefused || removal == schedule.RemovalKept) && stopsItsAgent(r.Outcome) &&
+			r.Suspension == "" {
 			r.Suspension = schedule.SuspensionDue
 		}
 

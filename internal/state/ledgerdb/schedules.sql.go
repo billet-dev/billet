@@ -532,7 +532,7 @@ SELECT w.name FROM workspaces w
             SELECT 1 FROM workspace_schedule_runs r
              WHERE r.schedule_id = $3 AND r.workspace_id = w.id
                AND (r.suspension IN ('due', 'requested', 'refused')
-                    OR (r.removal IN ('', 'requested') AND w.last_activity_at <= r.ended_at
+                    OR (r.removal IN ('', 'requested') AND r.remove_after <> '' AND w.last_activity_at <= r.ended_at
                         AND (substr(r.removal_detail, 1, 5) = 'home_'
                              OR substr(w.removal_refusal, 1, 5) = 'home_'))))))
  ORDER BY w.created_at, w.id

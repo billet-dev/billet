@@ -2941,3 +2941,96 @@ func TestAScheduledStartIsNotItsOwnersUse(t *testing.T) {
 		t.Fatalf("a scheduled start recorded its workspace used at %s", ws.LastActivityAt)
 	}
 }
+
+// WHATEVER REFUSES A RETRY OF A REMOVAL KEPT FOR ITS HOME, its owner's use since ends its asking
+// (#1182); and a run its time limit ended still stops its agent.
+func TestAnOwnersUseEndsARemovalKeptForItsHomeWhateverRefusesIt(t *testing.T) {
+	t.Parallel()
+
+	h := newHarness(t, schedule.EndDestroy, 0)
+	ctx := t.Context()
+	slot := time.Date(2026, 12, 3, 9, 0, 0, 0, time.UTC)
+	ws := h.endRunning(t, slot, Agent{Read: true, State: "working", At: slot.Add(3 * time.Minute)}, 62*time.Minute)
+
+	refuse := func(why workspace.RemovalRefusal) {
+		t.Helper()
+
+		asked, err := h.a.Workspace(ctx, ws.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		if err := h.a.RefuseRemoval(ctx, ws.ID, asked.Epoch, why); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	h.pass(t)
+
+	// USED BEFORE THE FIRST REFUSAL IS SEEN.
+	h.clock.set(h.clock.now().Add(time.Second))
+
+	if err := h.a.RecordWorkspaceActivity(ctx, ws.ID, h.clock.now()); err != nil {
+		t.Fatal(err)
+	}
+
+	run := h.only(t)
+	if _, err := h.a.MoveRun(ctx, run.ID, run.Epoch, func(r *schedule.Run) error {
+		r.RemovalDetail = string(workspace.RemovalHomeUnreachable)
+
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	refuse(workspace.RemovalUnread)
+	h.pass(t)
+
+	if run = h.only(t); run.Removal != schedule.RemovalKept || run.RemovalDetail != string(workspace.RemovalUnread) ||
+		run.Suspension == "" {
+		t.Fatalf("its removal is %q (%q) and its suspend %q, want kept, unread, and its agent's stop owed", run.Removal,
+			run.RemovalDetail, run.Suspension)
+	}
+}
+
+// AN OWNER'S OWN REFUSED REMOVAL IS NOT THEIR SCHEDULE'S TO COUNT (#1182): a run that keeps its
+// workspace owes no removal.
+func TestAnOwnersRefusedRemovalOfAKeptWorkspaceIsNotCounted(t *testing.T) {
+	t.Parallel()
+
+	h := newHarness(t, schedule.EndKeep, 0)
+	ctx := t.Context()
+	slot := time.Date(2026, 12, 3, 9, 0, 0, 0, time.UTC)
+
+	h.clock.set(slot)
+	h.pass(t)
+	ws := h.running(t, h.only(t))
+
+	if err := h.a.RequestRemoval(ctx, ws.ID, "octocat", true); err != nil {
+		t.Fatal(err)
+	}
+
+	asked, err := h.a.Workspace(ctx, ws.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if err := h.a.RefuseRemoval(ctx, ws.ID, asked.Epoch, workspace.RemovalHomeUnreachable); err != nil {
+		t.Fatal(err)
+	}
+
+	h.agents.set(Agent{Read: true, State: "finished", At: slot.Add(3 * time.Minute)})
+
+	for _, after := range []time.Duration{time.Minute, 5 * time.Minute, 6 * time.Minute, 20 * time.Minute} {
+		h.clock.set(slot.Add(after))
+		h.pass(t)
+	}
+
+	if run := h.only(t); run.State != schedule.RunEnded || run.Outcome != schedule.OutcomeFinished {
+		t.Fatalf("the run is %+v, want finished", run)
+	}
+
+	if names, err := h.a.WorkspacesHeldBySchedule(ctx, h.s); err != nil || len(names) != 0 {
+		t.Fatalf("the schedule holds %v (%v), want none", names, err)
+	}
+}

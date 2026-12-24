@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"io"
 	"sync"
-	"time"
 
 	"github.com/billet-dev/billet/internal/nodeapi"
 	"github.com/billet-dev/billet/internal/provider"
@@ -241,13 +240,27 @@ func (r *Runner) workspaceDestroySaved(ctx context.Context, cmd nodeapi.Workspac
 	//
 	// WHAT AN EARLIER REMOVAL OF IT LEFT IS SETTLED FIRST: a guest it left paused answers nothing
 	// until it is resumed, and one it proved stopped has nothing left to ask.
-	proved := false
 	if cmd.KeepHome != nil {
-		if proved, err = keeper.SettleSaved(ctx, name); err != nil {
+		proved, err := keeper.SettleSaved(ctx, name)
+		if err != nil {
 			return fmt.Errorf("settle an earlier removal of %s: %w", name, err)
 		}
 
-		if !proved && !r.keepHome(ctx, cmd, name, out) {
+		// PROVED STOPPED, ITS HOME WRITTEN BACK FIRST THEN: only finished, never by a teardown that
+		// would stop a VMM found running since.
+		if proved {
+			if err := keeper.FinishSaved(ctx, name); err != nil {
+				return fmt.Errorf("finish the teardown of %s, proved stopped on its saved checkout: %w", name, err)
+			}
+
+			r.savedStops.add(cmd.Compute)
+
+			out.Stopped = true
+
+			return r.releaseStoppedHome(ctx, cmd, out)
+		}
+
+		if !r.keepHome(ctx, cmd, name, out) {
 			return nil
 		}
 	}
@@ -255,10 +268,7 @@ func (r *Runner) workspaceDestroySaved(ctx context.Context, cmd nodeapi.Workspac
 	// ITS OWNER'S HOME SETTLED BEFORE THE FREEZE (#1316), which must reach the kill within
 	// its bound: the agent ended, the home written back. A removal then refused starts the
 	// agent again.
-	var asked time.Time
-	if !proved {
-		asked = r.settleHome(ctx, cmd, name, false, out)
-	}
+	asked := r.settleHome(ctx, cmd, name, false, out)
 
 	// WHAT THE AGENT WROTE AS IT ENDED DID NOT REACH THE HOME: refused at once, never held with
 	// the agent stopped, and the agent started again.

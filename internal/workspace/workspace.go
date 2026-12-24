@@ -674,7 +674,7 @@ func (r RemovalRefusal) Describe() string {
 
 	if why, ok := strings.CutSuffix(string(r), agentStoppedSuffix); ok {
 		return RemovalRefusal(why).Describe() + "; its coding agent, ended for the removal, could not be started again, " +
-			"so it is stopped: " + agentStartHint
+			"so it may be stopped: where it is, " + agentStartHint
 	}
 
 	switch r {

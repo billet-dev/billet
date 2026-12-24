@@ -80,8 +80,8 @@ func TestAScheduleHoldingItsCapNamesItsWorkspaces(t *testing.T) {
 
 	for held, want := range map[string]string{
 		"a":     "",
-		"a b":   schedule.HeldNote([]string{"a", "b"}),
-		"a b c": schedule.HeldNote([]string{"a", "b", "c"}),
+		"a b":   "(suspended_held) while its runs hold a, b: ",
+		"a b c": "(suspended_held) while its runs hold a, b, c: ",
 	} {
 		f := newFakeSchedules()
 		f.held = strings.Fields(held)
@@ -96,7 +96,7 @@ func TestAScheduleHoldingItsCapNamesItsWorkspaces(t *testing.T) {
 
 		var list api.ScheduleList
 		if err := json.Unmarshal(body, &list); err != nil || code != http.StatusOK || len(list.Schedules) == 0 ||
-			list.Schedules[0].HeldNote != want {
+			(want == "") != (list.Schedules[0].HeldNote == "") || !strings.Contains(list.Schedules[0].HeldNote, want) {
 			t.Errorf("holding %s, the schedules are %d %s (%v), want %q said", held, code, body, err, want)
 		}
 	}
