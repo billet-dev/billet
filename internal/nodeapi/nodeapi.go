@@ -188,7 +188,7 @@ const (
 	MinVersion = 12
 
 	// Version is the newest wire this build speaks, and the one it prefers.
-	Version = 144
+	Version = 145
 
 	// VersionNodeRelease is the version from which a registration names the
 	// node's release.
@@ -1805,6 +1805,17 @@ const (
 	// itself once the stream is open, as its edge did, and a relay more than the engine's five seconds
 	// late leaves that engine to give the input unadmitted. MinVersion does not move.
 	VersionBrowserInputHold = 144
+
+	// VersionAdoptedMemory is the version from which a guarded node's memory report says
+	// what each guest it adopted holds of the host's memory
+	// (MemoryReportRequest.AdoptedMemory, #2564), so the plane counts against the reading
+	// only what such a guest was charged and has not taken.
+	//
+	// REPORTED, GATED BY THE NODE, which drops it below this version because an older
+	// plane's strict decoder would refuse the whole reading. Its absence means what it
+	// always did: every adopted guest's whole charge counts, which sells less and never
+	// more. MinVersion does not move.
+	VersionAdoptedMemory = 145
 )
 
 // FormatListedAfter is an inventory's marker (VersionInventoryDated): the issuing plane's own id
@@ -2856,12 +2867,18 @@ type MemoryGuard struct {
 type MemoryReportRequest struct {
 	AvailableBytes int64   `json:"available_bytes"`
 	FullPressure   float64 `json:"full_pressure"`
-	// RunningLeases are the leases whose guests the node had running when it
-	// measured, snapshotted before MemAvailable: the only open charges the reading
-	// includes. Every other charge on the host counts against it.
+	// RunningLeases are the leases whose guests the node launched and had running when
+	// it measured, snapshotted before MemAvailable: the open charges the reading
+	// includes whole. Every other charge on the host counts against it.
 	RunningLeases []string `json:"running_leases,omitempty"`
+	// AdoptedMemory is, by lease, the bytes each guest the node adopted and proved
+	// running held throughout (VersionAdoptedMemory): THE LESSER OF WHAT IT HELD JUST
+	// BEFORE AND JUST AFTER MemAvailable was read, since either alone credits what a guest
+	// gave back or took in between. So much of the lease's charge the reading includes,
+	// and the rest counts against it.
+	AdoptedMemory map[string]int64 `json:"adopted_memory,omitempty"`
 }
 
-// MaxRunningLeases bounds a memory report's running leases: far past what one host
-// runs at once.
+// MaxRunningLeases bounds a memory report's running leases, and its adopted ones: far
+// past what one host runs at once.
 const MaxRunningLeases = 4096
