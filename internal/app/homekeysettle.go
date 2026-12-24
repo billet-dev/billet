@@ -9,6 +9,7 @@ import (
 	"github.com/billet-dev/billet/internal/alloc"
 	"github.com/billet-dev/billet/internal/config"
 	"github.com/billet-dev/billet/internal/nodeapi"
+	"github.com/billet-dev/billet/internal/state"
 	"github.com/billet-dev/billet/internal/store/ceph"
 )
 
@@ -38,8 +39,21 @@ type controllerHomeKeys interface {
 	Entity(owner nodeapi.HomeOwner, compute string) string
 }
 
+// UnsettledHomeKey is a compute's key a settlement left owed: on another cluster than the one named, or, where
+// Controllers, one the control plane revokes itself.
+type UnsettledHomeKey struct {
+	alloc.ComputeHome
+	Controllers bool
+}
+
+// HomeKeySettlement is what became of one compute's owed keys: those recorded revoked, and those left owed.
+type HomeKeySettlement struct {
+	Settled []alloc.ComputeHome
+	Left    []UnsettledHomeKey
+}
+
 // SettleHomeKey records compute's keys on cluster revoked by an operator's hand (#1280), and answers those it
-// recorded and those still owed on another cluster.
+// recorded and those it left owed.
 //
 // ONLY WHAT THE CONTROL PLANE CANNOT DO, AND ONLY ON PROOF. The compute is proved gone; the key is one the
 // controller cannot revoke itself, given at a place its homes have left or under a name it no longer makes; and the
@@ -47,14 +61,27 @@ type controllerHomeKeys interface {
 // and so is anything that could not be told.
 func SettleHomeKey(ctx context.Context, cfg *config.Config, a *alloc.Allocator, ledger LedgerBinding, compute string,
 	cluster HomeKeyCluster, by string,
-) (settled, elsewhere []alloc.ComputeHome, err error) {
-	deployment, err := homesDeployment(cfg.Server.IdentityDir, cfg.Server.DeploymentID)
-	if err != nil {
-		return nil, nil, err
+) (HomeKeySettlement, error) {
+	deployment, found, err := state.PeekServerDeploymentID(cfg.Server.IdentityDir, cfg.Server.DeploymentID)
+
+	switch {
+	case err != nil:
+		return HomeKeySettlement{}, fmt.Errorf("%w: this host's deployment identity could not be read: %w", ErrHomeKeyNotSettled,
+			err)
+	case !found:
+		return HomeKeySettlement{}, fmt.Errorf("%w: %s holds no deployment identity, so the ledger cannot be proved this "+
+			"deployment's", ErrHomeKeyNotSettled, cfg.Server.IdentityDir)
 	}
 
-	if err := ledgerOf(ctx, ledger, deployment); err != nil {
-		return nil, nil, fmt.Errorf("%w: %w", ErrHomeKeyNotSettled, err)
+	bound, err := ledger.DeploymentBinding(ctx)
+
+	switch {
+	case err != nil:
+		return HomeKeySettlement{}, fmt.Errorf("%w: which deployment the ledger is bound to could not be read: %w",
+			ErrHomeKeyNotSettled, err)
+	case bound != deployment:
+		return HomeKeySettlement{}, fmt.Errorf("%w: the ledger is bound to deployment %q and this host's identity is %s",
+			ErrHomeKeyNotSettled, bound, deployment)
 	}
 
 	var own controllerHomeKeys
@@ -62,7 +89,7 @@ func SettleHomeKey(ctx context.Context, cfg *config.Config, a *alloc.Allocator, 
 	if cfg.HomesBackend() == config.HomesCephFS {
 		homes, err := NewCephFSHomes(*cfg.Server.Workspaces.Homes.CephFS, deployment)
 		if err != nil {
-			return nil, nil, err
+			return HomeKeySettlement{}, fmt.Errorf("%w: %w", ErrHomeKeyNotSettled, err)
 		}
 		defer homes.Close()
 
@@ -72,13 +99,13 @@ func SettleHomeKey(ctx context.Context, cfg *config.Config, a *alloc.Allocator, 
 	// ONE COPY OF THE CONF FOR EVERY QUESTION, as the control plane keeps of its own.
 	conf, remove, err := PinnedHomesConf(cluster.Conf)
 	if err != nil {
-		return nil, nil, err
+		return HomeKeySettlement{}, fmt.Errorf("%w: --conf: %w", ErrHomeKeyNotSettled, err)
 	}
 	defer remove()
 
 	reader, err := ceph.NewHomeKeyReader(conf, cluster.ID, cluster.Keyring)
 	if err != nil {
-		return nil, nil, err
+		return HomeKeySettlement{}, fmt.Errorf("%w: %w", ErrHomeKeyNotSettled, err)
 	}
 
 	return settleHomeKey(ctx, a, own, reader, compute, by)
@@ -86,62 +113,81 @@ func SettleHomeKey(ctx context.Context, cfg *config.Config, a *alloc.Allocator, 
 
 func settleHomeKey(ctx context.Context, a homeKeyLedger, own controllerHomeKeys, reader homeKeyReader,
 	compute, by string,
-) (settled, elsewhere []alloc.ComputeHome, err error) {
+) (HomeKeySettlement, error) {
 	owed, err := owedAndClosed(ctx, a, compute)
 	if err != nil {
-		return nil, nil, err
+		return HomeKeySettlement{}, err
+	}
+
+	where := ""
+
+	if own != nil {
+		if where, err = own.Where(ctx); err != nil {
+			return HomeKeySettlement{}, fmt.Errorf("%w: where the control plane's own homes are could not be told, so whether it "+
+				"revokes this key itself could not either: %w", ErrHomeKeyNotSettled, err)
+		}
 	}
 
 	ctx, fsid, err := reader.Pin(ctx)
 	if err != nil {
-		return nil, nil, fmt.Errorf("%w: which cluster was named could not be told: %w", ErrHomeKeyNotSettled, err)
+		return HomeKeySettlement{}, fmt.Errorf("%w: which cluster was named could not be told: %w", ErrHomeKeyNotSettled, err)
 	}
 
-	var here []alloc.ComputeHome
+	var (
+		out  HomeKeySettlement
+		here []alloc.ComputeHome
+	)
 
-	for _, h := range owed {
+	for i := range owed {
+		h := owed[i]
+
 		at, err := ceph.HomesPlaceFSID(h.Place)
 		if err != nil {
-			return nil, nil, fmt.Errorf("%w: %w", ErrHomeKeyNotSettled, err)
+			return HomeKeySettlement{}, fmt.Errorf("%w: %w", ErrHomeKeyNotSettled, err)
 		}
 
-		if at == fsid {
-			here = append(here, h)
+		controllers := own != nil && h.Place == where &&
+			own.Entity(nodeapi.HomeOwner{Org: h.Org, User: h.User}, h.Compute) == h.Entity
+
+		if controllers || at != fsid {
+			out.Left = append(out.Left, UnsettledHomeKey{ComputeHome: h, Controllers: controllers})
 		} else {
-			elsewhere = append(elsewhere, h)
+			here = append(here, h)
 		}
 	}
 
 	if len(here) == 0 {
-		return nil, elsewhere, fmt.Errorf("%w: the cluster named is %s, and compute %s's key was given at %s",
-			ErrHomeKeyNotSettled, fsid, compute, elsewhere[0].Place)
-	}
-
-	if own != nil {
-		if err := notTheControllers(ctx, own, here); err != nil {
-			return nil, elsewhere, err
+		// THE ONE AN OPERATOR CAN STILL SEE TO, where there is one, is what they named the wrong cluster for.
+		for i := range out.Left {
+			if h := &out.Left[i]; !h.Controllers {
+				return out, fmt.Errorf("%w: the cluster named is %s, and compute %s's key was given at %s",
+					ErrHomeKeyNotSettled, fsid, compute, h.Place)
+			}
 		}
+
+		return out, fmt.Errorf("%w: the control plane's homes are at %s, so it revokes client.%s itself; its log "+
+			"says why it has not", ErrHomeKeyNotSettled, where, out.Left[0].Entity)
 	}
 
 	// EVERY KEY ON THIS CLUSTER PROVED GONE BEFORE ANY IS RECORDED.
-	for _, h := range here {
-		if err := reader.Gone(ctx, h.Place, h.Entity, compute); err != nil {
-			return nil, elsewhere, fmt.Errorf("%w: %w", ErrHomeKeyNotSettled, err)
+	for i := range here {
+		if err := reader.Gone(ctx, here[i].Place, here[i].Entity, compute); err != nil {
+			return out, fmt.Errorf("%w: %w", ErrHomeKeyNotSettled, err)
 		}
 	}
 
-	for _, h := range here {
-		was, err := a.SettleComputeHome(ctx, compute, h.Place, by)
+	for i := range here {
+		was, err := a.SettleComputeHome(ctx, compute, here[i].Place, by)
 		if err != nil {
-			return settled, elsewhere, err
+			return out, err
 		}
 
 		if was {
-			settled = append(settled, h)
+			out.Settled = append(out.Settled, here[i])
 		}
 	}
 
-	return settled, elsewhere, nil
+	return out, nil
 }
 
 // owedAndClosed is compute's keys still owed, once the ledger says the compute is proved gone.
@@ -172,22 +218,4 @@ func owedAndClosed(ctx context.Context, a homeKeyLedger, compute string) ([]allo
 	}
 
 	return owed, nil
-}
-
-// notTheControllers is nil only where the control plane can revoke none of keys itself.
-func notTheControllers(ctx context.Context, own controllerHomeKeys, keys []alloc.ComputeHome) error {
-	where, err := own.Where(ctx)
-	if err != nil {
-		return fmt.Errorf("%w: where the control plane's own homes are could not be told, so whether it revokes this "+
-			"key itself could not either: %w", ErrHomeKeyNotSettled, err)
-	}
-
-	for _, h := range keys {
-		if h.Place == where && own.Entity(nodeapi.HomeOwner{Org: h.Org, User: h.User}, h.Compute) == h.Entity {
-			return fmt.Errorf("%w: the control plane's homes are at %s, so it revokes client.%s itself; its log says "+
-				"why it has not", ErrHomeKeyNotSettled, where, h.Entity)
-		}
-	}
-
-	return nil
 }

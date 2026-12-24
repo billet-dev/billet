@@ -786,7 +786,11 @@ func (h *Homes) Revoke(ctx context.Context, owner agentauth.Owner, compute strin
 		}
 	}
 
-	return h.keyGone(ctx, entity)
+	if err := h.keyGone(ctx, entity); err != nil {
+		return fmt.Errorf("the home %s was deauthorized, and its key is not proved gone: %w", name, err)
+	}
+
+	return nil
 }
 
 // groupThere is nil only on the cluster's word that the homes' group is there: `fs subvolumegroup getpath`

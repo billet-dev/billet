@@ -61,7 +61,7 @@ func (r *HomeKeyReader) Pin(ctx context.Context) (context.Context, string, error
 // cluster ctx is pinned to is the one place names, entity is a key of place's volume and group for compute, and
 // `auth get` answers ENOENT. A key still there, and anything that could not be told, is an error.
 func (r *HomeKeyReader) Gone(ctx context.Context, place, entity, compute string) error {
-	fsid, fs, group, err := splitPlace(place)
+	at, err := splitPlace(place)
 	if err != nil {
 		return err
 	}
@@ -71,8 +71,10 @@ func (r *HomeKeyReader) Gone(ctx context.Context, place, entity, compute string)
 	}
 
 	// A NAME BILLET MAKES, OR NO ANSWER: the absence of any other says nothing of this compute's key.
-	home, ok := strings.CutPrefix(entity, EntityPrefix(fs, group))
-	if home, ok = strings.CutSuffix(home, "-"+compute); !ok || !homeNameRe.MatchString(home) {
+	rest, billets := strings.CutPrefix(entity, EntityPrefix(at.fs, at.group))
+	home, computes := strings.CutSuffix(rest, "-"+compute)
+
+	if !billets || !computes || !homeNameRe.MatchString(home) {
 		return fmt.Errorf("ceph: %q is not the key of compute %s to a home at %s", entity, compute, place)
 	}
 
@@ -81,7 +83,7 @@ func (r *HomeKeyReader) Gone(ctx context.Context, place, entity, compute string)
 	switch {
 	case p == nil:
 		return errors.New("ceph: whether a key is gone is asked only of a cluster read first")
-	case p.fsid != fsid:
+	case p.fsid != at.fsid:
 		return fmt.Errorf("%w: it was given at %s, and this cluster is %s", ErrAnotherCluster, place, p.fsid)
 	}
 
@@ -108,20 +110,23 @@ var ErrHomeKeyThere = errors.New("ceph: the key still exists, so it still works"
 
 // HomesPlaceFSID is the cluster place names, for a caller choosing which keys to ask one about.
 func HomesPlaceFSID(place string) (string, error) {
-	fsid, _, _, err := splitPlace(place)
+	at, err := splitPlace(place)
 
-	return fsid, err
+	return at.fsid, err
 }
 
 // placeRe is a place as WhereOf writes one, its volume and group in the names config.CheckCephFSHomes takes.
 var placeRe = regexp.MustCompile(`^cephfs ([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}) ` +
 	`([A-Za-z0-9.]+)/([A-Za-z0-9.]+)$`)
 
-func splitPlace(place string) (fsid, fs, group string, err error) {
+// homesPlace is a place in its parts.
+type homesPlace struct{ fsid, fs, group string }
+
+func splitPlace(place string) (homesPlace, error) {
 	m := placeRe.FindStringSubmatch(place)
 	if m == nil {
-		return "", "", "", fmt.Errorf("ceph: %q names no cluster, volume and group a home's key is given at", place)
+		return homesPlace{}, fmt.Errorf("ceph: %q names no cluster, volume and group a home's key is given at", place)
 	}
 
-	return m[1], m[2], m[3], nil
+	return homesPlace{fsid: m[1], fs: m[2], group: m[3]}, nil
 }

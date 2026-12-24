@@ -54,6 +54,8 @@ func TestAHomeKeyIsSettledOnlyOnProofAndOnlyWhereTheControllerCannot(t *testing.
 		asked     int
 		left      []string
 		elsewhere int
+		// controllers counts the keys left to the control plane.
+		controllers int
 	}{
 		"the homes moved": {places: []string{oldPlace}, own: &fakeCephHomes{place: cephPlace},
 			reader: fakeKeyReader{fsid: oldFSID}, asked: 1},
@@ -63,7 +65,13 @@ func TestAHomeKeyIsSettledOnlyOnProofAndOnlyWhereTheControllerCannot(t *testing.
 		"two groups of one cluster, and another cluster": {places: []string{group, oldPlace, third},
 			reader: fakeKeyReader{fsid: oldFSID}, asked: 2, left: []string{third}, elsewhere: 1},
 		"the controller's own": {places: []string{oldPlace}, own: &fakeCephHomes{place: oldPlace},
-			reader: fakeKeyReader{fsid: oldFSID}, says: "revokes client." + entity + " itself", left: []string{oldPlace}},
+			reader: fakeKeyReader{fsid: oldFSID}, says: "revokes client." + entity + " itself", left: []string{oldPlace},
+			elsewhere: 1, controllers: 1},
+		"the controller's beside one it left": {places: []string{group, oldPlace}, own: &fakeCephHomes{place: oldPlace},
+			reader: fakeKeyReader{fsid: oldFSID}, asked: 1, left: []string{oldPlace}, elsewhere: 1, controllers: 1},
+		"the controller's beside one on a cluster not named": {places: []string{oldPlace, third},
+			own: &fakeCephHomes{place: oldPlace}, reader: fakeKeyReader{fsid: oldFSID},
+			says: "key was given at " + third, left: []string{oldPlace, third}, elsewhere: 2, controllers: 1},
 		"where the controller's are untold": {places: []string{oldPlace}, own: &fakeCephHomes{whereErr: silent},
 			reader: fakeKeyReader{fsid: oldFSID}, says: "own homes are could not be told", left: []string{oldPlace}},
 		"another cluster": {places: []string{oldPlace}, reader: fakeKeyReader{fsid: cephTestFSID},
@@ -93,7 +101,7 @@ func TestAHomeKeyIsSettledOnlyOnProofAndOnlyWhereTheControllerCannot(t *testing.
 				own = tc.own
 			}
 
-			settled, elsewhere, err := settleHomeKey(t.Context(), a, own, &tc.reader, compute, "operator ana")
+			out, err := settleHomeKey(t.Context(), a, own, &tc.reader, compute, "operator ana")
 
 			if tc.says == "" && err != nil {
 				t.Fatalf("settleHomeKey: %v", err)
@@ -107,19 +115,30 @@ func TestAHomeKeyIsSettledOnlyOnProofAndOnlyWhereTheControllerCannot(t *testing.
 				t.Errorf("the cluster was asked %q, want %d questions", tc.reader.asked, tc.asked)
 			}
 
+			controllers := 0
+			for i := range out.Left {
+				if out.Left[i].Controllers {
+					controllers++
+				}
+			}
+
+			if controllers != tc.controllers {
+				t.Errorf("%d keys left to the control plane, want %d", controllers, tc.controllers)
+			}
+
 			left := keysOwed(t, a, compute)
 			slices.Sort(left)
 			slices.Sort(tc.left)
 
-			if !slices.Equal(left, tc.left) || len(settled) != len(tc.places)-len(tc.left) ||
-				len(elsewhere) != tc.elsewhere {
-				t.Errorf("owed at %q, settled %d and elsewhere %d; want owed at %q and elsewhere %d", left, len(settled),
-					len(elsewhere), tc.left, tc.elsewhere)
+			if !slices.Equal(left, tc.left) || len(out.Settled) != len(tc.places)-len(tc.left) ||
+				len(out.Left) != tc.elsewhere {
+				t.Errorf("owed at %q, settled %d and elsewhere %d; want owed at %q and elsewhere %d", left, len(out.Settled),
+					len(out.Left), tc.left, tc.elsewhere)
 			}
 
-			if by, err := a.SettledComputeHomes(t.Context(), 10); err != nil || len(by) != len(settled) ||
+			if by, err := a.SettledComputeHomes(t.Context(), 10); err != nil || len(by) != len(out.Settled) ||
 				len(by) > 0 && by[0].RevokedBy != "operator ana" {
-				t.Errorf("SettledComputeHomes = %+v, %v, want the %d settled by ana", by, err, len(settled))
+				t.Errorf("SettledComputeHomes = %+v, %v, want the %d settled by ana", by, err, len(out.Settled))
 			}
 		})
 	}
@@ -142,7 +161,7 @@ func TestARunningComputesHomeKeyIsNeverSettled(t *testing.T) {
 	}
 
 	reader := &fakeKeyReader{fsid: oldFSID}
-	if _, _, err := settleHomeKey(t.Context(), a, nil, reader, c, "operator ana"); !errors.Is(err,
+	if _, err := settleHomeKey(t.Context(), a, nil, reader, c, "operator ana"); !errors.Is(err,
 		ErrHomeKeyNotSettled) || !strings.Contains(err.Error(), "is not proved gone") || len(reader.asked) != 0 {
 		t.Fatalf("a running compute's key: %v after asking %q", err, reader.asked)
 	}
@@ -151,11 +170,11 @@ func TestARunningComputesHomeKeyIsNeverSettled(t *testing.T) {
 		t.Fatalf("the running compute's key is owed at %v, want its place", got)
 	}
 
-	if _, _, err := settleHomeKey(t.Context(), a, nil, reader, gone, "operator ana"); err != nil {
+	if _, err := settleHomeKey(t.Context(), a, nil, reader, gone, "operator ana"); err != nil {
 		t.Fatalf("settleHomeKey: %v", err)
 	}
 
-	if _, _, err := settleHomeKey(t.Context(), a, nil, reader, gone, "operator bo"); err == nil ||
+	if _, err := settleHomeKey(t.Context(), a, nil, reader, gone, "operator bo"); err == nil ||
 		!strings.Contains(err.Error(), "recorded revoked already") {
 		t.Fatalf("a key settled twice: %v", err)
 	}
@@ -167,7 +186,7 @@ func TestAHomeKeyIsSettledOnlyInThisDeploymentsLedger(t *testing.T) {
 
 	cfg := &config.Config{Server: &config.ServerConfig{IdentityDir: t.TempDir()}}
 
-	if _, _, err := SettleHomeKey(t.Context(), cfg, nil, nil, cephCompute, HomeKeyCluster{}, "operator ana"); err == nil ||
+	if _, err := SettleHomeKey(t.Context(), cfg, nil, nil, cephCompute, HomeKeyCluster{}, "operator ana"); err == nil ||
 		!strings.Contains(err.Error(), "holds no deployment identity") {
 		t.Fatalf("a host with no identity: %v", err)
 	}

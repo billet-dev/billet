@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"strings"
 
+	"github.com/billet-dev/billet/internal/alloc"
 	"github.com/billet-dev/billet/internal/app"
 	"github.com/billet-dev/billet/internal/cli"
 	"github.com/billet-dev/billet/internal/config"
@@ -68,8 +69,10 @@ func homeKeys(ctx context.Context, env cli.Env, args []string) error {
 		compute := "compute " + string(k.Phase)
 
 		switch {
+		case k.Phase == "" && k.Workspace == "":
+			compute = "compute not in the ledger: a key a restored ledger forgot"
 		case k.Phase == "":
-			compute = "compute not in the ledger"
+			compute = "compute missing from the ledger, though workspace " + k.Workspace + "'s: not proved gone"
 		case k.Phase.Charged():
 			compute += ": in use, or not proved gone"
 		}
@@ -109,8 +112,11 @@ func settleHomeKey(ctx context.Context, env cli.Env, args []string) error {
 		return errors.New("a key settled by hand names who revoked it: pass --by NAME")
 	}
 
-	if err := requireOperator(*by); err != nil {
-		return err
+	if name := strings.TrimSpace(*by); strings.HasPrefix(name, "-") {
+		return fmt.Errorf("--by %q reads as an option, not a name: pass --by NAME, the name quoted", *by)
+	} else if len(operatorName(name)) > alloc.MaxHomeRemovalAsker {
+		return fmt.Errorf("--by is too long: at most %d bytes are recorded", alloc.MaxHomeRemovalAsker-
+			len(operatorName("a"))+1)
 	}
 
 	cfg, err := config.Load(*cfgPath)
@@ -124,24 +130,28 @@ func settleHomeKey(ctx context.Context, env cli.Env, args []string) error {
 	}
 	defer closeDB()
 
-	settled, elsewhere, err := app.SettleHomeKey(ctx, cfg, a, db, compute,
+	out, err := app.SettleHomeKey(ctx, cfg, a, db, compute,
 		app.HomeKeyCluster{Conf: *conf, ID: *id, Keyring: *keyring}, operatorName(*by))
 
-	for i := range settled {
-		fmt.Fprintf(env.Stdout, "Recorded client.%s revoked: its cluster says it does not exist.\n", settled[i].Entity)
+	for i := range out.Settled {
+		fmt.Fprintf(env.Stdout, "Recorded client.%s revoked: its cluster says it does not exist.\n", out.Settled[i].Entity)
 	}
 
 	if err != nil {
 		return err
 	}
 
-	if len(settled) == 0 {
+	if len(out.Settled) == 0 {
 		fmt.Fprintf(env.Stdout, "Compute %s's key was recorded revoked while this ran; nothing was changed.\n", compute)
 	}
 
-	for i := range elsewhere {
-		fmt.Fprintf(env.Stdout, "Still owed: client.%s, given at %s; settle it with that cluster's --conf.\n",
-			elsewhere[i].Entity, elsewhere[i].Place)
+	for i := range out.Left {
+		how := "settle it with that cluster's --conf"
+		if out.Left[i].Controllers {
+			how = "the control plane revokes it itself"
+		}
+
+		fmt.Fprintf(env.Stdout, "Still owed: client.%s, given at %s; %s.\n", out.Left[i].Entity, out.Left[i].Place, how)
 	}
 
 	return nil

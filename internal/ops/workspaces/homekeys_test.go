@@ -8,6 +8,8 @@ import (
 
 	"github.com/billet-dev/billet/internal/alloc"
 	"github.com/billet-dev/billet/internal/app"
+	"github.com/billet-dev/billet/internal/config"
+	"github.com/billet-dev/billet/internal/nodeapi"
 )
 
 // AN OWED HOME KEY IS LISTED, AND SETTLED ONLY ONCE THE CLUSTER ITS OPERATOR NAMED SAYS IT IS GONE (#1280), through
@@ -66,6 +68,7 @@ func TestAnOwedHomeKeyIsListedAndSettledOnItsClustersWord(t *testing.T) {
 		{[]string{compute, "--conf", conf, "--by", "ana", "--id", ""}, "--id names no identity"},
 		{[]string{compute, "--conf", conf, "--by", "--keyring"}, "reads as an option"},
 		{[]string{"--conf", conf, "--by", "ana"}, "usage:"},
+		{[]string{compute, "--conf", conf, "--by", strings.Repeat("a", 250)}, "--by is too long"},
 	} {
 		if _, err := runHomes(t, append([]string{"settle-key", "--config", cfgPath}, c.args...)...); err == nil ||
 			!strings.Contains(err.Error(), c.says) {
@@ -80,7 +83,7 @@ func TestAnOwedHomeKeyIsListedAndSettledOnItsClustersWord(t *testing.T) {
 	}
 
 	// A LEDGER BOUND TO NO DEPLOYMENT IS NOT PROVED THIS ONE'S, whatever the cluster says.
-	if out, err := runHomes(t, settle...); err == nil || !strings.Contains(err.Error(), "bound to no deployment") {
+	if out, err := runHomes(t, settle...); err == nil || !strings.Contains(err.Error(), `bound to deployment ""`) {
 		t.Fatalf("a key settled in an unbound ledger: %q, %v", out, err)
 	}
 
@@ -99,7 +102,7 @@ func TestAnOwedHomeKeyIsListedAndSettledOnItsClustersWord(t *testing.T) {
 
 		out, err = runHomes(t, "keys", "--config", cfgPath)
 		if err != nil || !strings.Contains(out, compute+"  owner 9/7  "+place) ||
-			!strings.Contains(out, "client."+entity) || !strings.Contains(out, "compute not in the ledger") {
+			!strings.Contains(out, "client."+entity) || !strings.Contains(out, "compute not in the ledger: a key a restored ledger forgot") {
 			t.Fatalf("a key still owed listed %q, %v", out, err)
 		}
 	}
@@ -121,8 +124,85 @@ func TestAnOwedHomeKeyIsListedAndSettledOnItsClustersWord(t *testing.T) {
 		t.Errorf("a settled key is still listed owed: %q, %v", out, err)
 	}
 
+	// THE CONTROL PLANE'S OWN KEY IS LEFT TO IT, by its configuration and the name it makes there: beside one given in
+	// another group it is said and not asked about, and alone it is refused.
+	cfgPath = cephHomesHost(t, cfgPath, conf)
+
+	cfg, err := config.Load(cfgPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	homes, err := app.NewCephFSHomes(*cfg.Server.Workspaces.Homes.CephFS, secretsDeployment)
+	if err != nil {
+		t.Fatalf("NewCephFSHomes: %v", err)
+	}
+	defer homes.Close()
+
+	own := homes.Entity(nodeapi.HomeOwner{Org: 9, User: 7}, compute)
+
+	a, _, closeDB, err = app.OpenOperator(t.Context(), cfgPath)
+	if err != nil {
+		t.Fatalf("OpenOperator: %v", err)
+	}
+
+	_, err = a.RecordForgottenHomeKeys(t.Context(), "cephfs "+fsid+" homes/newer", alloc.HomeOwner{Org: 9, User: 7},
+		[]alloc.HomeKey{{Compute: compute, Entity: own}})
+
+	closeDB()
+
+	if err != nil {
+		t.Fatalf("RecordForgottenHomeKeys: %v", err)
+	}
+
+	if out, err := runHomes(t, settle...); err == nil || !strings.Contains(err.Error(), "revokes client."+own+" itself") {
+		t.Fatalf("the control plane's own key: %q, %v; want it left to it", out, err)
+	}
+
+	if got, err := os.ReadFile(asked); err != nil || strings.Contains(string(got), own) {
+		t.Errorf("the cluster was asked of the control plane's own key: %q, %v", got, err)
+	}
+
+	if out, err := runHomes(t, "keys", "--config", cfgPath); err != nil || !strings.Contains(out, own) {
+		t.Errorf("the control plane's own key is no longer listed owed: %q, %v", out, err)
+	}
+
 	if out, err := runHomes(t, "keys", "--settled", "--config", cfgPath); err != nil ||
 		!strings.Contains(out, compute) || !strings.Contains(out, "by operator ana") {
 		t.Errorf("the settled key listed %q, %v; want it by ana", out, err)
 	}
+}
+
+// cephHomesHost is cfgPath's deployment with CephFS homes in the volume homes and the group newer, on conf's cluster.
+func cephHomesHost(t *testing.T, cfgPath, conf string) string {
+	t.Helper()
+
+	body, err := os.ReadFile(cfgPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	withHomes := strings.Replace(string(body), "  max_memory: 32GiB\n", `  max_memory: 32GiB
+  workspaces:
+    golden_images: [acme-web@verified]
+    max_vcpu: 4
+    max_memory: 8GiB
+    network:
+      egress:
+        allow: [registry.npmjs.org]
+    homes:
+      backend: cephfs
+      cephfs:
+        fs: homes
+        group: newer
+        conf_path: `+conf+"\n", 1)
+	if withHomes == string(body) {
+		t.Fatal("the test's configuration no longer has the line the homes block goes under")
+	}
+
+	if err := os.WriteFile(cfgPath, []byte(withHomes), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	return cfgPath
 }

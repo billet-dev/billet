@@ -51,6 +51,7 @@ func TestAHomeKeyIsGoneOnlyOnItsOwnClustersENOENT(t *testing.T) {
 		"another compute": {compute: strings.Repeat("f", 32), says: "is not the key of"},
 		"not a compute":   {compute: "c1", is: ErrNotACompute},
 		"another's name":  {entity: "admin", says: "is not the key of"},
+		"no prefix":       {entity: keyHome + "-" + homeCompute, says: "is not the key of"},
 		"no home":         {entity: "billet-home-homes-billet--" + homeCompute, says: "is not the key of"},
 	} {
 		t.Run(name, func(t *testing.T) {
