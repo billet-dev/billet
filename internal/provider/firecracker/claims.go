@@ -1175,11 +1175,16 @@ func (p *Provider) cgroupExecDirs() (string, []string, error) {
 
 	var dirs []string
 	for _, entry := range entries {
+		// ANOTHER SERVICE'S CGROUP IS NOT LOOKED AT: they come and go while this reads.
+		if !strings.Contains(entry.Name(), "firecracker") {
+			continue
+		}
+
 		info, err := entry.Info()
 		if err != nil {
 			return "", nil, fmt.Errorf("firecracker: inspect cgroup entry %s: %w", entry.Name(), err)
 		}
-		if info.IsDir() && strings.Contains(entry.Name(), "firecracker") {
+		if info.IsDir() {
 			// ON THE HIERARCHY, not mounted over: what is beneath it is what the jailer made.
 			if err := p.onTheHierarchy(filepath.Join(root, entry.Name()), mount); err != nil {
 				return "", nil, err
