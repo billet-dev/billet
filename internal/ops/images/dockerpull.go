@@ -262,7 +262,7 @@ func refuseFirecrackerFlags(set []string) error {
 	var named []string
 
 	for _, name := range set {
-		if slices.Contains([]string{"verify", "result-file", "kernel-dir", "budget"}, name) {
+		if slices.Contains([]string{"verify", "result-file", "kernel-dir", "budget", "download-only"}, name) {
 			named = append(named, "--"+name)
 		}
 	}
