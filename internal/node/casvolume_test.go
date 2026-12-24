@@ -1036,3 +1036,139 @@ func TestAPublicationWhoseWriterIsHeldWaitsItsTurn(t *testing.T) {
 			storage.published, storage.current)
 	}
 }
+
+// A MERGE STOPS WHERE THE VOLUME IS FULL, with what fitted kept and usable: running on
+// until the filesystem refused it lost every write of the job (#2565).
+func TestAMergeStopsWhereTheVolumeIsFull(t *testing.T) {
+	t.Parallel()
+
+	write := func(root, table, body string) {
+		t.Helper()
+		dir := filepath.Join(root, table, digestOf(body)[:2])
+		if err := os.MkdirAll(dir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(dir, digestOf(body)), []byte(body), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	held := func(root, table string) int {
+		t.Helper()
+		found, err := filepath.Glob(filepath.Join(root, table, "*", "*"))
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		return len(found)
+	}
+
+	for name, tc := range map[string]struct {
+		room            int
+		copied, ac, cas int
+		filled          bool
+	}{
+		"room for all":          {room: 9, copied: 5, ac: 2, cas: 3},
+		"room for some objects": {room: 3, copied: 3, ac: 2, cas: 1, filled: true},
+		"room for one result":   {room: 1, copied: 1, ac: 1, filled: true},
+		"no room":               {filled: true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			source, target := t.TempDir(), t.TempDir()
+			for _, body := range []string{"result one", "result two"} {
+				write(source, "ac", body)
+			}
+			for _, body := range []string{"object 1", "object 2", "object 3"} {
+				write(source, "cas", body)
+			}
+
+			room := tc.room
+			copied, filled, err := copyMissingObjects(t.Context(), source, target, func(size int64) (bool, error) {
+				if size != int64(len("object 1")) && size != int64(len("result one")) {
+					t.Errorf("asked for room for %d bytes, which no entry has", size)
+				}
+				if room < 0 {
+					t.Error("asked again after it was told the volume is full")
+				}
+				room--
+
+				return room < 0, nil
+			})
+			if err != nil {
+				t.Fatalf("copyMissingObjects: %v", err)
+			}
+			if copied != tc.copied || filled != tc.filled {
+				t.Errorf("copied %d and filled %v, want %d and %v", copied, filled, tc.copied, tc.filled)
+			}
+			if ac, cas := held(target, "ac"), held(target, "cas"); ac != tc.ac || cas != tc.cas {
+				t.Errorf("the target holds %d results and %d objects, want %d and %d", ac, cas, tc.ac, tc.cas)
+			}
+		})
+	}
+
+	t.Run("could not tell", func(t *testing.T) {
+		t.Parallel()
+
+		source, target := t.TempDir(), t.TempDir()
+		write(source, "cas", "object 1")
+		unread := errors.New("statfs failed")
+		if _, _, err := copyMissingObjects(t.Context(), source, target,
+			func(int64) (bool, error) { return false, unread }); !errors.Is(err, unread) {
+			t.Errorf("err = %v, want the failed read", err)
+		}
+		if held(target, "cas") != 0 {
+			t.Error("an object was copied though the room for it could not be read")
+		}
+	})
+}
+
+// AN OBJECT LARGER THAN WHAT IS LEFT DOES NOT FIT, however far the fill line is.
+func TestAnObjectLargerThanTheRoomLeftIsRefused(t *testing.T) {
+	t.Parallel()
+
+	service := &CacheService{casFill: 1}
+	root := t.TempDir()
+	if full, err := service.casFullFor(root, 1); err != nil || full {
+		t.Fatalf("one byte: full %v, err %v, want room", full, err)
+	}
+	if full, err := service.casFullFor(root, 1<<62); err != nil || !full {
+		t.Errorf("an exabyte: full %v, err %v, want no room", full, err)
+	}
+	service.casFill = 0
+	if full, err := service.casFullFor(root, 1); err != nil || !full {
+		t.Errorf("past the fill line: full %v, err %v, want no room", full, err)
+	}
+	if _, err := service.casFullFor(filepath.Join(root, "absent"), 1); err == nil {
+		t.Error("an unreadable filesystem answered, want could-not-tell")
+	}
+}
+
+// A MERGE INTO A FULL GENERATION PUBLISHES NOTHING and leaves that generation the
+// newest, with both clones given back.
+func TestAMergeIntoAFullGenerationPublishesNothing(t *testing.T) {
+	t.Parallel()
+
+	storage := &fakeCacheStore{}
+	service, volumes, token, instance := casService(t, provider.TrustTrusted, goBazelCache(), storage)
+	if code := putObject(t, service, token, "our object"); code != http.StatusOK {
+		t.Fatalf("PUT = %d", code)
+	}
+	storage.current = "theirs"
+	service.casFill = 0
+	finish(t, service, instance)
+	if err := service.RetryClosed(t.Context()); err != nil {
+		t.Fatalf("RetryClosed: %v", err)
+	}
+
+	if storage.published != 0 || storage.snapshots != 0 || storage.current != "theirs" {
+		t.Errorf("snapshots/publications = %d/%d and current %q, want none and theirs",
+			storage.snapshots, storage.published, storage.current)
+	}
+	if storage.discarded != 2 {
+		t.Errorf("discarded %d clones, want the job's and the merge's", storage.discarded)
+	}
+	if _, err := os.Stat(filepath.Join(volumes.dir("/dev/rbd8"), "cas", digestOf("our object")[:2])); err == nil {
+		t.Error("an object was copied into a full generation")
+	}
+}
