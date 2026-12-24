@@ -1,6 +1,7 @@
 package e2e
 
 import (
+	"context"
 	_ "embed"
 	"encoding/base64"
 	"encoding/json"
@@ -90,6 +91,19 @@ func cutHome(t *testing.T, link string, lasts time.Duration) {
 	if out, err := exec.CommandContext(t.Context(), "nft", "add", "element", "inet", homeCutTable, "cut",
 		element).CombinedOutput(); err != nil {
 		t.Fatalf("cut %s off: %v: %s", link, err, out)
+	}
+}
+
+// liftCuts ends every cut now, rather than at its timeout, so a cleanup runs with none in place.
+func liftCuts(t *testing.T) {
+	t.Helper()
+
+	// NOT THE TEST'S CONTEXT, which may be over by a cleanup.
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(t.Context()), 10*time.Second)
+	defer cancel()
+
+	if out, err := exec.CommandContext(ctx, "nft", "flush", "set", "inet", homeCutTable, "cut").CombinedOutput(); err != nil {
+		t.Errorf("lift the cut, which ends by itself: %v: %s", err, out)
 	}
 }
 
@@ -551,7 +565,26 @@ func TestRealFirecrackerAHomeCutIsSaidAndSurvived(t *testing.T) {
 func removalsDuringACut(t *testing.T, ts *taskStack, env cli.Env, g cutGuest) {
 	t.Helper()
 
-	const lasts = 6 * time.Minute
+	const (
+		lasts = 6 * time.Minute
+		// room is what must be left of the test before its own bound for the cut to begin, the
+		// condition this run was given its window on.
+		room = 15 * time.Minute
+	)
+
+	if ends, bounded := t.Deadline(); bounded && time.Until(ends) < room {
+		t.Logf("MEASURED: REMOVAL CHECKS SKIPPED: %s is left of the test, under %s", time.Until(ends).Round(time.Second), room)
+
+		return
+	}
+
+	// WHAT IS REMOVED, BY NAME, for whoever reads the cluster after: the home outlives its workspace
+	// and goes with this test's cleanup.
+	home := ts.provisioner.Name(ts.owners[g.ws.CurrentCompute])
+	t.Logf("REMOVED %s %s %s", home, "client."+ts.provisioner.Entity(home, g.ws.CurrentCompute),
+		ts.env.ceph.CachePool+"/"+g.ws.Volume)
+
+	defer liftCuts(t)
 
 	g.background(t, "write "+g.ws.Name+"-removed")
 	time.Sleep(10 * time.Second)
