@@ -18,7 +18,7 @@ const (
 	// unlistedAskTimeout is how long one compute is asked about (#2574), and a round of them takes at most
 	// three of it. A question not answered by then is could-not-tell, which keeps its compute reported.
 	unlistedAskTimeout = 10 * time.Second
-	// unlistedSaidEvery is how often what is waited for is named between sweeps, which a drain runs none of.
+	// unlistedSaidEvery is how often what a drain waits for is named, whatever its sweeps say.
 	unlistedSaidEvery = 15 * time.Minute
 )
 
@@ -278,11 +278,18 @@ func stillHere(name string) *provider.Instance {
 // holdsUntold says whether a compute that could not be proved gone may still run here. A stop that asked
 // for a drain would otherwise be told there is nothing left, and take the host apart under it.
 //
+// NOR WHILE WHAT IS CHARGED HAS NEVER BEEN READ, when it could be a workspace's: no recovery has succeeded
+// then, so the stop is not called a drain, and one that waited could wait for a workspace.
+//
 // NOT A WORKSPACE'S, which outlives this process whether its list shows it or not (ADR-017): a drain
 // that waited for one would wait until its owner ended it.
 func (r *Runner) holdsUntold() bool {
 	r.unlisted.mu.Lock()
 	defer r.unlisted.mu.Unlock()
+
+	if r.unlisted.charged == nil {
+		return false
+	}
 
 	for id := range r.unlisted.untold {
 		if !r.unlisted.charged[id] {
@@ -293,7 +300,8 @@ func (r *Runner) holdsUntold() bool {
 	return false
 }
 
-// tendUntold asks again about each, so a drain waiting for one ends once it has, with no sweep running.
+// tendUntold asks again about each, so a drain waiting for one ends once it has, before the next sweep.
+// One that is here again is the sweep's to take up (takeUp), which a drain goes on running.
 func (r *Runner) tendUntold(ctx context.Context) {
 	r.unlisted.mu.Lock()
 	untold := maps.Clone(r.unlisted.untold)
@@ -308,7 +316,8 @@ func (r *Runner) tendUntold(ctx context.Context) {
 	defer cancel()
 
 	for id, why := range untold {
-		if r.holds(id) {
+		// HELD NOW, SO CUSTODY'S TO END. One this process holds whose jail is still gone stays counted.
+		if errors.Is(why, errUnheld) && r.holds(id) {
 			r.forgetUntold(id)
 
 			continue
@@ -370,10 +379,9 @@ func (r *Runner) reportHere(
 // errUnlistedNoAnswer is a backend that did not say in time whether it has a compute.
 var errUnlistedNoAnswer = errors.New("the backend did not answer in time whether it still runs")
 
-// question is one asked of the backend. late says its first asker gave up on it.
+// question is one asked of the backend. done closes once it has answered, and late once its bound has passed.
 type question struct {
-	done chan struct{}
-	late bool
+	done, late chan struct{}
 
 	inst  *provider.Instance
 	found bool
@@ -383,27 +391,19 @@ type question struct {
 // askUnlisted asks the backend for name within its bound. OUTSIDE THE CALLER, since a read of a file
 // does not end with its context: one that hangs costs its own compute's capacity and no other's.
 //
-// ONE QUESTION AT A TIME FOR EACH NAME: another asker waits for the same answer, and for none once the first
-// has given up on it, so a question that hangs is waited for once.
+// ONE QUESTION AT A TIME FOR EACH NAME: another asker waits for the same answer, and for none once the
+// question's own bound has passed, so one that hangs is waited for once. An asker whose time runs out
+// before that leaves it to the others.
 func (r *Runner) askUnlisted(ctx context.Context, name string) (*provider.Instance, bool, error) {
 	if ctx.Err() != nil {
 		return nil, false, errUnlistedNoAnswer
 	}
 
-	ctx, cancel := context.WithTimeout(ctx, r.unlistedAsk())
-	defer cancel()
-
 	r.unlisted.mu.Lock()
 
 	q := r.unlisted.asking[name]
-	if q != nil && q.late {
-		r.unlisted.mu.Unlock()
-
-		return nil, false, errUnlistedNoAnswer
-	}
-
 	if q == nil {
-		q = &question{done: make(chan struct{})}
+		q = &question{done: make(chan struct{}), late: make(chan struct{})}
 
 		if r.unlisted.asking == nil {
 			r.unlisted.asking = make(map[string]*question)
@@ -417,11 +417,14 @@ func (r *Runner) askUnlisted(ctx context.Context, name string) (*provider.Instan
 
 	select {
 	case <-q.done:
+	case <-q.late:
 	case <-ctx.Done():
-		r.unlisted.mu.Lock()
-		q.late = true
-		r.unlisted.mu.Unlock()
+	}
 
+	// AN ANSWER THAT IS HERE IS TAKEN, whichever of them was seen first.
+	select {
+	case <-q.done:
+	default:
 		return nil, false, errUnlistedNoAnswer
 	}
 
@@ -436,6 +439,9 @@ func (r *Runner) askUnlisted(ctx context.Context, name string) (*provider.Instan
 func (r *Runner) find(ctx context.Context, name string, q *question) {
 	ctx, cancel := context.WithTimeout(ctx, r.unlistedAsk())
 	defer cancel()
+
+	stop := context.AfterFunc(ctx, func() { close(q.late) })
+	defer stop()
 
 	q.inst, q.found, q.err = r.provider.Find(ctx, name)
 

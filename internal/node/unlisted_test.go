@@ -265,7 +265,8 @@ func TestAComputeNoListShowsIsReportedUnlessProvedGone(t *testing.T) {
 			// AND ONLY WHAT IS NOT PROVED GONE IS COUNTED AS THAT.
 			untold := tc.says != nil
 
-			if s := r.InventoryState(); !s.Known || (s.Untold == len(want)) != (untold || len(want) == 0) || s.Unreported != 0 {
+			if s := r.InventoryState(); !s.Known || s.Unreported != 0 ||
+				untold && s.Untold != len(want) || !untold && s.Untold != 0 {
 				t.Errorf("the node's state is %+v, want %d reported here, untold %v, and nothing unreported", s, len(want), untold)
 			}
 		})
@@ -836,6 +837,73 @@ func TestAJobListedAgainIsTakenUp(t *testing.T) {
 		t.Errorf("in custody %v, still unheld %v, destroyed %v; want it held and left to run",
 			r.HoldsInCustodyForTest(lease.ID), r.unheld(lease.ID), p.destroyed)
 	}
+
+	// ITS JAIL GOES AGAIN UNDER THE PROCESS THAT HOLDS IT, and it stays counted between two sweeps.
+	p.live = nil
+	p.say(name, errJailGone)
+
+	if err := r.Sweep(t.Context()); err != nil {
+		t.Fatalf("Sweep: %v", err)
+	}
+
+	if err := r.Tend(t.Context()); err != nil {
+		t.Logf("Tend: %v", err)
+	}
+
+	if s := r.InventoryState(); s.Untold != 1 || !r.HoldsInCustodyForTest(lease.ID) {
+		t.Errorf("%d computes are said not proved gone and in custody %v, want the one that is held here", s.Untold,
+			r.HoldsInCustodyForTest(lease.ID))
+	}
+
+	// AND A DRAIN ENDS once it is back and has stopped.
+	p.say(name, nil)
+	p.live = map[string]*provider.Instance{name: {ID: name, Name: name, Ended: true}}
+
+	if err := r.Sweep(t.Context()); err != nil {
+		t.Fatalf("Sweep: %v", err)
+	}
+
+	if err := r.Tend(t.Context()); err != nil || r.Holding() {
+		t.Errorf("Tend = %v and holding %v once the job has ended", err, r.Holding())
+	}
+}
+
+// AN ASKER THAT RUNS OUT OF TIME LEAVES THE QUESTION TO THE OTHERS, and an answer that is here is taken.
+func TestAnAskerOutOfTimeEndsNoQuestion(t *testing.T) {
+	t.Parallel()
+
+	p, _, r, lease := leftBehind(t, config.ProviderDocker)
+	name := provider.InstanceName(lease.ID)
+
+	synctest.Test(t, func(t *testing.T) {
+		hold := make(chan struct{})
+		p.hangs = map[string]chan struct{}{name: hold}
+
+		short, cancel := context.WithTimeout(t.Context(), time.Second)
+		defer cancel()
+
+		if _, _, err := r.askUnlisted(short, name); !errors.Is(err, errUnlistedNoAnswer) {
+			t.Errorf("an asker out of time was answered %v", err)
+		}
+
+		answered := make(chan error, 1)
+		go func() {
+			_, _, err := r.askUnlisted(t.Context(), name)
+			answered <- err
+		}()
+
+		synctest.Wait()
+
+		if len(answered) != 0 {
+			t.Fatalf("another asker was answered %v with the question's own time not up", <-answered)
+		}
+
+		close(hold)
+
+		if err := <-answered; err != nil {
+			t.Errorf("another asker was answered %v, want the backend's answer", err)
+		}
+	})
 }
 
 // ONLY SUCH A JOB: one that is listed with its lease open and was never missing is its launch's.
@@ -953,4 +1021,65 @@ func TestTwoAskersShareOneAnswer(t *testing.T) {
 	if len(p.asked) != 1 {
 		t.Errorf("the backend was asked %d times, want once", len(p.asked))
 	}
+}
+
+// NOR IS ANYTHING WAITED FOR WHILE WHAT IS CHARGED HAS NEVER BEEN READ: it may be a workspace's, and no
+// recovery has succeeded, so the stop that ends then is not recorded as a drain.
+func TestNothingUnknownIsWaitedForBeforeTheChargesAreRead(t *testing.T) {
+	t.Parallel()
+
+	p, ledger, r, lease := leftBehind(t, config.ProviderDocker)
+	p.passed = map[string]error{provider.InstanceName(lease.ID): errJailGone}
+	ledger.unread = errors.New("the control plane did not answer")
+
+	if err := r.Recover(t.Context()); err == nil || r.InventoryState().Untold != 1 {
+		t.Fatalf("a recovery that read no charges answered %v with %d untold", err, r.InventoryState().Untold)
+	}
+
+	if r.Holding() || r.Idle() {
+		t.Errorf("holding %v and idle %v, want neither", r.Holding(), r.Idle())
+	}
+
+	ledger.unread = nil
+
+	if err := r.Recover(t.Context()); err != nil || !r.Holding() {
+		t.Errorf("Recover = %v and holding %v, want the job waited for once it is known to be one", err, r.Holding())
+	}
+}
+
+// A QUESTION THAT NEVER RETURNS IS WAITED FOR UNTIL ITS OWN TIME IS UP, by an asker with no deadline too, as
+// a destroy the control plane asked is, and by the next one not at all.
+func TestAHungQuestionHoldsNoAskerPastItsTime(t *testing.T) {
+	t.Parallel()
+
+	p, _, r, lease := leftBehind(t, config.ProviderDocker)
+	name := provider.InstanceName(lease.ID)
+
+	synctest.Test(t, func(t *testing.T) {
+		hold := make(chan struct{})
+		defer close(hold)
+
+		p.hangs = map[string]chan struct{}{name: hold}
+
+		for _, want := range []time.Duration{unlistedAskTimeout, 0} {
+			began := time.Now()
+			answered := make(chan error, 1)
+
+			go func() {
+				_, _, err := r.askUnlisted(t.Context(), name)
+				answered <- err
+			}()
+
+			time.Sleep(want)
+			synctest.Wait()
+
+			if len(answered) != 1 {
+				t.Fatalf("an asker still waits %s after it asked, want its answer by %s", time.Since(began), want)
+			}
+
+			if err := <-answered; !errors.Is(err, errUnlistedNoAnswer) {
+				t.Errorf("an asker was answered %v, want none in time", err)
+			}
+		}
+	})
 }
