@@ -1026,8 +1026,13 @@ func TestAFailedLookupLeavesTheCheckpointForTheNextRecovery(t *testing.T) {
 
 	next, nextMonitor := h.process(t)
 	h.p.targetErr = errors.New("the jail cannot be read yet")
+	asked := h.p.targets.Load()
 	if err := next.Recover(t.Context()); err != nil {
 		t.Fatalf("Recover: %v", err)
+	}
+	// ONCE, for the measuring and the memory alike: a backend that cannot answer is slow.
+	if got := h.p.targets.Load() - asked; got != 1 {
+		t.Errorf("one adoption asked the backend %d times, want once", got)
 	}
 	if _, err := os.Stat(filepath.Join(h.dir, h.name+checkpointSuffix)); err != nil {
 		t.Fatalf("a failed lookup consumed the checkpoint: %v", err)

@@ -43,8 +43,14 @@ const vcpuThreadPrefix = "fc_vcpu"
 //
 // THE PID IS THE ONE vmmPID PROVES, so a number the kernel has reused for
 // another process is never read as this guest's threads.
+//
+// IN WHICHEVER BINARY'S JAIL IT WAS STARTED: a guest adopted after an upgrade of
+// Firecracker is under the earlier binary's directory, and so is its cgroup.
 func (p *Provider) UsageTarget(_ context.Context, instanceID string) (provider.UsageTarget, error) {
-	j := p.jailFor(instanceID)
+	j, err := p.jailOf(instanceID)
+	if err != nil {
+		return provider.UsageTarget{}, err
+	}
 
 	root, err := cgroup2Mount(p.procMountsPath)
 	if err != nil {
