@@ -355,7 +355,7 @@ func (a *Allocator) allowedHostsEnforcedTx(ctx context.Context, tx querier) (lis
 	}
 
 	if !out.starting {
-		out.away, err = a.enforcingHostAwayTx(ctx, tx, func(ledgerdb.ListBrowserHostsNotPlaceableRow) bool { return true })
+		out.away, err = a.enforcingHostAwayTx(ctx, tx, func(ledgerdb.ListGuestHostsNotPlaceableRow) bool { return true })
 	}
 
 	return out, err
@@ -365,15 +365,15 @@ func (a *Allocator) allowedHostsEnforcedTx(ctx context.Context, tx querier) (lis
 // is at a site that offers them and is one could admits takes no session now: not in contact, draining
 // or cordoned. NOT IN CONTACT IS NOT NOT ENFORCED: only its return can say it no longer does.
 func (a *Allocator) enforcingHostAwayTx(ctx context.Context, tx querier,
-	could func(ledgerdb.ListBrowserHostsNotPlaceableRow) bool,
+	could func(ledgerdb.ListGuestHostsNotPlaceableRow) bool,
 ) (bool, error) {
-	away, err := state.ReadQueries(tx).ListBrowserHostsNotPlaceable(ctx)
+	away, err := state.ReadQueries(tx).ListGuestHostsNotPlaceable(ctx)
 	if err != nil {
-		return false, fmt.Errorf("alloc: list the hosts that run browser sessions and take none now: %w", err)
+		return false, fmt.Errorf("alloc: list the hosts that run guests and take none now: %w", err)
 	}
 
-	return slices.ContainsFunc(away, func(n ledgerdb.ListBrowserHostsNotPlaceableRow) bool {
-		return n.WireVersion >= BrowserHostsWireVersion && a.enforces(config.ProviderKind(n.Provider)) &&
+	return slices.ContainsFunc(away, func(n ledgerdb.ListGuestHostsNotPlaceableRow) bool {
+		return n.RunsBrowsers == 1 && n.WireVersion >= BrowserHostsWireVersion && a.enforces(config.ProviderKind(n.Provider)) &&
 			a.browserSiteOffered(n.Site) && could(n)
 	}), nil
 }
