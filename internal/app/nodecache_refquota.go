@@ -10,6 +10,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/billet-dev/billet/internal/deadline"
 	"github.com/billet-dev/billet/internal/node"
 	"github.com/billet-dev/billet/internal/nodeapi"
 	"github.com/billet-dev/billet/internal/nodeclient"
@@ -84,9 +85,9 @@ const (
 // closed, waiting within closedPullsRegisterWait for the registration; a plane too old, or a node
 // not registered by then, is asked nothing this pass.
 func planeAnswersClosed(ctx context.Context, closed closedPullsAsker) bool {
-	deadline := time.Now().Add(closedPullsRegisterWait)
+	until := time.Now().Add(closedPullsRegisterWait)
 
-	for closed.WireVersion() == 0 && time.Now().Before(deadline) {
+	for closed.WireVersion() == 0 && time.Now().Before(until) {
 		pause := time.NewTimer(closedPullsRegisterPoll)
 
 		select {
@@ -430,7 +431,9 @@ func retireClosedPulls(ctx context.Context, closed closedPullsAsker, namespace s
 
 		a, asked := answers[r.repository]
 		if !asked {
-			if a.err = passing.Err(); a.err == nil {
+			// THE TIME ITSELF, since the last question can end at the pass's own bound, before the
+			// pass's context is told.
+			if a.err = deadline.Passed(passing, time.Now()); a.err == nil {
 				asking, cancel := context.WithTimeout(passing, closedPullsAskTimeout)
 				a.answer, a.err = closed.ClosedPullRequests(asking, owner, name)
 
