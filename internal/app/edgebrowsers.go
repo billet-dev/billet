@@ -133,7 +133,7 @@ func startRefusal(err error) error {
 	case errors.Is(err, alloc.ErrContextNotReady):
 		// ITS SAVE'S OWN WAIT, which the API answers as a Retry-After.
 		if notReady, ok := errors.AsType[*alloc.ContextNotReady](err); ok {
-			return &api.ContextNotReady{RetryAfter: notReady.RetryAfter}
+			return &api.ContextNotReady{RetryAfter: notReady.RetryAfter, HostAway: notReady.HostAway}
 		}
 
 		return &api.ContextNotReady{}

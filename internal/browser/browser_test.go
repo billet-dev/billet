@@ -118,3 +118,29 @@ func TestARunsSignInIsTheProbesWord(t *testing.T) {
 		}
 	}
 }
+
+// A SAVE HAS ITS TIMEOUT FROM ITS RELEASE OR FROM ITS NODE'S RETURN SINCE, and never past
+// MaxSaveHold from the release (#2557).
+func TestASaveIsHeldForItsNode(t *testing.T) {
+	t.Parallel()
+
+	released := time.Date(2026, 12, 24, 12, 0, 0, 0, time.UTC)
+
+	for name, tc := range map[string]struct {
+		timeout time.Duration
+		node    NodeContact
+		want    time.Duration
+	}{
+		"a node there all along":      {10 * time.Minute, NodeContact{Live: true, Since: released.Add(-time.Hour)}, 10 * time.Minute},
+		"a node back since":           {10 * time.Minute, NodeContact{Live: true, Since: released.Add(20 * time.Minute)}, 30 * time.Minute},
+		"a node back near the last":   {10 * time.Minute, NodeContact{Live: true, Since: released.Add(55 * time.Minute)}, MaxSaveHold},
+		"a node away":                 {10 * time.Minute, NodeContact{Since: released.Add(-time.Hour)}, MaxSaveHold},
+		"a node away, a longer save":  {2 * time.Hour, NodeContact{}, 2 * time.Hour},
+		"a node there, a longer save": {2 * time.Hour, NodeContact{Live: true}, 2 * time.Hour},
+		"a node back, a longer save":  {2 * time.Hour, NodeContact{Live: true, Since: released.Add(time.Hour)}, 2 * time.Hour},
+	} {
+		if got := SaveBy(released, tc.timeout, tc.node).Sub(released); got != tc.want {
+			t.Errorf("%s: a save is held %s from its release, want %s", name, got, tc.want)
+		}
+	}
+}
