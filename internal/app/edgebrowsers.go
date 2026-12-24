@@ -133,7 +133,7 @@ func startRefusal(err error) error {
 	case errors.Is(err, alloc.ErrContextNotReady):
 		// ITS SAVE'S OWN WAIT, which the API answers as a Retry-After.
 		if notReady, ok := errors.AsType[*alloc.ContextNotReady](err); ok {
-			return &api.ContextNotReady{RetryAfter: notReady.RetryAfter}
+			return &api.ContextNotReady{RetryAfter: notReady.RetryAfter, HostAway: notReady.HostAway}
 		}
 
 		return &api.ContextNotReady{}
@@ -774,26 +774,15 @@ func (e *edgeBrowserCDP) openStream(ctx context.Context, applicationID, id strin
 	open, cancel := context.WithDeadline(ctx, openBy)
 	defer cancel()
 
+	// A VIEW OF INPUT TAKES IT FROM NOBODY BEFORE IT IS ADMITTED (#2500), which its open asks be said to
+	// its engine before anything else is (#2506).
 	stream, err := e.plane.OpenNodeStream(open, cmp.Node, nodeapi.StreamOpen{Kind: kind, Compute: cmp.ID,
-		Session: s.ID})
+		Session: s.ID, Hold: kind == nodeapi.StreamBrowserInput})
 	if err != nil {
 		return nil, cdpStreamRefusal(err)
 	}
 
 	abort := abortOf(stream)
-
-	// A VIEW OF INPUT TAKES IT FROM NOBODY BEFORE IT IS ADMITTED (#2500), which its engine is told to
-	// wait for as the stream opens. The open's bound ends a write the relay holds.
-	if kind == nodeapi.StreamBrowserInput {
-		stop := context.AfterFunc(open, abort)
-		_, err := stream.Write([]byte(edge.HoldInput))
-
-		if !stop() || err != nil {
-			abort()
-
-			return nil, refuseCDPUnread
-		}
-	}
 
 	// IN USE FROM ITS OPENING, and while it stays open: an open stream is the session's
 	// activity, which its idle timeout runs from.

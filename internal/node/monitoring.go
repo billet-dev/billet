@@ -142,27 +142,25 @@ func usageTargetOf(target provider.UsageTarget) usage.Target {
 //
 // THE CHECKPOINT IS TAKEN ONLY ONCE THE COUNTERS ARE FOUND: a lookup that
 // fails leaves it for the next recovery, which tries again, since the entry
-// still owes its report and the sampler does not yet measure the job.
-func (r *Runner) resumeMonitoring(ctx context.Context, lease *alloc.Lease, inst *provider.Instance) {
+// still owes its report and the sampler does not yet measure the job. It reports whether
+// it asked the backend for them, whatever the answer.
+func (r *Runner) resumeMonitoring(ctx context.Context, lease *alloc.Lease, inst *provider.Instance) bool {
 	src, ok := r.provider.(provider.UsageSource)
 	if r.monitor == nil || !ok {
 		r.takeCheckpoint(inst.Name)
-		return
+		return false
 	}
 	if r.monitor.Measuring(inst.Name) {
-		return
+		return false
 	}
-	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), usageReportLimit)
-	defer cancel()
-
-	target, err := src.UsageTarget(ctx, inst.ID)
+	target, err := r.adoptedTarget(ctx, src, lease.ID, inst)
 	if err != nil {
 		r.log.Warn("could not find where an adopted job's host counters are; the next recovery tries "+
 			"again", "runner", inst.Name, "error", err)
-		return
+		return true
 	}
 	cp := r.takeCheckpoint(inst.Name)
-	err = r.monitor.Resume(inst.Name, usageTargetOf(target), lease.VCPU, cp)
+	err = r.monitor.Resume(inst.Name, target, lease.VCPU, cp)
 
 	// A SERIES NOBODY WILL END IS FORGOTTEN AT ONCE: the entry may have settled
 	// its report, or been released, while the counters were being found, and
@@ -170,14 +168,16 @@ func (r *Runner) resumeMonitoring(ctx context.Context, lease *alloc.Lease, inst 
 	if !r.owesReport(lease.ID, inst.Name) {
 		r.forgetMonitoring(inst.Name)
 
-		return
+		return true
 	}
 	if err != nil {
 		r.log.Warn("measuring an adopted job from its adoption", "runner", inst.Name, "error", err)
 
-		return
+		return true
 	}
 	r.log.Info("measuring an adopted job", "runner", inst.Name, "continued", cp != nil)
+
+	return true
 }
 
 // owesReport reports whether a custody entry for the instance still owes its

@@ -1251,3 +1251,51 @@ func TestASaveLostToItsContextsDeletionSaysSoOnBoth(t *testing.T) {
 		t.Errorf("the session reads %q, want its save lost to its context's deletion", ended.Detail)
 	}
 }
+
+// A SAVE'S BOUND MOVES LATER AND NEVER SOONER, and a settled one not at all (#2557).
+func TestASavesBoundOnlyMovesLater(t *testing.T) {
+	now := time.Date(2026, 12, 24, 12, 0, 0, 0, time.UTC)
+
+	a, epoch := newContextAllocator(t, func() time.Time { return now })
+	g := publishedBrowserGolden(t, a, epoch)
+	app := newApp(t, a)
+	ring, _, keyID := keyed(t, a)
+	c := newContext(t, a, app, "user-1")
+	dk := withDataKey(t, a, ring, keyID, c.ID)
+	s := runningContextSession(t, a, contextSessionRequest(t, a, app, g, c.ID, true))
+
+	if err := a.RequestBrowserRelease(t.Context(), s.ID, browser.ReleaseExplicit, "application"); err != nil {
+		t.Fatalf("RequestBrowserRelease: %v", err)
+	}
+
+	id, err := newLeaseID()
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if _, err := a.BeginContextSave(t.Context(), ContextSave{SessionID: s.ID, VersionID: id, ObjectKey: "objects/" + id,
+		Store: testStore, DataKeyID: dk.ID, SaveBy: now.Add(10 * time.Minute)}); err != nil {
+		t.Fatalf("BeginContextSave: %v", err)
+	}
+
+	moved := func(to, want time.Duration) {
+		t.Helper()
+
+		if err := a.ExtendContextSave(t.Context(), id, now.Add(to)); err != nil {
+			t.Fatalf("ExtendContextSave: %v", err)
+		}
+
+		if v, err := a.BrowserContextVersion(t.Context(), id); err != nil || !v.SaveBy.Equal(now.Add(want)) {
+			t.Errorf("moved to %s, the save's bound is %s, %v; want %s", to, v.SaveBy.Sub(now), err, want)
+		}
+	}
+
+	moved(30*time.Minute, 30*time.Minute)
+	moved(20*time.Minute, 30*time.Minute)
+
+	if err := a.FailContextVersion(t.Context(), id, "a test"); err != nil {
+		t.Fatalf("FailContextVersion: %v", err)
+	}
+
+	moved(40*time.Minute, 30*time.Minute)
+}

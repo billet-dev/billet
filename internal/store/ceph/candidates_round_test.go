@@ -25,6 +25,7 @@ func TestASweepPassesOverAJudgementThatSpentItsBudget(t *testing.T) {
 	current := expiredGeneration(base, 'c')
 
 	c := candidateClient(t, f)
+	c.sweepOnward = supersededSweepBudget
 	c.clock = func() time.Time { return base.Add(offset) }
 	c.run = func(ctx context.Context, bin string, args []string) ([]byte, error) {
 		// EVERY JUDGEMENT OF THE SLOW CANDIDATE SPENDS THE SWEEP'S BUDGET.

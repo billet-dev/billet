@@ -148,7 +148,9 @@ docker exec "${name}" chmod +x /tmp/systemd-lifecycle.sh
 
 # ITS STATUS IS KEPT, so the journal is printed for a run that failed, the one that needs it.
 result=0
-docker exec "${name}" /tmp/systemd-lifecycle.sh || result=$?
+# BOUNDED, since a unit's own stop may take a day: its drains may take 29 minutes, and a run
+# of all of it took 20 (2026-12-24).
+docker exec "${name}" timeout -v -k 10 2700 /tmp/systemd-lifecycle.sh || result=$?
 lines=30
 [ "${result}" -eq 0 ] || lines=400
 

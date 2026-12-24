@@ -23,6 +23,7 @@ import (
 	"github.com/billet-dev/billet/internal/dispatch"
 	"github.com/billet-dev/billet/internal/nodeapi"
 	"github.com/billet-dev/billet/internal/provider"
+	"github.com/billet-dev/billet/internal/usage"
 	"github.com/billet-dev/billet/internal/workspace"
 )
 
@@ -198,6 +199,9 @@ type Runner struct {
 	registryMirrorsCA func() (string, error)
 	// monitor measures each running job from the host; nil measures nothing.
 	monitor JobMonitor
+	// counters reads what an adopted guest holds of the host's memory (AdoptedMemory);
+	// a test gives it a root of its own.
+	counters usage.Reader
 	// checkpoints is where a handover keeps what the sampler knew of each job,
 	// for the next process; empty keeps nothing.
 	checkpoints string
@@ -499,6 +503,7 @@ func New(
 		provider: p,
 		alloc:    a,
 		node:     node,
+		counters: usage.Reader{Root: "/"},
 		custody:  make(map[string]*custody),
 		now:      time.Now,
 		ttl:      a.LeaseTTL,
@@ -2261,9 +2266,12 @@ func (r *Runner) completeAdoption(ctx context.Context, a adoption, lease *alloc.
 	if a.forced != nil {
 		return r.settleForceReleased(ctx, a.forced)
 	}
-	if a.measure {
-		r.resumeMonitoring(ctx, lease, inst)
+	// ASKED ONCE: measuring the job finds where its memory is read too.
+	if a.measure && r.resumeMonitoring(ctx, lease, inst) {
+		return nil
 	}
+
+	r.locateMemory(ctx, lease.ID, inst)
 
 	return nil
 }
@@ -2811,11 +2819,12 @@ func (r *Runner) privatePoolMintable(label string) error {
 	}
 }
 
-// RunningLeases are the leases whose guests this process has running: an entry is
-// recorded only once the provider has returned the guest, and a recovery records what
-// it adopts, and one a sweep has ever seen stopped is left out until its entry goes. A guarded node's memory reading names them, snapshotted before
-// MemAvailable, as the only charges it includes (#754); custody, a launch in progress
-// and anything else is counted against the reading.
+// RunningLeases are the leases whose guests this process launched and has running: an
+// entry is recorded only once the provider has returned the guest, and one a sweep has
+// ever seen stopped is left out until its entry goes. A guarded node's memory reading
+// names them, snapshotted before MemAvailable, as the charges it includes whole (#754);
+// what custody holds is counted by what its guest holds (AdoptedMemory), and a launch in
+// progress and anything else is counted against the reading.
 func (r *Runner) RunningLeases() []string {
 	r.mu.Lock()
 	defer r.mu.Unlock()

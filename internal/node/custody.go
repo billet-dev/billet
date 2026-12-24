@@ -11,6 +11,7 @@ import (
 	"github.com/billet-dev/billet/internal/alloc"
 	"github.com/billet-dev/billet/internal/dispatch"
 	"github.com/billet-dev/billet/internal/provider"
+	"github.com/billet-dev/billet/internal/usage"
 )
 
 // custody is a lease whose capacity must keep being held because compute for it may
@@ -151,6 +152,11 @@ type custody struct {
 	// reported. ATOMIC FOR unconfirmed'S REASON: the tend settles it holding
 	// tending, and a handover and a supersession read and clear it holding mu.
 	measured atomic.Bool
+
+	// memory is where the guest's memory is read (AdoptedMemory), nil until the backend
+	// has proved which process is this guest's. ATOMIC: a tend and an adoption write it
+	// while the memory report reads it.
+	memory atomic.Pointer[usage.Target]
 }
 
 // custodyEvidence carries the provider observations already made before an entry
@@ -256,6 +262,8 @@ func (r *Runner) adoptWithObservation(
 	owes := true
 	if held, ok := r.custody[lease.ID]; ok && held.name == inst.Name {
 		owes = held.measured.Swap(false)
+		// AND THE PROCESS IT PROVED THE GUEST'S, which every read proves again.
+		entry.memory.Store(held.memory.Load())
 	}
 	entry.measured.Store(owes)
 
@@ -811,6 +819,10 @@ func (r *Runner) tendOne(ctx context.Context, c *custody) error {
 		c.unconfirmed.Store(false)
 		r.cleanupCache(ctx, c.name)
 		return r.finishReleased(ctx, c, "terminal")
+	}
+
+	if inst.Running && !c.discard {
+		r.locateMemory(ctx, c.leaseID, inst)
 	}
 
 	// An adopted instance that is still running is left alone. This is the case
