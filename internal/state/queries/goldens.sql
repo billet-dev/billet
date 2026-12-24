@@ -16,7 +16,7 @@ SELECT id, scope, image, vcpu, memory, provider, builder_compute, node, store_id
        requested_by, created_at, published_at, retired_at, removed_at, detail, repository_id, kind,
        network, application, application_commit, application_digest, components, barrier_revision,
        rebuild, root_bytes, sizes, chrome, disk_bytes, listing_unread, family_owed,
-       reserved_bytes, root_held, refused_root_bytes, refused_reason
+       reserved_bytes, root_held, refused_root_bytes, refused_reason, passkeys, passkeys_product
   FROM goldens WHERE id = @id;
 
 -- name: ListGoldens :many
@@ -25,7 +25,7 @@ SELECT id, scope, image, vcpu, memory, provider, builder_compute, node, store_id
        requested_by, created_at, published_at, retired_at, removed_at, detail, repository_id, kind,
        network, application, application_commit, application_digest, components, barrier_revision,
        rebuild, root_bytes, sizes, chrome, disk_bytes, listing_unread, family_owed,
-       reserved_bytes, root_held, refused_root_bytes, refused_reason
+       reserved_bytes, root_held, refused_root_bytes, refused_reason, passkeys, passkeys_product
   FROM goldens
  WHERE (CAST(@include_removed AS BIGINT) = 1 OR state NOT IN ('removed', 'failed'))
  ORDER BY created_at DESC, id
@@ -39,7 +39,7 @@ SELECT id, scope, image, vcpu, memory, provider, builder_compute, node, store_id
        requested_by, created_at, published_at, retired_at, removed_at, detail, repository_id, kind,
        network, application, application_commit, application_digest, components, barrier_revision,
        rebuild, root_bytes, sizes, chrome, disk_bytes, listing_unread, family_owed,
-       reserved_bytes, root_held, refused_root_bytes, refused_reason
+       reserved_bytes, root_held, refused_root_bytes, refused_reason, passkeys, passkeys_product
   FROM goldens
  WHERE state = 'published'
  ORDER BY created_at, id;
@@ -51,7 +51,7 @@ SELECT id, scope, image, vcpu, memory, provider, builder_compute, node, store_id
        requested_by, created_at, published_at, retired_at, removed_at, detail, repository_id, kind,
        network, application, application_commit, application_digest, components, barrier_revision,
        rebuild, root_bytes, sizes, chrome, disk_bytes, listing_unread, family_owed,
-       reserved_bytes, root_held, refused_root_bytes, refused_reason
+       reserved_bytes, root_held, refused_root_bytes, refused_reason, passkeys, passkeys_product
   FROM goldens
  WHERE state IN ('building', 'publishing', 'retired', 'removing')
  ORDER BY created_at, id;
@@ -62,6 +62,13 @@ SELECT id, scope, image, vcpu, memory, provider, builder_compute, node, store_id
 UPDATE goldens
    SET barrier_revision = @barrier_revision
  WHERE id = @id AND barrier_revision = 0 AND CAST(@barrier_revision AS BIGINT) > 0;
+
+-- name: RecordGoldenPasskeys :execrows
+-- Whether a browser golden's Chrome refuses passkeys, as its first session's engine answered (migration 186,
+-- #2452), and which Chrome: only over could-not-tell, so a word once recorded is never changed.
+UPDATE goldens
+   SET passkeys = @passkeys, passkeys_product = @product
+ WHERE id = @id AND kind = 'browser' AND passkeys = '';
 
 -- name: RecordGoldenChrome :execrows
 -- What a browser golden's builder said of Chrome's directory, as a node said it (migration 165,

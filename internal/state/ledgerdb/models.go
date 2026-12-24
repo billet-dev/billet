@@ -337,6 +337,8 @@ type Golden struct {
 	RootHeld          int64
 	RefusedRootBytes  int64
 	RefusedReason     string
+	Passkeys          string
+	PasskeysProduct   string
 }
 
 type GoldenCopy struct {

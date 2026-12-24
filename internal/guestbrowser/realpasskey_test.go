@@ -302,6 +302,42 @@ func TestRealChromeWithoutTheFilterIsFoundNotToRefuse(t *testing.T) {
 	}
 }
 
+// A LAUNCH HELD TO A LIST OF ALLOWED HOSTS IS ASKED TOO (#2452): its policy allows the check's own page,
+// and is still in force for any other.
+func TestRealChromeSaysOfAListedLaunchsPasskeys(t *testing.T) {
+	r := newRealEngine(t)
+
+	started, err := r.Start(t.Context(), r.learned(t, desktopIdentity()), false, []string{"www.example.com"}, false, nil)
+	if err != nil {
+		t.Fatalf("Start: %v", err)
+	}
+
+	began := time.Now()
+
+	if got, err := r.Passkeys(t.Context(), started.Launch); err != nil || got != PasskeysRefused {
+		t.Errorf("the engine found passkeys %q, %v; want them refused", got, err)
+	}
+
+	t.Logf("the check took %s", time.Since(began).Round(time.Millisecond))
+
+	var went struct {
+		ErrorText string `json:"errorText"`
+	}
+
+	if err := r.running(t).cdp.Call(t.Context(), r.page(t, "about:blank"), "Page.navigate",
+		map[string]any{"url": "http://unlisted.example/"}, &went); err != nil {
+		t.Fatalf("Page.navigate: %v", err)
+	}
+
+	if went.ErrorText != "net::ERR_BLOCKED_BY_ADMINISTRATOR" {
+		t.Errorf("a page off the list answered %q, want it blocked by the policy", went.ErrorText)
+	}
+
+	if _, err := r.Stop(t.Context(), started.Launch, false); err != nil {
+		t.Fatalf("Stop: %v", err)
+	}
+}
+
 // asksForAPasskey opens page, has it ask, and holds it to a refusal and to the input it is sent after.
 func (r *realEngine) asksForAPasskey(t *testing.T, page string) {
 	t.Helper()

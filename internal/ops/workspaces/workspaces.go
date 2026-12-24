@@ -913,6 +913,7 @@ func printGolden(out io.Writer, g workspace.Golden) {
 
 	if g.Kind == workspace.GoldenBrowser {
 		fmt.Fprintf(out, "  chrome:       %s\n", describeGoldenChrome(g.Chrome))
+		fmt.Fprintf(out, "  passkeys:     %s\n", describeGoldenPasskeys(g))
 	}
 
 	if g.Detail != "" {
@@ -933,6 +934,28 @@ func describeGoldenChrome(chrome workspace.GoldenChrome) string {
 	default:
 		return "nothing said: built before billet checked Chrome's directory, or on a backend whose build has " +
 			"no hold that checks it"
+	}
+}
+
+// describeGoldenPasskeys is whether a browser golden's Chrome refuses passkeys (#2452), as the engine
+// of a session started from it answered.
+func describeGoldenPasskeys(g workspace.Golden) string {
+	chrome := g.PasskeysProduct
+	if chrome == "" {
+		chrome = "its Chrome"
+	}
+
+	switch g.Passkeys {
+	case workspace.GoldenPasskeysRefused:
+		return "refused by " + chrome + ", as a session started from it found"
+	case workspace.GoldenPasskeysNotRefused:
+		return "NOT refused by " + chrome + ": no interactive session and no live view runs on it; build another from " +
+			"an image whose Chrome refuses them, and retire this one"
+	case workspace.GoldenPasskeysTooOld:
+		return "its engine is too old to be asked: build it again from this release's image"
+	default:
+		return "not known yet: the next session started from it asks its Chrome; if this stays, build it again from " +
+			"this release's image"
 	}
 }
 

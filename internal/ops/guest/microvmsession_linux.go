@@ -256,7 +256,7 @@ func (m *microvmSession) passkeysRefused(ctx context.Context, dial func() (net.C
 	}
 	defer conn.Close()
 
-	answer, err := guestbrowser.PasskeysOn(ctx, conn, started.Launch)
+	answer, err := guestbrowser.PasskeysOn(ctx, conn, started.Launch, false)
 
 	switch {
 	case err != nil:

@@ -583,6 +583,10 @@ type BrowserStart struct {
 	// refused before its guest's egress opens unless its EgressProbe is answered recorded and
 	// matching its context's pin, a start carrying no probe among them.
 	StrictEgress bool `json:"strict_egress,omitempty"`
+	// Passkeys asks a start whether its Chrome refuses passkeys (#2452, VersionBrowserPasskeys),
+	// once its engine has started it; only a start carries it. Its golden's other forks run the same
+	// Chrome, so the plane asks only while the golden records no answer.
+	Passkeys bool `json:"passkeys,omitempty"`
 }
 
 // EgressProbe is where a session's start measures its egress (#1565): the edge's probe URL,
@@ -664,7 +668,20 @@ type BrowserStarted struct {
 	// HostsUnrecorded is a start asked to record its hostnames whose engine could not
 	// (HostsUnrecordedEngineTooOld, #1587), started without; empty otherwise.
 	HostsUnrecorded string `json:"hosts_unrecorded,omitempty"`
+	// Passkeys is what a start that was asked whether its Chrome refuses passkeys found (#2452):
+	// BrowserPasskeysRefused, BrowserPasskeysNotRefused or BrowserPasskeysEngineTooOld; empty for
+	// could-not-tell, and for a start not asked.
+	Passkeys string `json:"passkeys,omitempty"`
 }
+
+// Whether a session's Chrome refuses passkeys (BrowserStarted.Passkeys, #2452), a closed set this
+// version fixes.
+const (
+	BrowserPasskeysRefused    = "refused"
+	BrowserPasskeysNotRefused = "not_refused"
+	// BrowserPasskeysEngineTooOld is an engine that cannot be asked, whose golden is from before it.
+	BrowserPasskeysEngineTooOld = "engine_too_old"
+)
 
 // WorkspaceDeliveries are a command's deliveries. A named list so a list logged whole
 // renders by its kinds (LogValue): slog's JSON handler encodes a plain slice with

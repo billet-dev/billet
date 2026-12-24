@@ -188,7 +188,7 @@ const (
 	MinVersion = 12
 
 	// Version is the newest wire this build speaks, and the one it prefers.
-	Version = 142
+	Version = 143
 
 	// VersionNodeRelease is the version from which a registration names the
 	// node's release.
@@ -1789,6 +1789,14 @@ const (
 	// on its saved checkout as before, what became of the home recorded on the workspace. MinVersion does
 	// not move.
 	VersionHomeKept = 142
+
+	// VersionBrowserPasskeys is the version from which a browser session's start may ask whether its
+	// Chrome refuses passkeys (BrowserStart.Passkeys, #2452), and its answer says
+	// (BrowserStarted.Passkeys).
+	//
+	// REPORTED, NEVER REFUSED: a node below it is asked nothing, and its golden stays could-not-tell,
+	// which refuses no session. MinVersion does not move.
+	VersionBrowserPasskeys = 143
 )
 
 // FormatListedAfter is an inventory's marker (VersionInventoryDated): the issuing plane's own id

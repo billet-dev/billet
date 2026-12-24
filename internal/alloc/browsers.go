@@ -74,6 +74,8 @@ type BrowserSessionRequest struct {
 type BrowserStarted struct {
 	Launch, Product, Identity  string
 	RestoreMillis, StartMillis int64
+	// Passkeys is what the start found of its Chrome's passkeys (#2452), empty for could-not-tell.
+	Passkeys workspace.GoldenPasskeys
 }
 
 // CreateBrowserSession admits a session against its application's quotas, places and
@@ -181,6 +183,14 @@ func (a *Allocator) createSessionTx(ctx context.Context, tx *sql.Tx, req Browser
 			// what its repository's workspaces were admitted for.
 			return fmt.Errorf("%w: golden %s is a repository's, and a session starts only from a browser golden",
 				ErrBrowserRefused, golden.ID)
+		}
+
+		// A PERSON'S SESSION ONLY WHERE ITS CHROME REFUSES PASSKEYS (#2452), as far as is known: no
+		// room for it on this golden, so its caller tries another before it answers.
+		if req.Interactive {
+			if err := goldenTakesPeople(golden); err != nil {
+				return fmt.Errorf("%w (%w)", ErrNoCapacity, err)
+			}
 		}
 
 		matching, other, err := goldenFingerprintHosts(ctx, q, golden)
@@ -528,8 +538,12 @@ func (a *Allocator) admitSessionTx(ctx context.Context, q state.WriteOps, applic
 	return app.Quotas.AdmitSession(int(open), starts, now)
 }
 
+// passkeysReleasedBy is who asks the release of a session its golden's Chrome refuses a person.
+const passkeysReleasedBy = "billet browser session controller"
+
 // MarkBrowserStarted records what a session's start proved, once its compute is
-// recorded running: the session runs, and its CDP endpoint may be reached.
+// recorded running: the session runs, and its CDP endpoint may be reached; or, an
+// interactive one whose Chrome does not refuse passkeys, its release is asked instead.
 func (a *Allocator) MarkBrowserStarted(ctx context.Context, id string, epoch int64, started BrowserStarted) error {
 	return a.moveSession(ctx, id, epoch, func(q state.WriteOps, s *browser.Session) error {
 		if s.State != browser.StateStarting {
@@ -543,6 +557,23 @@ func (a *Allocator) MarkBrowserStarted(ctx context.Context, id string, epoch int
 
 		if c.Phase != workspace.PhaseRunning {
 			return fmt.Errorf("%w: session %s's compute is %s, not running", ErrBadTransition, id, c.Phase)
+		}
+
+		// AN INTERACTIVE SESSION WHOSE CHROME DOES NOT REFUSE PASSKEYS NEVER RUNS (#2452): it stays
+		// starting and is released, which ends it failed on its compute's proof, saying why.
+		err = recordGoldenPasskeysTx(ctx, q, s, started)
+		if notRefused, ok := errors.AsType[*PasskeysNotRefused](err); ok {
+			if s.Request != browser.RequestRelease {
+				s.Request, s.Reason = browser.RequestRelease, browser.ReleasePasskeysNotRefused
+				s.RequestedBy, s.RequestedAt = passkeysReleasedBy, a.now()
+				s.Detail = strings.TrimPrefix(notRefused.Error(), "alloc: ")
+			}
+
+			return nil
+		}
+
+		if err != nil {
+			return err
 		}
 
 		at := a.now()

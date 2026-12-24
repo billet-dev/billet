@@ -558,6 +558,9 @@ func runCheck(ctx context.Context, env cli.Env, opts checkOptions) (checkReport,
 		// THE GOLDENS WHOSE HOSTS CANNOT SAY WHAT BECAME OF THEIR BUILDS (#2402).
 		reportWaitingGoldens(ctx, env, a, time.Now())
 
+		// THE BROWSER GOLDENS NOT PROVED TO REFUSE PASSKEYS (#2452).
+		reportGoldenPasskeys(ctx, env, a)
+
 		// A HOME CONFINED TO ITS OWNER, OR NO WORKSPACE (#1176): the file system's policy,
 		// encryption, access points, mount targets and the client role's mint, each proved.
 		if err := checkEFSHomes(ctx, env, cfg, a, skipNetworkProbes); err != nil {

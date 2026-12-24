@@ -93,6 +93,9 @@ const (
 	// start (#1565): seen from an address that is not its context's pin, or not measured at all.
 	ReleaseEgressMismatch   ReleaseReason = "egress_mismatch"
 	ReleaseEgressUnmeasured ReleaseReason = "egress_unmeasured"
+	// ReleasePasskeysNotRefused is an interactive session whose start found that its golden's Chrome
+	// does not refuse passkeys (#2452), whose dialog no live view shows.
+	ReleasePasskeysNotRefused ReleaseReason = "passkeys_not_refused"
 )
 
 // Valid reports whether r is one of the closed vocabulary.
@@ -100,7 +103,8 @@ func (r ReleaseReason) Valid() bool {
 	switch r {
 	case ReleaseExplicit, ReleaseIdleTimeout, ReleaseAbsoluteTimeout, ReleaseApplicationRemoved,
 		ReleaseFailedStart, ReleaseOperator, ReleaseContextDeleted, ReleaseContextUnavailable,
-		ReleaseSiteNotOffered, ReleaseKeepAlive, ReleaseEgressMismatch, ReleaseEgressUnmeasured:
+		ReleaseSiteNotOffered, ReleaseKeepAlive, ReleaseEgressMismatch, ReleaseEgressUnmeasured,
+		ReleasePasskeysNotRefused:
 		return true
 	default:
 		return false

@@ -308,6 +308,8 @@ func TestAStartIsRefusedAsItShouldBe(t *testing.T) {
 		"no golden":          {api.ErrNoBrowserGolden, `{}`, http.StatusServiceUnavailable, api.CodeUnavailable, ""},
 		"could not be read":  {errors.New("ledger"), `{}`, http.StatusServiceUnavailable, api.CodeUnavailable, ""},
 		"every golden stale": {api.ErrBrowserGoldenStale, `{}`, http.StatusConflict, api.CodeConflict, ""},
+		"a golden that takes passkeys": {&api.PasskeysNotRefused{GoldenID: "g1", Product: "Chrome/160.0.1.2"}, `{}`,
+			http.StatusConflict, api.CodeConflict, ""},
 		"a list no node enforces": {api.ErrAllowedHostsNotEnforced, `{"allowed_hosts": ["a.example"]}`,
 			http.StatusNotImplemented, api.CodeNotOffered, ""},
 		"a list whose host is starting": {api.ErrBrowserHostStarting, `{"allowed_hosts": ["a.example"]}`,
@@ -391,5 +393,28 @@ func TestALongTimeoutIsTheControlPlanesToJudge(t *testing.T) {
 
 	if len(b.started) != 1 || b.started[0].Lifetime != 60*24*time.Hour {
 		t.Errorf("the controller was asked %v", b.started)
+	}
+}
+
+// A GOLDEN WHOSE CHROME DOES NOT REFUSE PASSKEYS IS NAMED WITH IT (#2452), and what mends it said; one
+// whose Chrome named no build is named alone.
+func TestAPasskeysRefusalNamesTheGoldenToRebuild(t *testing.T) {
+	t.Parallel()
+
+	g := keyGrant(t, wsID(7), wsID(8), webauth.ScopeBrowserSessions)
+
+	for product, want := range map[string]string{
+		"Chrome/160.0.1.2": "browser golden g1 runs Chrome/160.0.1.2, a Chrome that does not refuse passkeys",
+		"":                 "browser golden g1 runs a Chrome that does not refuse passkeys",
+	} {
+		b := twoApplications()
+		b.err = fmt.Errorf("x: %w", &api.PasskeysNotRefused{GoldenID: "g1", Product: product})
+
+		code, body := send(t, browsersAPI(t, b), g, http.MethodPost, "/api/v1/browser/sessions",
+			"/api/v1/browser/sessions", `{"interactive": true}`)
+		if code != http.StatusConflict || !strings.Contains(string(body), want) ||
+			!strings.Contains(string(body), "an operator builds another golden") {
+			t.Errorf("a start refused for %q answered %d %s, want 409 saying %q", product, code, body, want)
+		}
 	}
 }

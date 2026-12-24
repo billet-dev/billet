@@ -1138,6 +1138,7 @@ func TestAViewItsLastAdmissionRefusesOpensNone(t *testing.T) {
 	}{
 		"the token or its key refused": {alloc.ErrBrowserLiveViewNotFound, refuseViewNotFound},
 		"the session not running":      {alloc.ErrBrowserViewNotRunning, refuseCDPNotRunning},
+		"a golden that takes passkeys": {alloc.ErrPasskeysNotRefused, refuseViewPasskeys},
 		"the ledger not answering":     {context.DeadlineExceeded, refuseCDPUnread},
 	} {
 		l := viewLedger()
@@ -1446,5 +1447,27 @@ func TestAViewOfAStartingSessionWaits(t *testing.T) {
 
 	if over, err := e.ViewedSessionEnded(t.Context(), edge.ViewRef{SessionID: "s1", ApplicationID: "other"}); err != nil || over {
 		t.Errorf("another application's session is over = %t, %v", over, err)
+	}
+}
+
+// A GOLDEN WHOSE CHROME DOES NOT REFUSE PASSKEYS IS NAMED TO THE APPLICATION (#2452), with its
+// Chrome, by a mint and by a start every golden refuses for it; among other reasons a start says it
+// with them.
+func TestAPasskeysRefusalNamesItsGoldenAndChrome(t *testing.T) {
+	t.Parallel()
+
+	refused := fmt.Errorf("x: %w", &alloc.PasskeysNotRefused{GoldenID: "g1", Product: "Chrome/160.0.1.2"})
+
+	for name, got := range map[string]error{"a mint": mintRefusal(refused), "a start": startRefusal(refused)} {
+		var named *api.PasskeysNotRefused
+		if !errors.As(got, &named) || named.GoldenID != "g1" || named.Product != "Chrome/160.0.1.2" {
+			t.Errorf("%s refused as %v, want the golden and its Chrome named", name, got)
+		}
+	}
+
+	mixed := noGoldenFitsWords(fmt.Errorf("%w (%w) (%w)", alloc.ErrNoCapacity, alloc.ErrGoldenStale,
+		alloc.ErrPasskeysNotRefused))
+	if !strings.Contains(mixed, "does not refuse passkeys") {
+		t.Errorf("a start no golden fits says %q, want passkeys among its reasons", mixed)
 	}
 }

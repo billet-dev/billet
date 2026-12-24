@@ -366,6 +366,12 @@ func (r *Runner) browserLaunch(ctx context.Context, cmd nodeapi.WorkspaceCommand
 		if again, err := r.answeredAgain(ctx, host, name, cmd.Browser.Session, asked, known); err != nil || again {
 			if err == nil {
 				answer := known.answer
+
+				// ONLY WHERE THE PLANE ASKED NOW (#2452): one that did not may not read it.
+				if !cmd.Browser.Passkeys {
+					answer.Passkeys = ""
+				}
+
 				out.Browser = &answer
 			}
 
@@ -417,6 +423,14 @@ func (r *Runner) browserLaunch(ctx context.Context, cmd nodeapi.WorkspaceCommand
 	}
 
 	r.browsers.put(cmd.Compute, browserStart{asked: asked, launch: started.Launch, answer: answer})
+
+	// ASKED BEFORE THE START IS ANSWERED (#2452), while nobody reaches the session, and kept with the
+	// answer, so a start asked again asks nothing twice.
+	if cmd.Browser.Passkeys {
+		answer.Passkeys = r.passkeysOf(ctx, host, name, cmd.Browser.Session, started.Launch, spec.Egress.Hosts() != nil)
+		r.browsers.put(cmd.Compute, browserStart{asked: asked, launch: started.Launch, answer: answer})
+	}
+
 	out.Browser = &answer
 
 	r.logLaunchMode(ctx, host, name, cmd.Browser.Session)
@@ -588,6 +602,39 @@ func (r *Runner) logLaunchMode(ctx context.Context, host provider.BrowserHost, n
 			"error", err)
 	default:
 		r.log.Info("a browser session's engine ends its launches", "session", session, "by", string(mode))
+	}
+}
+
+// passkeysOf asks session's engine whether launch's Chrome refuses passkeys (#2452), empty for
+// could-not-tell, which never fails the session. The engine bounds the question; it is not left
+// sooner, since its page would stay open in the session's browser.
+//
+// A LISTED LAUNCH'S REFUSAL OF THE QUESTION SAYS NOTHING OF ITS GOLDEN: its engine may answer a
+// launch with no list, whose policy does not block the check's page.
+func (r *Runner) passkeysOf(ctx context.Context, host provider.BrowserHost, name, session, launch string,
+	listed bool,
+) string {
+	answer, err := engineCall(ctx, host, name, session, func(conn net.Conn) (guestbrowser.PasskeyAnswer, error) {
+		return guestbrowser.PasskeysOn(ctx, conn, launch, listed)
+	})
+
+	switch {
+	case errors.Is(err, guestbrowser.ErrEngineTooOld) && !listed:
+		r.log.Warn("a browser session's engine is too old to say whether its Chrome refuses passkeys", "session",
+			session)
+
+		return nodeapi.BrowserPasskeysEngineTooOld
+	case err != nil:
+		r.log.Warn("could not tell whether a browser session's Chrome refuses passkeys", "session", session,
+			"error", err)
+
+		return ""
+	case answer == guestbrowser.PasskeysRefused:
+		return nodeapi.BrowserPasskeysRefused
+	default:
+		r.log.Warn("a browser session's Chrome does not refuse passkeys", "session", session)
+
+		return nodeapi.BrowserPasskeysNotRefused
 	}
 }
 
