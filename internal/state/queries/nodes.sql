@@ -333,9 +333,10 @@ SELECT total_vcpu, total_memory, ec2_shapes FROM nodes WHERE name = @name;
 -- name: ReadNodeRegistration :one
 -- The facts a re-registration has to be checked against, and what the process it last
 -- recorded said of its guest images (#1544), of its guest-disks rules (#1761) and of running
--- browser sessions (#2556).
+-- browser sessions, and from which store (#2556).
 SELECT provider, site, ec2_shapes, codebuild_fleet, architectures,
-       incarnation, guest_images, guest_images_known, guest_disks, runs_browsers
+       incarnation, guest_images, guest_images_known, guest_disks, runs_browsers, golden_store,
+       decommissioned_at
   FROM nodes WHERE name = @name;
 
 -- name: ListCodeBuildRegistrationPaths :many

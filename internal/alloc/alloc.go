@@ -263,7 +263,7 @@ type Allocator struct {
 	// hostsUnenforced are the kinds of node no session with a list is placed on (WithHostsUnenforced).
 	hostsUnenforced []config.ProviderKind
 
-	// restarted holds the hosts that ran browser sessions until their newest registration (#2556).
+	// restarted holds the hosts that ran browser sessions until they registered again saying none (#2556).
 	restarted restartedHosts
 
 	// release is the build of the billet this allocator runs in (WithRelease): what a pool
@@ -2762,8 +2762,8 @@ func (a *Allocator) RegisterNode(ctx context.Context, reg NodeRegistration) (int
 
 	var epoch int64
 
-	// ranBrowsers says the host's registration before this one said it runs browser sessions.
-	ranBrowsers := false
+	// ran is what the host's registration before this one said of running browser sessions.
+	var ran ranBrowsers
 
 	err = a.db.Tx(ctx, func(tx *sql.Tx) error {
 		now := ts(a.now().UTC())
@@ -2832,7 +2832,10 @@ func (a *Allocator) RegisterNode(ctx context.Context, reg NodeRegistration) (int
 		current, currentSite := existing.Provider, existing.Site
 		currentShapes, currentFleet := existing.Ec2Shapes, existing.CodebuildFleet
 		existed := true
-		ranBrowsers = existing.RunsBrowsers == 1
+		// NOT ANOTHER MACHINE'S: a name taken out of the fleet, or moved to another backend or site, says
+		// nothing of what it is now.
+		ran = ranBrowsers{store: existing.GoldenStore, said: existing.RunsBrowsers == 1 &&
+			existing.DecommissionedAt == "" && existing.Provider == string(kind) && existing.Site == reg.Site}
 
 		switch {
 		case errors.Is(err, sql.ErrNoRows):
@@ -3268,11 +3271,17 @@ func (a *Allocator) RegisterNode(ctx context.Context, reg NodeRegistration) (int
 
 		return nil
 	})
+
+	// BEFORE THE ERROR IS ANSWERED: a write whose answer was lost may be in the ledger, where the node's
+	// next try reads that it ran none. A host remembered here that still says it runs them is one it changes
+	// nothing for, so only what a write that failed would forget is not taken.
+	if err == nil || !reg.RunsBrowsers {
+		a.restarted.registered(name, ran, reg.RunsBrowsers, a.now())
+	}
+
 	if err != nil {
 		return 0, err
 	}
-
-	a.restarted.registered(name, ranBrowsers, reg.RunsBrowsers, a.now())
 
 	return epoch, nil
 }

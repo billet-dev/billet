@@ -260,6 +260,10 @@ func (a *Allocator) createSessionTx(ctx context.Context, tx *sql.Tx, req Browser
 		// golden's answer, never a wait.
 		starting := false
 
+		// comingBack says one of those has not yet said it runs them and did not last answer another
+		// fingerprint: the golden may be its own, so it is not stale while that host starts.
+		comingBack := false
+
 		// couldOn says a host of fingerprints could run this golden, room, its own address and its
 		// wire aside.
 		couldOn := func(fingerprinted func(node string) bool, n nodeRow, c workspaceCaps) bool {
@@ -293,7 +297,9 @@ func (a *Allocator) createSessionTx(ctx context.Context, tx *sql.Tx, req Browser
 				enforcing = enforcing || (could && a.enforces(n.provider) && n.wire >= BrowserHostsWireVersion)
 				if !could && a.enforces(n.provider) && n.wire >= BrowserHostsWireVersion && a.browserSiteOffered(n.site) &&
 					n.provider == golden.Provider && (golden.Shared || present[n.name]) {
-					unready := !c.browsers && a.browsersStarting(n) && (c.store == "" || c.store == golden.StoreID)
+					store, coming := a.browsersStarting(n, c.store)
+					unready := !c.browsers && coming && (store == "" || store == golden.StoreID)
+					comingBack = comingBack || (unready && !other[n.name])
 					// ASKED ONLY WHERE IT WILL BE: an alias golden's fingerprint is asked of a host at
 					// GoldenFingerprintWireVersion or newer, a pinned one's of any, as the workspace
 					// controller asks them, so a host never asked is no wait.
@@ -327,7 +333,7 @@ func (a *Allocator) createSessionTx(ctx context.Context, tx *sql.Tx, req Browser
 		anyFingerprint := func(string) bool { return true }
 
 		stale := false
-		if !ok {
+		if !ok && !comingBack {
 			stale, err = a.goldenStale(ctx, tx, golden, other, func(n nodeRow, c workspaceCaps) bool {
 				return couldOn(anyFingerprint, n, c)
 			}, func(n nodeRow, c workspaceCaps) bool {

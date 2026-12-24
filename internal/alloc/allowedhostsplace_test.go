@@ -277,6 +277,10 @@ func TestAListedSessionWaitsForItsHostAfterARestart(t *testing.T) {
 		"ran no session": {BrowserHostsWireVersion, false, false, func(t *testing.T, a *Allocator) {
 			t.Helper()
 			execRawNodes(t, a, `UPDATE nodes SET live = 0`)
+
+			// ITS GOLDEN'S BUILD REGISTERED IT AS RUNNING THEM, which is waited for only so long (#2556).
+			now := a.now()
+			a.now = func() time.Time { return now.Add(restartWithin) }
 		}},
 	} {
 		a, epoch := newBrowserAllocator(t, nil)
@@ -315,10 +319,23 @@ func TestAListedSessionWaitsForItsHostAfterARestart(t *testing.T) {
 	}
 }
 
-// A HOST THAT RAN SESSIONS AND REGISTERS AGAIN SAYING NONE IS STARTING (#2556): a Firecracker host whose
-// store does not answer yet as it comes up says it runs none until its first sweep. A listed session waits
-// for it, for restartWithin from the first such registration however often it says so again, and is then
-// refused; one that says it runs them again is placed.
+// registerNothingYet registers wsHost as a Firecracker host whose store does not answer as it comes up does:
+// it says nothing of goldens, workspaces or browser sessions, and its fingerprint is asked of nobody.
+func registerNothingYet(t *testing.T, a *Allocator) {
+	t.Helper()
+
+	reg := testRegistration(wsHost, config.ProviderFirecracker)
+	reg.VCPU, reg.Memory = 8, 16*config.GiB
+	reg.WireMax, reg.WireVersion = BrowserHostsWireVersion, BrowserHostsWireVersion
+
+	if _, err := a.RegisterNode(t.Context(), reg); err != nil {
+		t.Fatalf("RegisterNode: %v", err)
+	}
+}
+
+// A HOST THAT RAN SESSIONS AND REGISTERS AGAIN SAYING NONE IS STARTING (#2556), for restartWithin from the
+// first such registration however often it says so again, in contact, cordoned or gone again; a listed
+// session waits for it, and is then refused. One that says it runs them again is placed.
 func TestAListedSessionWaitsForAHostThatRanSessionsAndIsStartingAgain(t *testing.T) {
 	t.Parallel()
 
@@ -334,28 +351,35 @@ func TestAListedSessionWaitsForAHostThatRanSessionsAndIsStartingAgain(t *testing
 	answers := func(when string, waits bool) {
 		t.Helper()
 
-		_, _, created := a.CreateBrowserSession(t.Context(), listed)
+		want := ErrAllowedHostsNotEnforced
+		if waits {
+			want = ErrBrowserHostStarting
+		}
 
-		for what, err := range map[string]error{
-			"the read's judgement": a.JudgeSessionAllowedHosts(t.Context(), listed), "the transaction": created,
-		} {
-			want := ErrAllowedHostsNotEnforced
-			if waits {
-				want = ErrBrowserHostStarting
-			}
+		if _, _, err := a.CreateBrowserSession(t.Context(), listed); !errors.Is(err, want) ||
+			errors.Is(err, ErrNoCapacity) != waits {
+			t.Errorf("%s: the transaction answered %v, want %v", when, err, want)
+		}
 
-			if !errors.Is(err, want) || errors.Is(err, ErrNoCapacity) != waits {
-				t.Errorf("%s: %s answered %v, want %v", when, what, err, want)
-			}
+		// A HOST HELD OUT OF PLACEMENT is the golden's own placement's to answer, and the read's judgement
+		// passes it.
+		if err := a.JudgeSessionAllowedHosts(t.Context(), listed); !errors.Is(err, want) && (!waits || err != nil) {
+			t.Errorf("%s: the read's judgement answered %v, want %v", when, err, want)
 		}
 	}
 
 	registerBrowserHost(t, a, wsHost, BrowserHostsWireVersion, 8, true)
-	registerBrowserHost(t, a, wsHost, BrowserHostsWireVersion, 8, false)
+	registerNothingYet(t, a)
 	answers("as it registers again", true)
 
+	execRawNodes(t, a, `UPDATE nodes SET drained = 1, cordoned_at = 'x', cordon_actor = 'ops'`)
+	answers("cordoned meanwhile", true)
+
+	execRawNodes(t, a, `UPDATE nodes SET drained = 0, cordoned_at = '', cordon_actor = '', live = 0`)
+	answers("gone again meanwhile", true)
+
 	now = at.Add(restartWithin - time.Second)
-	registerBrowserHost(t, a, wsHost, BrowserHostsWireVersion, 8, false)
+	registerNothingYet(t, a)
 	answers("just inside the bound, having said so again", true)
 
 	now = at.Add(restartWithin)
@@ -367,20 +391,52 @@ func TestAListedSessionWaitsForAHostThatRanSessionsAndIsStartingAgain(t *testing
 		t.Errorf("once it says it runs them the session answered %v on %q, want it placed on %s", err, cmp.Node, wsHost)
 	}
 
-	// AND WHERE ANOTHER HOST ENFORCES LISTS BUT CANNOT RUN THE GOLDEN, its own host starting is the wait.
-	registerBrowserHost(t, a, wsHost, BrowserHostsWireVersion, 8, false)
+	// A NAME TAKEN OUT OF THE FLEET says nothing of the machine that takes it next.
+	execRawNodes(t, a, `UPDATE nodes SET decommissioned_at = 'x'`)
+	registerNothingYet(t, a)
+	execRawNodes(t, a, `UPDATE nodes SET decommissioned_at = '', live = 1, drained = 0`)
+	answers("under a name taken out of the fleet", false)
+}
 
-	reg := testRegistration("elsewhere", config.ProviderFirecracker)
-	reg.VCPU, reg.Memory = 8, 16*config.GiB
-	reg.WireMax, reg.WireVersion = BrowserHostsWireVersion, BrowserHostsWireVersion
-	reg.RunsWorkspaces, reg.BuildsGoldens, reg.GoldenStore, reg.RunsBrowsers = true, true, "third-store", true
+// BESIDE A HOST THAT ENFORCES LISTS, a session waits for the one starting again only where the golden is that
+// host's to run: on its store, though it has not said which yet, and not called stale by the other's
+// fingerprint, listed or not.
+func TestASessionWaitsForItsGoldensHostStartingAgainBesideAnother(t *testing.T) {
+	t.Parallel()
 
-	if _, err := a.RegisterNode(t.Context(), reg); err != nil {
-		t.Fatalf("RegisterNode: %v", err)
-	}
+	for name, tc := range map[string]struct {
+		store, fingerprint string
+		otherStore         string
+		waits              bool
+	}{
+		"its own store":        {wsStore, wsFingerprint, "third-store", true},
+		"a host of another":    {wsStore, wsFingerprint, wsStore, true},
+		"another store of its": {"fourth-store", wsFingerprint, "third-store", false},
+	} {
+		for _, isListed := range []bool{true, false} {
+			a, epoch := newBrowserAllocator(t, nil)
+			g := publishedBrowserGolden(t, a, epoch)
 
-	if _, _, err := a.CreateBrowserSession(t.Context(), listed); !errors.Is(err, ErrBrowserHostStarting) {
-		t.Errorf("beside a host of another store it answered %v, want ErrBrowserHostStarting", err)
+			if err := a.MarkGoldenShared(t.Context(), g.ID); err != nil {
+				t.Fatalf("MarkGoldenShared: %v", err)
+			}
+
+			registerFingerprintedOn(t, a, wsHost, tc.store, browserImage, tc.fingerprint, BrowserHostsWireVersion, 8)
+			registerFingerprintedOn(t, a, "elsewhere", tc.otherStore, browserImage, "sha256:another",
+				BrowserHostsWireVersion, 8)
+			registerNothingYet(t, a)
+
+			req := aSessionRequest(newApp(t, a), g)
+			if isListed {
+				req.AllowedHosts = []string{"example.com"}
+			}
+
+			_, _, err := a.CreateBrowserSession(t.Context(), req)
+			if !errors.Is(err, ErrNoCapacity) || errors.Is(err, ErrGoldenStale) ||
+				errors.Is(err, ErrBrowserHostStarting) != (tc.waits && isListed) {
+				t.Errorf("%s, listed %t: %v, want no room, never stale, a wait for its host %t", name, isListed, err, tc.waits)
+			}
+		}
 	}
 }
 
