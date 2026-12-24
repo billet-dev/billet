@@ -523,6 +523,7 @@ func TestCIScopeMapsEachPathToItsFamilies(t *testing.T) {
 		{"scripts/release-ref.sh", "none"},
 		{"scripts/release-contents.sh", "none"},
 		{"scripts/plan-release.sh", "none"},
+		{"scripts/publish-actions-tag.sh", "none"},
 		{"scripts/knownanswer/testdata/power-log/power.csv", "none"},
 		{"scripts/knownanswer/check.go", families("lint", "postgres")},
 		{".claude/settings.json", "none"},
