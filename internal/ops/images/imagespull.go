@@ -366,9 +366,10 @@ func pullImage(ctx context.Context, env cli.Env, args []string, end context.Canc
 	// whatever the schema (#2397); and for an image that leaves components out, an
 	// acceptance this node has not recorded, or architectures it could not learn, even
 	// though it accepts every component.
+	unbound := importJudgement{refused: bindErr}
 	judge := func(m *imagesource.Manifest) (importJudgement, error) {
-		if bindErr != nil {
-			return importJudgement{refused: bindErr}, nil
+		if unbound.kernelAlone() {
+			return unbound, nil
 		}
 
 		if m.Schema != imagesource.SchemaV3 {
