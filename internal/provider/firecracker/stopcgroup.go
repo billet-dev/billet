@@ -743,9 +743,10 @@ func (p *Provider) vmmGoneWithJail(name string) error {
 		}
 
 		if state == cgroupPopulated {
-			return fmt.Errorf("firecracker: %s: %w; nothing it holds is released until %s is empty "+
+			return fmt.Errorf("firecracker: %s: %w; nothing it holds is released until %s is empty; "+
+				"mount the chroot base again if it was unmounted, or end the VMM as root with `echo 1 > %s` "+
 				"(docs/operating/workspaces.md, \"A VMM whose jail is gone\")", name, ErrVMMWithoutJail,
-				filepath.Join(root, dir, name))
+				filepath.Join(root, dir, name), filepath.Join(root, dir, name, "cgroup.kill"))
 		}
 	}
 

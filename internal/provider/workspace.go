@@ -870,7 +870,8 @@ func UnsettledWhy(err error) string {
 
 // WorkspaceKeeper is a backend that serves what a running workspace's namespace
 // needs from the node process (its guest's DHCP), and is given what List found after
-// a restart so it can serve again what an earlier process did.
+// a restart so it can serve again what an earlier process did, with what List does not show and
+// may still run, of which only a name is known.
 //
 // AN OPTIONAL CAPABILITY THAT CARRIES NO SAFETY INVARIANT: what it serves is the
 // guest's address, which a guest goes on holding for its lease's time without it,

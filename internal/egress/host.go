@@ -4539,6 +4539,35 @@ func (h *Host) dropLocked(key string) {
 	}
 }
 
+// Booked is every guest this host holds rules or a policy file of, by key: what a Reconcile judges by
+// whether it runs, so its caller can prove an absence before it says one (#2574).
+func (h *Host) Booked() []string {
+	h.mu.Lock()
+	booked := make(map[string]bool, len(h.live)+len(h.foundOnStart))
+	for key := range h.live {
+		booked[key] = true
+	}
+
+	for key := range h.foundOnStart {
+		booked[key] = true
+	}
+	h.mu.Unlock()
+
+	// ONE NOT READ IS JUDGED BY NONE, since the Reconcile reads the same directory.
+	entries, err := os.ReadDir(h.stateDir)
+	if err != nil && !errors.Is(err, fs.ErrNotExist) {
+		h.log.Warn("could not look for guest policy files", "dir", h.stateDir, "error", err)
+	}
+
+	for _, e := range entries {
+		if key, ours := strings.CutSuffix(e.Name(), recordSuffix); ours && keyRe.MatchString(key) {
+			booked[key] = true
+		}
+	}
+
+	return slices.Sorted(maps.Keys(booked))
+}
+
 // Reconcile judges the rules an earlier process left, given every instance a
 // List that succeeded just showed, keeping nothing this process attached in
 // question: a launch can have attached since that List, and it is not this
