@@ -537,6 +537,7 @@ func runCheck(ctx context.Context, env cli.Env, opts checkOptions) (checkReport,
 		}
 
 		reportSealingKeys(ctx, env, cfg, a, skipNetworkProbes)
+		reportJobHistory(ctx, env, cfg, a)
 
 		// A LEASE FENCED TO A CUSTODY CLAIMANT THAT STOPPED RENEWING IT waits for an operator (#2340).
 		reportFencedLeases(ctx, env, a)

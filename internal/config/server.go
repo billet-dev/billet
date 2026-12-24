@@ -303,6 +303,13 @@ type ServerConfig struct {
 	// least 1MiB; absent, 14 days and 128MiB. See retention.go.
 	TestResultsRetention string   `yaml:"test_results_retention,omitempty"`
 	TestResultsMaxBytes  ByteSize `yaml:"test_results_max_bytes,omitempty"`
+	// JobHistoryRetention is how long the ledger keeps a finished job's whole record
+	// (#2519). A Go duration string, at least 1440 hours (60 days); absent, every
+	// record is kept. JobHistoryExported goes with it and says whether something reads
+	// `billet usage export`: true, and no record goes before its export is confirmed.
+	// See retention.go.
+	JobHistoryRetention string `yaml:"job_history_retention,omitempty"`
+	JobHistoryExported  *bool  `yaml:"job_history_exported,omitempty"`
 	// Logs bounds this control plane's index of what jobs wrote. See logs.go.
 	Logs *ServerLogsConfig `yaml:"logs,omitempty"`
 	// Metrics serves the control plane's Prometheus metrics. Absent, nothing is
@@ -818,6 +825,9 @@ func (c *Config) validateServer() []error {
 		errs = append(errs, err)
 	}
 	if _, err := c.Server.TestResultsBound(); err != nil {
+		errs = append(errs, err)
+	}
+	if _, err := c.Server.JobHistory(); err != nil {
 		errs = append(errs, err)
 	}
 	if _, err := c.Server.Logs.Limits(); err != nil {

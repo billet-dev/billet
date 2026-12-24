@@ -76,6 +76,7 @@ Each invariant below is one line here and stated in full, with the incident or m
 - **Migration 165 carries what a browser golden's builder said of Chrome's directory: the guest's word, written once (#1109, ADR-064).**
 - **Migration 166 carries when a context version's object last failed to be deleted, which lists it behind the others (#1186).**
 - **Migration 182 carries the discards of root disks lost hosts left: when each was last asked, of which node, and the proof it went (#2336).**
+- **Migration 185 carries a job history's retention: the export's confirmation and what was deleted, which is the one path that deletes a lease (#2519).**
 - **Migration 148 carries the reads of a person's own jobs by GitHub's ids (#519).**
 
 Measured facts for this area, dated: [references/measured-facts.md](references/measured-facts.md).

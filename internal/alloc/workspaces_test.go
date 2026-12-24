@@ -1081,9 +1081,10 @@ func TestEveryCapacitySumCountsWorkspaceComputes(t *testing.T) {
 	sums := regexp.MustCompile(`(?i)SUM\((?:[a-z]+\.)?(vcpu|memory)\)`)
 	counted := 0
 
-	// THE ONE EXCEPTION, and why: a target's share is a ceiling for the tiers of one
-	// target, and a workspace belongs to no target.
-	exempt := map[string]bool{"UsageByTier": true}
+	// THE EXCEPTIONS, and why: a target's share is a ceiling for the tiers of one target,
+	// and a workspace belongs to no target; and the trims of old scheduler ids ask whether
+	// an open lease names an ID, which no workspace's compute has.
+	exempt := map[string]bool{"UsageByTier": true, "TrimJobIdentities": true, "TrimPoolSlotIdentities": true}
 
 	for _, file := range files {
 		data, err := os.ReadFile(file)
