@@ -568,9 +568,8 @@ type Controller struct {
 	// pushed is, by session, the pack this process pushed to its node (#1187), forgotten once
 	// the session is no longer open; under mu.
 	pushed map[string]nodeapi.BrowserProfile
-	// passkeysUntold is, by golden, when a start asked of its passkeys last could not tell (#2452);
-	// under mu.
-	passkeysUntold map[string]time.Time
+	// passkeysUntold is when a start asked of its passkeys last could not tell (#2452); under mu.
+	passkeysUntold map[passkeysAsk]time.Time
 	// busySessions is the sessions whose own worker is still carrying a step.
 	busySessions map[string]bool
 	// startingOn counts, by host, the sessions whose own worker is carrying a start, held to
@@ -621,7 +620,7 @@ func New(a *alloc.Allocator, wire workspacectl.Wire, cfg *config.BrowsersConfig,
 		computes: computes, wire: wire, log: log, every: o.every, deny: o.deny, egressProbe: o.egressProbe,
 		busy:         map[string]bool{},
 		busySessions: map[string]bool{}, startingOn: map[string]int{}, startsPerHost: StartsPerHost,
-		pushed: map[string]nodeapi.BrowserProfile{}, passkeysUntold: map[string]time.Time{},
+		pushed: map[string]nodeapi.BrowserProfile{}, passkeysUntold: map[passkeysAsk]time.Time{},
 		heldBack: map[string]bool{}, kicked: map[string]time.Time{},
 	}, nil
 }
@@ -1082,6 +1081,19 @@ func (c *Controller) askForRelease(ctx context.Context, s browser.Session, cmp w
 		}
 	}
 
+	// NO BROWSER IS STARTED FOR A PERSON ON A CHROME FOUND SINCE TO TAKE PASSKEYS (#2452), which the
+	// start's record would release anyway.
+	if !due && s.Interactive && s.State == browser.StateStarting {
+		g, err := c.alloc.Golden(ctx, s.GoldenID)
+		if err != nil {
+			return s, err
+		}
+
+		if g.Passkeys == workspace.GoldenPasskeysNotRefused {
+			reason, due = browser.ReleasePasskeysNotRefused, true
+		}
+	}
+
 	if !due {
 		return s, nil
 	}
@@ -1153,7 +1165,7 @@ func (c *Controller) start(ctx context.Context, s browser.Session, cmp workspace
 
 	record := c.recordsNow(ctx, s, cmp)
 	probe := c.egressProbeOf(ctx, s, cmp)
-	passkeys := c.asksPasskeys(g, cmp, record)
+	passkeys := c.asksPasskeys(g, cmp, record, s.AllowedHosts != nil)
 
 	// A STRICT SESSION NEVER RUNS UNMEASURED (#1565): where no probe is configured it is released,
 	// unmeasured, before its start is asked; a probe not made now (its host not reached, the ledger
@@ -1296,7 +1308,7 @@ func (c *Controller) answeredAgain(ctx context.Context, s browser.Session, cmp w
 
 	record := c.recordsNow(ctx, s, cmp)
 	probe := c.egressProbeOf(ctx, s, cmp)
-	passkeys := c.asksPasskeys(g, cmp, record)
+	passkeys := c.asksPasskeys(g, cmp, record, s.AllowedHosts != nil)
 
 	// A STRICT SESSION'S START IS ASKED AGAIN ONLY WITH ITS PROBE (#1565), which its node presents
 	// again: one not made now is asked again on a later pass.

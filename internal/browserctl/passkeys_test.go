@@ -149,7 +149,8 @@ func TestARecordingStartIsNotAskedOfPasskeys(t *testing.T) {
 
 	g.Passkeys = ""
 
-	if cmp := (workspace.Compute{Node: host}); h.c.asksPasskeys(g, cmp, true) || !h.c.asksPasskeys(g, cmp, false) {
+	if cmp := (workspace.Compute{Node: host}); h.c.asksPasskeys(g, cmp, true, false) ||
+		!h.c.asksPasskeys(g, cmp, false, false) {
 		t.Error("a recording start asked, or a plain one did not")
 	}
 }
@@ -226,5 +227,76 @@ func TestPasskeysByAllIsOnlyWhenEveryGoldenTakesThem(t *testing.T) {
 
 	if err := passkeysByAll(nil); err != nil {
 		t.Errorf("none tried answered %v", err)
+	}
+}
+
+// A LISTED START THAT COULD NOT TELL HOLDS BACK LISTED STARTS ALONE: its engine may know no lists and
+// still answer for a session without one.
+func TestAListedStartThatCouldNotTellHoldsBackNoOther(t *testing.T) {
+	h := newHarness(t)
+	h.goldenPasskeys(t, h.golden, "")
+	h.answersPasskeys("")
+
+	listed := StartRequest{AllowedHosts: []string{"www.example.com"}}
+
+	if s, asked, _ := h.startAndPass(t, listed); !asked || s.AllowedHosts == nil {
+		t.Fatalf("a listed start asked %t with the list %v", asked, s.AllowedHosts)
+	}
+
+	if _, asked, _ := h.startAndPass(t, listed); asked {
+		t.Error("a second listed start within the hour asked again")
+	}
+
+	if _, asked, _ := h.startAndPass(t, StartRequest{}); !asked {
+		t.Error("a start with no list was held back by a listed one")
+	}
+}
+
+// NO BROWSER IS STARTED FOR A PERSON ON A GOLDEN FOUND SINCE TO TAKE PASSKEYS: the waiting session is
+// released for it before its host is asked, and one nobody is asked into starts.
+func TestAWaitingInteractiveSessionIsNotStartedOnAChromeThatTakesPasskeys(t *testing.T) {
+	for _, interactive := range []bool{true, false} {
+		h := newHarness(t)
+		h.goldenPasskeys(t, h.golden, "")
+
+		s, err := h.c.Start(t.Context(), StartRequest{ApplicationID: h.app.ID, Interactive: interactive})
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		h.goldenPasskeys(t, h.golden, workspace.GoldenPasskeysNotRefused)
+
+		for range 4 {
+			h.pass(t)
+		}
+
+		_, _, asked := h.wire.lastOf(nodeapi.CommandBrowserLaunch)
+		if asked == interactive {
+			t.Errorf("interactive %t: its host was asked for a start: %t", interactive, asked)
+		}
+
+		if s = h.session(t, s.ID); interactive && (s.State != browser.StateFailed ||
+			s.Reason != browser.ReleasePasskeysNotRefused) {
+			t.Errorf("the waiting session ended %s for %q", s.State, s.Reason)
+		}
+	}
+}
+
+// A PINNED CONTEXT'S ONE GOLDEN IS EVERY GOLDEN IT COULD START FROM, so its interactive session is
+// refused naming it, never told there is no room.
+func TestAPinnedContextsInteractiveSessionNamesItsGoldensPasskeys(t *testing.T) {
+	h := newKeepAliveHarness(t)
+
+	if v := h.view(t); v.Context.PinnedGoldenID != h.golden {
+		t.Fatalf("the context is pinned to golden %q, want %s", v.Context.PinnedGoldenID, h.golden)
+	}
+
+	h.goldenPasskeys(t, h.golden, workspace.GoldenPasskeysNotRefused)
+
+	_, err := h.c.Start(t.Context(), StartRequest{ApplicationID: h.app.ID, ContextID: h.context.ID, Interactive: true})
+
+	var named *alloc.PasskeysNotRefused
+	if !errors.As(err, &named) || named.GoldenID != h.golden || errors.Is(err, alloc.ErrNoCapacity) {
+		t.Errorf("a pinned context's interactive session answered %v, want it refused naming its golden", err)
 	}
 }

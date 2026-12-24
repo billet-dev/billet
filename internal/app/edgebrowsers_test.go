@@ -1138,7 +1138,7 @@ func TestAViewItsLastAdmissionRefusesOpensNone(t *testing.T) {
 	}{
 		"the token or its key refused": {alloc.ErrBrowserLiveViewNotFound, refuseViewNotFound},
 		"the session not running":      {alloc.ErrBrowserViewNotRunning, refuseCDPNotRunning},
-		"a golden that takes passkeys": {alloc.ErrPasskeysNotRefused, refuseViewPasskeys},
+		"a golden that takes passkeys": {alloc.ErrPasskeysNotRefused, edge.ErrViewPasskeys},
 		"the ledger not answering":     {context.DeadlineExceeded, refuseCDPUnread},
 	} {
 		l := viewLedger()

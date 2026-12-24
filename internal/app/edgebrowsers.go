@@ -501,12 +501,6 @@ func (e *edgeBrowserCDP) OpenCDP(ctx context.Context, g *webauth.Grant, id strin
 var refuseViewNotFound = &api.Refusal{Status: http.StatusNotFound, Code: api.CodeNotFound,
 	Message: "no such live view"}
 
-// refuseViewPasskeys is a view of a session whose golden's Chrome does not refuse passkeys (#2452),
-// told to whoever holds its token without the golden, which its mint names to the application.
-var refuseViewPasskeys = &api.Refusal{Status: http.StatusConflict, Code: api.CodeConflict,
-	Message: "this session's browser does not refuse passkeys, whose dialog a live view cannot show, so no view of " +
-		"it opens"}
-
 // ResolveView is what the token whose SHA-256 is hash opens of session id: once it may
 // open a view now, for that session, in a mode billet knows, minted by a key that stands.
 // It opens nothing.
@@ -557,7 +551,7 @@ func (e *edgeBrowserCDP) OpenView(ctx context.Context, ref edge.ViewRef) (*edge.
 			case errors.Is(err, alloc.ErrBrowserViewNotRunning):
 				return browser.Session{}, refuseCDPNotRunning
 			case errors.Is(err, alloc.ErrPasskeysNotRefused):
-				return browser.Session{}, refuseViewPasskeys
+				return browser.Session{}, edge.ErrViewPasskeys
 			case err != nil:
 				return browser.Session{}, refuseCDPUnread
 			}

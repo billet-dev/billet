@@ -19,10 +19,18 @@ import (
 // it: a question that cannot be answered may hold a start for the engine's whole bound.
 const passkeysAskAgain = time.Hour
 
+// passkeysAsk is one kind of asking of a golden: a session held to a list and one that is not are
+// told apart, since an engine that knows no lists still answers for a session without one.
+type passkeysAsk struct {
+	golden string
+	listed bool
+}
+
 // asksPasskeys says whether a start on cmp asks its engine: the golden records no answer, its host
-// runs a process that asks, and no start could not tell within passkeysAskAgain. NEVER A RECORDING
+// runs a process that asks, and no start of its kind, listed or not, could not tell within
+// passkeysAskAgain. NEVER A RECORDING
 // SESSION'S (#1587), whose record the check's own page would be in.
-func (c *Controller) asksPasskeys(g workspace.Golden, cmp workspace.Compute, record bool) bool {
+func (c *Controller) asksPasskeys(g workspace.Golden, cmp workspace.Compute, record, listed bool) bool {
 	if g.Passkeys != "" || record {
 		return false
 	}
@@ -34,7 +42,7 @@ func (c *Controller) asksPasskeys(g workspace.Golden, cmp workspace.Compute, rec
 	c.mu.Lock()
 	defer c.mu.Unlock()
 
-	at, untold := c.passkeysUntold[g.ID]
+	at, untold := c.passkeysUntold[passkeysAsk{golden: g.ID, listed: listed}]
 
 	return !untold || !c.now().Before(at.Add(passkeysAskAgain))
 }
@@ -63,7 +71,7 @@ func (c *Controller) passkeysSaid(s browser.Session, b *nodeapi.BrowserStarted) 
 	c.mu.Lock()
 	defer c.mu.Unlock()
 
-	c.passkeysUntold[s.GoldenID] = c.now()
+	c.passkeysUntold[passkeysAsk{golden: s.GoldenID, listed: s.AllowedHosts != nil}] = c.now()
 
 	return ""
 }

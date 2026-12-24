@@ -201,6 +201,8 @@ type fakeEngine struct {
 	passkeys    guestbrowser.PasskeyAnswer
 	passkeysErr error
 	passkeysOf  []string
+	// passkeysThen is what every request after the first answers, where it is set.
+	passkeysThen guestbrowser.PasskeyAnswer
 }
 
 // LaunchMode answers the leaves' mode (#2156), which the node logs and nothing decides from.
@@ -211,6 +213,10 @@ func (e *fakeEngine) Passkeys(_ context.Context, launch string) (guestbrowser.Pa
 	defer e.mu.Unlock()
 
 	e.passkeysOf = append(e.passkeysOf, launch)
+
+	if len(e.passkeysThen) > 0 && len(e.passkeysOf) > 1 {
+		return e.passkeysThen, nil
+	}
 
 	if e.passkeysErr != nil {
 		return "", e.passkeysErr

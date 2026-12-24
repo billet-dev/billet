@@ -32,6 +32,9 @@ import (
 var (
 	// engineWait bounds how long a launch waits for the engine to listen.
 	engineWait = 90 * time.Second
+	// passkeysPause is how long an engine that said its Chrome does not refuse passkeys rests before
+	// it is asked again.
+	passkeysPause = 5 * time.Second
 	// engineRetry is how often the engine's port is asked again meanwhile.
 	engineRetry = 250 * time.Millisecond
 )
@@ -46,6 +49,9 @@ type browserStart struct {
 	asked  string
 	launch string
 	answer nodeapi.BrowserStarted
+	// passkeysAsked is whether its engine was asked of its passkeys (#2452), so an answer saying
+	// nothing of them is could-not-tell.
+	passkeysAsked bool
 }
 
 // browserStarts are the browser sessions' starts this process answered, by compute.
@@ -365,13 +371,7 @@ func (r *Runner) browserLaunch(ctx context.Context, cmd nodeapi.WorkspaceCommand
 	if known, ok := r.browsers.get(cmd.Compute); ok {
 		if again, err := r.answeredAgain(ctx, host, name, cmd.Browser.Session, asked, known); err != nil || again {
 			if err == nil {
-				answer := known.answer
-
-				// ONLY WHERE THE PLANE ASKED NOW (#2452): one that did not may not read it.
-				if !cmd.Browser.Passkeys {
-					answer.Passkeys = ""
-				}
-
+				answer := r.passkeysAnswered(ctx, host, name, cmd, known, spec.Egress.Hosts() != nil)
 				out.Browser = &answer
 			}
 
@@ -422,15 +422,10 @@ func (r *Runner) browserLaunch(ctx context.Context, cmd nodeapi.WorkspaceCommand
 		answer.HostsUnrecorded = nodeapi.HostsUnrecordedEngineTooOld
 	}
 
-	r.browsers.put(cmd.Compute, browserStart{asked: asked, launch: started.Launch, answer: answer})
+	made := browserStart{asked: asked, launch: started.Launch, answer: answer}
+	r.browsers.put(cmd.Compute, made)
 
-	// ASKED BEFORE THE START IS ANSWERED (#2452), while nobody reaches the session, and kept with the
-	// answer, so a start asked again asks nothing twice.
-	if cmd.Browser.Passkeys {
-		answer.Passkeys = r.passkeysOf(ctx, host, name, cmd.Browser.Session, started.Launch, spec.Egress.Hosts() != nil)
-		r.browsers.put(cmd.Compute, browserStart{asked: asked, launch: started.Launch, answer: answer})
-	}
-
+	answer = r.passkeysAnswered(ctx, host, name, cmd, made, spec.Egress.Hosts() != nil)
 	out.Browser = &answer
 
 	r.logLaunchMode(ctx, host, name, cmd.Browser.Session)
@@ -605,6 +600,27 @@ func (r *Runner) logLaunchMode(ctx context.Context, host provider.BrowserHost, n
 	}
 }
 
+// passkeysAnswered is start's answer with what cmd asks of its passkeys (#2452): asked of its engine
+// once, before the plane records the start and so while nobody reaches the session, and kept with
+// the start; nothing where cmd does not ask, since its plane may not read it.
+func (r *Runner) passkeysAnswered(ctx context.Context, host provider.BrowserHost, name string,
+	cmd nodeapi.WorkspaceCommand, start browserStart, listed bool,
+) nodeapi.BrowserStarted {
+	if !cmd.Browser.Passkeys {
+		start.answer.Passkeys = ""
+
+		return start.answer
+	}
+
+	if !start.passkeysAsked {
+		start.answer.Passkeys = r.passkeysOf(ctx, host, name, cmd.Browser.Session, start.launch, listed)
+		start.passkeysAsked = true
+		r.browsers.put(cmd.Compute, start)
+	}
+
+	return start.answer
+}
+
 // passkeysOf asks session's engine whether launch's Chrome refuses passkeys (#2452), empty for
 // could-not-tell, which never fails the session. The engine bounds the question; it is not left
 // sooner, since its page would stay open in the session's browser.
@@ -614,9 +630,28 @@ func (r *Runner) logLaunchMode(ctx context.Context, host provider.BrowserHost, n
 func (r *Runner) passkeysOf(ctx context.Context, host provider.BrowserHost, name, session, launch string,
 	listed bool,
 ) string {
-	answer, err := engineCall(ctx, host, name, session, func(conn net.Conn) (guestbrowser.PasskeyAnswer, error) {
-		return guestbrowser.PasskeysOn(ctx, conn, launch, listed)
-	})
+	ask := func() (guestbrowser.PasskeyAnswer, error) {
+		return engineCall(ctx, host, name, session, func(conn net.Conn) (guestbrowser.PasskeyAnswer, error) {
+			return guestbrowser.PasskeysOn(ctx, conn, launch, listed)
+		})
+	}
+
+	answer, err := ask()
+
+	// SAID TWICE, APART, BEFORE IT IS BELIEVED: the engine judges by how soon Chrome answers, a stalled
+	// guest is slow too, and the golden keeps this answer for good. The second answer is the one
+	// taken, whatever it is.
+	if err == nil && answer == guestbrowser.PasskeysNotRefused {
+		pause := time.NewTimer(passkeysPause)
+		defer pause.Stop()
+
+		select {
+		case <-ctx.Done():
+			err = ctx.Err()
+		case <-pause.C:
+			answer, err = ask()
+		}
+	}
 
 	switch {
 	case errors.Is(err, guestbrowser.ErrEngineTooOld) && !listed:
