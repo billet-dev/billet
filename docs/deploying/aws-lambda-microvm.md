@@ -168,6 +168,7 @@ The likeliest causes:
 
 - **The node's role or the build role holds a policy from before billet read these logs** ([#2459](https://github.com/billet-dev/billet/issues/2459)). Images still build without the new statements. Attach what `billet init iam` and `billet init iam --build-role` print now, or apply the browser deployment module, and build the golden again. The node logs `could not make a golden image's log group` when its own policy is the old one.
 - **AWS ended the build before it wrote anything** (measured 2026-12-12, for one through a network connector). Look at the image version's state and its `CreateMicrovmImage` event in CloudTrail.
+- **What it said was withheld**, because it held one of the credential shapes billet knows (named above). The log group still holds it.
 - **The image was deleted**, not failed.
 
 billet makes each image's log group itself, `/aws/lambda-microvms/<image>`, tagged with the deployment's `sh.billet.owner`, before it asks for the image, and has its lines expire after seven days. The build role can write only to a group with that tag and can make none. When billet deletes a golden's image it deletes the image's group too, trying once. A failed build's group is always left, so its reason is never lost with it: its lines expire, and the empty group stays until you delete it, as does the group of an image you deleted yourself.

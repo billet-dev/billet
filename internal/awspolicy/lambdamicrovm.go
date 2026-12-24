@@ -303,11 +303,19 @@ func lambdaMicroVMBuildRoleStatements(partition, region, owner string, r LambdaM
 		return nil, err
 	}
 
+	deployment := owner
+	if deployment == "" {
+		deployment = "*"
+	} else if err := literalARNComponent("deployment", deployment); err != nil {
+		return nil, err
+	}
+
 	return []Statement{
 		{
 			Sid: "BilletMicroVMBuildArtifacts", Effect: "Allow",
-			Action:   []string{archivestore.IAMS3GetObject},
-			Resource: []string{fmt.Sprintf("arn:%s:s3:::%s/%s", partition, r.Bucket, lambdamicrovm.ArtifactPattern("*"))},
+			Action: []string{archivestore.IAMS3GetObject},
+			Resource: []string{fmt.Sprintf("arn:%s:s3:::%s/%s", partition, r.Bucket,
+				lambdamicrovm.ArtifactPattern(deployment))},
 		},
 		{
 			Sid: "BilletMicroVMBuildLog", Effect: "Allow",

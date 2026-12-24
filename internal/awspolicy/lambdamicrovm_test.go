@@ -1,6 +1,7 @@
 package awspolicy
 
 import (
+	"slices"
 	"strings"
 	"testing"
 )
@@ -138,6 +139,34 @@ func TestALambdaMicroVMGrantAccountWideAsksTheOwnerTagsPresence(t *testing.T) {
 		t.Errorf("the artifacts account-wide are %v, want every deployment's", r)
 	}
 
+	for sid, want := range map[string][]string{
+		"BilletMicroVMLogCreate": {"aws:RequestTag/sh.billet.owner"},
+		"BilletMicroVMLogTagOwn": {"aws:RequestTag/sh.billet.owner", "aws:ResourceTag/sh.billet.owner"},
+		"BilletMicroVMLogKeep":   {"aws:ResourceTag/sh.billet.owner"},
+	} {
+		keys := nullKeys(t, stmt(t, p, sid))
+		slices.Sort(keys)
+
+		if !slices.Equal(keys, want) {
+			t.Errorf("%s asks %v, want %v present", sid, keys, want)
+		}
+	}
+
+	p, err = Inputs{Region: "us-west-2", NoCompute: true,
+		LambdaMicroVMBuildRole: &LambdaMicroVMBuildRole{Account: "123456789012", Bucket: "billet-artifacts"}}.Build()
+	if err != nil {
+		t.Fatalf("Build: %v", err)
+	}
+
+	if keys := nullKeys(t, stmt(t, p, "BilletMicroVMBuildLog")); !slices.Equal(keys, []string{"aws:ResourceTag/sh.billet.owner"}) {
+		t.Errorf("the build role's log asks %v, want the owner tag present", keys)
+	}
+
+	if r := stmt(t, p, "BilletMicroVMBuildArtifacts").Resource; len(r) != 1 ||
+		r[0] != "arn:aws:s3:::billet-artifacts/billet-microvm-images/*/billet-*" {
+		t.Errorf("the build role's artifacts account-wide are %v, want every deployment's", r)
+	}
+
 	p, err = imageBuilderInputs("").Build()
 	if err != nil {
 		t.Fatalf("Build: %v", err)
@@ -210,7 +239,7 @@ func TestALambdaMicroVMBuildRoleReadsTheArtifactsAndWritesItsLog(t *testing.T) {
 
 	samePolicy(t, "lambda-microvm build role", p, `{"Version":"2012-10-17","Statement":[
 {"Sid":"BilletMicroVMBuildArtifacts","Effect":"Allow","Action":["s3:GetObject"],
- "Resource":["arn:aws:s3:::billet-artifacts/billet-microvm-images/*/billet-*"]},
+ "Resource":["arn:aws:s3:::billet-artifacts/billet-microvm-images/dep-1/billet-*"]},
 {"Sid":"BilletMicroVMBuildLog","Effect":"Allow","Action":["logs:CreateLogStream","logs:PutLogEvents"],
  "Resource":["arn:aws:logs:us-west-2:123456789012:log-group:/aws/lambda-microvms/billet-*",
   "arn:aws:logs:us-west-2:123456789012:log-group:/aws/lambda-microvms/billet-*:*"],

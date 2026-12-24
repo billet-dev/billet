@@ -128,7 +128,7 @@ func TestAFailedImagesGoldenKeepsWhatItsBuildSaid(t *testing.T) {
 			}
 		}
 
-		if len(kinds) != 3 || kinds[1] != nodeapi.CommandGoldenHeld || kinds[2] == nodeapi.CommandGoldenHeld {
+		if len(kinds) != 3 || kinds[1] != nodeapi.CommandGoldenHeld || kinds[2] != nodeapi.CommandWorkspaceDestroy {
 			t.Errorf("%s: its host was asked %v, want the find, the hold, then the stop", name, kinds)
 		}
 	}

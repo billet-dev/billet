@@ -85,6 +85,38 @@ func TestAnImagesLogGroupIsMadeBeforeItsImage(t *testing.T) {
 	}
 }
 
+// A BUILD ENDED WHOSE CREATE'S ANSWER WAS LOST is asked again to be ended, with no log group made
+// for it; one still wanted is asked again with its group.
+func TestABuildBeingEndedMakesNoLogGroup(t *testing.T) {
+	t.Parallel()
+
+	for name, tc := range map[string]struct {
+		ask  func(p *Provider) error
+		want bool
+	}{
+		"ended": {func(p *Provider) error { _, err := p.Destroy(t.Context(), testBuilder); return err }, false},
+		"asked": {func(p *Provider) error { _, err := p.GoldenHold(t.Context(), testBuilder); return err }, true},
+	} {
+		br, _ := logRig(t)
+		br.images.loseCreate, br.images.building = true, true
+
+		if _, err := br.launchBuild(t); err == nil {
+			t.Fatal("a build whose answer was lost answered started")
+		}
+
+		br.order = nil
+
+		// ONE STILL BUILDING IS NOT ENDED, and says so.
+		if err := tc.ask(br.p); (err != nil) == tc.want {
+			t.Errorf("%s: answered %v", name, err)
+		}
+
+		if got := slices.Contains(br.order, madeLog); got != tc.want {
+			t.Errorf("%s: asked %q, a log group made %t, want %t", name, br.order, got, tc.want)
+		}
+	}
+}
+
 // A FAILED BUILD'S HOLD ANSWERS HOW ITS LOG ENDS, read once its last lines have had time to arrive,
 // that wait spent once, and answered again as it was read, whatever AWS says after; one empty or
 // unreadable is asked again. Its end leaves its log, which nothing says was kept.
@@ -205,11 +237,17 @@ func TestAFailedBuildsLogIsGivenTimeToArrive(t *testing.T) {
 			t.Fatal(err)
 		}
 
-		for range 5 {
+		// STILL BUILDING AT THE FIRST, then failed, each of the rest waiting a second for its log.
+		if _, err := br.p.GoldenHold(t.Context(), testBuilder); err != nil {
+			t.Fatal(err)
+		}
+
+		for range 7 {
 			ctx, cancel := context.WithTimeout(t.Context(), time.Second)
 
-			if _, err := br.p.GoldenHold(ctx, testBuilder); err != nil {
-				t.Fatal(err)
+			if hold, err := br.p.GoldenHold(ctx, testBuilder); err != nil || hold.State != provider.HoldUnfit ||
+				len(hold.Output) != 0 {
+				t.Fatalf("a hold whose caller left before the log was read: %+v %v", hold, err)
 			}
 
 			cancel()
@@ -219,12 +257,16 @@ func TestAFailedBuildsLogIsGivenTimeToArrive(t *testing.T) {
 			t.Fatalf("a log was read %d times within %s of its build's failure", len(logs.tailedAt), logSettle)
 		}
 
+		if hold, err := br.p.GoldenHold(t.Context(), testBuilder); err != nil || string(hold.Output) != "said" {
+			t.Fatalf("the hold after them: %+v %v, want what the log says", hold, err)
+		}
+
 		if td, err := br.p.Destroy(t.Context(), testBuilder); err != nil || td != provider.TeardownStopped {
 			t.Fatalf("its end: %v %v", td, err)
 		}
 
 		if got := strings.Join(br.order, " "); strings.Contains(got, "delete-log") {
-			t.Errorf("a log never answered was deleted: %s", got)
+			t.Errorf("a failed build's log was deleted: %s", got)
 		}
 	})
 }
@@ -275,6 +317,9 @@ func TestALogThatNeverAnswersHoldsNoBuild(t *testing.T) {
 		br.images.fails, logs.hangs = true, true
 		br.images.plant(provider.InstanceName(otherBuilder), ownerTags("deployment-1"), awsmicrovm.VersionSuccessful)
 
+		// THE REST OF A LAUNCH waits a little of its own.
+		const slack = 5 * time.Second
+
 		within := func(what string, bound time.Duration, do func() error) {
 			t.Helper()
 
@@ -283,14 +328,10 @@ func TestALogThatNeverAnswersHoldsNoBuild(t *testing.T) {
 				t.Fatalf("%s: %v", what, err)
 			}
 
-			if took := time.Since(began); took > bound {
-				t.Errorf("%s took %s, want at most %s", what, took, bound)
+			if took := time.Since(began); took < bound-slack || took > bound {
+				t.Errorf("%s took %s, want %s to %s", what, took, bound-slack, bound)
 			}
 		}
-
-		// WRITTEN OUT, so a bound raised is seen: a hold is asked for at most 35 s.
-		// THE REST OF A LAUNCH waits a little of its own.
-		const slack = 5 * time.Second
 
 		ctx, cancel := context.WithTimeout(t.Context(), time.Hour)
 		defer cancel()
@@ -302,9 +343,18 @@ func TestALogThatNeverAnswersHoldsNoBuild(t *testing.T) {
 			return err
 		})
 
-		for range 2 {
-			within("a hold", 25*time.Second+slack, func() error {
-				_, err := br.p.GoldenHold(ctx, testBuilder)
+		// STILL BUILDING, which reads no log.
+		if _, err := br.p.GoldenHold(ctx, testBuilder); err != nil {
+			t.Fatal(err)
+		}
+
+		// WRITTEN OUT, so a bound raised is seen: a hold is asked for at most 35 s.
+		for _, bound := range []time.Duration{23 * time.Second, 15 * time.Second} {
+			within("a hold", bound+slack, func() error {
+				hold, err := br.p.GoldenHold(ctx, testBuilder)
+				if err == nil && hold.State != provider.HoldUnfit {
+					return fmt.Errorf("a failed build's hold is %s", hold.State)
+				}
 
 				return err
 			})

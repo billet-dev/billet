@@ -367,6 +367,8 @@ func (p *Provider) startBuild(ctx context.Context, b *build) error {
 		}
 	}
 
+	p.makeLog(ctx, b)
+
 	return p.askImage(ctx, b)
 }
 
@@ -402,8 +404,6 @@ func (p *Provider) putArtifact(ctx context.Context, b *build, artifact []byte) e
 // build alike, and under a new token (measured 2026-12-12). So a conflict is answered by the image
 // of the name itself, read by its ARN and taken only when its owner tag is this build's deployment.
 func (p *Provider) askImage(ctx context.Context, b *build) error {
-	p.makeLog(ctx, b)
-
 	v, err := p.cfg.Build.Creator.CreateImage(ctx, imageInput(b))
 	if errors.Is(err, awsmicrovm.ErrConflict) {
 		v, err = p.existingImage(ctx, b)
@@ -583,6 +583,7 @@ func (p *Provider) destroyBuild(ctx context.Context, b *build) (provider.Teardow
 		return p.forgetBuild(b)
 	}
 
+	// WITH NO LOG GROUP MADE FOR IT: nobody waits for why a build being ended failed.
 	if b.Image == "" {
 		if err := p.askImage(ctx, b); err != nil {
 			return provider.TeardownRequested, err
