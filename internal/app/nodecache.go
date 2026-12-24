@@ -603,15 +603,15 @@ func sweepSuperseded(ctx context.Context, storage cacheEvictor, log *slog.Logger
 
 	// PASS AFTER PASS WHILE THE POOL IS PAST ITS THRESHOLD (#2591): one pass a tick is the same
 	// small amount however full the pool is, and jobs wrote more than it took. A pass that takes
-	// nothing ends it, since the next would too, and so does supersededSweepEvery, when the
-	// superseded sweep is due again and a full pass may be.
+	// nothing ends it, since the next would too, and none begins after supersededSweepEvery, when
+	// the superseded sweep is due again and a full pass may be.
 	for began, first := time.Now(), true; ; first = false {
 		if !evictPressed(ctx, pressed, log, first) || ctx.Err() != nil {
 			return
 		}
 		if time.Since(began) >= supersededSweepEvery {
-			log.Warn("the site's cache pool was still past its fill threshold when the next sweep came due, "+
-				"so eviction goes on after it", "after", time.Since(began).Round(time.Second))
+			log.Warn("the site's cache pool was past its fill threshold at its last reading and the next sweep "+
+				"is due, so eviction goes on after it", "after", time.Since(began).Round(time.Second))
 
 			return
 		}
@@ -651,7 +651,7 @@ func evictPressed(ctx context.Context, pressed pressureEvictor, log *slog.Logger
 			"reason", report.Deferred)
 	case report.Pressed() && report.Evicted == 0 && err == nil:
 		log.Warn("the site's cache pool is past its fill threshold, and no cache generation can be evicted "+
-			"now: each is in use, was used within the hour or is kept by a newer one", "fill", report.Fill,
+			"now: each is in use, was used or refused within the hour, or is kept by a newer one", "fill", report.Fill,
 			"threshold", report.Threshold, "evicted", report.Evicted)
 	case report.Pressed():
 		log.Warn("the site's cache pool is past its fill threshold, so the least recently used cache "+
@@ -663,7 +663,7 @@ func evictPressed(ctx context.Context, pressed pressureEvictor, log *slog.Logger
 			"will retry", "error", err)
 	}
 
-	return report.Pressed() && report.Evicted > 0
+	return report.Pressed() && report.Evicted > 0 && !report.LockInDoubt
 }
 
 // attachmentSweeper is a store that attaches volumes to this node's own instance and

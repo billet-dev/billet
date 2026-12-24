@@ -152,6 +152,9 @@ type Client struct {
 	// and generationDeleted when one was last deleted, both under trashHeldMu too.
 	trashRefused      map[string]trashRefusal
 	generationDeleted time.Time
+	// pressureTook says the last pressure pass removed a generation, whose room a fill read at
+	// once may not show. Only EvictUnderPressure uses it, one call at a time.
+	pressureTook atomic.Bool
 	// cacheRemovals counts the cache images whose data this client deleted, the
 	// event that can free a trash entry a child held.
 	cacheRemovals  atomic.Uint64

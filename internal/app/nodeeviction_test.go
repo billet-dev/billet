@@ -357,7 +357,10 @@ func TestPressureGoesOnWhileThePoolIsPastItsThreshold(t *testing.T) {
 		"past a pass that ran out of time": {store: &pressureStore{report: pressed, evicts: []int{9, 9, 0},
 			err: errors.New("the cache lock was held 2m0s")}, want: 3, says: "held 2m0s"},
 		"until the next sweep is due": {store: &pressureStore{report: pressed, evicts: []int{9},
-			took: supersededSweepEvery / 4}, want: 4, says: "still past its fill threshold when the next sweep"},
+			took: supersededSweepEvery / 4}, want: 4, says: "at its last reading and the next sweep is due"},
+		"not past a lock it may still hold": {store: &pressureStore{report: ceph.PressureReport{Read: true,
+			Fill: 0.9, Threshold: 0.75, LockInDoubt: true}, evicts: []int{9},
+			err: errors.New("the cache lock may still be held")}, want: 1, says: "may still be held"},
 		"not while what it took is undeleted": {store: &pressureStore{report: ceph.PressureReport{Read: true,
 			Fill: 0.9, Threshold: 0.75, Deferred: errors.New("9 already removed")}}, want: 1, says: "9 already removed"},
 	} {

@@ -372,6 +372,36 @@ func TestPressureLetsAPurgeSettleBeforeItReadsTheFill(t *testing.T) {
 	}
 }
 
+// AND ONLY ONCE THEY CAN SHOW WHAT THE LAST PASS TOOK, though its own purges deleted it all and
+// left this one nothing: read at once, the fill would cost another pass of caches.
+func TestPressureLetsItsLastPassSettleBeforeItReadsTheFill(t *testing.T) {
+	t.Parallel()
+
+	f, c, _ := evictToFake(t, 3)
+	c.evictSettle = 50 * time.Millisecond
+
+	f.dfAnswer = func() string { return `{"pools":[{"name":"billet-cache","stats":{"percent_used":0.9}}]}` }
+
+	first, err := c.EvictUnderPressure(t.Context())
+	if err != nil || first.Evicted == 0 {
+		t.Fatalf("EvictUnderPressure = %+v, %v, want the first pass to take something", first, err)
+	}
+	clear(f.trash)
+
+	ended := time.Now()
+	f.dfAnswer = func() string {
+		fill := "0.9"
+		if time.Since(ended) >= 40*time.Millisecond {
+			fill = "0.5"
+		}
+
+		return `{"pools":[{"name":"billet-cache","stats":{"percent_used":` + fill + `}}]}`
+	}
+	if report, err := c.EvictUnderPressure(t.Context()); err != nil || !report.Read || report.Pressed() {
+		t.Errorf("EvictUnderPressure = %+v, %v, want the fill read once the last pass shows", report, err)
+	}
+}
+
 // GENERATIONS TAKE A BOUNDED PART OF A PURGE, so what else is in the trash is asked about in
 // the same pass, and the next takes them up.
 func TestAPurgeStopsStartingGenerationsAtItsBudget(t *testing.T) {

@@ -2740,6 +2740,9 @@ type PressureReport struct {
 	// could not delete.
 	Deferred error
 	PurgeErr error
+	// LockInDoubt says the cache lock's release failed, so it may still be held and another pass
+	// would only wait for it.
+	LockInDoubt bool
 }
 
 // Pressed says the pool was past its threshold, so the sweep evicted what it could. A
@@ -2770,7 +2773,9 @@ func (c *Client) EvictUnderPressure(ctx context.Context) (PressureReport, error)
 	// pool, and caches in use would go for room already on its way.
 	var purged int
 	purged, report.PurgeErr = c.PurgeTrash(ctx)
-	if purged > 0 && !sleepFor(ctx, c.fillSettle()) {
+	// AFTER A PASS THAT TOOK SOMETHING TOO, whichever purge deleted it, since the next pass now
+	// follows at once (#2591).
+	if (c.pressureTook.Swap(false) || purged > 0) && !sleepFor(ctx, c.fillSettle()) {
 		return report, ctx.Err()
 	}
 	report.Deferred = c.trashUndeleted(ctx, report.PurgeErr, nil)
@@ -2792,6 +2797,8 @@ func (c *Client) EvictUnderPressure(ctx context.Context) (PressureReport, error)
 	c.prunePressureLineage()
 
 	report.Evicted, err = c.evictInRounds(ctx, pressureIdle, pressureSweepBudget, evictPressure, pressureSweepLimit)
+	report.LockInDoubt = errors.Is(err, errCacheLockMayBeHeld)
+	c.pressureTook.Store(report.Evicted > 0)
 	c.deferPressureTried()
 
 	return report, err
