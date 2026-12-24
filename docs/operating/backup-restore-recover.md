@@ -85,11 +85,11 @@ An interrupted recovery leaves the directory fenced with a journal, and re-runni
 
 SQLite uses the room of deleted rows again but never gives it back to the disk, so a ledger that `server.job_history_retention` has trimmed stops growing and keeps its size. `billet local backup` writes a compact copy, without the free room, so recovering from a backup taken **while nothing is running** makes the file smaller and changes nothing in it but the seal a recovery leaves (a test holds every row of every table to that).
 
-1. `billet drain --wait`, so no job runs, then `billet local down`. **Take the backup after both**: whatever the control plane writes after a backup is lost when you recover from it.
-2. `billet local backup --out DIR`, with a new directory.
-3. `billet local recover --from DIR --old-controller-fenced`. Use this backup only, never an older one.
+1. Suspend or remove workspaces and end browser sessions, which hold a drain as jobs do, then `billet drain --wait` ([Draining and stopping](draining-and-stopping.md)) and `billet local down`. **Take the backup after both.**
+2. `billet local backup --out DIR`, with a new directory. Once the ledger names a sealing key, also pass `--sealing-keys-to KEYDIR`, a directory apart from DIR's ([Sealing](sealing.md)); a recovery leaves the keys themselves where they are. Go on only if the command succeeded; `--no-upload` leaves the bucket out of it.
+3. `billet local recover --from DIR --old-controller-fenced`, with this backup and never an older one. **Run nothing else between steps 2 and 3**: whatever is written to the ledger after the backup is lost, by a billet command (`billet usage confirm` from a timer, say) or a converge as much as by the control plane, and nothing detects it.
 4. `billet local up`, check it with `billet status`, then `billet resume`.
-5. The old ledger is kept beside the new one as `billet.db.superseded-…`, so the disk has more room only once you remove it.
+5. The old ledger is kept beside the new one as `billet.db.superseded-…`, so the disk has more room only once you remove it, after step 4 looks right. DIR takes room too, and holds the App key and the node-wire authority's key: keep it as a backup, protected as one, or remove it.
 
 The host needs room for the backup and the new ledger beside the old one meanwhile. On PostgreSQL there is nothing to do here: its own vacuum keeps the room for reuse, and giving it back is the database's `VACUUM FULL`.
 

@@ -87,6 +87,9 @@ type Server struct {
 	historyHold          alloc.JobHistoryHold
 	historyCodeBuildHeld string
 	historyAnnounced     bool
+	// historyRunsTrimmed is whether a pass has deleted every old run's records since a job
+	// was last deleted; false in a new process, whatever the one before it left.
+	historyRunsTrimmed bool
 	// betweenHistoryBatches is pauseHistory; a test counts it.
 	betweenHistoryBatches func(context.Context) bool
 	// testRetention and testBound are how long a job's test results are kept and how

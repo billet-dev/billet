@@ -5,6 +5,7 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"fmt"
 	"log/slog"
 	"slices"
 	"strings"
@@ -79,6 +80,20 @@ func kept(t *testing.T, a *alloc.Allocator, ids []string) int {
 	return n
 }
 
+// runReads is how many runs' reads the ledger keeps.
+func runReads(t *testing.T, db *state.DB) int {
+	t.Helper()
+
+	n := -1
+	if err := db.View(t.Context(), func(q state.Querier) error {
+		return q.QueryRowContext(t.Context(), `SELECT COUNT(*) FROM run_pull_request_reads`).Scan(&n)
+	}); err != nil {
+		t.Fatalf("count runs' reads: %v", err)
+	}
+
+	return n
+}
+
 // A PASS DELETES JOBS PAST THE CONFIGURED RETENTION, past one batch, says first what it is
 // about to delete, and without the setting deletes none however old.
 func TestAPassDeletesJobsPastTheConfiguredHistoryRetention(t *testing.T) {
@@ -141,25 +156,27 @@ func TestAPassDeletesJobsPastTheConfiguredHistoryRetention(t *testing.T) {
 	set, log := build(config.ServerConfig{JobHistoryRetention: "2160h", JobHistoryExported: &off})
 	// THE WRITER IS LEFT ALONE between two batches of jobs, before the runs' records, and
 	// between two batches of those.
-	pauses, left := 0, []int{}
+	var left [][2]int
 	set.betweenHistoryBatches = func(context.Context) bool {
-		pauses++
-		left = append(left, kept(t, a, ids))
+		left = append(left, [2]int{kept(t, a, ids), runReads(t, db)})
+		// LEFT ALONE is that another's commit goes through, not only that nothing is deleted.
+		ctx, stop := context.WithTimeout(t.Context(), 5*time.Second)
+		defer stop()
+		if err := db.Tx(ctx, func(*sql.Tx) error { return nil }); err != nil {
+			t.Errorf("a commit in pause %d: %v", len(left), err)
+		}
 
 		return true
 	}
 	set.retirePass(t.Context(), *now)
-	if want := []int{3, 0, 0}; pauses != 3 || !slices.Equal(left, want) {
-		t.Errorf("the pass paused %d times with %v jobs left, want after each batch, with %v", pauses, left, want)
+	if want := [][2]int{{3, runBatchRecords + 1}, {0, runBatchRecords + 1}, {0, 1}}; !slices.Equal(left, want) {
+		t.Errorf("the pass paused with %v jobs and runs' records left, want %v", left, want)
 	}
 	if n := kept(t, a, ids); n != 0 {
 		t.Errorf("a pass left %d of %d jobs", n, len(ids))
 	}
-	runs := -1
-	if err := db.View(t.Context(), func(q state.Querier) error {
-		return q.QueryRowContext(t.Context(), `SELECT COUNT(*) FROM run_pull_request_reads`).Scan(&runs)
-	}); err != nil || runs != 0 {
-		t.Errorf("a pass left %d old runs' records (%v)", runs, err)
+	if runs := runReads(t, db); runs != 0 {
+		t.Errorf("a pass left %d old runs' records", runs)
 	}
 	said := log.String()
 	first, last := strings.Index(said, "deleting jobs past"), strings.Index(said, "deleted jobs past")
@@ -243,24 +260,70 @@ func TestTheFirstDeleteIsAnnouncedWheneverItComes(t *testing.T) {
 	}
 }
 
-// A PASS STOPPED IN A PAUSE DELETES NO MORE, and says what it deleted.
+// A PASS WHOSE CONTEXT ENDS IN A PAUSE DELETES NO MORE, jobs or runs' records, and says
+// what it deleted.
 func TestAHistoryPassStopsAtItsPause(t *testing.T) {
 	t.Parallel()
 
-	a, _, ids, now := historyLedger(t, historyBatchJobs+3)
-	*now = now.Add(100 * 24 * time.Hour)
-	var log bytes.Buffer
-	s := New(a, &fakeProvisioner{}, nil, "test", slog.New(slog.NewTextHandler(&log, nil)),
-		WithJobHistoryRetention(config.JobHistoryPolicy{Retention: 90 * 24 * time.Hour}))
-	s.betweenHistoryBatches = func(context.Context) bool { return false }
+	for _, tc := range []struct {
+		name             string
+		stopAt           int
+		jobs, runs, went int
+	}{
+		{name: "between jobs", stopAt: 1, jobs: 3, runs: 1, went: 10},
+		{name: "before the runs' records", stopAt: 2, jobs: 0, runs: 1, went: 13},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
 
-	s.retirePass(t.Context(), *now)
-	if n := kept(t, a, ids); n != 3 || !strings.Contains(log.String(), "deleted jobs past their history's retention\" jobs=10 ") {
-		t.Errorf("a pass stopped after its first batch left %d jobs, want 3, and logged:\n%s", n, &log)
+			a, db, ids, now := historyLedger(t, historyBatchJobs+3)
+			if err := db.Tx(t.Context(), func(tx *sql.Tx) error {
+				_, err := tx.ExecContext(t.Context(), `INSERT INTO run_pull_request_reads (repository_id, run_id, read_at)
+					VALUES (5, 1, '2026-06-01T00:00:00Z')`)
+
+				return err
+			}); err != nil {
+				t.Fatalf("seed a run's record: %v", err)
+			}
+			*now = now.Add(100 * 24 * time.Hour)
+			var log bytes.Buffer
+			s := New(a, &fakeProvisioner{}, nil, "test", slog.New(slog.NewTextHandler(&log, nil)),
+				WithJobHistoryRetention(config.JobHistoryPolicy{Retention: 90 * 24 * time.Hour}))
+			ctx, stop := context.WithCancel(t.Context())
+			defer stop()
+			pauses := 0
+			s.betweenHistoryBatches = func(ctx context.Context) bool {
+				pauses++
+				if pauses == tc.stopAt {
+					stop()
+				}
+
+				return ctx.Err() == nil
+			}
+
+			s.retirePass(ctx, *now)
+			if n, runs := kept(t, a, ids), runReads(t, db); n != tc.jobs || runs != tc.runs {
+				t.Errorf("%d jobs and %d runs' records are left, want %d and %d", n, runs, tc.jobs, tc.runs)
+			}
+			if want := fmt.Sprintf("retention\" jobs=%d ", tc.went); !strings.Contains(log.String(), "deleted jobs past their history's "+want) {
+				t.Errorf("the log does not say %q:\n%s", want, &log)
+			}
+			if strings.Contains(log.String(), "level=WARN") {
+				t.Errorf("a stopped pass warned:\n%s", &log)
+			}
+
+			// THE NEXT PROCESS FINISHES IT, with a job left to delete or none.
+			next := New(a, &fakeProvisioner{}, nil, "test", slog.New(slog.DiscardHandler),
+				WithJobHistoryRetention(config.JobHistoryPolicy{Retention: 90 * 24 * time.Hour}))
+			next.retirePass(t.Context(), *now)
+			if n, runs := kept(t, a, ids), runReads(t, db); n != 0 || runs != 0 {
+				t.Errorf("the next process left %d jobs and %d runs' records", n, runs)
+			}
+		})
 	}
 }
 
-// THE PAUSE A SERVER IS BUILT WITH LASTS historyPause, and ends at once with its context.
+// THE PAUSE A SERVER IS BUILT WITH LASTS historyPause, and ends with its context.
 func TestTheHistorysPauseLastsAndEndsWithItsContext(t *testing.T) {
 	t.Parallel()
 
@@ -270,11 +333,11 @@ func TestTheHistorysPauseLastsAndEndsWithItsContext(t *testing.T) {
 		if !s.betweenHistoryBatches(t.Context()) || time.Since(began) != 50*time.Millisecond {
 			t.Errorf("the pause took %s, want 50ms and to go on", time.Since(began))
 		}
-		ctx, stop := context.WithCancel(t.Context())
-		stop()
+		ctx, stop := context.WithTimeout(t.Context(), 20*time.Millisecond)
+		defer stop()
 		began = time.Now()
-		if s.betweenHistoryBatches(ctx) || time.Since(began) != 0 {
-			t.Errorf("a stopped pass's pause took %s, want it to end at once and say so", time.Since(began))
+		if s.betweenHistoryBatches(ctx) || time.Since(began) != 20*time.Millisecond {
+			t.Errorf("a pass stopped 20ms into its pause waited %s, want 20ms and to stop", time.Since(began))
 		}
 	})
 }

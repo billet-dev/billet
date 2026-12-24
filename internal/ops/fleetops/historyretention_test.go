@@ -395,7 +395,7 @@ func TestRightsizeSaysTheRetentionShortenedItsWindow(t *testing.T) {
 		if err := renderRightsizeJSON(&asJSON, r); err != nil {
 			t.Fatalf("%s: renderRightsizeJSON: %v", tc.name, err)
 		}
-		said := "deleted jobs that finished up to " + statsTime(deleted) + ", so every suggestion rests on fewer runs"
+		said := "deleted jobs that finished up to " + statsTime(deleted) + ", so a suggestion may rest on fewer runs"
 		if got := strings.Contains(text.String(), said); got != tc.short {
 			t.Errorf("%s: the text says it is short: %v, want %v:\n%s", tc.name, got, tc.short, text.String())
 		}

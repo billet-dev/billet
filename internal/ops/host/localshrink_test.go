@@ -44,6 +44,8 @@ func readLedgerRows(t *testing.T, stateDir string) ledgerRows {
 	}
 	out.size = info.Size()
 
+	// THE SCHEMA IS COMPARED WITH THE ROWS, so an index lost on the way is seen.
+	out.rows["sqlite_master"] = textRows(t, db, `SELECT type, name, tbl_name, sql FROM sqlite_master`)
 	for _, table := range textRows(t, db, `SELECT name FROM sqlite_master WHERE type = 'table'`) {
 		out.rows[table] = textRows(t, db, `SELECT * FROM "`+table+`"`)
 	}
@@ -88,7 +90,7 @@ func textRows(t *testing.T, db *sql.DB, query string) []string {
 }
 
 // A BACKUP TAKEN WITH NOTHING RUNNING AND RECOVERED OVER ITS OWN LEDGER GIVES BACK THE
-// ROOM A RETENTION FREED, AND CHANGES NOTHING ELSE: every row of every table is the one
+// ROOM A RETENTION FREED, AND CHANGES NOTHING ELSE: every row of every table, and the schema, is the one
 // that was there, but for the seal a recovery leaves. The scheduler's ids are why it is
 // held row by row: one lost would be given to a second job.
 func TestARecoveryFromAFreshBackupShrinksTheLedgerAndKeepsEveryRow(t *testing.T) {
@@ -152,6 +154,20 @@ func TestARecoveryFromAFreshBackupShrinksTheLedgerAndKeepsEveryRow(t *testing.T)
 	slices.Sort(changed)
 	if want := []string{"admission"}; !slices.Equal(changed, want) {
 		t.Errorf("the recovery changed %v, want only the seal it leaves, %v", changed, want)
+	}
+
+	// AN OPERATOR'S SEAL, which `billet local up` does not clear.
+	db, err = state.OpenAdmin(t.Context(), f.stateDir)
+	if err != nil {
+		t.Fatalf("OpenAdmin: %v", err)
+	}
+	defer func() { _ = db.Close() }()
+	seal, err := db.Admission(t.Context())
+	if err != nil {
+		t.Fatalf("Admission: %v", err)
+	}
+	if seal.Mode != state.AdmissionSealed || seal.Provenance != state.ProvenanceOperator || seal.Reason == "" {
+		t.Errorf("the recovered ledger's admission is %+v, want an operator's seal", seal)
 	}
 
 	// THE ONE REPLACED IS KEPT, so the host has more room only once it is removed.

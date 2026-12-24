@@ -64,7 +64,7 @@ func rightsizeDeleted(r *rightsizeReport) string {
 	}
 
 	return "PARTIAL: server.job_history_retention deleted jobs that finished up to " +
-		statsTime(r.DeletedThrough) + ", so every suggestion rests on fewer runs than the window held; shorten --since"
+		statsTime(r.DeletedThrough) + ", so a suggestion may rest on fewer runs than the window held; shorten --since"
 }
 
 // rightsizeSchema is the version of the JSON report, which another command reads
