@@ -3,12 +3,14 @@
 This action hot-attaches a copy-on-write ext4 volume to a billet runner, mounts it for the job, and commits it in its post step, for the node to publish as a new immutable generation if the tier's rule allows. Every failure is a warning and a cold cache: cache availability never changes the job result.
 
 ```yaml
-- uses: billet-dev/billet/actions/stickydisk@v0.1.0
+- uses: billet-dev/billet/actions/stickydisk@actions/v0
   with:
     key: ${{ github.repository }}-npm
     path: ~/.npm
     size-gb: 10
 ```
+
+`actions/v0` follows billet's releases. To pin one, name `actions/vX.Y.Z` or its commit; [Action versioning](https://billet.readthedocs.io/en/latest/reference/action-versioning.html) says what each costs. If GitHub cannot find `actions/v0`, no release has published it yet: write `@v0`, which works the same and downloads all of billet.
 
 Keys are used exactly as supplied so deliberately shared caches remain possible. Prefix ordinary keys with `${{ github.repository }}` to prevent unrelated repositories from colliding. A cache keeps the size chosen on first creation; choose enough headroom up front. Five volumes may be attached to one job.
 

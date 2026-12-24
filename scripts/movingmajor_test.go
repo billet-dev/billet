@@ -11,7 +11,7 @@ import (
 
 // THE MOVING MAJOR MOVES ONLY AFTER THE RELEASE IS ACCEPTED.
 //
-// `@v0` is the one billet ref that changes under a consumer, which is the whole
+// `@v0`, with the `@actions/v0` that follows it, changes under a consumer, which is the whole
 // point of it: a workflow written once keeps getting fixes without an edit. That
 // makes WHEN it moves a supply-chain property rather than a scheduling detail.
 // release.yml proves the release immutable and verifies its GitHub attestation

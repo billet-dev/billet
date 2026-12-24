@@ -10,7 +10,7 @@
 .golangci.yml	scripts
 .goreleaser.yaml	deploy
 .goreleaser.yaml	scripts
-actions/stickydisk/cleanup.js	scripts
+actions/	scripts
 ansible_collections/billet_dev/billet/	scripts
 ansible_collections/billet_dev/billet/examples/pool-host-prelude/prelude.sh	scripts
 ansible_collections/billet_dev/billet/examples/pool-host-prelude/prelude.sh	internal/app
