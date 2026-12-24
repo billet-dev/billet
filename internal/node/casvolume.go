@@ -1345,7 +1345,9 @@ var (
 // object was left out is a miss, and an object without its result is only space.
 func copyMissingObjects(
 	ctx context.Context, source, target string, fits func(size int64) (bool, error),
-) (copied, left int, err error) {
+) (int, int, error) {
+	copied, left := 0, 0
+
 	for _, table := range []string{"ac", "cas"} {
 		root := filepath.Join(source, table)
 		err := filepath.WalkDir(root, func(path string, entry fs.DirEntry, err error) error {
@@ -1391,7 +1393,7 @@ func copyMissingObjects(
 
 			return nil
 		})
-		if err != nil && !errors.Is(err, fs.SkipDir) {
+		if err != nil {
 			return copied, left, fmt.Errorf("merge %s: %w", table, err)
 		}
 	}
