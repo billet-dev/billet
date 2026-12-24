@@ -1049,7 +1049,8 @@ func TestARemovalWhoseSettleLapsesReachingItsGuestStopsNothing(t *testing.T) {
 
 	h, g, vmm := checkoutGuestHarness(t, guestcheckout.Report{State: guestcheckout.Saved})
 
-	const left = time.Second
+	// LONG ENOUGH that a stalled scheduler does not use it up before the dial.
+	const left = 3 * time.Second
 
 	reach := h.p.checkoutDialer
 	h.p.checkoutDialer = func(ctx context.Context, id string) (io.ReadWriteCloser, error) {
@@ -1066,4 +1067,16 @@ func TestARemovalWhoseSettleLapsesReachingItsGuestStopsNothing(t *testing.T) {
 	if requests, _ := g.asked(); len(requests) != 1 || len(vmm.since()) != 0 {
 		t.Fatalf("the guest was asked %q and the VMM %v, want its freeze alone", requests, vmm.since())
 	}
+
+	// AND THE FREEZE LET GO OF, long before its own bound would.
+	select {
+	case jailThere := <-g.thawed:
+		if !jailThere {
+			t.Fatal("the jail was gone when the guest let go")
+		}
+	case <-time.After(guestcheckout.FreezeBound / 2):
+		t.Fatal("the guest's checkout is held still")
+	}
+
+	stillRunning(t, h)
 }

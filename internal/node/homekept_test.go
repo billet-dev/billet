@@ -312,11 +312,27 @@ func aFailedFinishIsFinishedAgain(t *testing.T, gone bool) {
 		t.Fatalf("a finish that failed answered %+v", res.Workspace)
 	}
 
+	homes, ok := r.homes[config.HomesCephFS].(*recordingHomes)
+	if !ok {
+		t.Fatal("the runner's homes are not the recorder")
+	}
+
+	if len(homes.detached) != 0 {
+		t.Fatalf("a finish that failed let go of the homes of %v", homes.detached)
+	}
+
+	// THE PROOF GONE WITH WHAT WAS REMOVED: only what this process remembers says it stopped.
+	p.left = false
+
 	if res := ask(); !res.OK || !res.Workspace.Stopped || res.Workspace.CheckoutUnread {
 		t.Fatalf("asked again it answered %t %q %+v, want stopped", res.OK, res.Error, res.Workspace)
 	}
 
 	if len(p.finished) != 2 || strings.Contains(p.done(), "destroy") {
 		t.Fatalf("it was finished %d times after %v, want twice and never stopped afresh", len(p.finished), p.done())
+	}
+
+	if len(homes.detached) != 1 {
+		t.Fatalf("it let go of the homes of %v, want its own once", homes.detached)
 	}
 }
