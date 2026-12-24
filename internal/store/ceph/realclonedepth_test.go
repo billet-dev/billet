@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"os"
 	"os/exec"
+	"strings"
 	"testing"
 	"time"
 
@@ -31,7 +32,10 @@ func TestARealKeysChainStaysInsideTheKernels(t *testing.T) {
 	// NEVER PRODUCTION'S CLUSTER OR POOLS (#1701), refused before anything is made.
 	cfg := realsandbox.Ceph(t, realsandbox.StoreCeph)
 
-	c, err := New(cfg, WithBinary(bin))
+	// NO JOB'S SESSION names a volume here, which eviction asks before it takes one.
+	c, err := New(cfg, WithBinary(bin), WithCacheSessions(func() (func(string) bool, error) {
+		return func(string) bool { return false }, nil
+	}))
 	if err != nil {
 		t.Fatalf("New: %v", err)
 	}
@@ -128,8 +132,22 @@ func TestARealKeysChainStaysInsideTheKernels(t *testing.T) {
 
 	// ONE PASS UNWINDS BOTH CHAINS, asking after each generation only about the writer it was
 	// cloned from, which the parent rbd names in the trash is.
+	used := time.Now().Add(-2 * supersededGrace).UTC().Format(time.RFC3339Nano)
+	images, err := realRBD(t.Context(), bin, cfg, "ls", cfg.CachePool)
+	if err != nil {
+		t.Fatalf("list the pool: %v: %s", err, images)
+	}
+	for _, name := range strings.Fields(string(images)) {
+		if !generationTrashName(name) {
+			continue
+		}
+		if out, err := realRBD(t.Context(), bin, cfg, "image-meta", "set", cfg.CachePool+"/"+name,
+			cacheMetaPrefix+"used_at", used); err != nil {
+			t.Fatalf("backdate %s: %v: %s", name, err, out)
+		}
+	}
 	began := time.Now()
-	if err := c.Evict(t.Context(), time.Nanosecond); err != nil {
+	if err := c.Evict(t.Context(), 7*24*time.Hour); err != nil {
 		t.Errorf("Evict: %v", err)
 	}
 	entries, err := c.trashEntries(t.Context())
