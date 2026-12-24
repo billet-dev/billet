@@ -5,21 +5,31 @@ import (
 	"context"
 	"errors"
 	"flag"
+	"io"
+	"reflect"
 	"regexp"
 	"strings"
 	"testing"
 
+	"github.com/billet-dev/billet/internal/app"
 	"github.com/billet-dev/billet/internal/cli"
 	"github.com/billet-dev/billet/internal/state"
 )
 
-func stubParameterDSN(t *testing.T, read func(region, name string) (state.DSN, error)) {
+// THE COMMAND READS THROUGH THE LEDGER'S OWN READER, which every other test here replaces.
+func TestCheckDSNParameterReadsAsTheLedgerDoes(t *testing.T) {
+	if reflect.ValueOf(checkParameterDSN).Pointer() != reflect.ValueOf(app.DSNFromParameter).Pointer() {
+		t.Fatal("billet check --dsn-parameter does not read with app.DSNFromParameter")
+	}
+}
+
+func stubParameterDSN(t *testing.T, read func(ctx context.Context, region, name string) (state.DSN, error)) {
 	t.Helper()
 
 	restore := checkParameterDSN
 	t.Cleanup(func() { checkParameterDSN = restore })
 
-	checkParameterDSN = func(_ context.Context, region, name string) (state.DSN, error) { return read(region, name) }
+	checkParameterDSN = read
 }
 
 // THE PARAMETER IS READ AND NOTHING OF ITS VALUE IS SAID, with no configuration in place.
@@ -28,7 +38,7 @@ func TestCheckDSNParameterSaysAParameterIsReadable(t *testing.T) {
 
 	var read string
 
-	stubParameterDSN(t, func(region, name string) (state.DSN, error) {
+	stubParameterDSN(t, func(_ context.Context, region, name string) (state.DSN, error) {
 		read = region + ":" + name
 
 		return dsn, nil
@@ -51,17 +61,30 @@ func TestCheckDSNParameterSaysAParameterIsReadable(t *testing.T) {
 func TestCheckDSNParameterAnswersWhyItCouldNotRead(t *testing.T) {
 	denied := errors.New("no aws credentials")
 
-	stubParameterDSN(t, func(string, string) (state.DSN, error) { return "", denied })
+	stubParameterDSN(t, func(context.Context, string, string) (state.DSN, error) { return "", denied })
 
 	if out, err := runConfigOnly(t, "--dsn-parameter", "us-west-2:/b/dsn"); !errors.Is(err, denied) || out != "" {
 		t.Fatalf("answered %q and %v", out, err)
 	}
 }
 
+// AN INTERRUPTED COMMAND STOPS READING: its context is the read's.
+func TestCheckDSNParameterReadsUnderItsCallersContext(t *testing.T) {
+	stubParameterDSN(t, func(ctx context.Context, _, _ string) (state.DSN, error) { return "", ctx.Err() })
+
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+
+	env := cli.Env{Stdout: io.Discard, Stderr: io.Discard, Getenv: func(string) string { return "" }}
+	if err := Check(ctx, env, []string{"--dsn-parameter", "us-west-2:/b/dsn"}); !errors.Is(err, context.Canceled) {
+		t.Fatalf("an interrupted read answered %v", err)
+	}
+}
+
 // AN OPERAND THAT IS NOT A PARAMETER IS REFUSED UNREAD AND UNQUOTED: it may be the
 // connection string itself.
 func TestCheckDSNParameterRefusesWhatIsNoParameter(t *testing.T) {
-	stubParameterDSN(t, func(region, name string) (state.DSN, error) {
+	stubParameterDSN(t, func(_ context.Context, region, name string) (state.DSN, error) {
 		t.Errorf("read %s in %s", name, region)
 
 		return "", nil
@@ -80,9 +103,13 @@ func TestCheckDSNParameterRefusesWhatIsNoParameter(t *testing.T) {
 		}
 	}
 
-	if _, err := runConfigOnly(t, "--dsn-parameter", "us-west-2:/b/dsn", "--authorize"); err == nil ||
-		!strings.Contains(err.Error(), "refuses every other flag") {
-		t.Errorf("another flag beside it answered %v", err)
+	for _, other := range []string{
+		"--authorize", "--config-only=false", "--config=x", "--backup-wait=1m", "--maintenance-probe", "--show-address",
+	} {
+		if _, err := runConfigOnly(t, "--dsn-parameter", "us-west-2:/b/dsn", other); err == nil ||
+			!strings.Contains(err.Error(), "refuses every other flag") {
+			t.Errorf("%s beside it answered %v", other, err)
+		}
 	}
 }
 

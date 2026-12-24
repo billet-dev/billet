@@ -162,10 +162,10 @@
 # configuration names must be in billet_server_environment with a value, said by its name
 # alone: the value is read by a task that logs nothing, and the refusal reads only its
 # answer. A configuration that names a parameter instead (`dsn_ssm_parameter`, #2382) is
-# asked nothing here: only the host can read it, with its own role, and nothing in this
-# converge does so before the stop. A host that cannot is found when the upgraded server
-# is probed, and the transaction rolls back to the binary and configuration it replaced,
-# which is why the variable that configuration reads must still be supplied (below).
+# asked nothing here: only the host can read it, with its own role, and
+# ledger-parameter.yml asks the staged candidate to, before the stop. A candidate that
+# cannot be asked is found out when the upgraded server is probed, and the transaction
+# rolls back to the binary and configuration it replaced, which is why the variable that configuration reads must still be supplied (below).
 - name: Note whether a single controller's DSN is supplied
   vars:
     billet_preparation_dsn_env: >-

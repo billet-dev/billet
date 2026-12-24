@@ -81,12 +81,25 @@
         says: names are not each a variable name
       # THE LEDGER'S PARAMETER, read by billet with nothing of server.env (#2587): the fakes
       # below read /b/dsn alone, and one refuses if server.env's credentials reach it.
-      - {name: a parameter this host can read, parameter: "{{ readable }}", installed: reads, refused: false}
+      - {name: a parameter this host can read, parameter: "{{ readable }}", installed: reads, reported: false, refused: false}
       - {name: a parameter this host cannot read, parameter: "{{ denied }}", installed: reads, refused: true, says: "no aws credentials"}
-      - {name: the refusal says what to fix, parameter: "{{ denied }}", installed: reads, refused: true, says: "Give the host a role"}
-      - {name: a billet that cannot be asked, parameter: "{{ denied }}", installed: before, refused: false}
-      - {name: no billet installed, parameter: "{{ denied }}", installed: none, refused: false}
+      - {name: the refusal says what to fix, parameter: "{{ denied }}", installed: reads, refused: true, says: "give the host a role"}
+      - {name: a billet that cannot be asked, parameter: "{{ denied }}", installed: before, reported: true, refused: false}
+      - {name: no billet installed, parameter: "{{ denied }}", installed: none, reported: true, refused: false}
+      - {name: a billet whose help fails, parameter: "{{ denied }}", installed: broken, reported: true, refused: false}
+      - {name: a billet that says nothing, parameter: "{{ denied }}", installed: silent, refused: true, says: "no answer, exit 124"}
       - {name: a binary upgrade asks its candidate, parameter: "{{ denied }}", installed: before, upgrade: true, refused: true, says: "asked the candidate"}
+      # WHICH CONFIGURATIONS ARE ASKED: any that names a parameter, whether or not this
+      # converge runs the server, since root's commands ask the configuration alone.
+      - {name: a server this converge does not run, parameter: "{{ denied }}", installed: reads, enable_server: false, refused: true, says: "asked the reads"}
+      - {name: a node prepared for a join, parameter: "{{ denied }}", installed: reads, prepare_only: true, refused: false}
+      - {name: a DSN in the environment, parameter: null, state: {backend: postgres, postgres: {dsn_env: BILLET_STATE_DSN}}, installed: reads, refused: false}
+      - {name: a parameter left null, parameter: null, state: {backend: postgres, postgres: {dsn_env: X, dsn_ssm_parameter: null}}, installed: reads, refused: false}
+      - {name: a SQLite ledger, parameter: null, state: null, installed: reads, refused: false}
+      - {name: a connection string for a name, parameter: {region: us-west-2, name: "postgres://u:s3cr3t@h/b"}, installed: reads, refused: true, says: "Neither is printed here"}
+      - {name: a connection string for a region, parameter: {region: "postgres://u:s3cr3t@h/b", name: /b/dsn}, installed: reads, refused: true, says: "Neither is printed here"}
+      - {name: a name with a line break, parameter: {region: us-west-2, name: "/b/dsn\n"}, installed: reads, refused: true, says: "Neither is printed here"}
+      - {name: a parameter with no name, parameter: {region: us-west-2}, installed: reads, refused: true, says: "needs `region`"}
     ledger_dry_run_cases:
       - {name: a dry run asks the installed billet, parameter: "{{ denied }}", installed: reads, upgrade: true, refused: true, says: "asked the reads"}
       # THE REPOSITORY IS SWITCHED OFF HERE, so the converge would install nothing: a dry run
@@ -100,6 +113,20 @@
         state: directory
         suffix: -ledger-postgres-check
       register: work
+      check_mode: false
+
+    # THE CASES RUN WITHOUT ROOT, so that the role asks as root, and logs no operand, is held
+    # to its source.
+    - name: Hold the parameter's read to root and to silence
+      vars:
+        parameter_tasks: "{{ (lookup('ansible.builtin.file', playbook_dir + '/../roles/host/tasks/ledger-parameter.yml') | from_yaml)[-1].block }}"
+        parameter_commands: "{{ parameter_tasks | selectattr('register', 'defined') | selectattr('register', 'in', ['billet_ledger_parameter_help', 'billet_ledger_parameter_read']) | list }}"
+      ansible.builtin.assert:
+        that:
+          - parameter_commands | length == 2
+          - parameter_commands | map(attribute='become') | unique | list == ['{' ~ '{ billet_ledger_parameter_become | default(true) | bool }' ~ '}']
+          - parameter_commands[1].no_log is true
+          - parameter_commands | selectattr('environment', 'defined') | list | length == 0
       check_mode: false
 
     - name: Run every case
@@ -132,7 +159,7 @@
             path: "{{ work.path }}/{{ item }}"
             state: directory
             mode: "0755"
-          loop: [reads, before, candidate]
+          loop: [reads, before, candidate, broken, silent]
           check_mode: false
 
         # `reads` AND `candidate` KNOW THE QUESTION and `before` does not, its usage as Go's
@@ -145,13 +172,16 @@
               #!/bin/sh
               [ -z "$AWS_ACCESS_KEY_ID" ] || { echo "server.env reached it" >&2; exit 70; }
               case "$*" in
-              "check -h") printf '  -config string\n{{ '' if item.dir == 'before' else '  -dsn-parameter string\n' }}' ;;
+              "check -h") printf '  -config string\n{{ '' if item.dir == 'before' else '  -dsn-parameter string\n' }}'; [ {{ item.dir }} != broken ] || exit 1 ;;
               "check --dsn-parameter us-west-2:/b/dsn") echo readable ;;
-              *) echo "asked the {{ item.dir }}: no aws credentials" >&2; exit 1 ;;
+              *) [ {{ item.dir }} != silent ] || exit 124
+                 echo "asked the {{ item.dir }}: no aws credentials" >&2; exit 1 ;;
               esac
           loop:
             - {dir: reads, file: billet}
             - {dir: before, file: billet}
+            - {dir: broken, file: billet}
+            - {dir: silent, file: billet}
             - {dir: candidate, file: billet.candidate}
           check_mode: false
 

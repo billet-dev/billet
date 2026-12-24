@@ -215,7 +215,7 @@ func parseCheck(env cli.Env, args []string) (checkOptions, []string, error) {
 
 	fs.Visit(func(f *flag.Flag) { asked[f.Name] = true })
 
-	if asked["dsn-parameter"] && !asked["config-only"] {
+	if asked["dsn-parameter"] && !*configOnly {
 		if len(asked) > 1 {
 			return checkOptions{}, nil, errors.New("billet check: --dsn-parameter reads one parameter, and " +
 				"refuses every other flag beside it")
