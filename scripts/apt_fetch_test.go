@@ -163,10 +163,10 @@ func TestAFetchRefusesLimitsThatAreNotSeconds(t *testing.T) {
 	}
 }
 
-// THE REHEARSALS FETCH THROUGH IT, over the list apt-mirrors.sh writes: called any other way,
+// THE REHEARSALS AND THE LIFECYCLE'S CONTAINER FETCH THROUGH IT, over the list apt-mirrors.sh writes: called any other way,
 // or reading another file, a mirror that crawls has the whole limit again and nothing says so
 // until one does.
-func TestTheRestoreRehearsalsFetchThroughIt(t *testing.T) {
+func TestTheGatesFetchThroughIt(t *testing.T) {
 	t.Parallel()
 
 	for file, wants := range map[string][]string{
@@ -174,6 +174,14 @@ func TestTheRestoreRehearsalsFetchThroughIt(t *testing.T) {
 		"apt-mirrors.sh":                     {"uris=mirror+file:/etc/apt/apt-mirrors.txt\n"},
 		"test-restore-rehearsal.sh":          {"/scripts/apt-fetch.sh:/usr/local/lib/billet-apt-fetch.sh:ro\" \\\n"},
 		"test-postgres-restore-rehearsal.sh": {"/scripts/apt-fetch.sh:/usr/local/lib/billet-apt-fetch.sh:ro\" \\\n"},
+		"test-systemd-lifecycle.sh": {
+			"/scripts/apt-fetch.sh:/usr/local/lib/billet-apt-fetch.sh:ro\" \\\n",
+			"\nAPT_FETCH=\"sh /usr/local/lib/billet-apt-fetch.sh\"\n", "\n${APT_FETCH} 120 300 ${APT_OPTS} update ",
+			"\n${APT_FETCH} 150 600 ${APT_OPTS} install --yes -qq --download-only ${packages} ",
+			"\ntimeout -v -k 10 300 apt-get install --yes -qq --no-download ${packages} ",
+			// LONGER THAN THE BOOTSTRAP: a shorter wait calls one that moved on a failure.
+			"\nwhile [ \"${i}\" -lt 450 ]; do\n", "\n    sleep 3\n",
+		},
 		"restore-rehearsal.sh": {
 			"\nAPT_FETCH=\"sh /usr/local/lib/billet-apt-fetch.sh\"\n", "\n${APT_FETCH} 120 300 ${APT_OPTS} update ",
 			"\n${APT_FETCH} 150 600 ${APT_OPTS} install --yes --download-only ", "grep -E '^(Fetched |apt-fetch: )' /tmp/apt-fetch.log",
