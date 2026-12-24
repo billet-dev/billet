@@ -448,6 +448,8 @@ type ReadOps interface {
 	// Workspace compute homes (migration 112, #1157, #1214).
 	ListComputeHomes(ctx context.Context, computeID string) ([]ledgerdb.WorkspaceComputeHome, error)
 	ListOwedClosedComputeHomes(ctx context.Context) ([]ledgerdb.WorkspaceComputeHome, error)
+	ListOwedComputeHomes(ctx context.Context) ([]ledgerdb.ListOwedComputeHomesRow, error)
+	ListSettledComputeHomes(ctx context.Context, maxRows int64) ([]ledgerdb.WorkspaceComputeHome, error)
 	CountOwedComputeHomes(ctx context.Context) (int64, error)
 	ListHomeOwners(ctx context.Context) ([]ledgerdb.ListHomeOwnersRow, error)
 	// Home removals (migration 153, #1465).
