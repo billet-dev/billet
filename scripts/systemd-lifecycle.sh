@@ -87,8 +87,10 @@ say "a stray whose lease the ledger never issued"
 identity=$(cat /var/lib/billet/server/deployment-id)
 echo "deployment identity: $identity"
 
-docker run -d --name "$STRAY" --label "sh.billet.owner=$identity" \
-    alpine:3 sleep 3600 2>&1 | tail -2
+start_stray() {
+    docker run -d --name "$STRAY" --label "sh.billet.owner=$identity" alpine:3 sleep 3600
+}
+start_stray 2>&1 | tail -2
 
 state=$(docker inspect -f '{{.State.Status}}' "$STRAY" 2>/dev/null)
 echo "stray container state: ${state:-<none>}"
@@ -102,6 +104,17 @@ say "local down must refuse, and stop nothing"
 server_before=$(active billet-server.service)
 node_before=$(active billet-node.service)
 echo "before: server=$server_before node=$node_before"
+
+# STARTED AGAIN WHENEVER IT GOES, because the node removes a container whose lease nothing
+# holds, every five minutes from its own start. The drain below asks the hosts three
+# minutes in, and once asked just after that sweep, of a host that was truly empty
+# (2026-12-24).
+keep=$(mktemp)
+while [ -e "$keep" ]; do
+    [ "$(docker inspect -f '{{.State.Status}}' "$STRAY" 2>/dev/null)" = running ] || start_stray
+    sleep 1
+done >/dev/null 2>&1 &
+keeper=$!
 
 # LONGER THAN THE 3 MINUTES A QUIET DRAIN MAY WAIT for every listener to count GitHub's
 # assigned work again (#140), which comes before the hosts are asked: at 40 s this ended
@@ -133,6 +146,9 @@ else
 fi
 
 say "remove the stray, then local down must stop both units"
+# ITS KEEPER FIRST, asked to end and waited for: killed, it could leave a start under way.
+rm -f "$keep"
+wait "$keeper"
 docker rm -f "$STRAY" >/dev/null 2>&1
 docker inspect "$STRAY" >/dev/null 2>&1 &&
     bad "the stray was not removed" || echo "stray removed"
