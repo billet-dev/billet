@@ -146,7 +146,7 @@ func TestADeadHoldersLockIsRecoveredFromTheLine(t *testing.T) {
 				ctx, cancel := context.WithTimeout(t.Context(), bound)
 				defer cancel()
 				// ONE THAT RAN OUT OF TIME FAILS, as a job's does; what counts is who gets it.
-				_ = c.withCacheLock(cloningFor(ctx, "a clone"), time.Now(), func(time.Time) error {
+				err := c.withCacheLock(cloningFor(ctx, "a clone"), time.Now(), func(time.Time) error {
 					mu.Lock()
 					defer mu.Unlock()
 					if taken.IsZero() {
@@ -155,6 +155,9 @@ func TestADeadHoldersLockIsRecoveredFromTheLine(t *testing.T) {
 
 					return nil
 				})
+				if err != nil && ctx.Err() == nil {
+					t.Errorf("a clone with time left: %v", err)
+				}
 			})
 			time.Sleep(every)
 		}
@@ -214,7 +217,8 @@ func TestAPanicLeavesTheLockLine(t *testing.T) {
 				t.Error("the panic was swallowed")
 			}
 		}()
-		_ = c.withCacheLock(t.Context(), time.Now(), func(time.Time) error { panic("in hand") })
+		err := c.withCacheLock(t.Context(), time.Now(), func(time.Time) error { panic("in hand") })
+		t.Errorf("withCacheLock returned %v past a panic", err)
 	}()
 	if c.lockLine.holding != nil || len(c.lockLine.turns) != 0 {
 		t.Error("the line still holds the operation that panicked")

@@ -292,7 +292,6 @@ func (c *Client) withCacheLockReleased(
 
 		return time.Since(started)
 	}
-	attemptAt := now
 	op, class := cacheLockOp(ctx)
 	told := false
 	var waited time.Duration
@@ -331,7 +330,7 @@ func (c *Client) withCacheLockReleased(
 		if err := c.lockLine.wait(lockCtx, turn, late.C, tell); err != nil {
 			return gaveUp(err), nil
 		}
-		attemptAt = now.Add(elapsed())
+		attemptAt := now.Add(elapsed())
 
 		cookie, err := publishCookie(attemptAt)
 		if err != nil {
