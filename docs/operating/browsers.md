@@ -205,7 +205,7 @@ A site is given the same answer as when a person chooses, or closes, in Chrome's
 
 A prompt whose suggested answer is longer than 2 KiB is shown empty, and an answer is at most 2,048 characters. Otherwise a site cannot tell that a dialog was answered through a live view. It can tell that printing and sharing the screen are off, by how soon each returns.
 
-A session's browser golden carries the engine, so one built before this change has to be built again.
+A session's browser golden carries the engine, so one built before this change has to be built again. A context stays on the golden it was saved on for as long as that one is published, so its sessions change only once the old golden is retired (`billet workspaces goldens retire <golden>`).
 
 ## When a session does not start
 
