@@ -298,6 +298,12 @@ type Instance struct {
 	// directories (WorkspaceSpec.HomePersist) to a guest whose golden predates their links
 	// (#1339): the guest runs with its home, and keeps every such directory on its own disk.
 	HomePersistUnsupported bool
+	// LaunchSteps are what a browser session's launch spent its time on, in their order, for a log
+	// alone; none from a backend that does not say.
+	LaunchSteps []LaunchStep
+	// Reused is a browser session's launch that answered the guest an earlier one made, still
+	// running, so it loaded no image; false for one that started a guest, whatever it found.
+	Reused bool
 	// CheckoutBytes is the size of a workspace's checkout as its launch, or a find of its
 	// running VMM, read it from the device attached (#516): the size it was created at, which no
 	// later VMM changes; 0 where none was read.

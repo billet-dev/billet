@@ -188,6 +188,10 @@ const usageCheckpointDir = "usage"
 // for the plane to read, and a pack a start restores.
 const browserProfilesDir = "browser-profiles"
 
+// browserImageStartsFile is where, under the node's state directory, when it last started each
+// browser image is kept, for its starts' log lines alone.
+const browserImageStartsFile = "browser-image-starts.json"
+
 // The sampler reports through usage.Observer, which the usage package declares
 // and internal/metrics satisfies without either importing the other.
 var _ jobusage.Observer = (*metrics.UsageObserver)(nil)

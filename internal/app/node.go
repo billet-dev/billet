@@ -479,7 +479,8 @@ func (n *Node) Run(ctx context.Context, host NodeHost) error {
 	// the seam the network went through.
 	runnerOpts := []node.Option{node.WithMaxCustody(maxCustody),
 		node.WithUsageCheckpoints(filepath.Join(cfg.Node.StateDir, usageCheckpointDir)),
-		node.WithBrowserProfiles(filepath.Join(cfg.Node.StateDir, browserProfilesDir))}
+		node.WithBrowserProfiles(filepath.Join(cfg.Node.StateDir, browserProfilesDir)),
+		node.WithBrowserImageStarts(filepath.Join(cfg.Node.StateDir, browserImageStartsFile))}
 	if cacheService != nil {
 		runnerOpts = append(runnerOpts, node.WithCacheService(cacheService))
 	}
