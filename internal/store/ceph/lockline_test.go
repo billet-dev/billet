@@ -609,6 +609,11 @@ func TestASweepGoesOnWhileNoJobWaits(t *testing.T) {
 				now := time.Now().UTC()
 				f := newCacheFake()
 				c := evictingClient(t, f, slowStore(f, removal, 0))
+				var (
+					out bytes.Buffer
+					mu  sync.Mutex
+				)
+				c.log = slog.New(slog.NewTextHandler(&lockedWriter{mu: &mu, w: &out, wrote: func(string) {}}, nil))
 				record := func(generation string, used time.Time) cachePointer {
 					return cachePointer{Key: "acme/api/go", Generation: generation, Handle: generation,
 						UsedAt: used, RetentionHours: 7 * 24}
@@ -616,6 +621,11 @@ func TestASweepGoesOnWhileNoJobWaits(t *testing.T) {
 				current := expiredGeneration(now, 'a')
 				f.addVolume(current)
 				setIndexRecord(t, f, c, pointerKey("acme/api/go"), record(current, now))
+				// ONE STILL INSIDE ITS HOUR is not one the sweep could take.
+				grace := expiredGeneration(now.Add(-time.Minute), 'c')
+				f.addVolume(grace)
+				f.metadata[grace] = map[string]string{cacheMetaPrefix + "used_at": now.Format(time.RFC3339Nano)}
+				setIndexRecord(t, f, c, generationKey("acme/api/go", grace), record(grace, now))
 				const superseded = 200
 				for i := range superseded {
 					used := now.Add(-3*time.Hour + time.Duration(i)*time.Second)
@@ -646,7 +656,7 @@ func TestASweepGoesOnWhileNoJobWaits(t *testing.T) {
 				err := c.EvictSuperseded(t.Context())
 				stop()
 				all.Wait()
-				if err == nil || !strings.Contains(err.Error(), "wait for the next eviction pass") {
+				if err == nil || !strings.Contains(err.Error(), "short hold(s), so") {
 					t.Fatalf("EvictSuperseded = %v, want what is left said", err)
 				}
 
@@ -656,7 +666,13 @@ func TestASweepGoesOnWhileNoJobWaits(t *testing.T) {
 						left++
 					}
 				}
-				held := time.Duration(superseded+1-left) * removal
+				removed := superseded + 2 - left
+				mu.Lock()
+				defer mu.Unlock()
+				if want := fmt.Sprintf("takeable=%d removed=%d ", superseded, removed); strings.Count(out.String(), want) != 1 {
+					t.Errorf("the sweep's line lacks %q:\n%s", want, out.String())
+				}
+				held := time.Duration(removed) * removal
 				if held < tc.want-evictionHoldLimit || held > tc.want+evictionHoldLimit {
 					t.Errorf("the sweep's removals took %s, want about %s", held, tc.want)
 				}
