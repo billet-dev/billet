@@ -36,8 +36,12 @@ const (
 // Usage is `billet usage`: what each finished lease was charged, for something
 // outside billet to read. It only reports: nothing here is read back by billet.
 func Usage(ctx context.Context, env cli.Env, args []string) error {
+	if len(args) > 0 && args[0] == "confirm" {
+		return usageConfirm(ctx, env, args[1:])
+	}
 	if len(args) == 0 || args[0] != "export" {
-		return errors.New("usage: billet usage export [--config PATH] [--since CURSOR] [--limit N] [--json]")
+		return errors.New("usage: billet usage export [--config PATH] [--since CURSOR] [--limit N] [--json] | " +
+			"billet usage confirm [--config PATH] --cursor CURSOR")
 	}
 
 	fs := cli.NewFlagSet("billet usage export", env.Stdout)
@@ -57,23 +61,9 @@ func Usage(ctx context.Context, env cli.Env, args []string) error {
 		return err
 	}
 
-	if cfg.Server == nil {
-		return fmt.Errorf("billet usage export: %s has no server section, and usage is a control plane's record",
-			*cfgPath)
-	}
-
-	// PEEKED, NEVER MINTED, and refused when absent. Reporting a bound ledger's
-	// history under an identity this command just made would label another
-	// deployment's records as a new one's. BEFORE ANYTHING OPENS: a host that has never
-	// run a control plane is told so, and is left with no ledger this command created.
-	deployment, found, err := state.PeekServerDeploymentID(cfg.Server.IdentityDir, cfg.Server.DeploymentID)
+	deployment, err := usageDeploymentOf(cfg, "billet usage export", *cfgPath)
 	if err != nil {
 		return err
-	}
-	if !found {
-		return fmt.Errorf("billet usage export: %s holds no deployment identity, so there is nothing to "+
-			"say these records are whose. A control plane mints one the first time it starts",
-			cfg.Server.IdentityDir)
 	}
 
 	_, db, closeDB, err := ControlPlaneStores(ctx, *cfgPath)
@@ -100,6 +90,18 @@ func Usage(ctx context.Context, env cli.Env, args []string) error {
 			"numbered; they follow in later runs, past this cursor")
 	}
 
+	if after == 0 {
+		// A READER THAT STARTS AT THE BEGINNING GETS THE BEGINNING OF WHAT IS KEPT.
+		trims, err := db.JobHistoryTrims(ctx)
+		if err != nil {
+			return err
+		}
+		if trims.Jobs > 0 {
+			fmt.Fprintf(env.Stderr, "billet usage export: %d older records are not here: "+
+				"server.job_history_retention deleted them\n", trims.Jobs)
+		}
+	}
+
 	records := make([]usageRecord, 0, len(rows))
 	for i := range rows {
 		records = append(records, newUsageRecord(cfg, deployment, &rows[i]))
@@ -117,6 +119,29 @@ func Usage(ctx context.Context, env cli.Env, args []string) error {
 	}
 
 	return printUsage(env, records)
+}
+
+// usageDeploymentOf is the identity usage records carry.
+//
+// PEEKED, NEVER MINTED, and refused when absent. Reporting a bound ledger's history
+// under an identity this command just made would label another deployment's records as a
+// new one's. BEFORE ANYTHING OPENS: a host that has never run a control plane is told
+// so, and is left with no ledger this command created.
+func usageDeploymentOf(cfg *config.Config, command, cfgPath string) (string, error) {
+	if cfg.Server == nil {
+		return "", fmt.Errorf("%s: %s has no server section, and usage is a control plane's record", command, cfgPath)
+	}
+	deployment, found, err := state.PeekServerDeploymentID(cfg.Server.IdentityDir, cfg.Server.DeploymentID)
+	if err != nil {
+		return "", err
+	}
+	if !found {
+		return "", fmt.Errorf("%s: %s holds no deployment identity, so there is nothing to "+
+			"say these records are whose. A control plane mints one the first time it starts",
+			command, cfg.Server.IdentityDir)
+	}
+
+	return deployment, nil
 }
 
 // usagePageLedger is the ledger's half of reading one page.
@@ -168,12 +193,12 @@ func (c usageCursor) String() string {
 func parseUsageCursor(s string) (usageCursor, error) {
 	parts := strings.Split(s, ".")
 	if len(parts) != 5 || parts[0] != usageCursorVersion || parts[4] == "" {
-		return usageCursor{}, fmt.Errorf("billet usage export: --since %q is not a cursor this billet wrote", s)
+		return usageCursor{}, fmt.Errorf("billet usage: %q is not a cursor this billet wrote", s)
 	}
 
 	sequence, err := strconv.ParseInt(parts[2], 10, 64)
 	if err != nil || sequence <= 0 {
-		return usageCursor{}, fmt.Errorf("billet usage export: --since %q is not a cursor this billet wrote", s)
+		return usageCursor{}, fmt.Errorf("billet usage: %q is not a cursor this billet wrote", s)
 	}
 
 	return usageCursor{deployment: parts[1], sequence: sequence, lease: parts[3], mark: parts[4]}, nil
@@ -182,6 +207,7 @@ func parseUsageCursor(s string) (usageCursor, error) {
 // usageLedger is the ledger's half of a resume.
 type usageLedger interface {
 	UsageRecordAt(ctx context.Context, sequence int64) (state.UsagePlace, error)
+	JobHistoryTrims(ctx context.Context) (state.JobHistoryTrims, error)
 }
 
 // resumeUsage is the place to read after, proved against this ledger.
@@ -197,31 +223,54 @@ func resumeUsage(ctx context.Context, ledger usageLedger, deployment, since stri
 		return 0, nil
 	}
 
-	cursor, err := parseUsageCursor(since)
+	cursor, err := proveUsageCursor(ctx, ledger, deployment, since)
 	if err != nil {
-		return 0, err
+		return 0, fmt.Errorf("%w; nothing was printed", err)
+	}
+
+	return cursor.sequence, nil
+}
+
+// proveUsageCursor is a cursor whose record this ledger still holds, under the mark it
+// was numbered with.
+func proveUsageCursor(ctx context.Context, ledger usageLedger, deployment, raw string) (usageCursor, error) {
+	cursor, err := parseUsageCursor(raw)
+	if err != nil {
+		return usageCursor{}, err
 	}
 
 	if cursor.deployment != deployment {
-		return 0, fmt.Errorf("billet usage export: --since is deployment %s's cursor, and this is deployment %s",
-			cursor.deployment, deployment)
+		return usageCursor{}, fmt.Errorf("billet usage: %q is deployment %s's cursor, and this is deployment %s",
+			raw, cursor.deployment, deployment)
 	}
 
 	place, err := ledger.UsageRecordAt(ctx, cursor.sequence)
 	switch {
 	case errors.Is(err, state.ErrNoUsageRecord):
-		return 0, fmt.Errorf("billet usage export: this ledger holds no record %d, which --since names. It "+
-			"was restored from a backup older than the cursor, so records past the backup need reconciling; "+
-			"nothing was printed", cursor.sequence)
+		trims, err := ledger.JobHistoryTrims(ctx)
+		if err != nil {
+			return usageCursor{}, err
+		}
+		// TWO REASONS A RECORD IS NOT THERE, and only one means the ledger went back: a
+		// number at or below the highest one deleted was given, and then deleted.
+		if cursor.sequence <= trims.UsageThrough {
+			return usageCursor{}, fmt.Errorf("billet usage: record %d, which the cursor names, is no longer kept: "+
+				"server.job_history_retention deleted records up to %d. Start again without a cursor, and reconcile "+
+				"by lease_id what was exported after it", cursor.sequence, trims.UsageThrough)
+		}
+
+		return usageCursor{}, fmt.Errorf("billet usage: this ledger holds no record %d, which the cursor names. It "+
+			"was restored from a backup older than the cursor, so records past the backup need reconciling",
+			cursor.sequence)
 	case err != nil:
-		return 0, err
+		return usageCursor{}, err
 	case place.LeaseID != cursor.lease || place.Mark != cursor.mark:
-		return 0, fmt.Errorf("billet usage export: record %d on this ledger is not the one --since names "+
-			"(lease %s). It was restored from a backup older than the cursor, and has numbered leases again "+
-			"since; nothing was printed", cursor.sequence, place.LeaseID)
+		return usageCursor{}, fmt.Errorf("billet usage: record %d on this ledger is not the one the cursor names "+
+			"(lease %s). It was restored from a backup older than the cursor, and has numbered leases again since",
+			cursor.sequence, place.LeaseID)
 	}
 
-	return cursor.sequence, nil
+	return cursor, nil
 }
 
 // usageInterval is a stretch of time. A nil end or length is not known, and the

@@ -226,6 +226,16 @@ server:
   # test_results_retention: 336h
   # test_results_max_bytes: 128MiB
 
+  # How long the ledger keeps a finished job's whole record, everything `billet jobs
+  # show` and `billet usage export` read. Absent, every job is kept for ever. At least
+  # 1440h (60 days). job_history_exported comes with it: true if something reads the
+  # usage export, and then a job goes only once `billet usage confirm` says its record
+  # was stored; false deletes on age alone. See what it would delete first, with
+  # `billet jobs retention --older-than 2160h`.
+  #
+  # job_history_retention: 2160h
+  # job_history_exported: false
+
   # This control plane's index of what jobs wrote, where a tier sets logs.keep: a file
   # of its own a day under identity_dir, not in the ledger, about three times the text
   # it covers. The text stays on the node that ran the job. At least 1h and 64MiB;

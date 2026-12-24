@@ -217,6 +217,14 @@ type ReadOps interface {
 	ListOpenLeasesForHold(ctx context.Context, maxRows int64) ([]ledgerdb.ListOpenLeasesForHoldRow, error)
 	ListRetirableJobDetail(ctx context.Context, arg ledgerdb.ListRetirableJobDetailParams) ([]string, error)
 	ListRetirableJobSeries(ctx context.Context, arg ledgerdb.ListRetirableJobSeriesParams) ([]string, error)
+	CountTrimmableJobs(ctx context.Context,
+		arg ledgerdb.CountTrimmableJobsParams) (ledgerdb.CountTrimmableJobsRow, error)
+	CountAgedJobs(ctx context.Context, arg ledgerdb.CountAgedJobsParams) (ledgerdb.CountAgedJobsRow, error)
+	ListTrimmableJobs(ctx context.Context, arg ledgerdb.ListTrimmableJobsParams) ([]string, error)
+	ReadTrimmableBatch(ctx context.Context,
+		arg ledgerdb.ReadTrimmableBatchParams) ([]ledgerdb.ReadTrimmableBatchRow, error)
+	ReadJobHistoryTrim(ctx context.Context) (ledgerdb.ReadJobHistoryTrimRow, error)
+	ReadUsageConfirmed(ctx context.Context) (ledgerdb.ReadUsageConfirmedRow, error)
 	ListJobsAwaitingQueueTime(ctx context.Context,
 		arg ledgerdb.ListJobsAwaitingQueueTimeParams) ([]ledgerdb.ListJobsAwaitingQueueTimeRow, error)
 	ListJobsOfRun(ctx context.Context, arg ledgerdb.ListJobsOfRunParams) ([]string, error)
@@ -828,6 +836,25 @@ type WriteOps interface {
 	DeleteEndedLeaseHolds(ctx context.Context, before string) (int64, error)
 	MarkJobDetailRetired(ctx context.Context, arg ledgerdb.MarkJobDetailRetiredParams) (int64, error)
 	MarkJobSeriesRetired(ctx context.Context, arg ledgerdb.MarkJobSeriesRetiredParams) (int64, error)
+	TrimJobUsage(ctx context.Context, packed string) error
+	TrimJobSeries(ctx context.Context, packed string) error
+	TrimJobRunWindows(ctx context.Context, packed string) error
+	TrimJobDestinations(ctx context.Context, packed string) error
+	TrimJobDestinationOpenings(ctx context.Context, packed string) error
+	TrimJobGuestReports(ctx context.Context, packed string) error
+	TrimJobGuestMemory(ctx context.Context, packed string) error
+	TrimJobEgress(ctx context.Context, packed string) error
+	TrimJobTestResults(ctx context.Context, packed string) error
+	TrimJobHistory(ctx context.Context, packed string) (int64, error)
+	TrimLeases(ctx context.Context, packed string) (int64, error)
+	TrimJobIdentities(ctx context.Context, arg ledgerdb.TrimJobIdentitiesParams) (int64, error)
+	TrimPoolSlotIdentities(ctx context.Context, arg ledgerdb.TrimPoolSlotIdentitiesParams) (int64, error)
+	TrimStrandedRecoveries(ctx context.Context, before string) error
+	TrimJobReruns(ctx context.Context, before string) error
+	TrimRunPullRequests(ctx context.Context, before string) error
+	TrimRunPullRequestReads(ctx context.Context, before string) error
+	RecordJobHistoryTrim(ctx context.Context, arg ledgerdb.RecordJobHistoryTrimParams) error
+	RecordUsageConfirmed(ctx context.Context, arg ledgerdb.RecordUsageConfirmedParams) error
 	DeleteRetiredJobSeries(ctx context.Context, stamp string) (int64, error)
 	DeleteRetiredJobRunWindows(ctx context.Context, stamp string) (int64, error)
 	DeleteRetiredJobDestinations(ctx context.Context, stamp string) (int64, error)
