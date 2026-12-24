@@ -37,12 +37,13 @@ ON CONFLICT (id) DO UPDATE SET queue_read_at = excluded.queue_read_at, queue_fai
 INSERT INTO idle_missed_reads (id, queue_failed_at) VALUES (1, @at)
 ON CONFLICT (id) DO UPDATE SET queue_failed_at = excluded.queue_failed_at;
 
--- name: CountWaitingKeepAliveSlots :one
--- The keep-alive slots due after @after and at or before @upto that have not fired, and the
--- earliest of them: a paused keep-alive's is due nothing.
-SELECT CAST(COUNT(*) AS BIGINT) AS slots, CAST(COALESCE(MIN(next_at), '') AS TEXT) AS next_at
+-- name: ListWaitingKeepAliveSlots :many
+-- The keep-alive slots due after @after and at or before @upto that have not fired, and when room or a
+-- quota first refused each, empty for one nothing tried: a paused keep-alive's is due nothing.
+SELECT next_at AS slot, CAST(CASE WHEN refused_slot = next_at THEN refused_at ELSE '' END AS TEXT) AS refused_at
   FROM browser_keepalive_schedules
- WHERE paused_reason = '' AND next_at > @after AND next_at <= @upto;
+ WHERE paused_reason = '' AND next_at > @after AND next_at <= @upto
+ ORDER BY next_at;
 
 -- name: ListFiredKeepAliveSlots :many
 -- The keep-alive slots due after @after and at or before @upto that fired, or were skipped, and when.

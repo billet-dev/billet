@@ -128,6 +128,10 @@ func (a *Allocator) BeginIdleStop(ctx context.Context, plan IdleStopPlan) (IdleS
 			return fmt.Errorf("alloc: record the idle stop: %w", err)
 		}
 
+		if err := servedToStopTx(ctx, q, a.now()); err != nil {
+			return err
+		}
+
 		out = IdleStop{
 			Phase: IdleStopCordoned, Node: plan.Node, CordonedAt: at, Schedule: plan.Schedule, Group: plan.Group,
 			WakeAt: plan.WakeAt.UTC(), Instance: plan.Instance, BootID: plan.BootID, Epoch: epoch, BeganAt: at,

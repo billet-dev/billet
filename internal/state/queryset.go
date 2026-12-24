@@ -318,7 +318,7 @@ type ReadOps interface {
 	ReadIdleStop(ctx context.Context) (ledgerdb.ReadIdleStopRow, error)
 	ListIdleMissed(ctx context.Context, since string) ([]ledgerdb.IdleMissed, error)
 	ReadIdleMissedReads(ctx context.Context) (ledgerdb.ReadIdleMissedReadsRow, error)
-	CountWaitingKeepAliveSlots(ctx context.Context, arg ledgerdb.CountWaitingKeepAliveSlotsParams) (ledgerdb.CountWaitingKeepAliveSlotsRow, error)
+	ListWaitingKeepAliveSlots(ctx context.Context, arg ledgerdb.ListWaitingKeepAliveSlotsParams) ([]ledgerdb.ListWaitingKeepAliveSlotsRow, error)
 	ListFiredKeepAliveSlots(ctx context.Context, arg ledgerdb.ListFiredKeepAliveSlotsParams) ([]ledgerdb.ListFiredKeepAliveSlotsRow, error)
 	ReadRolloutNodeProgress(ctx context.Context, arg ledgerdb.ReadRolloutNodeProgressParams) (ledgerdb.ReadRolloutNodeProgressRow, error)
 	TotalUsage(ctx context.Context) (ledgerdb.TotalUsageRow, error)
@@ -615,6 +615,8 @@ type ReadOps interface {
 	LatestBrowserKeepAliveRun(ctx context.Context, contextID string) (ledgerdb.BrowserKeepaliveRun, error)
 	LatestBrowserKeepAliveSessionRun(ctx context.Context, contextID string) (string, error)
 	CountBrowserKeepAliveStartsSince(ctx context.Context, since string) (int64, error)
+	NthNewestBrowserKeepAliveStartSince(ctx context.Context, arg ledgerdb.NthNewestBrowserKeepAliveStartSinceParams) (string, error)
+	EarliestBrowserKeepAliveAfter(ctx context.Context, after string) (ledgerdb.EarliestBrowserKeepAliveAfterRow, error)
 	// Browser sessions' live views (migration 105, #1022).
 	CountStandingBrowserLiveViews(ctx context.Context, arg ledgerdb.CountStandingBrowserLiveViewsParams) (int64, error)
 	CountBrowserLiveViewsOfSession(ctx context.Context, sessionID string) (int64, error)
@@ -1097,6 +1099,7 @@ type WriteOps interface {
 	SetBrowserSession(ctx context.Context, arg ledgerdb.SetBrowserSessionParams) (int64, error)
 	UpsertBrowserKeepAlive(ctx context.Context, arg ledgerdb.UpsertBrowserKeepAliveParams) error
 	SetBrowserKeepAliveState(ctx context.Context, arg ledgerdb.SetBrowserKeepAliveStateParams) (int64, error)
+	RefuseBrowserKeepAliveSlot(ctx context.Context, arg ledgerdb.RefuseBrowserKeepAliveSlotParams) error
 	DeleteBrowserKeepAlive(ctx context.Context, contextID string) (int64, error)
 	DeleteBrowserKeepAlivesOfApplication(ctx context.Context, applicationID string) error
 	InsertBrowserKeepAliveRun(ctx context.Context, arg ledgerdb.InsertBrowserKeepAliveRunParams) error

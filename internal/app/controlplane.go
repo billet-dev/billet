@@ -918,6 +918,11 @@ func (c *Controller) Schedule(
 				now: time.Now, started: stopper.started, log: stopper.log,
 				keepAlives: cp.cfg.Server.Browsers.Contexts != nil && cp.cfg.Server.Browsers.Contexts.KeepAlive != nil}
 
+			if stopper.judge.keepAlives {
+				set := cp.cfg.Server.Browsers.Contexts.KeepAlive.Settings()
+				stopper.judge.window, stopper.judge.perWindow = set.Window, set.MaxPerWindow
+			}
+
 			// THE STOP ONLY WITH A WAKE AND A BUCKET TO BACK UP TO, and only where this host's
 			// authority can be taken: without them the judge says what it finds and stops nothing.
 			if idle.Wake != nil {

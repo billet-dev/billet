@@ -74,7 +74,8 @@ func (a *Allocator) RecordFailedWake(ctx context.Context, schedule string, due t
 // RecordLateKeepAlives counts the keep-alive slots that were overdue when this control plane began:
 // due after the last KeepAlivesServed and at or before upto, and either still waiting or fired
 // lateAfter or more after they were due, by this process or by one that ended before it counted
-// them. It records them with the notices they are told in and moves the count on, in one
+// them. One still waiting that was refused for room within lateAfter of when it was due is not among
+// them: a control plane was up for it. It records them with the notices they are told in and moves the count on, in one
 // transaction, so a slot is counted once however many starts find it waiting. A deployment that
 // never served any while this was kept counts none: what came due before is not known to have
 // been missed. It refuses with ErrIdleStopUnderWay as RecordFailedWake does.
@@ -96,16 +97,29 @@ func (a *Allocator) RecordLateKeepAlives(ctx context.Context, upto time.Time, la
 			return slotsThroughTx(ctx, q, upto)
 		}
 
-		waiting, err := q.CountWaitingKeepAliveSlots(ctx, ledgerdb.CountWaitingKeepAliveSlotsParams{
+		waiting, err := q.ListWaitingKeepAliveSlots(ctx, ledgerdb.ListWaitingKeepAliveSlotsParams{
 			After: reads.SlotsThrough, Upto: ts(upto)})
 		if err != nil {
-			return fmt.Errorf("alloc: count the keep-alive slots waiting: %w", err)
+			return fmt.Errorf("alloc: list the keep-alive slots waiting: %w", err)
 		}
 
-		late.Missed = waiting.Slots
+		for _, w := range waiting {
+			slot, refused := parseStamp(w.Slot), endedStamp(w.RefusedAt)
+			if slot.IsZero() {
+				return fmt.Errorf("%w: when a keep-alive slot was due", ErrIdleUnreadable)
+			}
 
-		if late.DueAt, err = earliestAt(waiting.Slots, waiting.NextAt); err != nil {
-			return fmt.Errorf("the earliest keep-alive slot waiting: %w", err)
+			// TRIED ON TIME, AND REFUSED FOR ROOM, by a control plane that was up for it (#2535). A
+			// refusal from before the slot is the one it is a retry of, or has no time that can be read.
+			if !refused.IsZero() && !refused.Before(slot) && refused.Sub(slot) < lateAfter {
+				continue
+			}
+
+			late.Missed++
+
+			if late.DueAt.IsZero() {
+				late.DueAt = slot
+			}
 		}
 
 		fired, err := q.ListFiredKeepAliveSlots(ctx, ledgerdb.ListFiredKeepAliveSlotsParams{
@@ -155,6 +169,27 @@ func (a *Allocator) KeepAlivesServed(ctx context.Context) error {
 	return a.db.Tx(ctx, func(tx *sql.Tx) error {
 		return slotsThroughTx(ctx, state.WriteQueries(tx), a.now())
 	})
+}
+
+// servedLately is how recent KeepAlivesServed's last word is where a control plane that has counted what it
+// found late is running, which writes it every five minutes.
+const servedLately = 10 * time.Minute
+
+// servedToStopTx records the slots due by now as a running control plane's, for a stop it is beginning: one
+// held back since KeepAlivesServed last said so (by the window's cap, which lets the host stop) is not
+// one the stop missed (#2535). NOTHING WHERE THAT WAS LONG AGO, or never: what was found late may be
+// uncounted yet, and this would hide it.
+func servedToStopTx(ctx context.Context, q state.WriteOps, now time.Time) error {
+	reads, err := q.ReadIdleMissedReads(ctx)
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+		return fmt.Errorf("alloc: read how far keep-alive slots were counted: %w", err)
+	}
+
+	if through := endedStamp(reads.SlotsThrough); through.IsZero() || now.Sub(through) > servedLately {
+		return nil
+	}
+
+	return slotsThroughTx(ctx, q, now)
 }
 
 func slotsThroughTx(ctx context.Context, q state.WriteOps, through time.Time) error {

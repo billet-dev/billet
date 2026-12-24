@@ -164,6 +164,12 @@ func (c *Controller) waitsItsTurn(k browser.KeepAlive, reason browser.RunReason,
 		since = c.began
 	}
 
+	// AN EARLIER REFUSAL STARTED THE HOUR: a control plane begun since, or the same keep-alive set again,
+	// starts no other.
+	if !k.RefusedAt.IsZero() && k.RefusedAt.Before(since) {
+		since = k.RefusedAt
+	}
+
 	return c.now().Before(since.Add(turnWait))
 }
 
@@ -262,7 +268,11 @@ func (c *Controller) fire(ctx context.Context, k browser.KeepAlive, set config.K
 	if c.waitsItsTurn(k, reason, err) {
 		c.log.Debug("a browser context's keep-alive waits its turn", "context", k.ContextID, "reason", reason)
 
-		return nil
+		if !k.RefusedAt.IsZero() {
+			return nil
+		}
+
+		return c.alloc.RefuseKeepAliveSlot(ctx, k.ContextID, k.NextAt)
 	}
 
 	switch reason {

@@ -9,31 +9,6 @@ import (
 	"context"
 )
 
-const countWaitingKeepAliveSlots = `-- name: CountWaitingKeepAliveSlots :one
-SELECT CAST(COUNT(*) AS BIGINT) AS slots, CAST(COALESCE(MIN(next_at), '') AS TEXT) AS next_at
-  FROM browser_keepalive_schedules
- WHERE paused_reason = '' AND next_at > $1 AND next_at <= $2
-`
-
-type CountWaitingKeepAliveSlotsParams struct {
-	After string
-	Upto  string
-}
-
-type CountWaitingKeepAliveSlotsRow struct {
-	Slots  int64
-	NextAt string
-}
-
-// The keep-alive slots due after @after and at or before @upto that have not fired, and the
-// earliest of them: a paused keep-alive's is due nothing.
-func (q *Queries) CountWaitingKeepAliveSlots(ctx context.Context, arg CountWaitingKeepAliveSlotsParams) (CountWaitingKeepAliveSlotsRow, error) {
-	row := q.db.QueryRowContext(ctx, countWaitingKeepAliveSlots, arg.After, arg.Upto)
-	var i CountWaitingKeepAliveSlotsRow
-	err := row.Scan(&i.Slots, &i.NextAt)
-	return i, err
-}
-
 const insertIdleMissed = `-- name: InsertIdleMissed :execrows
 INSERT INTO idle_missed (kind, ref, missed, due_at, error_code, found_at)
 VALUES ($1, $2, $3, $4, $5, $6)
@@ -130,6 +105,48 @@ func (q *Queries) ListIdleMissed(ctx context.Context, since string) ([]IdleMisse
 			&i.ErrorCode,
 			&i.FoundAt,
 		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listWaitingKeepAliveSlots = `-- name: ListWaitingKeepAliveSlots :many
+SELECT next_at AS slot, CAST(CASE WHEN refused_slot = next_at THEN refused_at ELSE '' END AS TEXT) AS refused_at
+  FROM browser_keepalive_schedules
+ WHERE paused_reason = '' AND next_at > $1 AND next_at <= $2
+ ORDER BY next_at
+`
+
+type ListWaitingKeepAliveSlotsParams struct {
+	After string
+	Upto  string
+}
+
+type ListWaitingKeepAliveSlotsRow struct {
+	Slot      string
+	RefusedAt string
+}
+
+// The keep-alive slots due after @after and at or before @upto that have not fired, and when room or a
+// quota first refused each, empty for one nothing tried: a paused keep-alive's is due nothing.
+func (q *Queries) ListWaitingKeepAliveSlots(ctx context.Context, arg ListWaitingKeepAliveSlotsParams) ([]ListWaitingKeepAliveSlotsRow, error) {
+	rows, err := q.db.QueryContext(ctx, listWaitingKeepAliveSlots, arg.After, arg.Upto)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ListWaitingKeepAliveSlotsRow
+	for rows.Next() {
+		var i ListWaitingKeepAliveSlotsRow
+		if err := rows.Scan(&i.Slot, &i.RefusedAt); err != nil {
 			return nil, err
 		}
 		items = append(items, i)

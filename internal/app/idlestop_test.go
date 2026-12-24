@@ -20,6 +20,16 @@ type fakeIdleLedger struct {
 	l     alloc.IdleLedger
 	err   error
 	reads int
+	// heldUntil and heldErr are its word on the keep-alive window, asked of the bounds heldOf.
+	heldUntil time.Time
+	heldErr   error
+	heldOf    []string
+}
+
+func (f *fakeIdleLedger) KeepAliveHeldUntil(_ context.Context, window time.Duration, limit int) (time.Time, error) {
+	f.heldOf = append(f.heldOf, fmt.Sprintf("%d in %s", limit, window))
+
+	return f.heldUntil, f.heldErr
 }
 
 func (f *fakeIdleLedger) IdleLedger(context.Context) (alloc.IdleLedger, error) {
@@ -187,6 +197,10 @@ func TestTheClockIsReadAfterTheLedger(t *testing.T) {
 type slowLedger struct {
 	l      alloc.IdleLedger
 	during func()
+}
+
+func (s *slowLedger) KeepAliveHeldUntil(context.Context, time.Duration, int) (time.Time, error) {
+	return time.Time{}, nil
 }
 
 func (s *slowLedger) IdleLedger(context.Context) (alloc.IdleLedger, error) {
@@ -394,5 +408,44 @@ func TestAKeepAliveNothingFiresIsNoDueWork(t *testing.T) {
 
 	if v := off.judge(t.Context()); !v.Stop || !v.Due.IsZero() {
 		t.Errorf("the same slot with keep-alives off: %+v, want a stop with nothing due", v)
+	}
+}
+
+// A SLOT THE DEPLOYMENT'S CAP HOLDS IS OWED ONCE THE CAP HAS ROOM (#2535), so it neither keeps the host up
+// nor is slept past; one with room, and one whose window could not be read, is owed now, and one still to
+// come is owed at its time and asks nothing of the window.
+func TestASlotTheWindowHoldsIsOwedWhenItHasRoom(t *testing.T) {
+	t.Parallel()
+
+	due, room := idleNow.Add(-time.Minute), idleNow.Add(40*time.Minute)
+
+	for name, c := range map[string]struct {
+		next, held time.Time
+		err        error
+		want       time.Time
+		stop       bool
+		asked      int
+	}{
+		"held":          {due, room, nil, room, true, 1},
+		"with room":     {due, time.Time{}, nil, due, false, 1},
+		"not read":      {due, room, errors.New("boom"), due, false, 1},
+		"still to come": {idleNow.Add(time.Hour), room, nil, idleNow.Add(time.Hour), true, 0},
+	} {
+		ledger := quietLedger(`{"state":"none"}`, true)
+		ledger.l.NextKeepAlive, ledger.heldUntil, ledger.heldErr = c.next, c.held, c.err
+
+		j := idleJudgeOver(ledger, &bytes.Buffer{})
+		j.window, j.perWindow = 30*time.Minute, 7
+
+		f := j.facts(t.Context(), nil)
+		v := idlestop.Judge(f, j.after)
+
+		if !f.NextKeepAlive.Equal(c.want) || v.Stop != c.stop {
+			t.Errorf("%s: owed at %s, want %s; the verdict is %+v, want stop %t", name, f.NextKeepAlive, c.want, v, c.stop)
+		}
+
+		if len(ledger.heldOf) != c.asked || (c.asked == 1 && ledger.heldOf[0] != "7 in 30m0s") {
+			t.Errorf("%s: the window was asked %v", name, ledger.heldOf)
+		}
 	}
 }
