@@ -3,7 +3,9 @@ package app
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"errors"
+	"fmt"
 	"log/slog"
 	"slices"
 	"strings"
@@ -18,14 +20,16 @@ import (
 
 // quotaHolder is a store holding ref keys to recorded quotas, saying what it is asked.
 type quotaHolder struct {
-	quotas  map[string]int64
-	report  ceph.GenerationReport
-	count   ceph.KeyByteCount
-	expired [][]string
-	marks   []ceph.QuotaMark
-	scopes  [][]string
-	unread  int
-	markErr error
+	quotas map[string]int64
+	report ceph.GenerationReport
+	count  ceph.KeyByteCount
+	// countErr fails the count of the pool's bytes.
+	countErr error
+	expired  [][]string
+	marks    []ceph.QuotaMark
+	scopes   [][]string
+	unread   int
+	markErr  error
 }
 
 func (q *quotaHolder) RefQuotas(context.Context) (map[string]int64, int, error) {
@@ -38,6 +42,10 @@ func (q *quotaHolder) KeyGenerations(context.Context) (ceph.GenerationReport, er
 
 // KeyBytes answers for the keys asked alone, as the store does.
 func (q *quotaHolder) KeyBytes(_ context.Context, keys []string) (ceph.KeyByteCount, error) {
+	if q.countErr != nil {
+		return ceph.KeyByteCount{}, q.countErr
+	}
+
 	out := ceph.KeyByteCount{Bytes: map[string]int64{}, Short: map[string]bool{}, Unreadable: q.count.Unreadable}
 	for _, k := range keys {
 		if b, ok := q.count.Bytes[k]; ok {
@@ -537,6 +545,70 @@ func TestARetiredKeyIsCountedAgainstNoQuota(t *testing.T) {
 
 	if len(holder.marks) != 1 || holder.marks[0].Key != closedKey {
 		t.Errorf("took %v, want the closed pull request's cache alone", holder.marks)
+	}
+}
+
+// actionsKeyOf is an Actions cache entry acme/api's jobs on the ref digest names saved.
+func actionsKeyOf(digest string) string {
+	return quotaNamespace + ".scoped/untrusted/acme/api/any/actions/" + digest + "/" + strings.Repeat("a", 64) + "/jest-1"
+}
+
+// A CLOSED PULL REQUEST'S ACTIONS CACHES ARE RETIRED WITH THE REST, AND NO BRANCH'S IS (#1733):
+// said by count and by the bytes recorded for them; and a pool whose bytes could not be counted
+// holds nothing to a quota, says so, and retires them all the same, touching no mark of a
+// repository whose list was not read.
+func TestAClosedPullRequestsActionsCachesAreRetiredWhateverTheCount(t *testing.T) {
+	t.Parallel()
+
+	now := time.Now()
+	mainDigest := fmt.Sprintf("%x", sha256.Sum256([]byte("refs/heads/main")))
+	closedKey, openKey, mainKey := actionsKeyOf(node.PullRequestDigest(7)), actionsKeyOf(node.PullRequestDigest(8)),
+		actionsKeyOf(mainDigest)
+	sticky := prKeyOf(8)
+	acme, other := quotaNamespace+".scoped/untrusted/acme/api/", quotaNamespace+".scoped/untrusted/acme/web/"
+
+	for name, countErr := range map[string]error{"counted": nil, "not counted": errors.New("rbd did not answer")} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			row := func(key string) ceph.KeyGenerations {
+				return ceph.KeyGenerations{Key: key, Current: "billet-cache/cache-g-1-x", LastUsed: now.Add(-3 * time.Hour),
+					RecordedBytes: 5 << 20}
+			}
+			holder := &quotaHolder{
+				quotas:   map[string]int64{acme: 1 << 30, other: 1 << 30},
+				report:   ceph.GenerationReport{Keys: []ceph.KeyGenerations{row(closedKey), row(openKey), row(mainKey), row(sticky)}},
+				count:    ceph.KeyByteCount{Bytes: map[string]int64{sticky: 2 << 30}},
+				countErr: countErr,
+			}
+			plane := &closedPlane{answers: map[string]nodeapi.ClosedPullRequestsResponse{
+				"acme/api": {Numbers: []int64{7}, AsOf: now, Whole: true},
+			}}
+
+			var logs bytes.Buffer
+			holdRefQuotas(t.Context(), holder, quotaNamespace, now, plane, slog.New(slog.NewTextHandler(&logs, nil)))
+
+			took, scopes := []string{closedKey, sticky}, []string{acme, other}
+			if countErr != nil {
+				took, scopes = []string{closedKey}, []string{acme}
+			}
+
+			if len(holder.expired) != 1 || !slices.Equal(holder.expired[0], took) {
+				t.Errorf("took %v, want %v", holder.expired, took)
+			}
+
+			if len(holder.scopes) != 1 || !slices.Equal(holder.scopes[0], scopes) {
+				t.Errorf("set the marks of %v, want %v", holder.scopes, scopes)
+			}
+
+			if !strings.Contains(logs.String(), "keys=1 recorded_bytes=5242880") {
+				t.Errorf("the pass did not say what it retired:\n%s", logs.String())
+			}
+
+			if said := strings.Contains(logs.String(), "rbd did not answer"); said != (countErr != nil) {
+				t.Errorf("said the count failed %t:\n%s", said, logs.String())
+			}
+		})
 	}
 }
 

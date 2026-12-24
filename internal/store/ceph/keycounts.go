@@ -33,6 +33,10 @@ type KeyGenerations struct {
 	Current string
 	// LastUsed is the latest use any of its records gives.
 	LastUsed time.Time
+	// RecordedBytes is what its present generations' records say their writers wrote, a
+	// generation recorded without a count adding nothing: near what they hold, from the index
+	// alone, where KeyBytes asks rbd.
+	RecordedBytes int64
 }
 
 // GenerationReport is the pool's generations by key.
@@ -291,6 +295,10 @@ func (c *Client) keyGenerationsAt(ctx context.Context, now time.Time) (Generatio
 		}
 
 		if present[record.Handle] {
+			if !handles[record.Key][record.Handle] && record.OwnBytes != nil {
+				e.RecordedBytes += *record.OwnBytes
+			}
+
 			handles[record.Key][record.Handle] = true
 			all[record.Handle] = true
 		}

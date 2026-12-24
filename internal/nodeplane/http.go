@@ -1701,7 +1701,7 @@ func (h *handler) closedPullRequests(w http.ResponseWriter, r *http.Request) {
 	owner := r.URL.Query().Get(nodeapi.ClosedPullRequestsOwnerParam)
 	repository := r.URL.Query().Get(nodeapi.ClosedPullRequestsRepositoryParam)
 
-	tier, spec, ok := h.plane.refScopedTierFor(owner, repository)
+	tier, spec, ok := h.plane.provenTierFor(owner, repository)
 	if !ok {
 		writeErr(w, http.StatusForbidden, nodeapi.CodeRefused, "no tier scopes caches by pull request for that repository")
 
@@ -1712,7 +1712,7 @@ func (h *handler) closedPullRequests(w http.ResponseWriter, r *http.Request) {
 
 	src, err := h.jitFor(tier)
 	if err != nil {
-		h.plane.log.Warn("could not reach the GitHub client of a ref-scoped tier to list its repository's "+
+		h.plane.log.Warn("could not reach the GitHub client of a tier to list its repository's "+
 			"closed pull requests", "tier", tier.Label, "error", err)
 		writeErr(w, http.StatusServiceUnavailable, nodeapi.CodeUnavailable, "this control plane cannot read GitHub's pull requests")
 
@@ -1738,7 +1738,7 @@ func (h *handler) closedPullRequests(w http.ResponseWriter, r *http.Request) {
 	case r.Context().Err() != nil:
 		return
 	case errors.Is(err, server.ErrPullRequestsRefused):
-		h.plane.log.Info("GitHub refused this deployment's App a ref-scoped repository's pull requests, so a "+
+		h.plane.log.Info("GitHub refused this deployment's App a repository's pull requests, so a "+
 			"closed pull request's caches go by age and quota alone until it holds pull_requests: read",
 			"owner", owner, "repository", repository)
 		writeErr(w, http.StatusForbidden, nodeapi.CodeRefused, server.ErrPullRequestsRefused.Error())

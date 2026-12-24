@@ -1200,14 +1200,15 @@ func (p *Plane) tierFor(label string) (config.Tier, bool) {
 	return t, ok
 }
 
-// refScopedTierFor is a tier whose caches are scoped by a pull request's ref for the repository
-// owner/repository names (#1733), the first by label, with the repository as the tier spells it,
+// provenTierFor is a tier that publishes the caches of the repository owner/repository names by
+// GitHub's proof of a job's ref, so that a pull request's are kept under its own (#1733), the
+// first by label, with the repository as the tier spells it,
 // and false when none is: a node is answered about no other repository, and its own spelling is
 // never what GitHub is asked by, nor what the answer is remembered under.
-func (p *Plane) refScopedTierFor(owner, repository string) (config.Tier, config.CacheSpec, bool) {
+func (p *Plane) provenTierFor(owner, repository string) (config.Tier, config.CacheSpec, bool) {
 	for _, label := range slices.Sorted(maps.Keys(p.tiers)) {
 		spec := p.tiers[label].EffectiveCache()
-		if spec.Publish == config.CachePublishRefScoped && spec.Owner != "" &&
+		if spec.Publish.ByProof() && spec.Owner != "" &&
 			asciiFold(spec.Owner, owner) && asciiFold(spec.Repository, repository) {
 			return p.tiers[label], spec, true
 		}

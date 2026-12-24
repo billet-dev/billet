@@ -8,8 +8,8 @@ import (
 	"time"
 )
 
-// A REPOSITORY'S CLOSED PULL REQUESTS, FOR ITS NODES (#1733). A node asks which of a ref-scoped
-// tier's repository's pull requests closed, and retires the caches their merge refs published;
+// A REPOSITORY'S CLOSED PULL REQUESTS, FOR ITS NODES (#1733). A node asks which of a
+// repository's pull requests closed, where a tier caches for it by proof, and retires the caches their merge refs published;
 // the plane answers from GitHub's list, read at most once a repository every closedPullsFresh,
 // one read at a time, a page at a time only while the installation's budget is above its
 // reserve, and back off an installation that refused it.
@@ -21,9 +21,11 @@ const (
 	ClosedPullsWindow = 8 * 24 * time.Hour
 	// closedPullsFresh is how long a repository's list answers before it is read again.
 	closedPullsFresh = 15 * time.Minute
-	// closedPullsPages bounds one read's pages: a list cut there still names closed pull
-	// requests, and the next read starts from the newest again.
-	closedPullsPages = 4
+	// closedPullsPages bounds one read's pages, 360 pull requests: a list cut there still names
+	// closed pull requests, and the next read starts from the newest again, so one that never
+	// reaches the window leaves the older ones' caches to their age. A busy repository closed
+	// 257 in the window (2026-12-24).
+	closedPullsPages = 12
 	// closedPullsRefusedWait is how long a repository GitHub refused the list waits: an App
 	// without pull_requests: read stays without it until an operator grants it.
 	closedPullsRefusedWait = time.Hour

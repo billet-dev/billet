@@ -156,7 +156,7 @@ Create the GitHub App in a browser, install it on the organization or the reposi
 | `--no-browser` | print URLs instead of opening a browser |
 | `--actions-read` | request `actions: read` (default `true`), which default-branch cache publication needs to prove a job's branch from GitHub's record of its run; `--actions-read=false` leaves it out |
 | `--actions-write` | request `actions: write`, which a tier with `retry.disrupted` needs to re-run a job billet disrupted, and one with `retry.stranded` to cancel and re-run a run whose job GitHub stopped offering. It includes read, and GitHub's grant also covers dispatching workflows and deleting logs, artifacts and caches, none of which billet does |
-| `--pull-requests-read` | request `pull_requests: read` (default `false`), which a tier with `cache.publish: ref-scoped` needs to retire a pull request's caches once GitHub lists it closed. It lets the App read every pull request, each changed file's patch included; billet reads only the list of closed pull requests, and the command says so before the browser opens |
+| `--pull-requests-read` | request `pull_requests: read` (default `false`), which a tier with `cache.publish: default-branch` or `ref-scoped` needs to retire a pull request's caches once GitHub lists it closed. It lets the App read every pull request, each changed file's patch included; billet reads only the list of closed pull requests, and the command says so before the browser opens |
 | `--port` | a fixed loopback callback port, for `ssh -L` |
 | `--app` | serve this repository with the App the named target holds, rather than creating one (see below) |
 | `--new-app` | create a new App for this repository even when the config holds one for the same owner |
