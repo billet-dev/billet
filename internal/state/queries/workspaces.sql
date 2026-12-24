@@ -465,13 +465,15 @@ SELECT name, provider, site, total_vcpu, total_memory, wire_version, architectur
  WHERE live = 1 AND drained = 0
  ORDER BY name;
 
--- name: ListBrowserHostsNotPlaceable :many
--- Every host not decommissioned that last said it runs browser sessions and takes none now, with what
--- decides whether it would run one with a list: a control plane that has just started has heard from
--- no host yet, so each it knows is here until it registers again (#2256).
-SELECT name, provider, site, wire_version, golden_store
+-- name: ListGuestHostsNotPlaceable :many
+-- Every host not decommissioned that last said it runs workspaces or browser sessions and takes
+-- none now, with what it last said of itself: a control plane that has just started has heard from
+-- no host yet, so each it knows is here until it registers again (#2256, #2531).
+SELECT name, provider, site, wire_version, golden_store, runs_workspaces, runs_browsers,
+       forks_workspaces
   FROM nodes
- WHERE decommissioned_at = '' AND runs_browsers = 1 AND (live = 0 OR drained = 1)
+ WHERE decommissioned_at = '' AND (runs_workspaces = 1 OR runs_browsers = 1)
+   AND (live = 0 OR drained = 1)
  ORDER BY name;
 
 -- name: ListGoldenHolderHosts :many

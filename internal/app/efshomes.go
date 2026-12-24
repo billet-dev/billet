@@ -555,6 +555,10 @@ func (h *EFSHomes) proveFileSystem(ctx context.Context) (efsProof, error) {
 		return efsProof{}, fmt.Errorf("app: could not list %s's access points: %w", h.cfg.FileSystemID, err)
 	}
 
+	if _, err := JudgeEFSClaim(h.cfg, fs, aps, h.deployment); err != nil {
+		return efsProof{}, fmt.Errorf("app: %w", err)
+	}
+
 	// A SIGHTING IS ONE AS SOON AS THE LISTING ANSWERS, whatever is read after it: a check
 	// access point it shows restarts its absence settle (h.mu is held, as found takes it).
 	var checks []string
@@ -960,11 +964,27 @@ func (h *EFSHomes) removalUID(ctx context.Context, owner agentauth.Owner, target
 
 // listJudged is the file system's access points, listed now and held to the same judgement
 // as its proof: a listing the judge refuses drops the cached proof, so nothing is minted on
-// what was proved before it, and is could-not-tell.
+// what was proved before it, and is could-not-tell. The file system's claim is read again
+// after it (#1209), so what a uid is given or an access point made on is the claim as EFS
+// says it now, never a proof's of minutes ago.
 func (h *EFSHomes) listJudged(ctx context.Context) ([]efshome.AccessPoint, error) {
 	aps, err := h.efs.AccessPoints(ctx, h.cfg.FileSystemID)
 	if err != nil {
 		// A LISTING CUT SHORT MAY HAVE SHOWN WHAT THE JUDGE REFUSES before it failed.
+		h.dropProof()
+
+		return nil, err
+	}
+
+	// JUDGED BEFORE THE ACCESS POINTS, so another deployment's homes are refused naming both.
+	fs, err := h.efs.DescribeFileSystem(ctx, h.cfg.FileSystemID)
+	if err != nil {
+		h.dropProof()
+
+		return nil, fmt.Errorf("read whose homes it keeps: %w", err)
+	}
+
+	if _, err := JudgeEFSClaim(h.cfg, fs, aps, h.deployment); err != nil {
 		h.dropProof()
 
 		return nil, err

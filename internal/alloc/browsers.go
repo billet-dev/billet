@@ -325,11 +325,20 @@ func (a *Allocator) createSessionTx(ctx context.Context, tx *sql.Tx, req Browser
 		// listed session's want of a host that enforces its list: a stale golden is one no host of
 		// its fingerprint could run, whatever wire it is at.
 		anyFingerprint := func(string) bool { return true }
-		if !ok && a.goldenStale(ctx, tx, golden, other, func(n nodeRow, c workspaceCaps) bool {
-			return couldOn(anyFingerprint, n, c)
-		}, func(n nodeRow, c workspaceCaps) bool {
-			return couldOn(anyFingerprint, n, c) && a.guestAdmits(c) && n.wire >= minWire
-		}) {
+
+		stale := false
+		if !ok {
+			stale, err = a.goldenStale(ctx, tx, golden, other, func(n nodeRow, c workspaceCaps) bool {
+				return couldOn(anyFingerprint, n, c)
+			}, func(n nodeRow, c workspaceCaps) bool {
+				return couldOn(anyFingerprint, n, c) && a.guestAdmits(c) && n.wire >= minWire
+			})
+			if err != nil {
+				return err
+			}
+		}
+
+		if stale {
 			return fmt.Errorf("%w (%w) for a browser session of golden %s: %s", ErrNoCapacity, ErrGoldenStale,
 				golden.ID, staleGoldenWords(golden))
 		}
@@ -337,7 +346,7 @@ func (a *Allocator) createSessionTx(ctx context.Context, tx *sql.Tx, req Browser
 		if !ok && hosts != nil && !enforcing && !starting {
 			// OR ONE THAT RUNS THEM AND TAKES NONE NOW (#2256), held to what the placement would hold it
 			// to and its return cannot change; its fingerprint is asked when it is back, where it will be.
-			starting, err = a.enforcingHostAwayTx(ctx, tx, func(n ledgerdb.ListBrowserHostsNotPlaceableRow) bool {
+			starting, err = a.enforcingHostAwayTx(ctx, tx, func(n ledgerdb.ListGuestHostsNotPlaceableRow) bool {
 				kind := config.ProviderKind(n.Provider)
 				if kind != golden.Provider || n.GoldenStore != golden.StoreID || (!golden.Shared && !present[n.Name]) ||
 					int(n.WireVersion) < minWire || !strict.admits(n.Name) || !a.allowsGuestOS(n.Name, config.GuestLinux) ||
