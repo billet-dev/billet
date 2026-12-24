@@ -152,7 +152,7 @@ type NodeCompute struct {
 	Phase       string
 }
 
-// NodeRelease is a browser session on a host whose release was asked and whose compute is not yet
+// NodeRelease is a browser session on a host that ran, whose release was asked and whose compute is not yet
 // proved gone: it ends by itself, once its save, if it makes one, settled and its VMM stopped (#2557).
 type NodeRelease struct {
 	Session     string

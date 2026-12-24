@@ -602,6 +602,151 @@ func TestADrainOfOneHostWaitsForASaveAsLongAsItMayTake(t *testing.T) {
 	}
 }
 
+// steppedWait is a drain's wait over a session s1 on a throwaway ledger, on a clock the test moves.
+func steppedWait(t *testing.T) (*saveWait, *state.DB, *syncBuffer, *time.Time) {
+	t.Helper()
+
+	db, cfgPath, a := browserHost(t)
+	now := time.Now()
+	aSessionOn(t, db, "s1", ledgerTime(now))
+
+	out := &syncBuffer{}
+	w := newSaveWait(a, out, "browser-host", loadFixtureConfig(t, cfgPath))
+	w.now = func() time.Time { return now }
+
+	return w, db, out, &now
+}
+
+// A SESSION WITH NOTHING TO SAVE IS GIVEN A MINUTE TO STOP, FROM WHEN IT WAS FIRST MET SO (#2557), and no
+// minute more at each look: its wait ends.
+func TestADrainWaitsAMinuteForASessionWithNothingToSave(t *testing.T) {
+	w, _, out, now := steppedWait(t)
+	r := []alloc.NodeRelease{{Session: "s1", RequestedAt: *now, Node: browser.NodeContact{Live: true}}}
+
+	for _, step := range []struct {
+		after time.Duration
+		want  bool
+	}{{0, true}, {30 * time.Second, true}, {29 * time.Second, true}, {time.Second, false}} {
+		*now = now.Add(step.after)
+		if got := w.waits(t.Context(), r); got != step.want {
+			t.Fatalf("%s later the drain waits: %t, want %t", step.after, got, step.want)
+		}
+	}
+
+	if n := strings.Count(out.String(), "session s1 was already asked to release; waiting for its VM to stop"); n != 1 {
+		t.Errorf("the drain said %q, want the stop it waits for said once", out.String())
+	}
+
+	if strings.Contains(out.String(), "context") {
+		t.Errorf("the drain said %q of a session with nothing to save", out.String())
+	}
+}
+
+// A SAVE IS SAID AGAIN WHEN ITS BOUND MOVES, AND NEVER ONCE IT SETTLED (#2557).
+func TestADrainSaysASaveAgainOnlyWhileItIsUnderWay(t *testing.T) {
+	w, db, out, now := steppedWait(t)
+	r := []alloc.NodeRelease{{Session: "s1", Context: "ctx-s1", RequestedAt: *now, Saves: true,
+		Node: browser.NodeContact{Live: true}}}
+
+	look := func(saying, saved int) {
+		t.Helper()
+
+		if !w.waits(t.Context(), r) {
+			t.Fatalf("the drain does not wait; it said %q", out.String())
+		}
+
+		if n := strings.Count(out.String(), "is saving browser session s1"); n != saying {
+			t.Fatalf("the drain said a save is under way %d times, want %d: %q", n, saying, out.String())
+		}
+
+		if n := strings.Count(out.String(), "session s1 was saved"); n != saved {
+			t.Fatalf("the drain said it saved %d times, want %d: %q", n, saved, out.String())
+		}
+	}
+
+	look(1, 0)
+	look(1, 0)
+
+	*now = now.Add(5 * time.Minute)
+	r[0].Node.Since = *now
+	look(2, 0)
+
+	settleSave(t, db, "s1", "")
+
+	*now = now.Add(time.Minute)
+	r[0].Node.Since = *now
+	look(2, 1)
+	look(2, 1)
+}
+
+// A SAVE THERE WAS NONE TO MAKE, AND ONE RECORDED AS FAILED ALONE, ARE EACH SAID (#2557), with their reason.
+func TestADrainSaysWhySaveWasNotMade(t *testing.T) {
+	for name, tc := range map[string]struct{ settle, arg, want string }{
+		"a keep-alive that proved no sign-in": {
+			settle: `UPDATE browser_sessions SET persist = 0, detail = $1`,
+			arg:    alloc.KeepAliveNoSaveDetail,
+			want:   "session s1 had nothing to save to context ctx-s1, which keeps the sign-in it had: " + alloc.KeepAliveNoSaveDetail,
+		},
+		"a version that failed": {
+			settle: `INSERT INTO browser_context_versions
+				(id, context_id, session_id, state, golden_id, chrome, identity, object_key, store, data_key_id, save_by,
+				 created_at, reason)
+				VALUES ('v1', 'ctx-s1', 's1', 'failed', 'g', '1', '{}', 'o', 's', 'k', '2026-12-24T09:00:00Z',
+				 '2026-12-24T09:00:00Z', $1)`,
+			arg:  "the store refused it",
+			want: "session s1 was NOT saved to context ctx-s1, which keeps the sign-in it had: the store refused it",
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			w, db, out, now := steppedWait(t)
+			r := []alloc.NodeRelease{{Session: "s1", Context: "ctx-s1", RequestedAt: *now, Saves: true,
+				Node: browser.NodeContact{Live: true}}}
+			w.waits(t.Context(), r)
+
+			if err := db.Tx(t.Context(), func(tx *sql.Tx) error {
+				_, err := tx.ExecContext(t.Context(), tc.settle, tc.arg)
+
+				return err
+			}); err != nil {
+				t.Fatal(err)
+			}
+
+			r[0].Saves = false
+			w.waits(t.Context(), r)
+			w.tellRest(t.Context())
+
+			if n := strings.Count(out.String(), tc.want); n != 1 || strings.Contains(out.String(), "yet, and may not be") {
+				t.Errorf("the drain said %q, want once %q", out.String(), tc.want)
+			}
+		})
+	}
+}
+
+// WHAT IS LEFT IS NEVER SAID TO WAIT FOR A REQUEST ALREADY MADE (#2557).
+func TestADrainSaysWhatTheComputesLeftWaitFor(t *testing.T) {
+	const (
+		request = "which only an explicit request ends"
+		stop    = "1 browser session(s) already asked to release are not proved stopped"
+	)
+
+	releasing := []alloc.NodeRelease{{Session: "s1"}}
+
+	for name, tc := range map[string]struct {
+		held          alloc.NodeDrain
+		request, stop bool
+	}{
+		"in use":    {held: alloc.NodeDrain{Computes: make([]alloc.NodeCompute, 1)}, request: true},
+		"releasing": {held: alloc.NodeDrain{Computes: make([]alloc.NodeCompute, 1), Releasing: releasing}, stop: true},
+		"both": {held: alloc.NodeDrain{Computes: make([]alloc.NodeCompute, 2), Releasing: releasing}, request: true,
+			stop: true},
+	} {
+		why := computesLeftWhy(tc.held)
+		if strings.Contains(why, request) != tc.request || strings.Contains(why, stop) != tc.stop {
+			t.Errorf("%s: the drain says %q", name, why)
+		}
+	}
+}
+
 // AN INTERRUPT STILL SAYS WHAT BECAME OF THE SAVES (#2557): one kept as kept, never as could-not-tell.
 func TestAnInterruptedDrainOfOneHostSaysWhatBecameOfItsSaves(t *testing.T) {
 	db, cfgPath, _ := browserHost(t)

@@ -144,8 +144,7 @@ func drainNode(ctx context.Context, env cli.Env, cfgPath, node string, wait bool
 			printNodeSuspended(env.Stdout, node, held.Suspended)
 
 			return &cli.ExitError{Code: exitHostHoldsWork, Msg: fmt.Sprintf("%s is cordoned and holds no lease, "+
-				"but %d workspace compute(s) still run there, which only an explicit request ends; it is not "+
-				"drained", node, len(held.Computes))}
+				"but %s; it is not drained", node, computesLeftWhy(held))}
 		}
 
 		if held.Drained() {
@@ -167,6 +166,24 @@ func drainNode(ctx context.Context, env cli.Env, cfgPath, node string, wait bool
 			return stopped()
 		case <-poll.C:
 		}
+	}
+}
+
+// computesLeftWhy says what the workspace computes left on a host wait for: a request, or the stop of one
+// already asked to release.
+func computesLeftWhy(held alloc.NodeDrain) string {
+	asked := len(held.Releasing)
+	left := len(held.Computes) - asked
+	unasked := fmt.Sprintf("%d workspace compute(s) still run there, which only an explicit request ends", left)
+
+	switch {
+	case asked == 0:
+		return unasked
+	case left <= 0:
+		return fmt.Sprintf("%d browser session(s) already asked to release are not proved stopped", asked)
+	default:
+		return fmt.Sprintf("%s, and %d browser session(s) already asked to release are not proved stopped", unasked,
+			asked)
 	}
 }
 
@@ -342,6 +359,9 @@ type saveWait struct {
 	saves map[string]*waitedSave
 	// stopBy is, by session with no save to make, when its stop is waited for no longer.
 	stopBy map[string]time.Time
+	// stopSaid is each session whose stop was said to be waited for.
+	stopSaid map[string]bool
+	now      func() time.Time
 }
 
 // waitedSave is one save a drain waits for.
@@ -359,37 +379,49 @@ func newSaveWait(a *alloc.Allocator, out io.Writer, node string, cfg *config.Con
 	}
 
 	return &saveWait{a: a, out: out, node: node, within: contexts.SaveTimeoutDuration(),
-		saves: map[string]*waitedSave{}, stopBy: map[string]time.Time{}}
+		saves: map[string]*waitedSave{}, stopBy: map[string]time.Time{}, stopSaid: map[string]bool{}, now: a.Now}
 }
 
-// waits reports whether any session may still end within its bound, saying each save it waits for,
-// again when its bound moves, and each that settled.
+// waits reports whether any session may still end within its bound, saying what became of each save that
+// settled, then what it waits for: each save, again when its bound moves, and each stop.
 func (w *saveWait) waits(ctx context.Context, releasing []alloc.NodeRelease) bool {
-	waiting := false
-	now := w.a.Now()
+	now := w.now()
 
 	for _, r := range releasing {
-		until := w.until(r, now)
-		waiting = waiting || now.Before(until)
-
-		if !r.Saves {
-			continue
-		}
-
-		known := w.saves[r.Session]
-		if known == nil {
-			known = &waitedSave{context: r.Context}
-			w.saves[r.Session] = known
-		}
-
-		if now.Before(until) && !known.until.Equal(until) {
-			fmt.Fprintf(w.out, "%s is saving browser session %s to context %s; waiting for it until %s at most, or "+
-				"longer if the host goes away meanwhile.\n", w.node, r.Session, r.Context, until.UTC().Format(time.RFC3339))
-			known.until = until
+		if r.Saves && w.saves[r.Session] == nil {
+			w.saves[r.Session] = &waitedSave{context: r.Context}
 		}
 	}
 
 	w.tellSettled(ctx)
+
+	waiting := false
+
+	for _, r := range releasing {
+		until := w.until(r, now)
+		if !now.Before(until) {
+			continue
+		}
+
+		waiting = true
+
+		// A SAVE THAT SETTLED IS NEVER SAID TO BE UNDER WAY AGAIN: what is left is its VM's stop.
+		save := w.saves[r.Session]
+		if save != nil && !save.told && r.Saves {
+			if !save.until.Equal(until) {
+				save.until = until
+				fmt.Fprintf(w.out, "%s is saving browser session %s to context %s; waiting for it until %s at most, or "+
+					"longer if the host goes away meanwhile.\n", w.node, r.Session, r.Context, until.UTC().Format(time.RFC3339))
+			}
+
+			continue
+		}
+
+		if !w.stopSaid[r.Session] {
+			w.stopSaid[r.Session] = true
+			fmt.Fprintf(w.out, "browser session %s was already asked to release; waiting for its VM to stop.\n", r.Session)
+		}
+	}
 
 	return waiting
 }
@@ -471,15 +503,36 @@ func (w *saveWait) tell(ctx context.Context, id string, save *waitedSave) (bool,
 
 	switch {
 	case errors.Is(err, alloc.ErrBrowserContextNotFound):
-		// ENDED WITH NO SAVE AND NONE LOST: it had none to make, a keep-alive that proved no sign-in.
-		return !s.Persist || s.State.Terminal(), nil
+		// NO SAVE BEGUN AND NONE LOST: it had none to make, as a keep-alive that proved no sign-in.
+		if s.Persist && !s.State.Terminal() {
+			return false, nil
+		}
+
+		fmt.Fprintf(w.out, "  browser session %s had nothing to save to context %s, which keeps the sign-in it had%s\n",
+			id, save.context, because(s.Detail))
+
+		return true, nil
 	case err != nil:
 		return false, err
 	case v.State == browser.VersionReady || v.State == browser.VersionSuperseded:
 		fmt.Fprintf(w.out, "  browser session %s was saved to context %s\n", id, save.context)
 
 		return true, nil
+	case v.State == browser.VersionFailed:
+		fmt.Fprintf(w.out, "  browser session %s was NOT saved to context %s, which keeps the sign-in it had%s\n", id,
+			save.context, because(v.Reason))
+
+		return true, nil
 	default:
 		return false, nil
 	}
+}
+
+// because is why, after a colon, or nothing where no reason was recorded.
+func because(why string) string {
+	if why == "" {
+		return ""
+	}
+
+	return ": " + why
 }
