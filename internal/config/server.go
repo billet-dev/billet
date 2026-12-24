@@ -140,7 +140,13 @@ type PostgresStateConfig struct {
 	// the indirection is the point: a DSN carries a password, and a secret
 	// written into YAML ends up in a backup, a paste buffer, and eventually a
 	// support thread. It is the same rule the GitHub App private key follows.
-	DSNEnv string `yaml:"dsn_env"`
+	DSNEnv string `yaml:"dsn_env,omitempty"`
+
+	// DSNParameter is the other way, and exactly one is written (#2382): the
+	// connection string stays in Parameter Store and each command that opens the
+	// ledger reads it with the host's own role, so no converge carries it and a new
+	// password is a parameter write and a restart.
+	DSNParameter *DSNParameterConfig `yaml:"dsn_ssm_parameter,omitempty"`
 
 	// MaxConnections is the most PostgreSQL connections one process of this
 	// deployment may hold: the writer, the controller claim's session, and the
@@ -438,8 +444,27 @@ func (c *Config) DeploymentStateDirs() []string {
 	return dirs
 }
 
+// DSNParameterConfig names the SSM SecureString parameter holding the connection string.
+type DSNParameterConfig struct {
+	// Region is the signing region, and it selects the endpoint, as the identity
+	// store's does.
+	Region string `yaml:"region"`
+	// Name is the parameter's whole name, a path from the root.
+	Name string `yaml:"name"`
+}
+
+// LedgerDSNParameter is the parameter holding the PostgreSQL DSN, or nil where an
+// environment variable does or the ledger is a local file.
+func (s *ServerConfig) LedgerDSNParameter() *DSNParameterConfig {
+	if s.LedgerBackend() != StatePostgres || s.State == nil || s.State.Postgres == nil {
+		return nil
+	}
+
+	return s.State.Postgres.DSNParameter
+}
+
 // LedgerDSNEnv names the environment variable holding the PostgreSQL DSN, and is
-// empty for any other backend.
+// empty for any other backend, and where a parameter holds it.
 func (s *ServerConfig) LedgerDSNEnv() string {
 	if s.State == nil || s.State.Postgres == nil {
 		return ""
@@ -674,15 +699,23 @@ func (s *ServerConfig) validatePostgresState() []error {
 	var errs []error
 
 	pg := s.State.Postgres
-	if pg == nil || pg.DSNEnv == "" {
+	if pg == nil || (pg.DSNEnv == "" && pg.DSNParameter == nil) {
 		return append(errs, errors.New(
-			"server.state.postgres.dsn_env is required; it names the ENVIRONMENT VARIABLE "+
-				"holding the connection string, because a DSN carries a password and a secret "+
-				"written into this file ends up in a backup"))
+			"server.state.postgres.dsn_env is required, or dsn_ssm_parameter in its place; it names "+
+				"the ENVIRONMENT VARIABLE holding the connection string, because a DSN carries a "+
+				"password and a secret written into this file ends up in a backup"))
 	}
 
-	if err := CheckDSNEnv(pg.DSNEnv); err != nil {
-		errs = append(errs, fmt.Errorf("server.state.postgres.dsn_env: %w", err))
+	switch {
+	case pg.DSNEnv != "" && pg.DSNParameter != nil:
+		errs = append(errs, errors.New("server.state.postgres names both dsn_env and dsn_ssm_parameter, "+
+			"and only one can hold the connection string; remove the other"))
+	case pg.DSNParameter != nil:
+		errs = append(errs, pg.DSNParameter.validate()...)
+	default:
+		if err := CheckDSNEnv(pg.DSNEnv); err != nil {
+			errs = append(errs, fmt.Errorf("server.state.postgres.dsn_env: %w", err))
+		}
 	}
 
 	if pg.MaxConnections != nil && *pg.MaxConnections <= postgresFixedConnections {
@@ -690,6 +723,28 @@ func (s *ServerConfig) validatePostgresState() []error {
 			"server.state.postgres.max_connections is %d, and a control plane needs at least %d: "+
 				"the writer, the controller claim's session and one reader",
 			*pg.MaxConnections, postgresFixedConnections+1))
+	}
+
+	return errs
+}
+
+// ssmParameterPath is an absolute Parameter Store name: letters, digits, dots, dashes and
+// underscores between slashes. An ARN or a connection string is neither.
+var ssmParameterPath = regexp.MustCompile(`^(/[A-Za-z0-9_.-]+)+$`)
+
+// validate quotes neither value whole: a connection string written here by mistake would be
+// printed with its password.
+func (p *DSNParameterConfig) validate() []error {
+	var errs []error
+
+	if !AWSRegionLooksRight(p.Region) {
+		errs = append(errs, errors.New("server.state.postgres.dsn_ssm_parameter.region is not an AWS region; "+
+			"it is the region the parameter is in, such as us-west-2"))
+	}
+
+	if !ssmParameterPath.MatchString(p.Name) || len(p.Name) > 1011 {
+		errs = append(errs, errors.New("server.state.postgres.dsn_ssm_parameter.name is not a Parameter Store "+
+			"path; write the parameter's whole name from its leading '/', never the connection string"))
 	}
 
 	return errs

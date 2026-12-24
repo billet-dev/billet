@@ -51,6 +51,17 @@ BILLET_STATE_DSN=postgres://billet:...@db.internal:5432/billet?sslmode=verify-fu
 
 **The DSN is named, not written.** billet reads the connection string from the environment variable you name here, because it carries a password and a secret written into a config file ends up in a backup, a paste buffer, and eventually a support thread. It is the same rule the GitHub App private key follows.
 
+**On AWS the DSN can stay in Parameter Store.** Name the parameter in place of the variable, and billet reads it with the host's own role each time it opens the ledger:
+
+```yaml
+    postgres:
+      dsn_ssm_parameter:
+        region: us-west-2
+        name: /billet/prod/ledger-dsn
+```
+
+Nothing that configures the host then carries the DSN, and a new password is a parameter write and a restart of the server. The host's role needs `ssm:GetParameter` on that parameter, and `kms:Decrypt` on its key if you chose the key yourself. The parameter must be a `SecureString`; billet refuses one kept in plain text. If the host cannot read it, the server does not start and `billet check` fails, naming the parameter and never its value. A host already running billet needs a release that knows this setting before its configuration names a parameter, so upgrade first and change the configuration after. `billet init` does not write this form yet.
+
 ### Generating it, and getting it onto a host
 
 `billet init --state-backend postgres --state-dsn-env BILLET_STATE_DSN` writes the shape above rather than `state_dir`. The two spellings are mutually exclusive at load, so this is a choice the generator makes rather than a value it can add beside the default — and `--state-dsn-env` is required, because a postgres config with nothing to read the connection string from is a control plane that starts and finds an empty data source.

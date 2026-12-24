@@ -1,6 +1,7 @@
 package config
 
 import (
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -141,6 +142,31 @@ func TestAPostgresLedgerResolvesItsDSNVariable(t *testing.T) {
 	}
 }
 
+// THE LEDGER'S CONNECTION STRING MAY STAY IN PARAMETER STORE (#2382), and then no variable
+// is named; and one written where its parameter's name belongs is refused without its
+// password in the refusal.
+func TestTheLedgerDSNMayBeAParameter(t *testing.T) {
+	const block = "  identity_dir: /srv/billet\n  state:\n    backend: postgres\n    postgres:\n" +
+		"      dsn_ssm_parameter: {region: us-west-2, name: %q}\n"
+
+	cfg, err := loadServer(t, serverWith(fmt.Sprintf(block, "/billet/prod/ledger-dsn")))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if p := cfg.Server.LedgerDSNParameter(); p == nil || *p != (DSNParameterConfig{Region: "us-west-2", Name: "/billet/prod/ledger-dsn"}) {
+		t.Errorf("the parameter is %+v", p)
+	}
+	if name := cfg.Server.LedgerDSNEnv(); name != "" {
+		t.Errorf("the variable is %q, want none", name)
+	}
+
+	_, err = loadServer(t, serverWith(fmt.Sprintf(block, "postgres://billet:hunter2@db/billet")))
+	if err == nil || strings.Contains(err.Error(), "hunter2") {
+		t.Errorf("a connection string for a name answered %v, want a refusal without it", err)
+	}
+}
+
 // EACH OF THESE IS A CONFIG THAT WOULD OTHERWISE LOAD AND MEAN SOMETHING ELSE.
 func TestTheStateBlockRefusesWhatItCannotHonour(t *testing.T) {
 	cases := []struct {
@@ -200,6 +226,24 @@ func TestTheStateBlockRefusesWhatItCannotHonour(t *testing.T) {
 			server: "  identity_dir: /srv/billet\n  state:\n    backend: postgres\n" +
 				"    postgres:\n      dsn_env: 9-lives\n",
 			want: "not a legal environment variable name",
+		},
+		{
+			name: "a parameter beside a variable",
+			server: "  identity_dir: /srv/billet\n  state:\n    backend: postgres\n    postgres:\n" +
+				"      dsn_env: X\n      dsn_ssm_parameter: {region: us-west-2, name: /b/dsn}\n",
+			want: "names both dsn_env and dsn_ssm_parameter",
+		},
+		{
+			name: "a parameter in no region",
+			server: "  identity_dir: /srv/billet\n  state:\n    backend: postgres\n    postgres:\n" +
+				"      dsn_ssm_parameter: {name: /b/dsn}\n",
+			want: "dsn_ssm_parameter.region is not an AWS region",
+		},
+		{
+			name: "a parameter by a relative name",
+			server: "  identity_dir: /srv/billet\n  state:\n    backend: postgres\n    postgres:\n" +
+				"      dsn_ssm_parameter: {region: us-west-2, name: b/dsn}\n",
+			want: "dsn_ssm_parameter.name is not a Parameter Store path",
 		},
 		{
 			name:   "a state block with no identity directory",

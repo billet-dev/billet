@@ -585,7 +585,16 @@ func ledgerSource(ctx context.Context, cfg *config.Config, db *state.DB) (ledger
 	// could not be read is a failure before anything is written: an identity-only
 	// archive sent off-site would become the newest one a replacement host
 	// restores from, over the last complete archive.
-	client, clientErr := postgresClient(cfg)
+	//
+	// NOR DOES A CONNECTION STRING THAT COULD NOT BE READ (#2382): a Parameter Store
+	// read that failed says nothing about this host's client, and the ledger this
+	// backup holds open was reached with the same string.
+	dsn, err := app.LedgerDSN(ctx, cfg)
+	if err != nil {
+		return ledgerCopy{}, err
+	}
+
+	client, clientErr := pgdump.New(dsn)
 	if clientErr == nil {
 		clientErr = client.CheckDump(ctx)
 		if clientErr != nil && !errors.Is(clientErr, pgdump.ErrClientUnusable) {

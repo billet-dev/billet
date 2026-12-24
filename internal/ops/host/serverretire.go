@@ -746,7 +746,7 @@ func withRetiringIdentityAccess(ctx context.Context, dir string, fn func() (any,
 // retireOpenLedger opens this host's ledger for a write; the identity
 // exclusion the caller holds is what the factory borrows.
 func retireOpenLedger(ctx context.Context, cfg *config.Config, environmentFile string, admit func() *retireRefusal) (*state.DB, *retireRefusal) {
-	dsn, err := ledgerDSNFrom(cfg, environmentFile)
+	dsn, err := ledgerDSNFrom(ctx, cfg, environmentFile)
 	if err != nil {
 		return nil, retireUnknown(retireReasonLedger, err.Error(), "")
 	}
@@ -2010,7 +2010,7 @@ func readRetireRow(ctx context.Context, env cli.Env, cfg *config.Config, identit
 		return nil, retirement.RowUnreadable, retireReportLedgerWhy(ctx, bounded, err, "read the retirement row"), false
 	}
 
-	dsn, err := ledgerDSNFrom(cfg, m.environmentFile)
+	dsn, err := ledgerDSNFrom(ctx, cfg, m.environmentFile)
 	if err != nil {
 		return nil, retirement.RowUnreadable, err.Error(), false
 	}

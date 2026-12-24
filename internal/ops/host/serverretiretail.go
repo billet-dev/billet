@@ -7,8 +7,8 @@ import (
 	"os"
 	"time"
 
+	"github.com/billet-dev/billet/internal/app"
 	"github.com/billet-dev/billet/internal/cli"
-
 	"github.com/billet-dev/billet/internal/config"
 	"github.com/billet-dev/billet/internal/retirement"
 	"github.com/billet-dev/billet/internal/state"
@@ -352,7 +352,7 @@ func retireOpenByLocator(ctx context.Context, env cli.Env, j retirement.Journal,
 			"the backend %q, and a retirement is defined for PostgreSQL", j.Locator.Backend), "")}
 	}
 
-	dsn, why, r := retireLocatorDSN(env, j.Locator)
+	dsn, why, r := retireLocatorDSN(ctx, env, j.Locator)
 
 	switch {
 	case r != nil:
@@ -412,13 +412,28 @@ type ledgerProblem struct {
 	cause   error
 }
 
+// retireParameterDSN is a variable so a test can answer for Parameter Store.
+var retireParameterDSN = app.DSNFromParameter
+
 // retireLocatorDSN reads the connection string the locator names, from the
 // environment file when it names one and from this process's environment
 // otherwise. A file that is gone or unreadable is a PENDING row: the rewrite
 // took the server's environment away and the survivor completes instead.
-func retireLocatorDSN(env cli.Env, loc retirement.JournalLocator) (state.DSN, string, *retireRefusal) {
+//
+// A PARAMETER THIS HOST CANNOT READ IS PENDING TOO: its role may have gone with the
+// server, and the survivor completes instead.
+func retireLocatorDSN(ctx context.Context, env cli.Env, loc retirement.JournalLocator) (state.DSN, string, *retireRefusal) {
+	if p := loc.DSNParameter; p != (retirement.LocatorParameter{}) {
+		dsn, err := retireParameterDSN(ctx, p.Region, p.Name)
+		if err != nil {
+			return "", err.Error(), nil
+		}
+
+		return dsn, "", nil
+	}
+
 	if loc.DSNEnv == "" {
-		return "", "", retireUnknown(retireReasonLedger, "the journal's locator names no DSN variable, so this host "+
+		return "", "", retireUnknown(retireReasonLedger, "the journal's locator names no DSN variable or parameter, so this host "+
 			"cannot reach the ledger it retired from", "the runbook in docs/operating/upgrades.md")
 	}
 

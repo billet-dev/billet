@@ -103,6 +103,8 @@
       - {name: one controller with no environment, server: {state: "{{ postgres }}"}, environment: {}, refused: true, says: "BILLET_STATE_DSN"}
       - {name: one controller whose DSN is under another name, server: {state: "{{ postgres }}"}, environment: {BILLET_LEDGER_DSN: "postgres://x"}, refused: true, says: "which billet_server_environment does not supply"}
       - {name: one controller whose DSN is empty, server: {state: "{{ postgres }}"}, environment: {BILLET_STATE_DSN: ""}, refused: true, says: "which billet_server_environment does not supply"}
+      - {name: one controller whose DSN is a parameter, server: {state: {backend: postgres, postgres: {dsn_ssm_parameter: {region: us-west-2, name: /b/dsn}}}}, environment: {}, refused: false}
+      - {name: one controller whose parameter is null, server: {state: {backend: postgres, postgres: {dsn_env: BILLET_STATE_DSN, dsn_ssm_parameter: null}}}, environment: {}, refused: true, says: "which billet_server_environment does not supply"}
       - name: a configuration naming no dsn_env
         server: {state: {backend: postgres}}
         refused: true

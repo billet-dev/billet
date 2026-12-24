@@ -373,7 +373,8 @@ func escapeControl(s string) string {
 
 // ledgerDSNFrom is the connection string for a PostgreSQL ledger, from an
 // environment file when one is named and from the process environment
-// otherwise, and empty for a SQLite one.
+// otherwise, from the parameter the config names whichever is given, and empty for
+// a SQLite one.
 //
 // THE FILE IS READ WHENEVER IT IS NAMED, under the restricted grammar the
 // release inspector reads systemd environment files with, so a file outside
@@ -382,9 +383,9 @@ func escapeControl(s string) string {
 // argument, no report and no error: it is a state.DSN, which redacts itself,
 // and the open withholds pgx's parse error, whose own masking of the password
 // misses some shapes (measured 2026-10-04).
-func ledgerDSNFrom(cfg *config.Config, environmentFile string) (state.DSN, error) {
+func ledgerDSNFrom(ctx context.Context, cfg *config.Config, environmentFile string) (state.DSN, error) {
 	if environmentFile == "" {
-		return app.LedgerDSN(cfg)
+		return app.LedgerDSN(ctx, cfg)
 	}
 
 	postgres := cfg.Server != nil && cfg.Server.LedgerBackend() == config.StatePostgres
@@ -399,8 +400,10 @@ func ledgerDSNFrom(cfg *config.Config, environmentFile string) (state.DSN, error
 		return "", fmt.Errorf("read %s: %w", environmentFile, err)
 	}
 
-	if !postgres {
-		return "", nil
+	// THE FILE HOLDS NONE where the config names a parameter, and it was still read
+	// whole, so a file outside the grammar refuses here as it does everywhere.
+	if !postgres || cfg.Server.LedgerDSNParameter() != nil {
+		return app.LedgerDSN(ctx, cfg)
 	}
 
 	if !found || value == "" {
