@@ -475,6 +475,12 @@ const evictToSettle = 15 * time.Second
 // evictToSteps bounds how many steps one EvictTo takes.
 const evictToSteps = 360
 
+// besideNodeKey marks an eviction run in a process of its own, beside the node whose jobs
+// wait for the same lock. ITS LINE NEVER SHOWS THEM (lockLine), so it lets the lock go as if
+// one always waited: 23 guests launched in a minute beside `billet cache evict`, which held the
+// lock for ten seconds of it, and five jobs lost a cache (the reference deployment, 2026-12-24).
+type besideNodeKey struct{}
+
 // EvictTo removes what pressure would, least recently used first, never a generation a
 // job holds or that was used within the hour, in short steps under the cache lock, reading
 // the pool again after each, until goal is met, a step removes nothing, or its steps run
@@ -486,6 +492,7 @@ func (c *Client) EvictTo(ctx context.Context, goal EvictGoal) (EvictToReport, er
 	if pinErr != nil {
 		return EvictToReport{}, pinErr
 	}
+	ctx = context.WithValue(ctx, besideNodeKey{}, true)
 
 	var report EvictToReport
 
