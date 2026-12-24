@@ -734,6 +734,10 @@ var ssmParameterPath = regexp.MustCompile(`^(/[A-Za-z0-9_.-]+)+$`)
 
 // validate quotes neither value whole: a connection string written here by mistake would be
 // printed with its password.
+// Validate refuses a region or a name AWS could not take, and quotes neither: what was written in
+// their place may be the connection string.
+func (p *DSNParameterConfig) Validate() error { return errors.Join(p.validate()...) }
+
 func (p *DSNParameterConfig) validate() []error {
 	var errs []error
 

@@ -28,6 +28,21 @@
       when:
         - case.major is not defined
         - case.environment is not defined
+        - case.parameter is not defined
+
+    - name: Converge the ledger parameter's tasks
+      ansible.builtin.include_role:
+        name: billet_dev.billet.host
+        tasks_from: ledger-parameter
+      vars:
+        billet_effective_config:
+          server: {state: {backend: postgres, postgres: {dsn_ssm_parameter: "{{ case.parameter }}"}}}
+        billet_server_environment: {AWS_ACCESS_KEY_ID: s3cr3t, AWS_SECRET_ACCESS_KEY: s3cr3t}
+        billet_exclusion_binary: "{{ work.path }}/{{ case.installed }}/billet"
+        billet_binary_upgrade: "{{ case.upgrade | default(false) }}"
+        billet_upgrade_recovery_dir: "{{ work.path }}/candidate"
+        billet_ledger_parameter_become: false
+      when: case.parameter is defined
 
     - name: Converge the server environment's tasks
       ansible.builtin.include_role:

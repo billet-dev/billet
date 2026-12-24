@@ -38,6 +38,10 @@ import (
 // a bool pair is exactly the shape a second caller gets silently wrong.
 type checkOptions struct {
 	configPath string
+	// dsnParameter is the REGION:NAME a --dsn-parameter run reads, and dsnParameterAsked says
+	// one was asked for, an empty one included.
+	dsnParameter      string
+	dsnParameterAsked bool
 	// authorize additionally DRY-RUNs a launch against AWS, proving the ec2
 	// role may RunInstances.
 	authorize bool
@@ -154,6 +158,10 @@ func Check(ctx context.Context, env cli.Env, args []string) error {
 		return err
 	}
 
+	if opts.dsnParameterAsked {
+		return checkDSNParameter(ctx, env, opts.dsnParameter)
+	}
+
 	if configOnly != nil {
 		return checkConfigOnly(env, opts.configPath, configOnly)
 	}
@@ -186,16 +194,36 @@ func parseCheck(env cli.Env, args []string) (checkOptions, []string, error) {
 	configOnly := fs.Bool("config-only", false,
 		"load and validate the config file and nothing else: no ledger, no network, no "+
 			"probe of this host; what a converge asks of a rendering before it installs one")
+	dsnParameter := fs.String("dsn-parameter", "",
+		"read the SSM parameter REGION:NAME that would hold the ledger's connection string, with the "+
+			"credentials this command has, and nothing else: no config, no ledger; what a converge asks "+
+			"before it changes anything, and the value is never printed")
 	if err := cli.Parse(fs, args); err != nil {
 		return checkOptions{}, nil, err
 	}
 
 	opts := checkOptions{
+		dsnParameter:     *dsnParameter,
 		configPath:       *cfgPath,
 		authorize:        *authorize,
 		maintenanceProbe: *maintenanceProbe,
 		showAddress:      *showAddress,
 		backupWait:       *backupWait,
+	}
+
+	asked := map[string]bool{}
+
+	fs.Visit(func(f *flag.Flag) { asked[f.Name] = true })
+
+	if asked["dsn-parameter"] && !asked["config-only"] {
+		if len(asked) > 1 {
+			return checkOptions{}, nil, errors.New("billet check: --dsn-parameter reads one parameter, and " +
+				"refuses every other flag beside it")
+		}
+
+		opts.dsnParameterAsked = true
+
+		return opts, nil, nil
 	}
 
 	if !*configOnly {
@@ -245,6 +273,35 @@ func checkConfigOnly(env cli.Env, path string, others []string) error {
 	}
 
 	_, err := fmt.Fprintf(env.Stdout, "config   %s: valid\n", path)
+
+	return err
+}
+
+// checkParameterDSN is a variable so a test can answer for Parameter Store.
+var checkParameterDSN = app.DSNFromParameter
+
+// checkDSNParameter is `billet check --dsn-parameter REGION:NAME`: whether this command, with the
+// credentials it has, can read the connection string the parameter holds (#2587).
+//
+// THE HOST ROLE ASKS IT AS ROOT, OUTSIDE THE SERVER'S UNIT, because its own commands open the
+// ledger there: credentials only the unit's environment file holds let the server start and refuse
+// every converge after it. It takes the parameter and no config file, since the role asks before
+// it has rendered one. The value is dropped unread.
+func checkDSNParameter(ctx context.Context, env cli.Env, operand string) error {
+	region, name, found := strings.Cut(operand, ":")
+	if !found {
+		return errors.New("billet check: --dsn-parameter takes REGION:NAME, such as us-west-2:/billet/prod/ledger-dsn")
+	}
+
+	if err := (&config.DSNParameterConfig{Region: region, Name: name}).Validate(); err != nil {
+		return err
+	}
+
+	if _, err := checkParameterDSN(ctx, region, name); err != nil {
+		return err
+	}
+
+	_, err := fmt.Fprintf(env.Stdout, "ledger   the parameter %s in %s is readable here\n", name, region)
 
 	return err
 }
