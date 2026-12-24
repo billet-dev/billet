@@ -13,6 +13,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/billet-dev/billet/internal/deadline"
 	"github.com/billet-dev/billet/internal/nodeapi"
 	"github.com/billet-dev/billet/internal/relay/mux"
 	"github.com/billet-dev/billet/internal/wirecert"
@@ -768,7 +769,13 @@ func (p *Plane) OpenNodeStream(ctx context.Context, nodeName string, open nodeap
 
 	if planeHolds {
 		if err := holdInput(ctx, stream); err != nil {
-			return nil, fmt.Errorf("node %s: %w: hold its input: %w", nodeName, ErrStreamUnavailable, err)
+			// A CHANNEL THAT ENDED IS NO CHANNEL, as at the open; anything else is could-not-tell.
+			kind := ErrStreamUnavailable
+			if ctx.Err() == nil && c.session.Err() != nil {
+				kind = ErrNoChannel
+			}
+
+			return nil, fmt.Errorf("node %s: %w: hold its input: %w", nodeName, kind, err)
 		}
 	}
 
@@ -781,13 +788,18 @@ func holdInput(ctx context.Context, stream *mux.Stream) error {
 	stop := context.AfterFunc(ctx, func() { stream.Reset(mux.ResetLost) })
 	_, err := stream.Write([]byte(nodeapi.BrowserInputHold))
 
-	if stop() && err == nil {
-		return nil
+	stop()
+
+	// A BOUND THAT ENDED IT IS THE REASON, never the reset it made; a write done past it was too late.
+	if passed := deadline.Passed(ctx, time.Now()); passed != nil {
+		err = passed
 	}
 
-	stream.Reset(mux.ResetLost)
+	if err != nil {
+		stream.Reset(mux.ResetLost)
+	}
 
-	return errors.Join(err, ctx.Err())
+	return err
 }
 
 // workspaceStream says kind reaches a restored fork's guest, a workspace's or a browser

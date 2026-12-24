@@ -177,18 +177,45 @@ func TestAnInputStreamsHoldIsWrittenBeforeItsOpenIsAnswered(t *testing.T) {
 	near, far := net.Pipe()
 	defer far.Close()
 
-	ctx, cancel := context.WithTimeout(t.Context(), 50*time.Millisecond)
-	defer cancel()
+	// THE OPEN ITSELF HAS NO BOUND HERE, as the relay's own has none under the engine's five seconds.
+	began := time.Now()
 
-	_, err := runner(near).OpenStream(ctx, nodeapi.StreamOpen{Kind: nodeapi.StreamBrowserInput, Compute: session,
-		Session: aSession, Hold: true})
+	_, err := runner(near).OpenStream(t.Context(), nodeapi.StreamOpen{Kind: nodeapi.StreamBrowserInput,
+		Compute: session, Session: aSession, Hold: true})
 	if got := refusalCode(t, err); got != nodeapi.StreamUnavailable {
 		t.Errorf("an engine that reads nothing answered %s, want %s", got, nodeapi.StreamUnavailable)
+	}
+
+	if took := time.Since(began); took < holdInputWithin || took > 10*holdInputWithin {
+		t.Errorf("an engine that reads nothing was given %s, want %s", took, holdInputWithin)
 	}
 
 	if _, err := far.Read(make([]byte, 1)); !errors.Is(err, io.EOF) {
 		t.Errorf("the connection to an engine that was not told is still open: %v", err)
 	}
+
+	refusing := &refusesWrites{}
+
+	_, err = runner(refusing).OpenStream(t.Context(), nodeapi.StreamOpen{Kind: nodeapi.StreamBrowserInput,
+		Compute: session, Session: aSession, Hold: true})
+	if got := refusalCode(t, err); got != nodeapi.StreamUnavailable || refusing.closes != 1 {
+		t.Errorf("an engine whose connection refused the hold answered %s and was closed %d times, want %s and once", got,
+			refusing.closes, nodeapi.StreamUnavailable)
+	}
+}
+
+// refusesWrites is a connection that takes nothing, and counts its closes.
+type refusesWrites struct {
+	bytes.Buffer
+	closes int
+}
+
+func (*refusesWrites) Write([]byte) (int, error) { return 0, errors.New("broken pipe") }
+
+func (r *refusesWrites) Close() error {
+	r.closes++
+
+	return nil
 }
 
 // writtenTo is a connection that keeps what it is sent.

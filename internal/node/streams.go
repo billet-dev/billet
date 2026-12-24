@@ -5,9 +5,11 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"sync"
 	"syscall"
 	"time"
 
+	"github.com/billet-dev/billet/internal/deadline"
 	"github.com/billet-dev/billet/internal/guestagentstate"
 	"github.com/billet-dev/billet/internal/guestattach"
 	"github.com/billet-dev/billet/internal/guestbrowser"
@@ -214,9 +216,9 @@ func askGuest(ctx context.Context, stream io.ReadWriteCloser, ask func(io.Writer
 
 	// A WRITE THAT FINISHED AT OR PAST ITS DEADLINE IS NOT ONE IN TIME, whether or not the
 	// close its deadline asks for has begun: the stream is closed, and the open refused.
-	deadline, _ := ctx.Deadline()
+	by, _ := ctx.Deadline()
 
-	if stopped := stop(); !stopped || ctx.Err() != nil || !time.Now().Before(deadline) {
+	if stopped := stop(); !stopped || ctx.Err() != nil || !time.Now().Before(by) {
 		_ = stream.Close()
 
 		// THE OPEN'S OWN REASON when it ended, and the deadline's when only the clock says so.
@@ -304,21 +306,38 @@ var browserPorts = map[nodeapi.StreamKind]int{
 	nodeapi.StreamBrowserInput: guestbrowser.InputPort,
 }
 
+// holdInputWithin bounds the hold's write, under the five seconds an engine told nothing waits before it
+// gives the input (guestbrowser's admitWait): a hold written later may have come too late, so its stream
+// is not one.
+const holdInputWithin = 3 * time.Second
+
 // holdInput tells the engine behind stream to give the input to nobody before the edge's word (#2506).
-// BEFORE THE OPEN IS ANSWERED, so no relay's delay comes between the engine and it: an engine told
-// nothing for five seconds gives the input as one from before the hold did. ctx's end closes a stream
-// the engine is not reading, and one that could not be told is closed.
+// BEFORE THE OPEN IS ANSWERED, so no relay's delay comes between the engine and it. The bound's end closes
+// a stream the engine is not reading, and one that could not be told in time is closed.
 func holdInput(ctx context.Context, stream io.ReadWriteCloser) error {
-	stop := context.AfterFunc(ctx, func() { _ = stream.Close() })
+	ctx, cancel := context.WithTimeout(ctx, holdInputWithin)
+	defer cancel()
+
+	var once sync.Once
+
+	end := func() { once.Do(func() { _ = stream.Close() }) }
+	stop := context.AfterFunc(ctx, end)
 	_, err := stream.Write([]byte(nodeapi.BrowserInputHold))
 
-	if stop() && err == nil {
+	stop()
+
+	// A BOUND THAT ENDED IT IS THE REASON, never the close it made; a write done past it was too late.
+	if passed := deadline.Passed(ctx, time.Now()); passed != nil {
+		err = passed
+	}
+
+	if err == nil {
 		return nil
 	}
 
-	_ = stream.Close()
+	end()
 
-	return fmt.Errorf("hold the browser session's input: %w", errors.Join(err, ctx.Err()))
+	return fmt.Errorf("hold the browser session's input: %w", err)
 }
 
 // openBrowserStream reaches a browser session's engine on the port its kind names (#1022),
