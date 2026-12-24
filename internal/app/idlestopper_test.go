@@ -176,8 +176,12 @@ func newStopRig(t *testing.T) *stopRig {
 			return "archive-1", r.backupErr
 		},
 		instance: func(context.Context) (string, error) { return "i-0123456789abcdef0", nil },
-		bootID:   func() (string, error) { return r.boot, nil },
-		now:      clock, started: idleNow.Add(-15 * time.Minute),
+		// STARTED LONG BEFORE ANY STOP, unless a test says otherwise.
+		instanceStarted: func(context.Context) (string, time.Time, error) {
+			return "i-0123456789abcdef0", idleNow.Add(-24 * time.Hour), nil
+		},
+		bootID: func() (string, error) { return r.boot, nil },
+		now:    clock, started: idleNow.Add(-15 * time.Minute),
 		sleep: r.sleep,
 		log:   log,
 	}
@@ -1735,6 +1739,152 @@ func TestAnEarlierStopIsSettledByWhatItDid(t *testing.T) {
 		if r.said() != "" || r.record == nil || r.idle.reads != 0 {
 			t.Errorf("%s did %q, read the judge's ledger %d times and left the record %+v; want everything held",
 				name, r.said(), r.idle.reads, r.record)
+		}
+	}
+}
+
+// A HOST ITS WAKE STARTED TAKES WORK AT ONCE (#2256): EC2 starts only an instance that has stopped, so a
+// start later than the one the host's record names proves the stop landed, and its cordon goes on the first
+// pass. Every lesser fact holds it for its landing time, a reboot of the guest's own among them, and past
+// that it is lifted as ever.
+func TestAStartAfterTheStopSettlesItAtOnce(t *testing.T) {
+	t.Parallel()
+
+	const (
+		host  = "i-0123456789abcdef0"
+		other = "i-0fedcba9876543210"
+	)
+
+	before := idleNow.Add(-time.Hour)
+	// THE HOST'S CLOCK DECIDES NOTHING: the stop is recorded as begun after the start that proves it.
+	began := idleNow.Add(time.Hour)
+	mark := idlestopmark.New("boot-1", host, began)
+
+	for name, c := range map[string]struct {
+		mark    idlestopmark.Mark
+		change  func(r *stopRig)
+		started time.Time
+		on      string
+		err     error
+		settled bool
+	}{
+		"started again":                              {mark: mark.WithStart(before), started: before.Add(time.Second), on: host, settled: true},
+		"rebooted, never stopped":                    {mark: mark.WithStart(before), started: before, on: host},
+		"an earlier start":                           {mark: mark.WithStart(before), started: before.Add(-time.Second), on: host},
+		"a record naming no start, as a rebuilt one": {mark: mark, started: idleNow, on: host},
+		"another instance":                           {mark: mark.WithStart(before), started: idleNow, on: other},
+		"a start that cannot be read": {mark: mark.WithStart(before), started: idleNow, on: host,
+			err: errors.New("no metadata service")},
+		"a record of another stop's boot": {mark: idlestopmark.New("boot-0", host, began).WithStart(before),
+			started: idleNow, on: host},
+		"a ledger's stop of another instance": {mark: mark.WithStart(before), started: idleNow, on: host,
+			change: func(r *stopRig) { r.record.Instance = other }},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			r := newStopRig(t)
+			r.boot = "boot-2"
+			r.s.started = r.now
+			r.record = &alloc.IdleStop{
+				Phase: alloc.IdleStopStopAsked, Node: "host", CordonedAt: "cordon", Schedule: "dev-wake-1",
+				WakeAt: r.now.Add(time.Hour), Instance: host, BootID: "boot-1", BeganAt: began.Format(time.RFC3339Nano),
+			}
+
+			if c.change != nil {
+				c.change(r)
+			}
+
+			wake := r.s.wakeOf(*r.record)
+			r.schedule = &wake
+			r.idle.l.Cordons = []alloc.IdleCordon{{Node: "host", CordonedAt: "cordon", Actor: alloc.IdleStopActor}}
+			r.marked, r.mark = true, c.mark
+			r.s.instanceStarted = func(context.Context) (string, time.Time, error) { return c.on, c.started, c.err }
+
+			r.s.once(t.Context())
+
+			want := ""
+			if c.settled {
+				want = "end, unmark"
+			}
+
+			if r.said() != want || (len(r.idle.l.Cordons) == 0) != c.settled || r.schedule == nil {
+				t.Errorf("settling did %q, left cordons %v and the wake %v; want %q, the cordon lifted %t and the "+
+					"wake kept\n%s", r.said(), r.idle.l.Cordons, r.schedule, want, c.settled, r.log.String())
+			}
+
+			if c.settled {
+				return
+			}
+
+			// A STOP EC2 TOOK THAT NEVER CAME is lifted once its time to land is past, its wake kept.
+			r.now = r.s.started.Add(idleLandWithin)
+			r.s.once(t.Context())
+
+			if r.said() != "end, unmark" || len(r.idle.l.Cordons) != 0 || r.schedule == nil {
+				t.Errorf("past its landing, settling did %q and left cordons %v and the wake %v", r.said(),
+					r.idle.l.Cordons, r.schedule)
+			}
+		})
+	}
+}
+
+// A RECORD REBUILT FROM THE LEDGER PROVES NOTHING: it names no start, so a later pass that reads it back
+// holds the stop as the first did.
+func TestARebuiltRecordHoldsItsStop(t *testing.T) {
+	t.Parallel()
+
+	for _, phase := range []string{alloc.IdleStopCordoned, alloc.IdleStopWakeWritten, alloc.IdleStopStopAsked} {
+		r := newStopRig(t)
+		r.boot = "boot-2"
+		r.s.started = r.now
+		r.record = &alloc.IdleStop{
+			Phase: phase, Node: "host", CordonedAt: "cordon", Schedule: "dev-wake-1",
+			WakeAt: r.now.Add(time.Hour), Instance: "i-0123456789abcdef0", BootID: "boot-1",
+			BeganAt: r.now.Add(-time.Hour).Format(time.RFC3339Nano),
+		}
+		r.idle.l.Cordons = []alloc.IdleCordon{{Node: "host", CordonedAt: "cordon", Actor: alloc.IdleStopActor}}
+		r.s.instanceStarted = func(context.Context) (string, time.Time, error) {
+			return "i-0123456789abcdef0", r.now, nil
+		}
+
+		wake := r.s.wakeOf(*r.record)
+		r.schedule = &wake
+
+		for pass := range 3 {
+			r.s.once(t.Context())
+
+			if !r.marked || r.mark.EC2StartedAt != "" || len(r.idle.l.Cordons) != 1 || r.schedule == nil {
+				t.Errorf("%s, pass %d: the record %+v (there %t), cordons %v and wake %v; want a record naming no "+
+					"start, the cordon held and the wake kept", phase, pass, r.mark, r.marked, r.idle.l.Cordons, r.schedule)
+			}
+		}
+	}
+}
+
+// A STOP'S RECORD NAMES WHEN EC2 LAST STARTED THE HOST, and one that cannot be read keeps no host up.
+func TestAStopRecordsWhenItsHostWasStarted(t *testing.T) {
+	t.Parallel()
+
+	started := idleNow.Add(-24 * time.Hour)
+
+	for name, c := range map[string]struct {
+		on   string
+		err  error
+		want string
+	}{
+		"read":             {"i-0123456789abcdef0", nil, started.UTC().Format(time.RFC3339Nano)},
+		"unread":           {"i-0123456789abcdef0", errors.New("no metadata service"), ""},
+		"another instance": {"i-0fedcba9876543210", nil, ""},
+	} {
+		r := newStopRig(t)
+		r.s.instanceStarted = func(context.Context) (string, time.Time, error) {
+			return c.on, started, c.err
+		}
+		r.s.once(t.Context())
+
+		if !r.marked || r.mark.EC2StartedAt != c.want || r.stoppedAt.IsZero() {
+			t.Errorf("%s: the stop did %q and left the record %+v; want it to name %q", name, r.said(), r.mark, c.want)
 		}
 	}
 }

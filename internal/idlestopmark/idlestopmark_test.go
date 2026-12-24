@@ -351,3 +351,54 @@ func TestAFlushOfALinkIsNoRecord(t *testing.T) {
 		t.Errorf("a flush of a directory that is a link: %v; want no record of billet's", err)
 	}
 }
+
+// A RECORD MAY NAME WHEN EC2 LAST STARTED ITS HOST, read back as written, and proves a later start of that
+// instance alone; one that names it in any other shape is no record.
+func TestARecordNamesWhenItsHostWasStarted(t *testing.T) {
+	t.Parallel()
+
+	started := time.Date(2026, 12, 23, 22, 53, 11, 0, time.UTC)
+	plain := New("8b1e2c4a-3f5d-4e6b-9a7c-0d1e2f3a4b5c", "i-0123456789abcdef0", started.Add(time.Hour))
+	m := plain.WithStart(started)
+	dir := t.TempDir()
+
+	if err := Write(dir, m); err != nil {
+		t.Fatal(err)
+	}
+
+	got, found, err := Read(dir)
+	if err != nil || !found || got != m || got.EC2StartedAt != "2026-12-23T22:53:11Z" {
+		t.Fatalf("read back %+v, %t, %v; want %+v", got, found, err, m)
+	}
+
+	for name, c := range map[string]struct {
+		m        Mark
+		instance string
+		at       time.Time
+		want     bool
+	}{
+		"a later start":       {m, m.Instance, started.Add(time.Second), true},
+		"the same start":      {m, m.Instance, started, false},
+		"an earlier start":    {m, m.Instance, started.Add(-time.Second), false},
+		"another instance":    {m, "i-0fedcba9876543210", started.Add(time.Hour), false},
+		"a record without it": {plain, m.Instance, started.Add(time.Hour), false},
+	} {
+		if c.m.StartedSince(c.instance, c.at) != c.want {
+			t.Errorf("%s: want %t", name, c.want)
+		}
+	}
+
+	for _, value := range []string{`""`, `"soon"`, `"0001-01-01T00:00:00Z"`, `"2026-12-23T22:53:11.0Z"`, `1`, `null`,
+		`"2026-12-23T22:53:11Z","ec2_started_at":"2026-12-23T22:53:11Z"`} {
+		body := wholeRecord[:len(wholeRecord)-1] + `,"ec2_started_at":` + value + `}`
+		if m, err := decode([]byte(body)); err == nil {
+			t.Errorf("a start of %s was read as %+v", value, m)
+		}
+	}
+
+	// NEVER IN A NEEDED MEMBER'S PLACE.
+	if m, err := decode([]byte(`{"schema":1,"boot_id":"8b1e2c4a-3f5d-4e6b-9a7c-0d1e2f3a4b5c",` +
+		`"began_at":"2026-12-20T03:00:00Z","ec2_started_at":"2026-12-23T22:53:11Z"}`)); err == nil {
+		t.Errorf("a record naming no instance was read as %+v", m)
+	}
+}
