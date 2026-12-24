@@ -1,0 +1,392 @@
+package guestbrowser
+
+import (
+	"context"
+	"fmt"
+	"maps"
+	"net"
+	"reflect"
+	"slices"
+	"testing"
+	"testing/synctest"
+	"time"
+)
+
+// ONLY NEIGHBOURS A BROWSER WOULD JOIN ARE JOINED (#2600): each case differs from one that is in the one
+// thing it names.
+func TestOnlyAMoveOrATurnLikeTheLastIsJoined(t *testing.T) {
+	t.Parallel()
+
+	const mouse, touch = "Input.dispatchMouseEvent", "Input.dispatchTouchEvent"
+
+	on := inputTarget{"T1", 7}
+	with := func(base, changed map[string]any) map[string]any {
+		m := maps.Clone(base)
+		maps.Copy(m, changed)
+
+		return m
+	}
+	wheel := map[string]any{"type": "mouseWheel", "x": 1.0, "y": 2.0, "button": "none", "buttons": 0, "clickCount": 0,
+		"deltaX": 0.0, "deltaY": 30.0, "modifiers": 0}
+	move := with(wheel, map[string]any{"type": "mouseMoved", "deltaY": 0.0, "button": "left", "buttons": 1})
+	finger := func(id int, x float64) map[string]any { return map[string]any{"x": x, "y": 5.0, "id": id} }
+	drag := func(points ...map[string]any) map[string]any {
+		return map[string]any{"type": "touchMove", "touchPoints": points, "modifiers": 0}
+	}
+
+	for name, c := range map[string]struct {
+		method     string
+		last, next map[string]any
+		target     inputTarget
+		want       map[string]any
+	}{
+		"turns add up":                  {mouse, wheel, with(wheel, map[string]any{"deltaX": 4.0}), on, with(wheel, map[string]any{"deltaX": 4.0, "deltaY": 60.0})},
+		"a mouse moving":                {mouse, move, with(move, map[string]any{"x": 9.0}), on, with(move, map[string]any{"x": 9.0})},
+		"fingers moving":                {touch, drag(finger(1, 1), finger(2, 2)), drag(finger(1, 3), finger(2, 4)), on, drag(finger(1, 3), finger(2, 4))},
+		"another page":                  {mouse, wheel, wheel, inputTarget{"T2", 7}, nil},
+		"another document":              {mouse, wheel, wheel, inputTarget{"T1", 8}, nil},
+		"a turn with a key held":        {mouse, wheel, with(wheel, map[string]any{"modifiers": 2}), on, nil},
+		"a turn elsewhere across":       {mouse, wheel, with(wheel, map[string]any{"x": 5.0}), on, nil},
+		"a turn elsewhere down":         {mouse, wheel, with(wheel, map[string]any{"y": 5.0}), on, nil},
+		"a turn back down":              {mouse, wheel, with(wheel, map[string]any{"deltaY": -30.0}), on, nil},
+		"a turn back up":                {mouse, with(wheel, map[string]any{"deltaY": -30.0}), wheel, on, nil},
+		"a turn back across":            {mouse, with(wheel, map[string]any{"deltaX": 3.0}), with(wheel, map[string]any{"deltaX": -3.0}), on, nil},
+		"a sum past one turn's bound":   {mouse, with(wheel, map[string]any{"deltaY": 99_990.0}), wheel, on, nil},
+		"a turn with a button pressed":  {mouse, wheel, with(wheel, map[string]any{"buttons": 1}), on, nil},
+		"a move after a button changed": {mouse, move, with(move, map[string]any{"buttons": 0}), on, nil},
+		"a turn after a move":           {mouse, move, with(wheel, map[string]any{"button": "left", "buttons": 1}), on, nil},
+		"a press":                       {mouse, with(move, map[string]any{"type": "mousePressed"}), with(move, map[string]any{"type": "mousePressed"}), on, nil},
+		"a lift":                        {mouse, with(move, map[string]any{"type": "mouseReleased"}), with(move, map[string]any{"type": "mouseReleased"}), on, nil},
+		"another finger":                {touch, drag(finger(1, 1)), drag(finger(2, 1)), on, nil},
+		"one finger more":               {touch, drag(finger(1, 1)), drag(finger(1, 1), finger(2, 1)), on, nil},
+		"a key": {"Input.dispatchKeyEvent", map[string]any{"type": "keyDown", "key": "a", "modifiers": 0},
+			map[string]any{"type": "keyDown", "key": "a", "modifiers": 0}, on, nil},
+		"text": {"Input.insertText", map[string]any{"text": "a"}, map[string]any{"text": "a"}, on, nil},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			got, ok := joinInputs(queuedInput{target: on, method: c.method, params: maps.Clone(c.last)},
+				queuedInput{target: c.target, method: c.method, params: maps.Clone(c.next)})
+
+			switch {
+			case ok != (c.want != nil):
+				t.Errorf("joined is %v, want %v", ok, c.want != nil)
+			case ok && (got.target != on || got.method != c.method || !reflect.DeepEqual(got.params, any(c.want))):
+				t.Errorf("joined as %+v, want %v", got, c.want)
+			}
+		})
+	}
+}
+
+// heldInput is a viewer holding input on a page being shown, over its own connection.
+type heldInput struct {
+	f      *fakeCaller
+	h      *hub
+	ctx    context.Context
+	node   net.Conn
+	served chan struct{}
+}
+
+func holdInput(t *testing.T, f *fakeCaller) *heldInput {
+	t.Helper()
+
+	h, ctx := startedHub(t, f)
+	h.addPage("S1", "T1", "", "")
+
+	node, guest := net.Pipe()
+	in := &heldInput{f: f, h: h, ctx: ctx, node: node, served: make(chan struct{})}
+
+	go func() {
+		defer close(in.served)
+
+		serveViewer(ctx, guest, h, true, quiet())
+	}()
+
+	go func() {
+		for {
+			if _, _, err := readLiveFrame(node, maxEngineFrame); err != nil {
+				return
+			}
+		}
+	}()
+
+	// ADMITTED as the edge admits it, or the viewer waits for its first byte.
+	if err := writeLiveFrame(node, kindJoin, nil); err != nil {
+		t.Fatal(err)
+	}
+
+	synctest.Wait()
+	show(t, ctx, h, "S1")
+
+	return in
+}
+
+// send writes one frame naming the page shown, body its other fields.
+func (in *heldInput) send(t *testing.T, kind byte, body string) {
+	t.Helper()
+
+	if err := writeLiveFrame(in.node, kind, fmt.Appendf(nil, `{"page":"T1","doc":%d,%s}`, castDoc(in.h), body)); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// did is each input the page was sent, in order.
+func (in *heldInput) did() []string {
+	in.f.mu.Lock()
+	defer in.f.mu.Unlock()
+
+	var got []string
+
+	for _, c := range in.f.calls {
+		p, ok := c.params.(map[string]any)
+		if !ok {
+			continue
+		}
+
+		switch c.method {
+		case "Input.dispatchMouseEvent":
+			got = append(got, fmt.Sprintf("%v %v,%v %v", p["type"], p["x"], p["y"], p["deltaY"]))
+		case "Input.insertText":
+			got = append(got, fmt.Sprintf("text %v", p["text"]))
+		}
+	}
+
+	return got
+}
+
+const turn = `"type":"wheel","x":1,"y":2,"dy":30`
+
+// WHAT WAITS FOR A BUSY PAGE IS JOINED, IN ORDER (#2600): never with the input the page is still taking,
+// nor across anything between them.
+func TestInputsWaitingForABusyPageAreJoined(t *testing.T) {
+	t.Parallel()
+
+	synctest.Test(t, func(t *testing.T) {
+		answered := make(chan struct{})
+		in := holdInput(t, &fakeCaller{reply: map[string]chan struct{}{"Input.dispatchMouseEvent": answered}})
+
+		for range 4 {
+			in.send(t, kindPointer, turn)
+			synctest.Wait()
+		}
+
+		in.send(t, kindText, `"text":"a"`)
+
+		for _, x := range []int{10, 11, 12} {
+			in.send(t, kindPointer, fmt.Sprintf(`"type":"move","x":%d,"y":2`, x))
+		}
+
+		in.send(t, kindPointer, `"type":"down","x":12,"y":2,"button":"left","buttons":1,"clicks":1`)
+		in.send(t, kindPointer, turn)
+		synctest.Wait()
+
+		if got := in.did(); !slices.Equal(got, []string{"mouseWheel 1,2 30"}) {
+			t.Errorf("a page that has not answered its first input was sent %q", got)
+		}
+
+		close(answered)
+		synctest.Wait()
+
+		want := []string{"mouseWheel 1,2 30", "mouseWheel 1,2 90", "text a", "mouseMoved 12,2 0", "mousePressed 12,2 0",
+			"mouseWheel 1,2 30"}
+		if got := in.did(); !slices.Equal(got, want) {
+			t.Errorf("the page was sent %q, want %q", got, want)
+		}
+
+		_ = in.node.Close()
+		<-in.served
+	})
+}
+
+// A PAGE THAT KEEPS UP IS SENT EVERY MOVE, so a drag keeps its path.
+func TestAPageThatKeepsUpIsSentEveryMove(t *testing.T) {
+	t.Parallel()
+
+	synctest.Test(t, func(t *testing.T) {
+		in := holdInput(t, &fakeCaller{})
+
+		var want []string
+
+		for x := range 20 {
+			in.send(t, kindPointer, fmt.Sprintf(`"type":"move","x":%d,"y":2,"button":"left","buttons":1`, x))
+			synctest.Wait()
+
+			want = append(want, fmt.Sprintf("mouseMoved %d,2 0", x))
+		}
+
+		if got := in.did(); !slices.Equal(got, want) {
+			t.Errorf("the page was sent %q, want %q", got, want)
+		}
+
+		_ = in.node.Close()
+		<-in.served
+	})
+}
+
+// WHAT WAITS OUTLIVES NEITHER ITS VIEWER'S HOLD OF THE INPUT NOR ITS VIEWER'S END, and what a person sent
+// last before their connection closed still reaches the page.
+func TestWaitingInputEndsWithItsViewersHold(t *testing.T) {
+	t.Parallel()
+
+	first, all := []string{"mouseWheel 1,2 30"}, []string{"mouseWheel 1,2 30", "text last"}
+
+	for name, c := range map[string]struct {
+		then func(t *testing.T, in *heldInput)
+		want []string
+	}{
+		"another takes the input": {func(t *testing.T, in *heldInput) {
+			t.Helper()
+
+			// ITS JOIN WAITS for the input in flight, so it is on its way while the page is still busy.
+			go in.h.join(true)
+		}, first},
+		"the viewer is ended": {func(_ *testing.T, in *heldInput) {
+			in.h.mu.Lock()
+			defer in.h.mu.Unlock()
+
+			for v := range in.h.viewers {
+				v.end()
+			}
+		}, first},
+		"the connection closes": {func(_ *testing.T, in *heldInput) { _ = in.node.Close() }, all},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			synctest.Test(t, func(t *testing.T) {
+				answered := make(chan struct{})
+				in := holdInput(t, &fakeCaller{reply: map[string]chan struct{}{"Input.dispatchMouseEvent": answered}})
+
+				in.send(t, kindPointer, turn)
+				synctest.Wait()
+				in.send(t, kindText, `"text":"last"`)
+				synctest.Wait()
+				c.then(t, in)
+				synctest.Wait()
+				close(answered)
+				synctest.Wait()
+
+				if got := in.did(); !slices.Equal(got, c.want) {
+					t.Errorf("the page was sent %q, want %q", got, c.want)
+				}
+
+				_ = in.node.Close()
+				<-in.served
+			})
+		})
+	}
+}
+
+// A FULL QUEUE HOLDS ITS READER BACK and loses nothing: room made lets it on, and so does its end.
+func TestAFullQueueHoldsItsReaderBack(t *testing.T) {
+	t.Parallel()
+
+	synctest.Test(t, func(t *testing.T) {
+		text := func(i int) queuedInput {
+			return queuedInput{method: "Input.insertText", params: map[string]any{"text": fmt.Sprint(i)}}
+		}
+
+		q := newInputQueue()
+		for i := range maxQueued {
+			q.put(text(i))
+		}
+
+		var took []bool
+
+		done := make(chan struct{})
+
+		go func() {
+			defer close(done)
+
+			took = append(took, q.put(text(maxQueued)), q.put(text(maxQueued+1)))
+		}()
+
+		synctest.Wait()
+
+		if n := len(q.waiting); n != maxQueued {
+			t.Fatalf("%d wait, want the bound of %d", n, maxQueued)
+		}
+
+		if in, ok := q.take(); !ok || !reflect.DeepEqual(in.params, text(0).params) {
+			t.Errorf("took %+v, %v; want the first", in, ok)
+		}
+
+		synctest.Wait()
+
+		if last := q.waiting[len(q.waiting)-1]; !reflect.DeepEqual(last.params, text(maxQueued).params) {
+			t.Errorf("the last waiting is %+v, want the one that waited for room", last)
+		}
+
+		q.drop()
+		<-done
+
+		if !slices.Equal(took, []bool{true, false}) {
+			t.Errorf("the queue took %v, want the one it had room for alone", took)
+		}
+
+		if in, ok := q.take(); ok {
+			t.Errorf("an ended queue gave %+v", in)
+		}
+	})
+}
+
+// A FINGER'S LAST TWO WAITING MOVES ARE KEPT, each saying when it came, and its lift is never before them:
+// Chrome reads a flick's speed from them, and from one alone it often read none (#2600).
+func TestAWaitingFingerKeepsItsLastTwoMovesAndTheirTimes(t *testing.T) {
+	t.Parallel()
+
+	synctest.Test(t, func(t *testing.T) {
+		answered := make(chan struct{})
+		in := holdInput(t, &fakeCaller{reply: map[string]chan struct{}{"Input.dispatchTouchEvent": answered}})
+
+		began := time.Now()
+
+		in.send(t, kindTouch, `"type":"start","points":[{"x":1,"y":0,"id":3}]`)
+		synctest.Wait()
+
+		for y := 1; y <= 5; y++ {
+			time.Sleep(16 * time.Millisecond)
+			in.send(t, kindTouch, fmt.Sprintf(`"type":"move","points":[{"x":1,"y":%d,"id":3}]`, y))
+			synctest.Wait()
+		}
+
+		time.Sleep(10 * time.Millisecond)
+		in.send(t, kindTouch, `"type":"end","points":[]`)
+		synctest.Wait()
+		time.Sleep(time.Second)
+		close(answered)
+		synctest.Wait()
+
+		var got []string
+
+		in.f.mu.Lock()
+		for _, c := range in.f.calls {
+			p, ok := c.params.(map[string]any)
+			if !ok || c.method != "Input.dispatchTouchEvent" {
+				continue
+			}
+
+			at, ok := p["timestamp"].(float64)
+			if !ok {
+				t.Fatalf("%v says no time it came", p["type"])
+			}
+
+			y := any("-")
+			if points, ok := p["touchPoints"].([]map[string]any); ok && len(points) == 1 {
+				y = points[0]["y"]
+			}
+
+			got = append(got, fmt.Sprintf("%v %v +%.0fms", p["type"], y, at*1000-float64(began.UnixMicro())/1000))
+		}
+		in.f.mu.Unlock()
+
+		want := []string{"touchStart 0 +0ms", "touchMove 4 +64ms", "touchMove 5 +80ms", "touchEnd - +90ms"}
+		if !slices.Equal(got, want) {
+			t.Errorf("the page was sent %q, want %q", got, want)
+		}
+
+		_ = in.node.Close()
+		<-in.served
+	})
+}

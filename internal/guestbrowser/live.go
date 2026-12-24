@@ -1499,10 +1499,33 @@ func writeViewer(conn net.Conn, v *viewer) {
 
 // readViewer reads v's frames until the connection ends or v does, acting on what v may
 // send. An ended v's reader is woken by a deadline, never a close, so its writer can
-// still send what must arrive.
+// still send what must arrive. What v sends is acted on in the order it came, beside the
+// reading, and all of it is over when readViewer returns.
 func readViewer(ctx context.Context, conn net.Conn, h *hub, v *viewer) {
+	queue, acted := newInputQueue(), make(chan struct{})
+
+	go func() {
+		defer close(acted)
+
+		for in, ok := queue.take(); ok; in, ok = queue.take() {
+			if in.act != nil {
+				in.act()
+			} else {
+				h.dispatch(ctx, v, in.target, in.method, in.params)
+			}
+		}
+	}()
+
+	// WHAT CAME BEFORE THE CONNECTION'S END is still acted on, as what a person typed last before
+	// closing the view is; what an ended viewer left waiting is not.
+	defer func() {
+		queue.close()
+		<-acted
+	}()
+
 	go func() {
 		<-v.done
+		queue.drop()
 
 		// ONE END FOR WHAT IS LEFT TO WRITE, the write under way among it, so an ended
 		// viewer's room comes back within endedWriteBound.
@@ -1532,14 +1555,14 @@ func readViewer(ctx context.Context, conn net.Conn, h *hub, v *viewer) {
 			}
 
 			if decodeStrict(payload, &s) == nil {
-				h.choose(v, s.ID)
+				queue.put(queuedInput{act: func() { h.choose(v, s.ID) }})
 			}
 
 			continue
 		}
 
 		if kind == kindAnswer {
-			h.answerDialog(ctx, v, payload)
+			queue.put(queuedInput{act: func() { h.answerDialog(ctx, v, payload) }})
 
 			continue
 		}
@@ -1549,7 +1572,13 @@ func readViewer(ctx context.Context, conn net.Conn, h *hub, v *viewer) {
 			continue
 		}
 
-		h.dispatch(ctx, v, target, method, params)
+		// WHEN IT CAME, not when its turn does: Chrome reads a flick's speed from its moves' times, and
+		// those that waited are sent at none of the finger's (#2600).
+		if p, ok := params.(map[string]any); ok && kind == kindTouch {
+			p["timestamp"] = float64(time.Now().UnixMicro()) / 1e6
+		}
+
+		queue.put(queuedInput{target: target, method: method, params: params})
 	}
 }
 
