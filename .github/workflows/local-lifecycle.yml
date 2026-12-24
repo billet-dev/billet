@@ -1,0 +1,146 @@
+# `billet local up`, `status` and `down` against real systemd and the real package, on
+# every change to main that touches them and once a week.
+#
+# NOT IN CI, because it needs a GitHub App: a control plane does not start without one, and
+# a pull request, a fork's above all, is never given a key. Until 2026-12 it ran only when
+# somebody remembered to, and it had been broken since #140 with nobody knowing (#2520). A
+# run that fails opens an issue (scheduled-failure.yml).
+#
+# What it needs lives in the `acceptance` environment, which only main and release/* may
+# deploy to:
+#   secrets ACCEPTANCE_APP_KEY              the acceptance App's private key
+#   vars    ACCEPTANCE_APP_ID               that App's id
+#           ACCEPTANCE_APP_INSTALLATION_ID  its installation on ACCEPTANCE_REPO's owner
+#           ACCEPTANCE_REPO                 owner/name, of which this uses the owner
+name: Local lifecycle
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - .github/workflows/local-lifecycle.yml
+      - .goreleaser.yaml
+      - deploy/**
+      - internal/lifeops/**
+      - internal/nodeending/**
+      - internal/hostauthority/**
+      - internal/ops/host/local*.go
+      - internal/ops/fleetops/drain*.go
+      - internal/ops/fleetops/teardown*.go
+      - scripts/apt-fetch.sh
+      - scripts/apt-mirrors.sh
+      - scripts/systemd-lifecycle.sh
+      - scripts/test-systemd-lifecycle.sh
+  schedule:
+    - cron: "23 5 * * 3"
+  workflow_dispatch:
+
+permissions: {}
+
+# ONE AT A TIME, on the one scale set below, and never cancelled for a newer one.
+concurrency:
+  group: local-lifecycle
+  cancel-in-progress: false
+
+jobs:
+  lifecycle:
+    runs-on: ubuntu-24.04
+    environment: acceptance
+    # Its bootstrap's own bounds end at 1350s and its two drains at 15m and 12m.
+    timeout-minutes: 90
+    permissions:
+      contents: read
+    env:
+      # THE SAME NAME EVERY RUN, so a scale set a run left behind, which only a runner that
+      # died can, is the one the next run removes before it starts. GitHub shows it on the
+      # organization's Default runner group under this name.
+      TIER: billet-local-lifecycle
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-go@v6
+        with:
+          go-version-file: go.mod
+
+      - name: Load the pinned tool versions
+        run: grep -E '^[A-Z_]+=' .github/tool-versions.env >> "$GITHUB_ENV"
+
+      - name: Install the pinned release builder
+        run: go install "github.com/goreleaser/goreleaser/v2@$GORELEASER_VERSION"
+
+      - name: Build the package
+        run: scripts/gates/dist.sh
+
+      # TWO COPIES OF ONE CONFIGURATION, which differ in where the key is: in the container
+      # it is where a host keeps it, and out here it is this job's own file.
+      - name: Write the configuration and the key
+        env:
+          KEY: ${{ secrets.ACCEPTANCE_APP_KEY }}
+          APP_ID: ${{ vars.ACCEPTANCE_APP_ID }}
+          INSTALLATION_ID: ${{ vars.ACCEPTANCE_APP_INSTALLATION_ID }}
+          REPO: ${{ vars.ACCEPTANCE_REPO }}
+        run: |
+          set -euo pipefail
+          umask 077
+          : "${KEY:?}" "${APP_ID:?}" "${INSTALLATION_ID:?}" "${REPO:?}"
+          mkdir "$RUNNER_TEMP/lifecycle"
+          printf '%s\n' "$KEY" >"$RUNNER_TEMP/lifecycle/key.pem"
+          write() {
+            cat >"$1" <<CONFIG
+          server:
+            listen: 127.0.0.1:7717
+            state_dir: $3
+            max_vcpu: 4
+            max_memory: 8GiB
+          release:
+            automatic: false
+          github:
+            org: ${REPO%%/*}
+            app_id: $APP_ID
+            installation_id: $INSTALLATION_ID
+            private_key_path: $2
+          node:
+            server_addr: 127.0.0.1:7717
+            provider: docker
+            state_dir: /var/lib/billet/node
+            lock_dir: /run/billet/locks
+            docker:
+              untrusted_isolation: shared-kernel
+          tiers:
+            - label: $TIER
+              provider: docker
+              trust: untrusted
+              vcpu: 2
+              memory: 4GiB
+              disk: 20GiB
+              image: ghcr.io/actions/actions-runner:latest
+              command: ["./run.sh"]
+          CONFIG
+          }
+          write "$RUNNER_TEMP/lifecycle/host.yaml" /etc/billet/app-private-key.pem /var/lib/billet/server
+          write "$RUNNER_TEMP/lifecycle/here.yaml" "$RUNNER_TEMP/lifecycle/key.pem" "$RUNNER_TEMP/lifecycle/state"
+          CGO_ENABLED=0 go build -o "$RUNNER_TEMP/lifecycle/billet" ./cmd/billet
+
+      - name: Remove a scale set an earlier run left
+        run: '"$RUNNER_TEMP/lifecycle/billet" teardown --tier "$TIER" --yes --config "$RUNNER_TEMP/lifecycle/here.yaml"'
+
+      - id: lifecycle
+        name: Drive billet local up, status and down under systemd
+        env:
+          BILLET_SYSTEMD_LIFECYCLE_CONFIG: ${{ runner.temp }}/lifecycle/host.yaml
+          BILLET_SYSTEMD_LIFECYCLE_KEY: ${{ runner.temp }}/lifecycle/key.pem
+        run: scripts/test-systemd-lifecycle.sh
+
+      # CANCELLED OR FAILED, the scale set goes: the container's own teardown is its last
+      # step, so a run that stopped before it leaves the set on GitHub.
+      - name: Remove this run's scale set
+        if: ${{ always() && steps.lifecycle.outcome != 'skipped' }}
+        run: |
+          docker rm -f billet-systemd-lifecycle >/dev/null 2>&1 || true
+          "$RUNNER_TEMP/lifecycle/billet" teardown --tier "$TIER" --yes --config "$RUNNER_TEMP/lifecycle/here.yaml"
+
+      - name: Remove the key
+        if: always()
+        run: rm -rf "$RUNNER_TEMP/lifecycle"
