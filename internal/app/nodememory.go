@@ -88,26 +88,29 @@ func nodeMemoryGuardLine(cfg *config.Config, meminfo, pressure string) (string, 
 		verdict), nil
 }
 
-// runningSource is what names the leases whose guests this node has running; the
-// node runtime's runner is one.
+// runningSource is what names the leases whose guests this node launched and has
+// running, and what the guests it adopted hold; the node runtime's runner is one.
 type runningSource interface {
 	RunningLeases() []string
+	AdoptedMemory() map[string]int64
 }
 
 // nodeMemoryReading is one reading of this guarded node's host: the leases whose
-// guests it has running, read FIRST, so a guest that starts before MemAvailable is
-// read is counted against the reading rather than taken as included in it, then
-// MemAvailable and memory pressure. A sampling that took longer than bound is not
+// guests it has running and what its adopted guests hold, read FIRST, so a guest that
+// starts, or takes memory, before MemAvailable is read is counted against the reading
+// rather than taken as included in it, then MemAvailable and memory pressure. A sampling that took longer than bound is not
 // sent: a reading must describe one moment.
 func nodeMemoryReading(guests runningSource, meminfo, pressure string, bound time.Duration,
 ) (nodeapi.MemoryReportRequest, bool) {
 	start := time.Now()
-	running := guests.RunningLeases()
+	running, adopted := guests.RunningLeases(), guests.AdoptedMemory()
 
 	available, full, ok := readHostMemory(meminfo, pressure)
 	if !ok || time.Since(start) > bound {
 		return nodeapi.MemoryReportRequest{}, false
 	}
 
-	return nodeapi.MemoryReportRequest{AvailableBytes: available, FullPressure: full, RunningLeases: running}, true
+	return nodeapi.MemoryReportRequest{
+		AvailableBytes: available, FullPressure: full, RunningLeases: running, AdoptedMemory: adopted,
+	}, true
 }

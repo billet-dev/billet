@@ -152,17 +152,14 @@ func (r *Runner) resumeMonitoring(ctx context.Context, lease *alloc.Lease, inst 
 	if r.monitor.Measuring(inst.Name) {
 		return
 	}
-	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), usageReportLimit)
-	defer cancel()
-
-	target, err := src.UsageTarget(ctx, inst.ID)
+	target, err := r.adoptedTarget(ctx, src, lease.ID, inst)
 	if err != nil {
 		r.log.Warn("could not find where an adopted job's host counters are; the next recovery tries "+
 			"again", "runner", inst.Name, "error", err)
 		return
 	}
 	cp := r.takeCheckpoint(inst.Name)
-	err = r.monitor.Resume(inst.Name, usageTargetOf(target), lease.VCPU, cp)
+	err = r.monitor.Resume(inst.Name, target, lease.VCPU, cp)
 
 	// A SERIES NOBODY WILL END IS FORGOTTEN AT ONCE: the entry may have settled
 	// its report, or been released, while the counters were being found, and

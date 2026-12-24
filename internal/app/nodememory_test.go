@@ -130,6 +130,38 @@ type fixedRunning []string
 
 func (f fixedRunning) RunningLeases() []string { return f }
 
+func (f fixedRunning) AdoptedMemory() map[string]int64 { return map[string]int64{"adopted": 3 << 30} }
+
+// grownGuest is a runner whose adopted guest takes memory, or whose reading is late,
+// while it is asked: it rewrites the host's meminfo as it answers.
+type grownGuest struct {
+	fixedRunning
+	take func()
+}
+
+func (g grownGuest) AdoptedMemory() map[string]int64 {
+	g.take()
+
+	return map[string]int64{"adopted": 3 << 30}
+}
+
+// WHAT ADOPTED GUESTS HOLD IS READ BEFORE MemAvailable (#2564), so what one takes in
+// between is counted twice and never missed.
+func TestAdoptedMemoryIsReadBeforeWhatTheHostHasAvailable(t *testing.T) {
+	t.Parallel()
+
+	info, pressure := procFiles(t, meminfo, memoryPressure)
+	guests := grownGuest{take: func() {
+		if err := os.WriteFile(info, []byte("MemAvailable: 1024 kB\n"), 0o600); err != nil {
+			t.Error(err)
+		}
+	}}
+	r, ok := nodeMemoryReading(guests, info, pressure, time.Minute)
+	if !ok || r.AvailableBytes != 1<<20 || r.AdoptedMemory["adopted"] != 3<<30 {
+		t.Fatalf("read %+v, %v; want what the host had after the guest was read", r, ok)
+	}
+}
+
 // A NODE'S READING NAMES THE LEASES WHOSE GUESTS IT HAS RUNNING, beside MemAvailable
 // and pressure, and none when it cannot read its memory or took too long to.
 func TestANodesReadingNamesItsRunningGuests(t *testing.T) {
@@ -137,7 +169,8 @@ func TestANodesReadingNamesItsRunningGuests(t *testing.T) {
 
 	info, pressure := procFiles(t, meminfo, memoryPressure)
 	r, ok := nodeMemoryReading(fixedRunning{"l1", "l2"}, info, pressure, time.Minute)
-	if !ok || len(r.RunningLeases) != 2 || r.AvailableBytes != 297828744*1024 || r.FullPressure != 0.12 {
+	if !ok || len(r.RunningLeases) != 2 || r.AvailableBytes != 297828744*1024 || r.FullPressure != 0.12 ||
+		r.AdoptedMemory["adopted"] != 3<<30 {
 		t.Fatalf("read %+v, %v", r, ok)
 	}
 

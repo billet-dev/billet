@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"strconv"
 	"testing"
 	"time"
 
@@ -57,20 +58,27 @@ func TestAReadingAnswersOnlyForItsProcess(t *testing.T) {
 	before := time.Now()
 	if code := post("inc-1", nodeapi.MemoryReportRequest{
 		AvailableBytes: 40 << 30, FullPressure: 0.5, RunningLeases: []string{"l1", "l2"},
+		AdoptedMemory: map[string]int64{"l3": 7 << 30},
 	}); code !=
 		http.StatusNoContent {
 		t.Fatalf("a reading was answered %d", code)
 	}
 	r, ok := p.MemoryReading("host-1", "inc-1")
 	if !ok || r.Available != 40*config.GiB || r.FullPressure != 0.5 || !r.Running["l1"] || !r.Running["l2"] ||
-		len(r.Running) != 2 || r.At.Before(before) {
+		len(r.Running) != 2 || len(r.Adopted) != 1 || r.Adopted["l3"] != 7*config.GiB || r.At.Before(before) {
 		t.Fatalf("read back %+v, %v", r, ok)
 	}
 	if _, ok := p.MemoryReading("host-1", "inc-2"); ok {
 		t.Fatal("another process's reading answered for this one")
 	}
 
+	crowd := make(map[string]int64, nodeapi.MaxRunningLeases+1)
+	for i := range nodeapi.MaxRunningLeases + 1 {
+		crowd[strconv.Itoa(i)] = 1
+	}
+
 	for _, bad := range []nodeapi.MemoryReportRequest{
+		{AdoptedMemory: map[string]int64{"l1": 1, "l3": -1}}, {AdoptedMemory: crowd},
 		{AvailableBytes: -1}, {FullPressure: -0.1}, {FullPressure: 100.5},
 		{RunningLeases: make([]string, nodeapi.MaxRunningLeases+1)},
 	} {
