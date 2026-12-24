@@ -66,7 +66,7 @@ func TestAHeldTrashEntryIsAskedAboutAgainOnlyWhenItCanHaveChanged(t *testing.T) 
 		t.Fatal("a held entry was asked about again with nothing removed and inside the recheck")
 	}
 
-	// THE CHILD LEAVES, so the entry it held is due at once, and so is every other.
+	// THE CHILD LEAVES, so the entry it held is due at once, and no other.
 	if err := c.removeCacheImage(t.Context(), child); err != nil {
 		t.Fatalf("removeCacheImage: %v", err)
 	}
@@ -79,14 +79,15 @@ func TestAHeldTrashEntryIsAskedAboutAgainOnlyWhenItCanHaveChanged(t *testing.T) 
 		t.Error("the entry its child no longer held is still in the trash")
 	}
 
-	if asks("id-timed") != 2 {
-		t.Fatalf("a removal did not make the other held entry due: asked %d times", asks("id-timed"))
+	if asks("id-timed") != 1 {
+		t.Fatalf("a removal of another writer's generation made this one due: asked %d times", asks("id-timed"))
 	}
 
 	// AND WITH NOTHING REMOVED, THE RECHECK MAKES IT DUE, for a child another node
 	// removed. The hold dates from the refusal, not from the passes that skipped
 	// it, or passes a few minutes apart would postpone it for ever.
-	refused := clock
+	refused := clock.Add(-10 * time.Minute)
+	clock = refused
 
 	for range 3 {
 		clock = clock.Add(trashHeldRecheck / 4)
@@ -95,7 +96,7 @@ func TestAHeldTrashEntryIsAskedAboutAgainOnlyWhenItCanHaveChanged(t *testing.T) 
 			t.Fatalf("PurgeTrash: %v", err)
 		}
 
-		if asks("id-timed") != 2 {
+		if asks("id-timed") != 1 {
 			t.Fatal("a held entry was asked about again inside the recheck")
 		}
 	}
@@ -106,7 +107,7 @@ func TestAHeldTrashEntryIsAskedAboutAgainOnlyWhenItCanHaveChanged(t *testing.T) 
 		t.Fatalf("PurgeTrash: %v", err)
 	}
 
-	if asks("id-timed") != 3 {
+	if asks("id-timed") != 2 {
 		t.Fatalf("a held entry was not asked about once the recheck passed: asked %d times", asks("id-timed"))
 	}
 

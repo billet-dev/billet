@@ -177,9 +177,15 @@ func TestARealGenerationInTheTrashIsKeptWhileAnythingReadsIt(t *testing.T) {
 	}
 
 	must("trash", "mv", open)
-	if err := purge(); err == nil || !inTrash(open) {
-		t.Fatalf("PurgeTrash = %v, want the generation held open kept and said", err)
+	// ANOTHER CLIENT DELETING IT IS REFUSED THE SAME WAY, so it is said only once it has lasted.
+	if err := purge(); err != nil || !inTrash(open) {
+		t.Fatalf("PurgeTrash = %v, want the generation held open kept and nothing said yet", err)
 	}
+	c.clock = func() time.Time { return time.Now().Add(refusedLimit) }
+	if err := purge(); err == nil || !inTrash(open) {
+		t.Fatalf("PurgeTrash an hour on = %v, want the generation held open kept and said", err)
+	}
+	c.clock = time.Now
 
 	stop()
 	if err := holder.Wait(); err == nil {
@@ -188,7 +194,7 @@ func TestARealGenerationInTheTrashIsKeptWhileAnythingReadsIt(t *testing.T) {
 
 	// A KILLED CLIENT'S WATCH OUTLIVES IT FOR ABOUT HALF A MINUTE.
 	for range 12 {
-		if err = purge(); err == nil {
+		if err = purge(); err == nil && !inTrash(open) {
 			break
 		}
 		time.Sleep(5 * time.Second)
