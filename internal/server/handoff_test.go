@@ -342,6 +342,10 @@ func TestAHandoffClosesASessionStillBeingOpened(t *testing.T) {
 	for name, c := range map[string]struct {
 		answers bool
 		err     error
+		// oldHeld leaves the old session unclosed, as a recovery whose close failed does,
+		// and oldErr is what closing it answers.
+		oldHeld bool
+		oldErr  error
 		want    string
 		closes  int
 		took    time.Duration
@@ -349,15 +353,24 @@ func TestAHandoffClosesASessionStillBeingOpened(t *testing.T) {
 		"opened":         {answers: true, want: handoffSessionClosed, closes: 1, took: time.Second},
 		"failed":         {answers: true, err: refused, want: handoffSessionLeft, took: time.Second},
 		"never answered": {want: handoffSessionLeft, took: handoffCloseGrace},
+		"failed over a session still held": {answers: true, err: refused, oldHeld: true,
+			want: handoffSessionLeft, took: time.Second},
+		"never answered over a session still held": {oldHeld: true, want: handoffSessionLeft, took: handoffCloseGrace},
+		"opened over a session that would not close": {answers: true, oldHeld: true, oldErr: refused,
+			want: handoffSessionClosed, closes: 1, took: time.Second},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 
 			synctest.Test(t, func(t *testing.T) {
-				old, opened := &fakeSession{}, &fakeSession{}
+				old, opened := &fakeSession{onClose: func(context.Context) error { return c.oldErr }}, &fakeSession{}
+				oldCloses := 0
+				if c.oldHeld {
+					oldCloses = 1
+				}
 				opening := make(chan openedSession, 1)
 				l := NewListener(nil, "tier", old)
-				l.sessionClosed, l.opening = true, opening
+				l.sessionClosed, l.opening = !c.oldHeld, opening
 
 				if c.answers {
 					time.AfterFunc(time.Second, func() { opening <- openedSession{session: opened, err: c.err} })
@@ -369,9 +382,9 @@ func TestAHandoffClosesASessionStillBeingOpened(t *testing.T) {
 				if took := time.Since(began); said != c.want || took != c.took {
 					t.Errorf("the handoff said %q after %s, want %q after %s", said, took, c.want, c.took)
 				}
-				if old.closes() != 0 || opened.closes() != c.closes {
-					t.Errorf("closed the old session %d time(s) and the new one %d, want 0 and %d",
-						old.closes(), opened.closes(), c.closes)
+				if old.closes() != oldCloses || opened.closes() != c.closes {
+					t.Errorf("closed the old session %d time(s) and the new one %d, want %d and %d",
+						old.closes(), opened.closes(), oldCloses, c.closes)
 				}
 			})
 		})
@@ -383,9 +396,11 @@ func TestAHandoffFencedBeforeItsCloseLeavesItsSession(t *testing.T) {
 	t.Parallel()
 
 	session := &fakeSession{}
-	l := NewListener(nil, "tier", session, WithLeadershipLostCheck(func() bool { return true }))
+	log := &drainLog{}
+	l := NewListener(nil, "tier", session, log.option(), WithLeadershipLostCheck(func() bool { return true }))
 
-	if said := l.closeForHandoff(t.Context()); said != handoffSessionLeft || session.closes() != 0 {
+	if said := l.closeForHandoff(t.Context()); said != handoffSessionLeft || session.closes() != 0 ||
+		!log.saw("replaced as controller") {
 		t.Errorf("a fenced handoff said %q and closed %d session(s), want %q and 0", said, session.closes(),
 			handoffSessionLeft)
 	}

@@ -317,7 +317,14 @@ func (p *protocolProbe) open() {
 func (p *protocolProbe) poll(capacity int) *server.Message {
 	p.t.Helper()
 
-	ctx, cancel := context.WithTimeout(p.t.Context(), 2*time.Minute)
+	return p.pollOn(p.t.Context(), capacity)
+}
+
+// pollOn is poll under a context of its own, whose end cancels the poll as a stop does.
+func (p *protocolProbe) pollOn(parent context.Context, capacity int) *server.Message {
+	p.t.Helper()
+
+	ctx, cancel := context.WithTimeout(parent, 2*time.Minute)
 	defer cancel()
 
 	p.mu.Lock()
@@ -914,7 +921,7 @@ func (p *protocolProbe) measureU10() {
 	variant := envOr("BILLET_LIVE_U10", "unacknowledged")
 	if variant == "expiring" || variant == "expiring-abandoned" {
 		p.find("u10_variant", variant)
-		p.measureExpiry(ask, gap, rounds, variant == "expiring-abandoned")
+		p.measureExpiry(ask, rounds, variant == "expiring-abandoned")
 
 		return
 	}
@@ -1027,13 +1034,16 @@ func (p *protocolProbe) measureU10() {
 	p.closeAndDelete()
 }
 
-// measureExpiry is a stop whose gap holds an assignment's five minutes: BILLET_LIVE_ROUNDS
-// jobs are assigned, acknowledged and given no runner, the session is closed (or, abandoned,
-// only dropped, as a killed control plane leaves it) BILLET_LIVE_U10_AFTER (default 4m40s)
-// after the first arrived, and another is opened BILLET_LIVE_U10_GAP later, or as soon as
-// GitHub allows. It then listens for BILLET_LIVE_U10_LISTEN (default 8m) and says when each
-// job was cancelled and assigned again.
-func (p *protocolProbe) measureExpiry(ask func(string), gap time.Duration, jobs int, abandon bool) {
+// measureExpiry is a stop whose gap holds an assignment's five minutes. BILLET_LIVE_ROUNDS
+// jobs are assigned, acknowledged and given no runner while the session goes on polling, as
+// a listener does; BILLET_LIVE_U10_AFTER (default 4m40s) after the first arrived the poll is
+// cancelled and the session closed, or, abandoned, only dropped, as a killed control plane
+// leaves it; another is opened BILLET_LIVE_U10_GAP (default 45s) later, or as soon as GitHub
+// allows, and listened on for BILLET_LIVE_U10_LISTEN (default 8m). Only a job whose own five
+// minutes fell while no session was open is judged, by whether it was assigned again.
+func (p *protocolProbe) measureExpiry(ask func(string), jobs int, abandon bool) {
+	const kept = 5 * time.Minute
+
 	p.open()
 
 	for i := 1; i <= jobs; i++ {
@@ -1042,49 +1052,64 @@ func (p *protocolProbe) measureExpiry(ask func(string), gap time.Duration, jobs 
 
 	var first time.Time
 
+	arrived := map[int64]time.Time{}
 	timeline := map[int64][]string{}
-	note := func(msg *server.Message) {
-		if msg == nil {
-			return
-		}
+	assignedAgain := map[int64]bool{}
+	at := func() string { return time.Since(first).Round(100 * time.Millisecond).String() }
 
-		if first.IsZero() && len(msg.Assigned) > 0 {
-			first = time.Now()
-		}
+	listen := func(until time.Time) {
+		for time.Now().Before(until) && p.t.Context().Err() == nil {
+			polling, stop := context.WithDeadline(p.t.Context(), until)
+			msg := p.pollOn(polling, jobs+2)
+			stop()
 
-		for _, j := range jobsOf(msg) {
-			timeline[j.RunID] = append(timeline[j.RunID], fmt.Sprintf("%s %s %s %s",
-				time.Since(first).Round(100*time.Millisecond), j.Kind, j.JobID, j.Result))
+			if msg == nil {
+				continue
+			}
+
+			if first.IsZero() && len(msg.Assigned) > 0 {
+				first = time.Now()
+			}
+
+			for _, j := range jobsOf(msg) {
+				timeline[j.RunID] = append(timeline[j.RunID], fmt.Sprintf("%s %s %s %s", at(), j.Kind, j.JobID, j.Result))
+			}
+
+			for i := range msg.Assigned {
+				run := msg.Assigned[i].RunID
+				if _, again := arrived[run]; again {
+					assignedAgain[run] = true
+				} else {
+					arrived[run] = time.Now()
+				}
+			}
 		}
 	}
 
-	for deadline := time.Now().Add(5 * time.Minute); len(timeline) < jobs; {
+	for deadline := time.Now().Add(20 * time.Minute); first.IsZero(); {
 		if time.Now().After(deadline) || p.t.Context().Err() != nil {
-			p.t.Fatalf("%d of %d jobs were assigned within 5 minutes", len(timeline), jobs)
+			p.t.Fatal("no job was assigned within 20 minutes")
 		}
 
-		note(p.poll(jobs + 2))
+		listen(time.Now().Add(time.Minute))
 	}
 
-	select {
-	case <-time.After(time.Until(first.Add(durationOr("BILLET_LIVE_U10_AFTER", 4*time.Minute+40*time.Second)))):
-	case <-p.t.Context().Done():
-		p.t.Fatal("the test ended before the stop")
-	}
+	listen(first.Add(durationOr("BILLET_LIVE_U10_AFTER", 4*time.Minute+40*time.Second)))
 
 	if !abandon {
 		p.closeSession()
 	}
 
-	p.find("no_session_from", time.Since(first).Round(100*time.Millisecond).String())
+	gone := time.Now()
+	p.find("no_session_from", at())
 
 	select {
-	case <-time.After(gap):
+	case <-time.After(durationOr("BILLET_LIVE_U10_GAP", 45*time.Second)):
 	case <-p.t.Context().Done():
 		p.t.Fatal("the test ended with its session closed")
 	}
 
-	refusals := 0
+	held := 0
 
 	for {
 		next, err := p.client.Session(probeCtx(p.t), p.set.ID, envOr("BILLET_LIVE_OWNER", "billet-measure"))
@@ -1097,7 +1122,11 @@ func (p *protocolProbe) measureExpiry(ask func(string), gap time.Duration, jobs 
 			break
 		}
 
-		refusals++
+		p.record(protocolEvent{Error: fmt.Sprintf("open a successor: %v", err)})
+
+		if errors.Is(err, server.ErrSessionHeld) {
+			held++
+		}
 
 		select {
 		case <-time.After(5 * time.Second):
@@ -1106,15 +1135,31 @@ func (p *protocolProbe) measureExpiry(ask func(string), gap time.Duration, jobs 
 		}
 	}
 
-	p.find("refusals", refusals)
-	p.find("no_session_until", time.Since(first).Round(100*time.Millisecond).String())
+	back := time.Now()
+	p.find("refused_as_held", held)
+	p.find("no_session_until", at())
 
-	listen := durationOr("BILLET_LIVE_U10_LISTEN", 8*time.Minute)
-	for opened := time.Now(); time.Since(opened) < listen && p.t.Context().Err() == nil; {
-		note(p.poll(jobs + 2))
+	if abandon && held == 0 {
+		p.t.Error("the abandoned session was not held, so this run models no killed control plane")
+	}
+
+	listen(back.Add(durationOr("BILLET_LIVE_U10_LISTEN", 8*time.Minute)))
+
+	judged := map[int64]bool{}
+
+	for run, came := range arrived {
+		if due := came.Add(kept); due.After(gone) && due.Add(10*time.Second).Before(back) {
+			judged[run] = assignedAgain[run]
+		}
 	}
 
 	p.find("timeline", timeline)
+	p.find("assigned_again_by_run_whose_deadline_fell_in_the_gap", judged)
+
+	if len(judged) == 0 {
+		p.t.Error("no job's five minutes fell while no session was open, so this run measured nothing")
+	}
+
 	p.closeAndDelete()
 }
 

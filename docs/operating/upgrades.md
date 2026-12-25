@@ -394,7 +394,7 @@ The Ansible role refuses its own binary transaction on a retained-node host befo
 
 The mark is raised even when there is nothing to install: finding the release already present is still acting on a decision, and accepting without raising it lets a delayed older instruction downgrade the machine. It is also read again *under* the claim, because the first read is of a file nothing was holding still.
 
-## After a restart, a control plane waits for its own session
+## After it is killed, a control plane waits for its own session
 
 A message session is single-holder, and GitHub does not let a successor displace one an abandoned control plane left behind — measured against a real organization, not assumed. So a control plane that was killed rather than stopped cleanly finds its own session still outstanding and **waits for GitHub to expire it**, logging:
 
