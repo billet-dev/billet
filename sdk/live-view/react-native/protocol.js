@@ -27,8 +27,7 @@ export function viewerURL(viewerUrl) {
   return url;
 }
 
-// isViewer says a navigation or a message is of the viewer page itself: the WebView
-// shows nothing else.
+// isViewer says a navigation is to the viewer page itself: the WebView shows nothing else.
 export function isViewer(candidate, viewerUrl) {
   const want = viewerURL(viewerUrl);
   if (!want) {
@@ -40,6 +39,15 @@ export function isViewer(candidate, viewerUrl) {
   } catch {
     return false;
   }
+}
+
+// fromViewer says a message's sender, as the WebView names it, is the viewer page: iOS names the
+// page's address, and Android its origin alone (react-native-webview 14.0.1, measured 2026-12-24).
+// AN ORIGIN SAYS NOT WHICH DOCUMENT OF IT SPOKE, and need not: the WebView is taken to the viewer page
+// alone, and openScript's script gives the token to no other document.
+export function fromViewer(from, viewerUrl) {
+  const want = viewerURL(viewerUrl);
+  return !!want && (from === want.origin || isViewer(from, viewerUrl));
 }
 
 // openScript is the script the wrapper injects once the page said it is ready: it hands
