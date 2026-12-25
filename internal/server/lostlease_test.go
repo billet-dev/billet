@@ -505,3 +505,63 @@ func TestAShutdownLeavesALostJobRunning(t *testing.T) {
 		}
 	})
 }
+
+// A RETRY THAT BEGINS WHILE THE COMPLETION IS BEING TAKEN IN carries no result, though the
+// lease is back in hand by then. It leaves the machine for the completion to end.
+func TestALostJobsRetryDoesNotOutrunItsCompletion(t *testing.T) {
+	t.Parallel()
+
+	synctest.Test(t, func(t *testing.T) {
+		f := newLostJob(t)
+		f.registry.busy[f.name] = false
+
+		f.l.mu.Lock()
+		f.l.running[7] = f.lease
+		f.l.mu.Unlock()
+		f.l.retryCleanup(t.Context())
+		if len(f.destroyed) != 0 {
+			t.Fatalf("destroyed %v with results %q before the completion was read", f.destroyed, f.results)
+		}
+	})
+}
+
+// AN OPERATOR'S FORCE DOES NOT WAIT for a result once GitHub has removed the runner, and a
+// stop takes a machine whose runner is already gone, since nothing else would.
+func TestALostJobsMachineWaitsForNoForceOrStop(t *testing.T) {
+	t.Parallel()
+
+	for name, force := range map[string]bool{"a force": true, "a stop": false} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			synctest.Test(t, func(t *testing.T) {
+				f := newLostJob(t)
+				f.registry.busy[f.name] = false
+				if !force {
+					f.l.retryCleanup(t.Context())
+				}
+
+				done := f.l.destroyAll(t.Context(), force, nil)
+				if !done[7] || !slices.Equal(f.destroyed, []int64{7}) {
+					t.Errorf("done %v, destroyed %v; want the machine gone", done, f.destroyed)
+				}
+			})
+		})
+	}
+}
+
+// A FORCE ASKS GITHUB ABOUT A LOST JOB TOO, by the runner its lost lease names, and a
+// refusal keeps the machine.
+func TestAForceDoesNotEndALostJobGitHubStillRuns(t *testing.T) {
+	t.Parallel()
+
+	synctest.Test(t, func(t *testing.T) {
+		f := newLostJob(t)
+
+		done := f.l.destroyAll(t.Context(), true, nil)
+		if done[7] || len(f.destroyed) != 0 || !slices.Contains(f.registry.names, f.name) {
+			t.Errorf("done %v, destroyed %v, asked of %v; want GitHub asked and the job kept",
+				done, f.destroyed, f.registry.names)
+		}
+	})
+}

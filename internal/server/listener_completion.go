@@ -966,7 +966,24 @@ func (l *Listener) complete(ctx context.Context, job dispatch.Job) {
 
 	l.notHeld(job.RequestID)
 
-	if err := l.destroyCompleted(ctx, job, before, beforeOutcome); err != nil {
+	lost := l.lostLease(job.RequestID)
+
+	var err error
+	if lost != nil && job.Result == "" {
+		err = l.destroyLost(ctx, job, lost)
+	} else {
+		err = l.destroyCompleted(ctx, job, before, beforeOutcome)
+	}
+
+	if errors.Is(err, errCompletionAwaited) || errors.Is(err, errCompletionArrived) {
+		l.log.Info("a job whose lease this control plane lost has left GitHub; its machine is "+
+			"destroyed once its result is read, or after a short wait for it",
+			"tier", l.tier, "request", job.RequestID, "reason", err)
+
+		return
+	}
+
+	if err != nil {
 		// THE RUNNER IS HOLDING IT, SO THIS LISTENER LETS GO.
 		//
 		// A backend whose teardown is asynchronous cannot answer this call with
@@ -1072,19 +1089,12 @@ func (l *Listener) complete(ctx context.Context, job dispatch.Job) {
 		// daemon hiccup while cleaning up ONE finished job would take down the
 		// fleet. That is the same disproportion already rejected for an unbacked
 		// assignment.
-		lost := l.lostLease(job.RequestID)
-
-		switch {
-		case errors.Is(err, errCompletionAwaited), errors.Is(err, errCompletionArrived):
-			l.log.Info("a job whose lease this control plane lost has left GitHub; its machine is "+
-				"destroyed once its result is read, or after a short wait for it",
-				"tier", l.tier, "request", job.RequestID, "reason", err)
-		case lost != nil && job.Result == "":
+		if lost != nil && job.Result == "" {
 			l.log.Warn("left a job running whose lease this control plane lost: its runner is not "+
 				"proved gone from GitHub, or its host could not end it; its capacity stays held and "+
 				"this is tried again",
 				"tier", l.tier, "request", job.RequestID, "lease", lost.ID, "error", err)
-		default:
+		} else {
 			l.log.Error("could not destroy the compute for a finished job; keeping its capacity "+
 				"held and retrying, because releasing it now would let another tier use a "+
 				"machine this job may still be on",
@@ -1370,6 +1380,21 @@ func (l *Listener) lostLease(requestID int64) *alloc.Lease {
 	return nil
 }
 
+// destroyLost destroys the compute of a job whose lease this listener lost, and whose
+// result it has not read: only once the runner is gone from GitHub, and then only once the
+// wait for that result is over.
+func (l *Listener) destroyLost(ctx context.Context, job dispatch.Job, lost *alloc.Lease) error {
+	if _, err := l.deregisterCompleted(ctx, job, lost); err != nil {
+		return err
+	}
+
+	if err := l.awaitLostCompletion(job.RequestID); err != nil {
+		return err
+	}
+
+	return l.runner.Destroy(ctx, job.RequestID)
+}
+
 func (l *Listener) destroyCompleted(
 	ctx context.Context,
 	job dispatch.Job,
@@ -1383,11 +1408,6 @@ func (l *Listener) destroyCompleted(
 		}
 		if _, err := l.deregisterCompleted(ctx, job, named); err != nil {
 			return err
-		}
-		if lease == nil && named != nil && job.Result == "" {
-			if err := l.awaitLostCompletion(job.RequestID); err != nil {
-				return err
-			}
 		}
 	}
 	if outcome == "" {

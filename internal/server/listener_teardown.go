@@ -202,8 +202,9 @@ func (l *Listener) destroyAll(
 		}
 
 		// A JOB WHOSE LEASE WAS LOST MAY STILL BE RUNNING, and stopping says nothing about it. Its
-		// host keeps it and the next process recovers it, as it does a running one.
-		if entry.lost != nil && entry.job.Result == "" && !includeRunning {
+		// host keeps it and the next process recovers it, as it does a running one. One whose
+		// runner GitHub confirmed gone runs nothing, and nothing else would ask for its machine.
+		if entry.lost != nil && entry.job.Result == "" && entry.gone.IsZero() && !includeRunning {
 			lost = append(lost, id)
 
 			continue

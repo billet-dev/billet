@@ -238,7 +238,11 @@ func (l *Listener) launchSettled(ctx context.Context, lease *alloc.Lease, job di
 			"compute, which is no longer backed by any capacity",
 			"tier", l.tier, "request", job.RequestID, "lease", lease.ID)
 
-		if destroyErr := l.destroyCompleted(ctx, job, lease, alloc.PhaseFailed); destroyErr != nil {
+		if destroyErr := l.destroyCompleted(ctx, job, lease, alloc.PhaseFailed); errors.Is(destroyErr, dispatch.ErrCustody) {
+			l.log.Info("the compute whose lease was reclaimed was asked to stop and is not confirmed "+
+				"gone; its node is holding it until it is",
+				"tier", l.tier, "request", job.RequestID)
+		} else if destroyErr != nil {
 			l.log.Error("could not destroy compute whose lease was reclaimed; it is running "+
 				"unaccounted for, and is tried again",
 				"tier", l.tier, "request", job.RequestID, "error", destroyErr)

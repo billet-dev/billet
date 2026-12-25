@@ -128,7 +128,7 @@ const cleanupConcurrency = 16
 // GitHub that hangs would otherwise hold every place a finished job's teardown needs.
 const lostConcurrency = cleanupConcurrency / 2
 
-// lostCompletionWait is how long a lost lease's compute is kept once its runner is gone
+// lostCompletionWait is the least a lost lease's compute is kept once its runner is gone
 // from GitHub. A runner goes as its job ends, before the completion is read, and only a
 // destroy that carries the result publishes the job's cache and honours a failed job's hold.
 const lostCompletionWait = time.Minute
@@ -153,6 +153,7 @@ func (l *Listener) awaitLostCompletion(requestID int64) error {
 		return errCompletionArrived
 	case entry.gone.IsZero():
 		entry.gone, entry.wait = time.Now(), 0
+		entry.at = entry.gone.Add(lostCompletionWait)
 
 		return errCompletionAwaited
 	case time.Since(entry.gone) < lostCompletionWait:
