@@ -46,6 +46,7 @@ Each invariant below is one line here and stated in full, with the incident or m
 
 - **A hold delays a destroy a completion already asked for, and never authorises one; a pool member's retirement asks about it too.**
 - **Compute billet cannot account for is a named state, never resold.**
+- **A pool member's retirement asks only the host its lease records, and a host that cannot answer keeps its capacity held (#2624).**
 - **`Recover` runs at every registration, not only at start, so what it finds includes this process's own jobs (#227).**
 - **A drain waits for compute, not for entries.**
 - **Quarantine holds capacity for compute nobody has accounted for.**

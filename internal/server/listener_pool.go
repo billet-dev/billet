@@ -701,6 +701,26 @@ func (l *Listener) assignPoolSlot(ctx context.Context) (*alloc.Lease, dispatch.J
 	return lease, dispatch.Job{RequestID: requestID}, nil
 }
 
+// destroyRetired withdraws a retiring member's registration and removes its compute.
+//
+// ASKED OF THE HOST ITS LEASE RECORDS, where it records one (#2624): asked of every host,
+// one that did not answer kept this tier waiting for a runner that was never there. A
+// lease with no host may have been handed to any of them, so then all are asked.
+func (l *Listener) destroyRetired(ctx context.Context, job dispatch.Job, lease *alloc.Lease) error {
+	runner, ok := l.runner.(dispatch.HostDestroyer)
+	if !ok || lease == nil || lease.Node == "" {
+		return l.destroyCompleted(ctx, job, lease, alloc.PhaseDone)
+	}
+
+	if !l.deregisteredWhenParked(job) {
+		if _, err := l.deregisterCompleted(ctx, job, lease); err != nil {
+			return err
+		}
+	}
+
+	return runner.DestroyOn(ctx, job.RequestID, lease.Node)
+}
+
 // retirePoolMember removes routing before compute, then returns its capacity.
 // The retiring row is the crash-recovery journal: any failed phase is retried on
 // the next scale-set message before another idle member is selected.
@@ -737,7 +757,7 @@ func (l *Listener) retirePoolMember(ctx context.Context, member alloc.PoolRunner
 	}
 	job := dispatch.Job{RequestID: member.LaunchRequestID, RunnerID: member.RunnerID,
 		RunnerName: member.RunnerName}
-	if err := l.destroyCompleted(ctx, job, lease, alloc.PhaseDone); err != nil {
+	if err := l.destroyRetired(ctx, job, lease); err != nil {
 		if errors.Is(err, dispatch.ErrCustody) {
 			// KEPT UNTIL CUSTODY SETTLES. A recovery tombstone is the fence that
 			// stops a delayed JobStarted recreating a busy binding after the node
