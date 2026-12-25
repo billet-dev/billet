@@ -29,6 +29,7 @@ import (
 	"github.com/billet-dev/billet/internal/nodeplane"
 	"github.com/billet-dev/billet/internal/pgdump"
 	"github.com/billet-dev/billet/internal/state"
+	"github.com/billet-dev/billet/internal/state/ledgertest"
 	"github.com/billet-dev/billet/internal/wirecert"
 )
 
@@ -184,6 +185,18 @@ type ledgerSide struct {
 	name string
 	// dsn is the database, or empty for SQLite.
 	dsn state.DSN
+}
+
+// seeded is dir with a migrated ledger already in it, on SQLite, for the source: the target's
+// comes from the archive, and a PostgreSQL side's database is not in dir.
+func (s ledgerSide) seeded(t *testing.T, dir string) string {
+	t.Helper()
+
+	if s.dsn == "" {
+		ledgertest.Seed(t, dir)
+	}
+
+	return dir
 }
 
 func (s ledgerSide) open(t *testing.T, dir string) (*state.DB, error) {
@@ -637,7 +650,7 @@ func rehearseServingTheFleet(t *testing.T, sourceSide, targetSide ledgerSide) {
 	root := t.TempDir()
 
 	// ---- The deployment somebody is running.
-	source := startControlPlane(t, filepath.Join(root, "source"), sourceSide)
+	source := startControlPlane(t, sourceSide.seeded(t, filepath.Join(root, "source")), sourceSide)
 
 	bundle := source.issueBundle(t, rehearsalNode)
 
@@ -758,7 +771,7 @@ func TestARestoredControlPlaneRefusesANodeFromAnotherDeployment(t *testing.T) {
 	root := t.TempDir()
 	sqliteSide, _ := sqliteSides(t)
 
-	source := startControlPlane(t, filepath.Join(root, "source"), sqliteSide)
+	source := startControlPlane(t, sqliteSide.seeded(t, filepath.Join(root, "source")), sqliteSide)
 
 	key, err := appKeyPEM()
 	if err != nil {
