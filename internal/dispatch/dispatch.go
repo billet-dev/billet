@@ -57,6 +57,14 @@ type BoundCompletionAwareRunner interface {
 	) error
 }
 
+// HostDestroyer is a Runner that can ask one named host to remove a request's compute.
+//
+// It is for a request whose lease the ledger records on that host: no other host is
+// asked, and one that cannot be asked is ErrCustody, never proof the compute is gone.
+type HostDestroyer interface {
+	DestroyOn(ctx context.Context, requestID int64, host string) error
+}
+
 // ErrCustody means the runner has taken responsibility for a lease's capacity,
 // so the caller must NOT release it.
 //

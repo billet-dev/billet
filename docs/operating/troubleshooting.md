@@ -85,6 +85,36 @@ The failure mode of this system is a job that queues rather than an error. Start
 | `billet drain --wait` never proves clear | a host is off, decommissioned by force, or on a protocol too old to be asked | `billet nodes decommission`, or `--without-compute-proof`, which prints a different conclusion |
 | a CodeBuild registration path shows as unswept | a node registered before wire version 18, or changed its path | upgrade the node; remove the old path's parameters by hand |
 
+### A host that stopped answering
+
+A host can stop answering and still look alive: its Docker hangs, say, while its node process goes on renewing leases, so the control plane never drops it. A tier waiting for that host launches nothing until it answers.
+
+- **Signs:** jobs queue for one tier while others run, `billet status` shows that tier's advertisement as minutes old, and the control plane logs `could not retire an idle pool member; its capacity stays held` with `context deadline exceeded`, or a `could not sweep` or `could not tend` line naming the host, again and again.
+- **Not always a fault:** a healthy host busy ending many jobs at once can also be slow to answer. Look at its node's log first; if it is still finishing work, leave it.
+
+**If the host is stuck, take its node out of the fleet.** Its running jobs go on. On Linux, as root on that host:
+
+```bash
+systemctl stop --no-block billet-node
+systemctl kill -s TERM --kill-whom=main billet-node
+systemctl is-active billet-node
+```
+
+The last command says `inactive` within a few seconds; if it goes on saying `deactivating`, send the second signal again. Repair what was stuck, then `systemctl start billet-node`. The node adopts the jobs still running and clears up after any that finished while it was away. Leave its leases alone meanwhile, in `custody` or `quarantine`: its jobs are still running.
+
+Which commands a host needs depends on `node.stop` in its `billet.yaml`:
+
+- **`drain`, the default, and always so for Docker:** both. The first signal alone waits for every running job, up to the unit's 24 hours, and the node counts as present all that time. The second ends the wait, and the node logs `LEFT RUNNING`.
+- **`handoff`, for Firecracker, EC2 and CodeBuild:** the first is normally enough. The node leaves its jobs running, logs `handing over to the next node process`, and exits once any launch it had begun is finished. Send the second only if it is still `deactivating` after a minute: it cancels such a launch, and ends the wait when the node could not tell the control plane it was leaving or a drain was asked for.
+
+These steps were tried on Docker hosts only, on 2026-12-25. The `handoff` line is read from the code, and neither was tried on a stuck Firecracker host. No steps have been tried for a Mac, whose node is a launch agent.
+
+`systemctl kill -s KILL` is the last resort. The node leaves without telling the control plane, which goes on counting it as present: ten minutes when this was tried, on 2026-12-25, since a command was waiting for it.
+
+**`a retiring runner's compute could not be proved gone` needs nothing while its host is coming back**, as in an upgrade or a reboot. The capacity is held on that host until it registers, even if the lease is listed as quarantined meanwhile.
+
+**Before you force a release, be sure the host is gone for good**: scrapped, reinstalled, or its instance terminated. If it comes back, its node ends whatever still runs under the released lease, **a job in the middle of its work included**, and the job is recorded as failed. For a lease in `custody`, a second job may share the first one's room for up to five minutes before that ([#2630](https://github.com/billet-dev/billet/issues/2630)). Then `billet leases quarantined` lists the lease, and `billet leases release <lease> --force` gives its capacity back.
+
 ## Something looks wrong in the cache
 
 | Symptom | Cause | Fix |

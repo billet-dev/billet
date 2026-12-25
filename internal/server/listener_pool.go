@@ -701,6 +701,26 @@ func (l *Listener) assignPoolSlot(ctx context.Context) (*alloc.Lease, dispatch.J
 	return lease, dispatch.Job{RequestID: requestID}, nil
 }
 
+// destroyRetired withdraws a retiring member's registration and removes its compute.
+//
+// ASKED OF THE HOST ITS LEASE RECORDS, where it records one (#2624): asked of every host,
+// one that did not answer kept this tier waiting for a runner that was never there. A
+// lease with no host may have been handed to any of them, so then all are asked.
+func (l *Listener) destroyRetired(ctx context.Context, job dispatch.Job, lease *alloc.Lease) error {
+	runner, ok := l.runner.(dispatch.HostDestroyer)
+	if !ok || lease == nil || lease.Node == "" {
+		return l.destroyCompleted(ctx, job, lease, alloc.PhaseDone)
+	}
+
+	if !l.deregisteredWhenParked(job) {
+		if _, err := l.deregisterCompleted(ctx, job, lease); err != nil {
+			return err
+		}
+	}
+
+	return runner.DestroyOn(ctx, job.RequestID, lease.Node)
+}
+
 // retirePoolMember removes routing before compute, then returns its capacity.
 // The retiring row is the crash-recovery journal: any failed phase is retried on
 // the next scale-set message before another idle member is selected.
@@ -737,12 +757,13 @@ func (l *Listener) retirePoolMember(ctx context.Context, member alloc.PoolRunner
 	}
 	job := dispatch.Job{RequestID: member.LaunchRequestID, RunnerID: member.RunnerID,
 		RunnerName: member.RunnerName}
-	if err := l.destroyCompleted(ctx, job, lease, alloc.PhaseDone); err != nil {
+	if err := l.destroyRetired(ctx, job, lease); err != nil {
 		if errors.Is(err, dispatch.ErrCustody) {
 			// KEPT UNTIL CUSTODY SETTLES. A recovery tombstone is the fence that
 			// stops a delayed JobStarted recreating a busy binding after the node
 			// was already told to tear this guest down. The next reconciliation
 			// retries and forgets it only after custody no longer owns compute.
+			l.reportRetiringHeld(member, lease, err)
 			l.dropPoolMember(member)
 			return
 		}
@@ -786,6 +807,33 @@ func (l *Listener) retirePoolMember(ctx context.Context, member alloc.PoolRunner
 		return
 	}
 	l.dropPoolMember(member)
+
+	l.mu.Lock()
+	delete(l.retiringHeld, member.LeaseID)
+	l.mu.Unlock()
+}
+
+// reportRetiringHeld says once that a retiring member's compute could not be proved gone,
+// and which host its lease records: with that host gone, no node reports it.
+func (l *Listener) reportRetiringHeld(member alloc.PoolRunner, lease *alloc.Lease, err error) {
+	l.mu.Lock()
+	told := l.retiringHeld[member.LeaseID]
+	if l.retiringHeld == nil {
+		l.retiringHeld = map[string]bool{}
+	}
+	l.retiringHeld[member.LeaseID] = true
+	l.mu.Unlock()
+
+	if told {
+		return
+	}
+
+	host := ""
+	if lease != nil {
+		host = lease.Node
+	}
+	l.log.Warn("a retiring runner's compute could not be proved gone; its capacity stays held, "+
+		"and comes back by itself once its host answers", "tier", l.tier, "runner", member.RunnerName, "lease", member.LeaseID, "node", host, "error", err)
 }
 
 // undate forgets GitHub's word on the statistics in hand: the count made from
@@ -829,8 +877,8 @@ const (
 //
 // ONLY WHAT THIS PROCESS REINSTATED, never a runner recovered busy after a
 // restart: recovery inspects that one at GitHub on the node's adoption, and the
-// retirement here destroys by request, which after a restart cannot tell an
-// unreachable holder from no compute at all. A restart therefore leaves a
+// retirement here destroys by request, which after a restart cannot tell a
+// superseded process that still holds the compute from no compute at all. A restart therefore leaves a
 // reinstated member as recovery leaves its own, waiting for its job's start or
 // completion.
 func (l *Listener) recheckReinstated(ctx context.Context, runners []alloc.PoolRunner) {
