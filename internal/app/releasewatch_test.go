@@ -23,9 +23,11 @@ type watching struct {
 	waiting int
 	heldBy  string
 	stale   bool
-	// others is what a second tier has waiting, where it has a queue at all.
-	others   *int
-	measured alloc.MeasuredRoom
+	// others is what a second tier has waiting, where it has a queue at all, and othersDead
+	// that nobody publishes it any more.
+	others     *int
+	othersDead bool
+	measured   []alloc.MeasuredRoom
 	// given is the jobs each host holds and has not begun, and launching the hosts that
 	// launch all the time.
 	given     map[string]int
@@ -36,7 +38,7 @@ type watching struct {
 
 func newWatching() *watching {
 	w := &watching{clock: time.Date(2026, 12, 24, 12, 0, 0, 0, time.UTC), waiting: 2,
-		measured: alloc.MeasuredRoom{Host: "epyc-1"}}
+		measured: []alloc.MeasuredRoom{{Host: "epyc-1"}}}
 	w.releaseWatch = &releaseWatch{
 		queues: func(context.Context) ([]alloc.TierQueue, error) {
 			at := w.clock
@@ -47,13 +49,17 @@ func newWatching() *watching {
 			queues := []alloc.TierQueue{{Tier: "linux", ObservedAt: at.Format(time.RFC3339Nano),
 				Listener: alloc.ListenerCapacity{Unstarted: &w.waiting, HeldBy: w.heldBy}}}
 			if w.others != nil {
+				if w.othersDead {
+					at = at.Add(-time.Hour)
+				}
+
 				queues = append(queues, alloc.TierQueue{Tier: "wide", ObservedAt: at.Format(time.RFC3339Nano),
 					Listener: alloc.ListenerCapacity{Unstarted: w.others}})
 			}
 
 			return queues, nil
 		},
-		room:  func(context.Context, string) (alloc.MeasuredRoom, error) { return w.measured, w.err },
+		room:  func(context.Context, string) ([]alloc.MeasuredRoom, error) { return w.measured, w.err },
 		asked: func(context.Context, string) (map[string]int, error) { return w.given, nil },
 		launched: func(context.Context, string, time.Time) ([]string, error) {
 			return slices.Sorted(maps.Keys(w.launching)), nil
@@ -114,7 +120,7 @@ func TestWorkThatWaitsForAReasonIsNotSaid(t *testing.T) {
 	for name, set := range map[string]func(*watching){
 		"nothing waits":         func(w *watching) { w.waiting = 0 },
 		"held for another tier": func(w *watching) { w.heldBy = "big" },
-		"no host has room":      func(w *watching) { w.measured = alloc.MeasuredRoom{} },
+		"no host has room":      func(w *watching) { w.measured = nil },
 		"launches go on":        func(w *watching) { w.launching = map[string]bool{"epyc-1": true} },
 		"a host may be kept for another tier": func(w *watching) {
 			w.holds, w.others = true, new(int)
@@ -153,7 +159,7 @@ func TestWorkThatWaitsForAReasonIsNotSaid(t *testing.T) {
 		"its memory guard refuses it": {Host: "epyc-1", Refused: true},
 	} {
 		w := newWatching()
-		w.measured = room
+		w.measured = []alloc.MeasuredRoom{room}
 		w.pass(t.Context(), 6*time.Minute)
 
 		if !strings.Contains(w.log.String(), says) {
@@ -230,6 +236,96 @@ func TestAnotherTiersWaitEndsNoSpell(t *testing.T) {
 
 	if !strings.Contains(w.log.String(), unstuckSaid) {
 		t.Errorf("its end was not said:\n%s", &w.log)
+	}
+}
+
+// THE TIME NOTHING WAS SEEN IN IS NOT COUNTED: a moment of room before another tier's long
+// wait and one after it are two instants, in either admission order.
+func TestTimeThatSaidNothingIsNotCounted(t *testing.T) {
+	t.Parallel()
+
+	for name, silence := range map[string]func(w *watching, on bool){
+		"kept for another tier": func(w *watching, on bool) {
+			w.holds, w.others = true, new(int)
+			if on {
+				*w.others = 1
+			}
+		},
+		"held behind another tier": func(w *watching, on bool) {
+			w.heldBy = ""
+			if on {
+				w.heldBy = "wide"
+			}
+		},
+		"no answer for a while": func(w *watching, on bool) { w.stale = on },
+	} {
+		w := newWatching()
+		w.look(t.Context())
+
+		// SHORT ONES BETWEEN SINGLE LOOKS add up to nothing either.
+		for range 4 {
+			if name == "no answer for a while" {
+				break
+			}
+
+			silence(w, true)
+			w.pass(t.Context(), 2*time.Minute)
+			silence(w, false)
+			w.look(t.Context())
+		}
+
+		silence(w, true)
+		w.pass(t.Context(), 20*time.Minute)
+		silence(w, false)
+		w.look(t.Context())
+
+		if w.log.Len() != 0 {
+			t.Errorf("%s: two looks named a host:\n%s", name, &w.log)
+		}
+
+		// AND IT GOES ON FROM THERE.
+		w.pass(t.Context(), 6*time.Minute)
+
+		if !strings.Contains(w.log.String(), stuckSaid) {
+			t.Errorf("%s: it was never said:\n%s", name, &w.log)
+		}
+	}
+}
+
+// A SPELL ENDS WHILE ANOTHER TIER WAITS where the host launches or nothing of its own
+// tier waits, and a tier whose listener is gone keeps no host out of sight.
+func TestASpellEndsWhileAnotherTierWaits(t *testing.T) {
+	t.Parallel()
+
+	for name, end := range map[string]func(w *watching){
+		"it launched":       func(w *watching) { w.launching = map[string]bool{"epyc-1": true} },
+		"its work was done": func(w *watching) { w.waiting = 0 },
+	} {
+		w := newWatching()
+		w.holds, w.others = true, new(int)
+		w.pass(t.Context(), 6*time.Minute)
+		*w.others = 1
+		w.look(t.Context())
+
+		if strings.Contains(w.log.String(), unstuckSaid) {
+			t.Fatalf("%s: it ended before:\n%s", name, &w.log)
+		}
+
+		end(w)
+		w.look(t.Context())
+
+		if !strings.Contains(w.log.String(), unstuckSaid) {
+			t.Errorf("%s: its end was not said:\n%s", name, &w.log)
+		}
+	}
+
+	w := newWatching()
+	w.holds, w.others, w.othersDead = true, new(int), true
+	*w.others = 1
+	w.pass(t.Context(), 6*time.Minute)
+
+	if !strings.Contains(w.log.String(), stuckSaid) {
+		t.Errorf("a queue nobody publishes hid it:\n%s", &w.log)
 	}
 }
 

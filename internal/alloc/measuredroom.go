@@ -3,20 +3,15 @@ package alloc
 import (
 	"context"
 	"fmt"
-	"maps"
 	"time"
 
 	"github.com/billet-dev/billet/internal/state"
 	"github.com/billet-dev/billet/internal/state/ledgerdb"
 )
 
-// MeasuredRoom is the host that would be given a tier's next lease by what the hosts
-// measure. Diagnostic only: nothing is bought by it.
+// MeasuredRoom is one host that should be launching a tier's work by what it measures.
+// Diagnostic only: nothing is bought by it.
 type MeasuredRoom struct {
-	// Host has the room, uncharged CPU and memory for the tier's shape and, on a guarded
-	// host, that much memory available by its own reading, and is the one placement would
-	// choose: another with room is rightly given nothing while this one has it. Empty
-	// where none has room.
 	Host string
 	// Unread is that it has the room by its charges and gave no reading to say so.
 	Unread bool
@@ -25,21 +20,24 @@ type MeasuredRoom struct {
 	Refused bool
 }
 
-// MeasuredRoom reads which host would be given one more of a tier now, taking a guarded
-// host's reading as it stands rather than what the guard makes of it, so a guard that
-// is itself the fault does not hide the room (#2564, #2611). A limit an operator set (a
-// sealed admission, the tier's cap, its target's share, the ceiling, another tier's
-// floor) leaves none.
-func (a *Allocator) MeasuredRoom(ctx context.Context, tier string) (MeasuredRoom, error) {
+// MeasuredRooms reads which hosts should be launching a tier's work now, in the order
+// placement reads them: the one it would choose for the tier's next lease, and every one
+// it can sell nothing on although the host's own reading, taken as it stands, has the
+// room, so a guard that is itself the fault does not hide it (#2564, #2611).
+//
+// ANOTHER THAT PLACEMENT COULD USE IS NOT NAMED: it is rightly given nothing while the
+// first still takes the work. A limit an operator set (a sealed admission, the tier's cap,
+// its target's share, the ceiling, another tier's floor) names none.
+func (a *Allocator) MeasuredRooms(ctx context.Context, tier string) ([]MeasuredRoom, error) {
 	t, ok := a.tiers[tier]
 	if !ok {
-		return MeasuredRoom{}, fmt.Errorf("%w: %q", ErrUnknownTier, tier)
+		return nil, fmt.Errorf("%w: %q", ErrUnknownTier, tier)
 	}
 
-	var out MeasuredRoom
+	var out []MeasuredRoom
 
 	err := a.db.View(ctx, func(tx querier) error {
-		out = MeasuredRoom{}
+		out = nil
 
 		admission, err := state.ReadAdmission(ctx, tx)
 		if err != nil {
@@ -47,6 +45,17 @@ func (a *Allocator) MeasuredRoom(ctx context.Context, tier string) (MeasuredRoom
 		}
 		if admission.Sealed() {
 			return nil
+		}
+
+		// WHAT PLACEMENT WOULD DO, from the arithmetic a purchase uses.
+		n, sold, err := a.headroomWithPlacer(ctx, tx, t)
+		if err != nil {
+			return err
+		}
+
+		chosen := ""
+		if n > 0 {
+			chosen, _, _ = sold.clone().next(t)
 		}
 
 		if t.MaxConcurrent > 0 {
@@ -64,7 +73,6 @@ func (a *Allocator) MeasuredRoom(ctx context.Context, tier string) (MeasuredRoom
 			return err
 		}
 
-		sold := maps.Clone(free.memory)
 		for host, room := range free.guardRooms {
 			free.memory[host] = free.uncharged[host]
 			if room.read {
@@ -77,22 +85,23 @@ func (a *Allocator) MeasuredRoom(ctx context.Context, tier string) (MeasuredRoom
 			return err
 		}
 
-		p := free.forTier(a, t)
-
-		host, cost, ok := p.clone().next(t)
-		if !ok {
-			return nil
-		}
-
-		var pots RoomRefusal
-		if err := a.whichPotRefuses(ctx, tx, t, p, floors, &pots); err != nil {
+		share, ceiling, err := a.potRoom(ctx, tx, t, floors)
+		if err != nil {
 			return err
 		}
 
-		if !pots.ShareBound && !pots.CeilingBound && !pots.Budgets {
-			room, guarded := free.guardRooms[host]
-			out = MeasuredRoom{Host: host, Unread: guarded && !room.read,
-				Refused: guarded && room.read && sold[host] < cost.memory}
+		p := free.forTier(a, t)
+		p.deploymentVCPU = max(min(share.vcpu, ceiling.vcpu), 0)
+		p.deploymentMemory = max(min(share.memory, ceiling.memory), 0)
+
+		for _, host := range p.order {
+			room, guarded := free.guardRooms[host.name]
+			refused := guarded && sold.roomFor(host.name, t) == 0 && p.roomFor(host.name, t) > 0
+
+			if host.name == chosen || refused {
+				out = append(out, MeasuredRoom{Host: host.name, Unread: guarded && !room.read,
+					Refused: refused && room.read})
+			}
 		}
 
 		return nil

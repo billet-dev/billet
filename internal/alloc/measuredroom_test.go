@@ -38,6 +38,11 @@ func TestMeasuredRoomIsTheHostsOwnReading(t *testing.T) {
 			t.MaxConcurrent = 1
 			a.tiers["big"] = t
 		}},
+		{name: "at the tier's cap, and its guard refuses", available: 60 * gib, charged: 10, limit: func(a *Allocator) {
+			t := a.tiers["big"]
+			t.MaxConcurrent = 10
+			a.tiers["big"] = t
+		}},
 		{name: "at the deployment's ceiling", available: 200 * gib, charged: 1, limit: func(a *Allocator) {
 			a.limits.MaxVCPU = 1
 		}},
@@ -81,13 +86,18 @@ func TestMeasuredRoomIsTheHostsOwnReading(t *testing.T) {
 				}
 			}
 
-			got, err := a.MeasuredRoom(t.Context(), "big")
+			got, err := a.MeasuredRooms(t.Context(), "big")
 			if err != nil {
-				t.Fatalf("MeasuredRoom: %v", err)
+				t.Fatalf("MeasuredRooms: %v", err)
 			}
 
-			if got != tc.want {
-				t.Errorf("the room is %+v, want %+v", got, tc.want)
+			var want []MeasuredRoom
+			if tc.want.Host != "" {
+				want = []MeasuredRoom{tc.want}
+			}
+
+			if !slices.Equal(got, want) {
+				t.Errorf("the room is %+v, want %+v", got, want)
 			}
 
 			// AND THE GUARD DOES HIDE IT, or the first case proves nothing.
@@ -118,8 +128,8 @@ func TestMeasuredRoomIsTheHostPlacementWouldChoose(t *testing.T) {
 			}
 		}
 
-		got, err := a.MeasuredRoom(t.Context(), "big")
-		if err != nil || got != (MeasuredRoom{Host: tc.want}) {
+		got, err := a.MeasuredRooms(t.Context(), "big")
+		if err != nil || !slices.Equal(got, []MeasuredRoom{{Host: tc.want}}) {
 			t.Errorf("%s: the room is %+v, %v, want %s", tc.policy, got, err, tc.want)
 		}
 
@@ -127,6 +137,34 @@ func TestMeasuredRoomIsTheHostPlacementWouldChoose(t *testing.T) {
 		if err != nil || len(leases) != 1 || leases[0].TargetNode != tc.want {
 			t.Errorf("%s: placement chose %+v, %v, want %s", tc.policy, leases, err, tc.want)
 		}
+	}
+}
+
+// A HOST WHOSE GUARD SELLS NOTHING IS NAMED BESIDE ONE THAT SELLS, which placement would
+// choose: that is the fault of #2564 on the first host a release reaches.
+func TestMeasuredRoomNamesAGuardedHostBesideAHealthyOne(t *testing.T) {
+	const gib = config.GiB
+
+	a, readings, now := guardedFleet(t, NodeMemoryGuard{MinAvailable: 50 * gib, MaxFullPressure: 10})
+	readings.set("inc-1", MemoryReading{Available: 900 * gib, At: *now})
+
+	if got := bought(t, a, 10); got != 10 {
+		t.Fatalf("bought %d, want 10", got)
+	}
+
+	readings.set("inc-1", MemoryReading{Available: 60 * gib, At: *now})
+
+	for _, name := range []string{"host-2", "host-3"} {
+		reg := testRegistration(name, config.ProviderFirecracker)
+		reg.VCPU, reg.Memory = 64, 480*gib
+		if _, err := a.RegisterNode(t.Context(), reg); err != nil {
+			t.Fatalf("RegisterNode: %v", err)
+		}
+	}
+
+	got, err := a.MeasuredRooms(t.Context(), "big")
+	if want := []MeasuredRoom{{Host: "host-1", Refused: true}, {Host: "host-2"}}; err != nil || !slices.Equal(got, want) {
+		t.Errorf("the rooms are %+v, %v, want %+v", got, err, want)
 	}
 }
 
