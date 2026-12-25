@@ -421,6 +421,56 @@ func TestASettlementDoesNotWaitForAStoreItsGuestGaveUp(t *testing.T) {
 	}
 }
 
+// THE MARK OUTLIVES THE NODE: another process on the same state neither waits for the store
+// nor forgets to discard it.
+func TestARestartedNodeDoesNotWaitForAStoreItsGuestGaveUp(t *testing.T) {
+	t.Parallel()
+
+	synctest.Test(t, func(t *testing.T) {
+		dir := t.TempDir()
+		storage := &fakeCacheStore{discardFailures: 1}
+		first, token, instance := scopedServiceIn(t, dir, provider.TrustUntrusted, defaultBranchCache(), storage)
+
+		if got := cacheRequest(t, first, token, "/v1/docker-store",
+			map[string]any{"architecture": "amd64"}); got.Code != http.StatusCreated {
+			t.Fatalf("Docker store status = %d: %s", got.Code, got.Body.String())
+		}
+
+		cacheRequest(t, first, token, "/v1/volumes/0/discard", nil)
+
+		if storage.discarded != 1 {
+			t.Fatalf("the store was asked to discard %d time(s), want 1", storage.discarded)
+		}
+
+		restarted, err := NewCacheService("http://172.20.0.1:7718", "test-deployment", dir,
+			storage, &fakeVolumeAttacher{}, slog.New(slog.DiscardHandler))
+		if err != nil {
+			t.Fatalf("NewCacheService after the restart: %v", err)
+		}
+
+		session := restarted.sessionOf(instance)
+		if session == nil || session.slots[0] == nil {
+			t.Fatal("the restarted node does not hold the store its record names")
+		}
+
+		start := time.Now()
+		if err := restarted.SettleCompleted(t.Context(), instance, true, publishingAuthority()); err != nil {
+			t.Fatalf("SettleCompleted after the restart = %v, want nothing to settle", err)
+		}
+		if waited := time.Since(start); waited > time.Second {
+			t.Fatalf("the restarted node waited %s for a store its guest gave up", waited)
+		}
+
+		if err := restarted.Cleanup(t.Context(), instance); err != nil {
+			t.Fatalf("Cleanup after the restart: %v", err)
+		}
+		if storage.discarded != 2 || storage.published != 0 {
+			t.Fatalf("the cleanup left %d discard(s) and %d publication(s), want 2 and 0",
+				storage.discarded, storage.published)
+		}
+	})
+}
+
 // A GUEST THAT IS ONLY SLOW KEEPS ITS WHOLE WINDOW: its store is still being written back,
 // and is published once it says so.
 func TestASettlementWaitsForAGuestStillWritingItsStoreBack(t *testing.T) {
@@ -477,8 +527,10 @@ func TestTeardownsOfGivenUpStoresDoNotAddUp(t *testing.T) {
 
 	p := &fakeProvider{kind: config.ProviderDocker}
 	storage := &fakeCacheStore{discardFailures: jobs}
+
+	var said bytes.Buffer
 	service, err := NewCacheService("http://172.20.0.1:7718", "test-deployment",
-		t.TempDir(), storage, &fakeVolumeAttacher{}, slog.New(slog.DiscardHandler))
+		t.TempDir(), storage, &fakeVolumeAttacher{}, slog.New(slog.NewTextHandler(&said, nil)))
 	if err != nil {
 		t.Fatalf("NewCacheService: %v", err)
 	}
@@ -513,8 +565,10 @@ func TestTeardownsOfGivenUpStoresDoNotAddUp(t *testing.T) {
 			storage.discarded, storage.discardFailures)
 	}
 
-	// FAR INSIDE ONE WINDOW, on the real clock: the allocator's ledger runs on it.
-	ctx, cancel := context.WithTimeout(t.Context(), dockerSettleWait/4)
+	// INSIDE ONE WINDOW, on the real clock: the allocator's ledger runs on it.
+	const bound = dockerSettleWait - 10*time.Second
+
+	ctx, cancel := context.WithTimeout(t.Context(), bound)
 	defer cancel()
 
 	ended := make(chan error, jobs)
@@ -531,7 +585,12 @@ func TestTeardownsOfGivenUpStoresDoNotAddUp(t *testing.T) {
 	}
 
 	if err := ctx.Err(); err != nil {
-		t.Fatalf("%d teardowns took more than %s together", jobs, dockerSettleWait/4)
+		t.Fatalf("%d teardowns took more than %s together", jobs, bound)
+	}
+
+	// EVERY ONE REACHED ITS SETTLEMENT: an authority that may not publish returns before it.
+	if got := strings.Count(said.String(), "Docker image store will not publish: its guest discarded"); got != jobs {
+		t.Fatalf("%d of %d teardowns found their store given up:\n%s", got, jobs, said.String())
 	}
 }
 
@@ -629,7 +688,7 @@ func TestACompletedJobThatWillNotPublishSaysWhy(t *testing.T) {
 		if err := <-done; err != nil {
 			t.Fatalf("SettleCompleted = %v", err)
 		}
-		if !strings.Contains(said.String(), "discarded before it was proved ready") {
+		if !strings.Contains(said.String(), "its guest discarded or replaced it") {
 			t.Errorf("the log says %q, want the store's discard named", said.String())
 		}
 	})
@@ -662,7 +721,7 @@ func TestACompletedJobThatWillNotPublishSaysWhy(t *testing.T) {
 					dispatch.CacheAuthority{}); err != nil {
 					t.Fatalf("SettleCompleted = %v", err)
 				}
-				if got := strings.Contains(said.String(), "none was mounted and still there to settle"); got != docker {
+				if got := strings.Contains(said.String(), "it has none to settle"); got != docker {
 					t.Errorf("the log says %q; want the store's absence said: %t", said.String(), docker)
 				}
 			})

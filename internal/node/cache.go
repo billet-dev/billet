@@ -1821,11 +1821,10 @@ func (s *CacheService) SettleDocker(ctx context.Context, instance string, succee
 		// store has nothing to say, and one that did published nothing, which on
 		// 2026-11-15 a node's log was silent about while its guest had given the
 		// store back before settlement opened. Which of the reasons below it was,
-		// the node cannot tell from a slot that is empty.
+		// the line does not say.
 		if sessionSetting(session, config.CacheDocker).Enabled {
-			s.log.Info("a completed job's Docker image store will not publish: none was mounted "+
-				"and still there to settle (the guest gave it back, never mounted one, or "+
-				"replaced it)", "instance", instance)
+			s.log.Info("a completed job's Docker image store will not publish: it has none to "+
+				"settle (its guest discarded it, never mounted one, or replaced it)", "instance", instance)
 		}
 
 		return nil
