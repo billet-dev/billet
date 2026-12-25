@@ -29,7 +29,15 @@ The prose above the first marker, and between statements, is *not* hashed and is
 4. Run the tests. `TestNoShippedMigrationHasBeenEdited` will fail and print the exact line to add to `migrationsAreFrozen`. Add it.
 5. `TestADatabaseWrittenByAnEarlierBilletUpgrades` in `state_test.go` winds a database back to an older shape by hand, so a migration that adds a table or column also needs an entry in its wind-back list. That is deliberate friction: the test's whole point is running the new migration against rows, and it cannot do that if nothing undoes the new shape first.
 
+6. Say in `migrationlarge_test.go` whether each table it creates grows with the deployment's history (`largeTables`) or not (`smallTables`), and name no large table in any statement but a `CREATE TABLE` that refers to it: see below.
+
 If two branches both take 43, CI says so by name and one of them renumbers. That is safe precisely because neither has shipped.
+
+## No migration reads a large table
+
+A migration runs while the control plane is stopped, so what it reads whole is time in which no job starts. Migration 183 added one column to `job_history` and took 61 s on a 1.23 GB ledger behind a small controller's disk (2026-12-24): SQLite reads a `STRICT` table whole to add a column to it, and every table here is `STRICT`. An index, an `UPDATE` and a rebuild by copying read it too, and so does PostgreSQL, except for a column with no `CHECK`.
+
+So a new fact about a job goes in a table of its own, keyed by the lease, and work over the old rows goes in small transactions after startup, as `Server.numberUsage` does. `TestNoNewMigrationReadsALargeTable` refuses the rest. The published migrations that break the rule are listed there and stay as they are; a later one is allowed only with its measured time beside it in `measured`.
 
 ## What does not belong here
 
