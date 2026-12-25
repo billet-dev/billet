@@ -61,6 +61,10 @@ var largeTables = map[string]string{
 	"pool_orders":                    "one row a rented host, which follows demand, never deleted",
 	"sealing_events":                 "one row a data key made or destroyed, a browser context's included, never deleted",
 	"workspace_schedule_runs":        "one row a schedule's slot, never deleted",
+	"workspace_tasks":                "one row a scheduled run, never deleted once its workspace ran",
+	"workspace_dispatches":           "one row a workspace, a scheduled run's included, never deleted",
+	"workspace_destroy_proofs":       "one row a workspace removed, a scheduled run's included, never deleted",
+	"workspace_secret_events":        "one row each time secrets are delivered to a workspace, never deleted",
 	"workspace_compute_homes":        "one row a workspace's VM with a home, never deleted",
 	"workspace_computes":             "one row a VM of a workspace, golden or browser session, never deleted",
 	"browser_sessions":               "one row a browser session, never deleted",
@@ -77,16 +81,19 @@ var largeTables = map[string]string{
 // smallTables hold what a deployment has or what is in flight, so a migration may read one
 // whole. Every table is in one map or the other, so a new one is judged when it is added.
 var smallTables = map[string][]string{
+	"grows, but slowly: a narrow row for each scheduled run or rented host, and altered often": {
+		"issued_certs", "join_tokens", "nodes", "workspaces",
+	},
 	"one row, or a few, for the whole deployment": {
 		"admission", "compute_barrier", "compute_barrier_nodes", "controller_claim", "controller_retirement",
 		"credential_sweeps", "deployment_binding", "force_destroy", "idle_missed", "idle_missed_reads",
 		"idle_stop", "listener_capacity", "push_vapid_keys", "release_watermark", "scale_set",
 		"schema_migrations", "tier_releases", "usage_sequence",
 	},
-	"a row for each host, certificate or release, or for what an operator did": {
-		"alert_rules", "cache_blocks", "force_destroy_target", "issued_certs",
-		"join_tokens", "node_cache_stores", "node_custody_hashes", "node_egress", "node_enrollments",
-		"node_fingerprints", "node_inventory", "node_revocations", "nodes", "rerun_tiers",
+	"a row for each host or release, or for what an operator did": {
+		"alert_rules", "cache_blocks", "force_destroy_target",
+		"node_cache_stores", "node_custody_hashes", "node_egress", "node_enrollments",
+		"node_fingerprints", "node_inventory", "node_revocations", "rerun_tiers",
 		"revoked_certs", "rollout_nodes", "rollouts", "sealing_data_keys", "sealing_keys",
 		"stranded_tiers",
 	},
@@ -111,11 +118,11 @@ var smallTables = map[string][]string{
 		"edge_github_links", "edge_sessions", "edge_token_retired", "edge_tokens", "efs_home_access_points",
 		"efs_home_owners", "efs_home_probes", "home_removal_events", "home_removals", "lost_workspace_stores",
 		"pull_request_comment_refusals", "push_notified", "push_subscriptions",
-		"workspace_conversations", "workspace_destroy_proofs", "workspace_dispatches",
+		"workspace_conversations",
 		"workspace_generations", "workspace_root_discards", "workspace_schedules",
-		"workspace_secret_events", "workspace_secret_repositories", "workspace_secret_sources",
+		"workspace_secret_repositories", "workspace_secret_sources",
 		"workspace_secrets", "workspace_share_events", "workspace_shares", "workspace_task_requests",
-		"workspace_tasks", "workspace_views", "workspaces",
+		"workspace_views",
 	},
 }
 
@@ -127,7 +134,7 @@ const lastUnmeasured = 187
 var unmeasured = []int{
 	5, 6, 7, 8, 9, 16, 19, 20, 21, 24, 30, 35, 47, 49, 54, 55, 56, 58,
 	59, 61, 62, 63, 64, 65, 67, 68, 69, 71, 72, 74, 76, 78, 79, 80, 81, 84,
-	85, 102, 113, 123, 124, 125, 126, 128, 131, 145, 147, 150, 155, 160, 161, 163, 164, 166,
+	85, 102, 113, 123, 124, 125, 126, 128, 131, 145, 147, 150, 155, 160, 161, 163, 164, 166, 171,
 	174, 177, 179, 181, 182, 183, 186, 187,
 }
 
@@ -213,7 +220,9 @@ func (l *ledgerShape) apply(stmts []string) []string {
 
 		if table := after(words, "create", "table"); table != "" {
 			l.made[table], fresh[table] = true, true
+		}
 
+		if table := after(words, "table"); table != "" && (words[0] == "create" || words[0] == "alter") {
 			for i, word := range words[:len(words)-1] {
 				if word == "references" {
 					l.parents[table] = append(l.parents[table], words[i+1])
@@ -229,6 +238,20 @@ func (l *ledgerShape) apply(stmts []string) []string {
 			l.made[renamed], fresh[renamed] = true, fresh[words[2]]
 			l.parents[renamed] = append(l.parents[renamed], l.parents[words[2]]...)
 			delete(l.parents, words[2])
+
+			for _, parents := range l.parents {
+				for i := range parents {
+					if parents[i] == words[2] {
+						parents[i] = renamed
+					}
+				}
+			}
+
+			for index, table := range l.indexOn {
+				if table == words[2] {
+					l.indexOn[index] = renamed
+				}
+			}
 		}
 
 		if dropped := after(words, "drop", "table"); dropped != "" {
@@ -250,12 +273,21 @@ func (l *ledgerShape) reaches(stmt string, words []string, fresh map[string]bool
 		return []string{"more than one statement in one block"}
 	}
 
+	// A migration applies once and needs neither, and what it did would not be known.
+	if after(words, "table") == "if" || after(words, "index") == "if" {
+		return []string{"IF EXISTS or IF NOT EXISTS"}
+	}
+
+	if words[0] == "drop" && words[1] == "index" && l.indexOn[words[2]] == "" {
+		return []string{"an index no migration made"}
+	}
+
 	// A CREATE TABLE reads nothing, whatever it refers to, unless it selects its rows.
 	if words[0] == "create" && words[1] == "table" && !slices.Contains(words, "select") {
 		return nil
 	}
 
-	removes := slices.Contains(words, "delete") || slices.Contains(words, "drop") || slices.Contains(words, "replace")
+	removes := words[0] == "delete" || after(words, "drop", "table") != "" || after(words, "insert", "or") == "replace"
 	reached := map[string]bool{}
 
 	for _, word := range words {
@@ -454,7 +486,9 @@ func TestAStatementThatMayReadALargeTableIsFound(t *testing.T) {
 		"ALTER TABLE leases_new RENAME TO leases",
 		"CREATE UNIQUE INDEX leases_idx ON leases(id)",
 		"CREATE INDEX tokens_idx ON join_tokens(id)",
-		"CREATE TABLE goldens (id TEXT, made_by TEXT REFERENCES applications(id))",
+		"CREATE TABLE goldens_new (id TEXT, made_by TEXT REFERENCES applications(id))",
+		"CREATE INDEX goldens_idx ON goldens_new(id)",
+		"ALTER TABLE goldens_new RENAME TO goldens",
 	}
 
 	for name, tc := range map[string]struct {
@@ -485,9 +519,19 @@ func TestAStatementThatMayReadALargeTableIsFound(t *testing.T) {
 			"CREATE TABLE job_usage_new (id TEXT PRIMARY KEY) STRICT", "INSERT INTO job_usage_new SELECT id FROM job_usage",
 			"DROP TABLE job_usage", "ALTER TABLE job_usage_new RENAME TO job_usage",
 		}, []string{"job_usage", "job_usage", "job_usage"}},
-		"a table not made after all": {[]string{
-			"CREATE TABLE IF NOT EXISTS leases (id TEXT)", "CREATE INDEX i ON leases (id)",
+		"a table that may exist": {[]string{
+			"CREATE TABLE IF NOT EXISTS x (id TEXT)",
+		}, []string{"IF EXISTS or IF NOT EXISTS"}},
+		"an index that may exist": {[]string{
+			"CREATE INDEX IF NOT EXISTS i ON join_tokens (id)",
+		}, []string{"IF EXISTS or IF NOT EXISTS"}},
+		"an index never made": {[]string{"DROP INDEX other_idx"}, []string{"an index no migration made"}},
+		"a renamed parent": {[]string{
+			"ALTER TABLE nodes RENAME TO goldens", "DELETE FROM goldens",
 		}, []string{"leases"}},
+		"a parent named by a new column": {[]string{
+			"ALTER TABLE leases ADD COLUMN x TEXT REFERENCES goldens(id)", "DELETE FROM goldens",
+		}, []string{"leases", "leases"}},
 		"a parent's rows removed":  {[]string{"DELETE FROM nodes"}, []string{"leases"}},
 		"a parent dropped":         {[]string{"DROP TABLE nodes"}, []string{"leases"}},
 		"a parent's rows replaced": {[]string{"INSERT OR REPLACE INTO nodes VALUES ('x')"}, []string{"leases"}},
@@ -513,10 +557,15 @@ func TestAStatementThatMayReadALargeTableIsFound(t *testing.T) {
 		"rows only a table just made refers to": {[]string{
 			"CREATE TABLE job_series (x TEXT REFERENCES tier_releases(tier))", "DELETE FROM tier_releases",
 		}, nil},
-		"a small table's index":          {[]string{"DROP INDEX tokens_idx"}, nil},
-		"one that ends with a semicolon": {[]string{"CREATE TABLE x (y TEXT);"}, nil},
-		"a small table's rows":           {[]string{"DELETE FROM join_tokens"}, nil},
-		"a name that contains one":       {[]string{"CREATE INDEX leases_x ON pool_runners (leases_of)"}, nil},
+		"a parent's column that says delete": {
+			[]string{"ALTER TABLE nodes ADD COLUMN g TEXT REFERENCES goldens(id) ON DELETE SET NULL"}, nil,
+		},
+		"a parent's column dropped":         {[]string{"ALTER TABLE nodes DROP COLUMN x"}, nil},
+		"an index of a small table rebuilt": {[]string{"DROP INDEX goldens_idx"}, nil},
+		"a small table's index":             {[]string{"DROP INDEX tokens_idx"}, nil},
+		"one that ends with a semicolon":    {[]string{"CREATE TABLE x (y TEXT);"}, nil},
+		"a small table's rows":              {[]string{"DELETE FROM join_tokens"}, nil},
+		"a name that contains one":          {[]string{"CREATE INDEX leases_x ON pool_runners (leases_of)"}, nil},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
