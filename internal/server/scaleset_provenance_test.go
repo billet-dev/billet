@@ -2,8 +2,11 @@ package server
 
 import (
 	"context"
+	"errors"
+	"fmt"
 	"log/slog"
 	"maps"
+	"reflect"
 	"slices"
 	"strings"
 	"sync"
@@ -494,5 +497,97 @@ func TestATierIsReconciledUnderItsRunsOn(t *testing.T) {
 
 	if warned := handler.warningsAbout(group, "billet-4vcpu"); len(warned) != 0 {
 		t.Errorf("the set the tier answers to was reported as an orphan: %v", warned)
+	}
+}
+
+// TARGETS ARE SET UP BESIDE EACH OTHER, AND ONE TARGET'S TIERS IN ORDER. Each target's
+// first tier waits here for the other's to have begun, so a start that took them one after
+// another never gets past the first.
+func TestAStartSetsItsTargetsUpBesideEachOther(t *testing.T) {
+	t.Parallel()
+
+	repo := config.GitHubTarget{Name: "app", Repository: "elsewhere/app"}
+
+	var tiers []config.Tier
+	for _, label := range []string{"org-a", "org-b", "org-c", "app-a", "app-b"} {
+		one := tier(label)
+		one.Target = testTarget.Name
+		if strings.HasPrefix(label, "app") {
+			one.Target = repo.Name
+		}
+		tiers = append(tiers, one)
+	}
+
+	// BEFORE THE BOUND BEGINS: the first ledger a race build opens takes longer than it.
+	a, db := newAllocator(t, alloc.Limits{MaxVCPU: 16, MaxMemory: 64 * config.GiB}, tiers), openState(t)
+
+	ctx, cancel := context.WithTimeout(t.Context(), 20*time.Second)
+	defer cancel()
+
+	begun := map[string]chan struct{}{"org-a": make(chan struct{}), "app-a": make(chan struct{})}
+	other := map[string]string{"org-a": "app-a", "app-a": "org-a"}
+
+	var (
+		mu    sync.Mutex
+		order = map[string][]string{}
+	)
+
+	provisioner := func(target string) *fakeProvisioner {
+		return &fakeProvisioner{onEnsure: func(name string) error {
+			mu.Lock()
+			order[target] = append(order[target], name)
+			mu.Unlock()
+
+			if own, first := begun[name]; first {
+				close(own)
+
+				select {
+				case <-begun[other[name]]:
+				case <-ctx.Done():
+					return fmt.Errorf("%s waited for %s, which never began", name, other[name])
+				}
+			}
+
+			return nil
+		}}
+	}
+
+	s := New(a, nil, tiers, "test-owner", slog.New(slog.DiscardHandler), WithCompletionLedger(db),
+		WithTargets(Target{Config: testTarget, Provisioner: provisioner("org")},
+			Target{Config: repo, Provisioner: provisioner("app")}))
+
+	sets, _, err := s.reconcile(ctx)
+	if err != nil {
+		t.Fatalf("reconcile: %v", err)
+	}
+
+	for i := range tiers {
+		if set := sets[tiers[i].Label]; set == nil || set.Name != tiers[i].Label {
+			t.Errorf("tier %s was given the scale set %+v", tiers[i].Label, set)
+		}
+	}
+
+	if want := map[string][]string{"org": {"org-a", "org-b", "org-c"}, "app": {"app-a", "app-b"}}; !reflect.DeepEqual(order, want) {
+		t.Errorf("scale sets were asked for in the order %v, want %v", order, want)
+	}
+}
+
+// ONE TARGET'S REFUSAL REFUSES THE START, whatever the other's tiers did.
+func TestATargetThatCannotBeSetUpRefusesTheStart(t *testing.T) {
+	t.Parallel()
+
+	repo := config.GitHubTarget{Name: "app", Repository: "elsewhere/app"}
+	org, app := tier("org-a"), tier("app-a")
+	org.Target, app.Target = testTarget.Name, repo.Name
+	tiers := []config.Tier{org, app}
+	refused := errors.New("GitHub refused the scale set")
+
+	s := New(newAllocator(t, alloc.Limits{MaxVCPU: 16, MaxMemory: 64 * config.GiB}, tiers), nil, tiers,
+		"test-owner", slog.New(slog.DiscardHandler), WithCompletionLedger(openState(t)),
+		WithTargets(Target{Config: testTarget, Provisioner: &fakeProvisioner{}},
+			Target{Config: repo, Provisioner: &fakeProvisioner{onEnsure: func(string) error { return refused }}}))
+
+	if sets, _, err := s.reconcile(t.Context()); !errors.Is(err, refused) || !strings.Contains(err.Error(), "app-a") {
+		t.Errorf("reconcile = %v, %v, want app-a's refusal", sets, err)
 	}
 }

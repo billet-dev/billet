@@ -799,18 +799,18 @@ func (l *Listener) Run(ctx context.Context) error {
 		// work should end, and ending it fails builds GitHub will not requeue.
 		destroyed := l.destroyAll(stopCtx, false, nil)
 
-		// A HANDOFF STOPS HERE: the session stays open and nothing is released, as
-		// WithRestartHandoff says. Closing the session is what would let GitHub
-		// lower the advertisement and orphan what it re-offers meanwhile, and the
-		// escrow behind that advertisement is reclaimed once it stops being
-		// renewed, exactly as after a crash.
+		// A HANDOFF STOPS HERE: its session is closed, so the next control plane opens its
+		// own at once, and nothing is released, as WithRestartHandoff says. The escrow is
+		// reclaimed once it stops being renewed, exactly as after a crash.
 		if l.handingOff {
+			session := l.closeForHandoff(overall)
+
 			l.mu.Lock()
 			held, promised := len(l.held), len(l.acquiring)
 			l.mu.Unlock()
 
-			l.log.Info("handed over: closed no message session and handed back no capacity, "+
-				"for the next control plane to take over", "tier", l.tier, "running", l.Running(),
+			l.log.Info("handed over: handed back no capacity, for the next control plane to take over",
+				"tier", l.tier, "session", session, "running", l.Running(),
 				"held", held, "promised", promised)
 
 			return
@@ -963,8 +963,8 @@ func (l *Listener) Run(ctx context.Context) error {
 			if l.handsOff(ctx) {
 				l.handingOff = true
 				l.log.Info("handing over to the next control plane: the jobs running here keep "+
-					"running and are re-adopted, and no message session is closed, so what "+
-					"GitHub assigns meanwhile is redelivered to the next session",
+					"running and are re-adopted, and what GitHub assigns meanwhile waits for "+
+					"the next session",
 					"tier", l.tier, "running", l.Running())
 
 				return ctx.Err()

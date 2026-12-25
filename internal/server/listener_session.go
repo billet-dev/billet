@@ -396,6 +396,40 @@ func (l *Listener) awaitClose(ctx context.Context) (bool, error) {
 	}
 }
 
+// What closeForHandoff says became of a handoff's session.
+const (
+	handoffSessionClosed = "closed"
+	handoffSessionNone   = "none open"
+	handoffSessionLeft   = "left for GitHub to expire"
+)
+
+// closeForHandoff closes this listener's session for the next control plane to open its
+// own, and says what became of it. ASIDE, since a close can wait on the vendored client's
+// per-target mutex, which no context reaches: the bound ends the wait whatever the close
+// is doing, and the stop goes on.
+func (l *Listener) closeForHandoff(ctx context.Context) string {
+	if l.session == nil || l.sessionClosed {
+		return handoffSessionNone
+	}
+
+	closeCtx, endClose := context.WithTimeout(ctx, min(l.closeGrace, handoffCloseGrace))
+	defer endClose()
+
+	if l.closing == nil {
+		l.startClose(closeCtx, func() {})
+	}
+
+	if _, err := l.awaitClose(closeCtx); err != nil {
+		l.log.Warn("could not close this tier's message session before handing over, so the next control "+
+			"plane waits for GitHub to expire it, a minute or more; queued jobs are not lost while it waits",
+			"tier", l.tier, "error", err)
+
+		return handoffSessionLeft
+	}
+
+	return handoffSessionClosed
+}
+
 // openReplacement opens the replacement session, or waits for the open an
 // earlier attempt started. A session that open delivers after this listener has
 // stopped waiting for good is never closed, and GitHub expires it.

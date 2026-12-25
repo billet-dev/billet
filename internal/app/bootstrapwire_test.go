@@ -14,11 +14,13 @@ import (
 	"os"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/billet-dev/billet/internal/config"
 	"github.com/billet-dev/billet/internal/nodeapi"
+	"github.com/billet-dev/billet/internal/nodeclient"
 	"github.com/billet-dev/billet/internal/nodeplane"
 	"github.com/billet-dev/billet/internal/state"
 	"github.com/billet-dev/billet/internal/wirecert"
@@ -621,5 +623,87 @@ func TestARefusedNodeWireReleasesItsIdentityAccess(t *testing.T) {
 
 	if taken != 1 || released != 1 {
 		t.Errorf("the identity access was taken %d times and released %d, want once each", taken, released)
+	}
+}
+
+// A STOP DOES NOT WAIT FOR AN IDLE COMMAND POLL, which every node always has one of: it is
+// answered with no command as the stop begins, over the served wire. Bounded far under the
+// five seconds the listener is given to drain, and under the poll's own window.
+func TestAStoppingWireDoesNotWaitForAnIdlePoll(t *testing.T) {
+	t.Parallel()
+
+	stateDir := t.TempDir()
+
+	deploymentID, err := state.DeploymentID(stateDir)
+	if err != nil {
+		t.Fatalf("deployment id: %v", err)
+	}
+
+	// THE PLANE ASKS THE TIME AS A POLL ARRIVES, once the client says it polls.
+	var polling atomic.Bool
+
+	arrived := make(chan struct{})
+	arrive := sync.OnceFunc(func() { close(arrived) })
+	clock := func() time.Time {
+		if polling.Load() {
+			arrive()
+		}
+
+		return time.Now()
+	}
+
+	served, err := ServeNodeWire(t.Context(),
+		&config.Config{Server: &config.ServerConfig{Listen: "127.0.0.1:0", IdentityDir: stateDir}}, noIdentityAccess,
+		nodeplane.New(slog.New(slog.DiscardHandler), deploymentID, time.Minute, nodeplane.WithClock(clock)),
+		leaseOnlyStore{node: "n1"}, nil, nil, nil, nil)
+	if err != nil {
+		t.Fatalf("serving the node wire: %v", err)
+	}
+
+	stop := sync.OnceFunc(served.Stop)
+	t.Cleanup(stop)
+
+	c, err := nodeclient.New(nodeclient.Options{Base: "http://" + served.Addr, Node: "n1"})
+	if err != nil {
+		t.Fatalf("new client: %v", err)
+	}
+
+	if err := c.Register(t.Context(), nodeclient.Registration{
+		Provider: config.ProviderEC2, GuestOS: []config.GuestOS{config.GuestLinux},
+		Deployment: deploymentID, VCPU: 16, Memory: 64 * config.GiB,
+	}); err != nil {
+		t.Fatalf("register: %v", err)
+	}
+
+	polling.Store(true)
+
+	answered := make(chan error, 1)
+
+	go func() {
+		_, took, err := c.Poll(t.Context())
+		if err == nil && took {
+			err = errors.New("the poll was given a command")
+		}
+		answered <- err
+	}()
+
+	select {
+	case <-arrived:
+	case err := <-answered:
+		t.Fatalf("the poll ended before the stop: %v", err)
+	case <-time.After(30 * time.Second):
+		t.Fatal("the poll never arrived")
+	}
+
+	began := time.Now()
+	stop()
+
+	if took := time.Since(began); took >= 4*time.Second {
+		t.Errorf("the stop took %s with only an idle poll open", took)
+	}
+
+	// ANSWERED, never cut: a cut poll is an error the node logs and backs off from.
+	if err := <-answered; err != nil {
+		t.Errorf("the idle poll ended with %v, want no command", err)
 	}
 }

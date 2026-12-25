@@ -9,6 +9,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/billet-dev/billet/internal/alloc"
@@ -18,8 +19,8 @@ import (
 )
 
 // handedOver is the teardown's line for a handoff, written once it has done the
-// destroys it owed and left the session and the capacity alone.
-const handedOver = "handed over: closed no message session"
+// destroys it owed, closed the session and left the capacity alone.
+const handedOver = "handed over: handed back no capacity"
 
 // handoffFixture is a listener with one running job that never completes and
 // one destroy it owes, over a ledger a test can seal.
@@ -151,9 +152,8 @@ func (f *handoffFixture) owe(id int64) {
 // A STOP WHILE THE DEPLOYMENT ADMITS WORK IS A RESTART, AND IT DOES NOT WAIT FOR
 // THE JOBS (#365). The job below never completes, so a drain would never end; the
 // handoff returns at once, leaves the job running for the next control plane to
-// re-adopt, still performs the destroy it owes, and does not close the message
-// session, because closing it is what lets GitHub lower the advertisement and
-// orphan the jobs it re-offers meanwhile (#368).
+// re-adopt, still performs the destroy it owes, and closes the message session, which
+// GitHub would otherwise hold against the next control plane for 60 to 92 seconds.
 func TestAStopWhileAdmittingHandsOverWithoutWaiting(t *testing.T) {
 	t.Parallel()
 
@@ -205,9 +205,11 @@ func TestAStopWhileAdmittingHandsOverWithoutWaiting(t *testing.T) {
 	if !f.log.saw(handedOver) {
 		t.Errorf("the handoff never reached its teardown:\n%s", f.log.String())
 	}
-	if n := f.session.closes(); n != 0 {
-		t.Errorf("the handoff closed its message session %d time(s); it must stay open for the "+
-			"successor", n)
+	if n := f.session.closes(); n != 1 {
+		t.Errorf("the handoff closed its message session %d time(s), want 1", n)
+	}
+	if !f.log.saw("session=" + handoffSessionClosed) {
+		t.Errorf("the handoff did not say its session was closed:\n%s", f.log.String())
 	}
 	if f.tore(11) {
 		t.Errorf("the handoff destroyed the job still running:\n%s", f.log.String())
@@ -225,9 +227,115 @@ func TestAStopWhileAdmittingHandsOverWithoutWaiting(t *testing.T) {
 		}
 		if got.Phase == alloc.PhaseDone || got.Phase == alloc.PhaseFailed {
 			t.Errorf("the handoff released held escrow %s (%s); it is reclaimed when its "+
-				"renewal stops, not handed back under a session left open", h.ID, got.Phase)
+				"renewal stops, not handed back", h.ID, got.Phase)
 		}
 	}
+}
+
+// A SESSION THAT WILL NOT CLOSE ENDS THE HANDOFF AS A CRASH WOULD: the stop goes on, says
+// the next control plane will wait, and still hands back nothing.
+func TestAHandoffWhoseSessionWillNotCloseStillHandsOver(t *testing.T) {
+	t.Parallel()
+
+	f := newHandoffFixture(t, WithRestartHandoff())
+	f.session.onClose = func(context.Context) error { return errors.New("GitHub answered 503") }
+
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+
+	deadline, endDeadline := context.WithTimeout(t.Context(), 30*time.Second)
+	defer endDeadline()
+
+	run := f.start(ctx, t, cancel)
+
+	waitUntil(deadline, t, "the job to be running", func() bool { return f.l.Running() == 1 })
+
+	f.l.mu.Lock()
+	lease := f.l.running[11]
+	f.l.mu.Unlock()
+
+	cancel()
+	awaitRun(deadline, t, run)
+
+	if !f.log.saw(handedOver) || !f.log.saw(handoffSessionLeft) || !f.log.saw("GitHub answered 503") {
+		t.Errorf("the handoff did not say its session was left, and why:\n%s", f.log.String())
+	}
+	if f.tore(11) {
+		t.Errorf("the handoff destroyed the job still running:\n%s", f.log.String())
+	}
+	if got, err := f.a.Lease(t.Context(), lease.ID); err != nil || got.Phase == alloc.PhaseDone ||
+		got.Phase == alloc.PhaseFailed {
+		t.Errorf("the running job's lease after the handoff: %+v, %v; want it still charged", got, err)
+	}
+}
+
+// A CLOSE THAT HANGS IS WAITED FOR ONLY AS LONG AS A HANDOFF MAY, even one that ignores
+// its context, as a close waiting on the vendored client's mutex does; and only for the
+// close grace where that is shorter.
+func TestAHangingCloseHoldsAHandoffOnlyForItsBound(t *testing.T) {
+	t.Parallel()
+
+	for name, c := range map[string]struct {
+		opts []Option
+		want time.Duration
+	}{
+		"the handoff's bound":   {want: handoffCloseGrace},
+		"a shorter close grace": {opts: []Option{WithFinishGraces(time.Second, time.Minute)}, want: time.Second},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			synctest.Test(t, func(t *testing.T) {
+				let := make(chan struct{})
+				session := &fakeSession{onClose: func(context.Context) error {
+					<-let
+
+					return nil
+				}}
+				l := NewListener(nil, "tier", session, c.opts...)
+
+				began := time.Now()
+				said := l.closeForHandoff(t.Context())
+
+				if took := time.Since(began); said != handoffSessionLeft || took != c.want {
+					t.Errorf("a close that hangs: %q after %s, want %q after %s", said, took, handoffSessionLeft, c.want)
+				}
+
+				close(let)
+			})
+		})
+	}
+}
+
+// A SESSION A RECOVERY CLOSED IS NOT CLOSED AGAIN, one it is closing is waited for, and one
+// that never opened needs nothing.
+func TestAHandoffClosesASessionOnce(t *testing.T) {
+	t.Parallel()
+
+	synctest.Test(t, func(t *testing.T) {
+		if said := NewListener(nil, "tier", nil).closeForHandoff(t.Context()); said != handoffSessionNone {
+			t.Errorf("a listener with no session said %q, want %q", said, handoffSessionNone)
+		}
+
+		session := &fakeSession{onClose: func(context.Context) error {
+			time.Sleep(time.Second)
+
+			return nil
+		}}
+		l := NewListener(nil, "tier", session)
+		l.startClose(t.Context(), func() {})
+
+		began := time.Now()
+		if said := l.closeForHandoff(t.Context()); said != handoffSessionClosed || time.Since(began) != time.Second {
+			t.Errorf("a close under way: %q after %s, want %q after 1s", said, time.Since(began), handoffSessionClosed)
+		}
+		if said := l.closeForHandoff(t.Context()); said != handoffSessionNone {
+			t.Errorf("a session already closed said %q, want %q", said, handoffSessionNone)
+		}
+		if n := session.closes(); n != 1 {
+			t.Errorf("the session was closed %d times, want once", n)
+		}
+	})
 }
 
 // oweRecorded gives the listener a destroy it owes for a completion the ledger
