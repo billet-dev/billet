@@ -143,6 +143,7 @@ func (a *Allocator) guardRooms(ctx context.Context, tx querier, guards map[strin
 	}
 
 	unseen := make(map[string]config.ByteSize, len(readings))
+	workspaces := make(map[string]config.ByteSize)
 	adopted := make(map[string]adoptedCharges)
 	for i := range rows {
 		row := &rows[i]
@@ -152,6 +153,9 @@ func (a *Allocator) guardRooms(ctx context.Context, tx querier, guards map[strin
 		}
 
 		charge := config.ByteSize(row.Memory)
+		if row.Workspace != 0 {
+			workspaces[row.Host] += charge
+		}
 		if held, proved := reading.Adopted[row.ID]; proved && row.Workspace == 0 {
 			held = min(max(held, 0), charge)
 			sum := adopted[row.Host]
@@ -172,7 +176,7 @@ func (a *Allocator) guardRooms(ctx context.Context, tx querier, guards map[strin
 				sum.charged.Approx(), sum.held.Approx())
 		}
 		rooms[host] = guardRoom{room: room, net: net, fresh: true, why: why, read: true,
-			measured: max(reading.Available-g.minAvailable, 0)}
+			measured: max(reading.Available-g.minAvailable-workspaces[host], 0)}
 	}
 
 	return rooms, nil

@@ -275,6 +275,15 @@ func (l *Listener) launchSettled(ctx context.Context, lease *alloc.Lease, job di
 				"tier", l.tier, "request", job.RequestID, "lease", lease.ID, "error", retireErr)
 			return false, nil
 		}
+		// WHY IT ENDS, ON THE LEASE BEFORE IT GOES: its compute is proved gone already, so
+		// no custody says it, and a retired member's lease otherwise closes as work done.
+		if !errors.Is(err, dispatch.ErrWithdrawn) {
+			if markErr := l.alloc.MarkFailure(registrationCtx, lease.ID, lease.Epoch,
+				alloc.LaunchFailedReason); markErr != nil {
+				l.log.Warn("could not record that a launch failed; its history will not say why it ended",
+					"tier", l.tier, "request", job.RequestID, "lease", lease.ID, "error", markErr)
+			}
+		}
 		binding.Status = alloc.PoolRunnerRetiring
 		l.retirePoolMember(registrationCtx, binding)
 		return false, nil

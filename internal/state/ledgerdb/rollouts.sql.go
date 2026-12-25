@@ -245,6 +245,7 @@ SELECT node, provider, CAST(at_minute AS TEXT) AS at_minute, CAST(SUM(started) A
       FROM job_history f
       LEFT JOIN leases l ON l.id = f.lease_id
      WHERE f.queued_at >= $1 AND f.queued_at < $2 AND COALESCE(f.started_at, '') = ''
+       AND f.launched_at <> ''
        AND 'billet:launch-failed' IN (f.failure_reason, COALESCE(l.failure_reason, ''))
        AND COALESCE(NULLIF(f.custody_at, ''), NULLIF(f.teardown_at, ''), f.finished_at, '') <> ''
     UNION ALL
@@ -284,6 +285,11 @@ type ListJobOutcomesByMinuteRow struct {
 // its failure only when its lease closes, and a launch that failed keeps its lease until
 // its compute is proved gone, which may be never. It is dated by when its host gave up on
 // it, before and after the lease closes alike. The provider is empty until it closes.
+//
+// A FAILED LAUNCH IS ONE ITS HOST BEGAN (launched_at). A launch GitHub cancelled before
+// any host took it, and one a draining host refused, end with the same reason, which
+// jobstranded.sql needs, and are no failure of billet's: a rollout drains every host. A
+// host that refuses before it begins is the other signal's, as one that starts nothing.
 func (q *Queries) ListJobOutcomesByMinute(ctx context.Context, arg ListJobOutcomesByMinuteParams) ([]ListJobOutcomesByMinuteRow, error) {
 	rows, err := q.db.QueryContext(ctx, listJobOutcomesByMinute, arg.Since, arg.Until)
 	if err != nil {

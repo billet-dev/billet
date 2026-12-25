@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/billet-dev/billet/internal/alloc"
+	"github.com/billet-dev/billet/internal/config"
 	"github.com/billet-dev/billet/internal/rollout"
 )
 
@@ -33,9 +34,12 @@ type releaseWatch struct {
 	asked    func(ctx context.Context, tier string) (map[string]int, error)
 	launched func(ctx context.Context, tier string, since time.Time) ([]string, error)
 	steps    func(ctx context.Context) (*rollout.Rollout, []rollout.WatchStep, error)
-	release  string
-	now      func() time.Time
-	log      *slog.Logger
+	// holds is server.admission_order: hold, under which a host is kept for a tier that
+	// waits and another tier that is refused it is not told so.
+	holds   bool
+	release string
+	now     func() time.Time
+	log     *slog.Logger
 
 	// idle is each host that starts none of a tier's waiting work, and verdicts what was
 	// last said of each step.
@@ -54,8 +58,10 @@ type idleSpell struct {
 	said  bool
 }
 
-func newReleaseWatch(a *alloc.Allocator, store *rollout.Store, release string, log *slog.Logger) *releaseWatch {
-	return &releaseWatch{queues: a.TierQueues, room: a.MeasuredRoom, asked: a.HostsAsked, launched: a.HostsLaunched,
+func newReleaseWatch(a *alloc.Allocator, store *rollout.Store, order config.AdmissionOrder, release string,
+	log *slog.Logger,
+) *releaseWatch {
+	return &releaseWatch{holds: order == config.AdmissionHold, queues: a.TierQueues, room: a.MeasuredRoom, asked: a.HostsAsked, launched: a.HostsLaunched,
 		steps: store.Watch, release: release, now: time.Now, log: log, idle: map[tierHost]*idleSpell{},
 		verdicts: map[string]rollout.WatchVerdict{}}
 }
@@ -94,8 +100,18 @@ func (w *releaseWatch) lookQueues(ctx context.Context) {
 		return
 	}
 
+	waiting := 0
 	for i := range queues {
-		if err := w.lookQueue(ctx, &queues[i]); err != nil {
+		if n := queues[i].Listener.Unstarted; n == nil || *n > 0 {
+			waiting++
+		}
+	}
+
+	for i := range queues {
+		// A HOST MAY BE KEPT FOR ANOTHER TIER THAT WAITS, so its room is no evidence.
+		kept := w.holds && waiting > 1
+
+		if err := w.lookQueue(ctx, &queues[i], kept); err != nil {
 			w.unread(ctx, "whether tier "+queues[i].Tier+"'s work is stuck", err)
 		}
 	}
@@ -110,14 +126,14 @@ const (
 
 // lookQueue follows one tier's spells. What could not be read leaves them as they were: it
 // neither begins one nor ends one.
-func (w *releaseWatch) lookQueue(ctx context.Context, q *alloc.TierQueue) error {
+func (w *releaseWatch) lookQueue(ctx context.Context, q *alloc.TierQueue, kept bool) error {
 	now := w.now()
 
 	if q.Unreadable || q.Listener.Unstarted == nil || !freshQueue(q.ObservedAt, now) {
 		return nil
 	}
 
-	expected, err := w.expected(ctx, q)
+	expected, err := w.expected(ctx, q, kept)
 	if err != nil {
 		return err
 	}
@@ -170,13 +186,14 @@ func freshQueue(at string, now time.Time) bool {
 	return err == nil && now.Sub(published) <= queueFresh
 }
 
-// expected is each host that should be launching a tier's work, and why.
-func (w *releaseWatch) expected(ctx context.Context, q *alloc.TierQueue) (map[string]string, error) {
+// expected is each host that should be launching a tier's work, and why. Room is no reason
+// where a host may be kept for another tier.
+func (w *releaseWatch) expected(ctx context.Context, q *alloc.TierQueue, kept bool) (map[string]string, error) {
 	out := map[string]string{}
 
 	// WORK HELD BEHIND ANOTHER TIER IS THE ADMISSION ORDER'S DOING, and the tier it waits
 	// for is looked at itself.
-	if *q.Listener.Unstarted > 0 && q.Listener.HeldBy == "" {
+	if *q.Listener.Unstarted > 0 && q.Listener.HeldBy == "" && !kept {
 		room, err := w.room(ctx, q.Tier)
 		if err != nil {
 			return nil, err

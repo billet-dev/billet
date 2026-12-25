@@ -40,6 +40,15 @@ func TestMeasuredRoomIsTheHostsOwnReading(t *testing.T) {
 		{name: "at the deployment's ceiling", available: 200 * gib, charged: 1, limit: func(a *Allocator) {
 			a.limits.MaxVCPU = 1
 		}},
+		{name: "in its target's spent share", available: 200 * gib, charged: 1, limit: func(a *Allocator) {
+			a.limits.Shares = map[string]config.TargetShare{config.ShareTarget(a.tiers["big"]): {VCPU: 1}}
+		}},
+		{name: "owed to another tier's floor", available: 200 * gib, limit: func(a *Allocator) {
+			t := a.tiers["other"]
+			t.Reserved = 1
+			a.tiers["other"] = t
+			a.limits.MaxVCPU = 1
+		}},
 		{name: "sealed", available: 200 * gib, seal: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -87,5 +96,36 @@ func TestMeasuredRoomIsTheHostsOwnReading(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// A LAUNCH BEFORE THE SPELL BEGAN IS NOT ONE IN IT, or a host that stopped launching
+// would look well for a day.
+func TestAHostThatLaunchedBeforeIsNotOneThatLaunches(t *testing.T) {
+	a, readings, now := guardedFleet(t, NodeMemoryGuard{MinAvailable: config.GiB, MaxFullPressure: 10})
+	readings.set("inc-1", MemoryReading{Available: 200 * config.GiB, At: *now})
+
+	leases := buy(t, a, 1)
+	if len(leases) != 1 {
+		t.Fatalf("bought %d, want 1", len(leases))
+	}
+
+	if err := a.Assign(t.Context(), leases[0].ID, leases[0].Epoch, 1, 1); err != nil {
+		t.Fatalf("Assign: %v", err)
+	}
+	if err := a.Bind(t.Context(), leases[0].ID, leases[0].Epoch, "host-1"); err != nil {
+		t.Fatalf("Bind: %v", err)
+	}
+	if err := a.Advance(t.Context(), leases[0].ID, leases[0].Epoch, PhaseLaunching); err != nil {
+		t.Fatalf("Advance: %v", err)
+	}
+
+	for _, tc := range []struct {
+		since time.Time
+		want  []string
+	}{{*now, []string{"host-1"}}, {now.Add(time.Nanosecond), nil}} {
+		if got, err := a.HostsLaunched(t.Context(), "big", tc.since); err != nil || !slices.Equal(got, tc.want) {
+			t.Errorf("launched since %s: %v, %v, want %v", tc.since, got, err, tc.want)
+		}
 	}
 }

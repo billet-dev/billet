@@ -4,11 +4,13 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"fmt"
 	"slices"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/billet-dev/billet/internal/alloc"
 	"github.com/billet-dev/billet/internal/config"
 	"github.com/billet-dev/billet/internal/fakeactions"
 	"github.com/billet-dev/billet/internal/nodeplane"
@@ -20,8 +22,17 @@ import (
 // THE TWO FAULTS A BAD RELEASE IS WATCHED FOR (#2611), planted under the real listener,
 // node, plane and ledger: what each leaves in the ledger is what the watch judges by.
 
-// A HOST WHOSE EVERY LAUNCH FAILS would hold the rollout that put its release there.
+// A HOST WHOSE EVERY LAUNCH FAILS would hold the rollout that put its release there,
+// whether its compute is held in custody or was seen started and proved gone.
 func TestAReleaseWhoseLaunchesFailWouldBeHeld(t *testing.T) {
+	for _, started := range []bool{false, true} {
+		t.Run(fmt.Sprintf("started=%v", started), func(t *testing.T) { failingReleaseIsHeld(t, started) })
+	}
+}
+
+func failingReleaseIsHeld(t *testing.T, started bool) {
+	t.Helper()
+
 	const jobs = 6
 
 	// ROOM FOR EVERY JOB AT ONCE: a launch that failed keeps its room until its compute is
@@ -29,7 +40,7 @@ func TestAReleaseWhoseLaunchesFailWouldBeHeld(t *testing.T) {
 	s, _, gate := simulatedStack(t, overTheWire, withConfigure(func(c *config.Config) {
 		c.Server.MaxVCPU, c.Server.MaxMemory = 64, 64*config.GiB
 	}))
-	gate.refuseLaunch(errors.New("the kernel would not boot"))
+	gate.failLaunch(errors.New("the kernel would not boot"), started)
 
 	moved := time.Now().Add(-10 * time.Minute)
 	movedRollout(t, s.db, s.node, moved)
@@ -64,7 +75,8 @@ func TestAReleaseWhoseLaunchesFailWouldBeHeld(t *testing.T) {
 		return len(steps) == 2 && steps[1].LaunchFailed >= 5
 	})
 
-	for _, step := range steps {
+	for i := range steps {
+		step := &steps[i]
 		if step.Verdict != rollout.WatchHolds || step.LaunchFailed < 5 {
 			t.Errorf("the step %q is judged %s on %d failed launches, want it to hold", step.Host, step.Verdict,
 				step.LaunchFailed)
@@ -74,6 +86,22 @@ func TestAReleaseWhoseLaunchesFailWouldBeHeld(t *testing.T) {
 	if steps[1].Host != s.node {
 		t.Errorf("the host judged is %q, want %q", steps[1].Host, s.node)
 	}
+
+	if !started {
+		return
+	}
+
+	// ITS COMPUTE IS PROVED GONE, so each lease ends, as the failure it was.
+	await(t, "each failed launch's lease to end as failed", func() bool {
+		var failed int
+		if err := s.db.View(t.Context(), func(tx state.Querier) error {
+			return tx.QueryRowContext(t.Context(), `SELECT COUNT(*) FROM leases WHERE phase = 'failed'`).Scan(&failed)
+		}); err != nil {
+			t.Fatalf("count the failed leases: %v", err)
+		}
+
+		return failed == jobs
+	})
 }
 
 // A HOST THAT TAKES JOBS AND STARTS NONE fails nothing, and GitHub's count of what waits
@@ -120,6 +148,23 @@ func TestAHostThatStartsNothingIsNamedByTheLedger(t *testing.T) {
 
 	if hosts, err := s.alloc.HostsLaunched(t.Context(), simulatedTier, began); err != nil || len(hosts) != 0 {
 		t.Errorf("the hosts that launched are %v, %v, want none", hosts, err)
+	}
+
+	// GITHUB CANCELS THE JOB before the host takes it: the lease ends with the reason a
+	// failed launch has, and no release failed it.
+	movedRollout(t, s.db, silent, began.Add(-10*time.Minute))
+	s.plane.queue(fakeactions.StatisticsJSON(0, 0), fakeactions.JobFields{Result: "canceled"}.Apply(
+		fakeactions.JobJSON("JobCompleted", request, "push", simulatedTier)))
+	await(t, "the withdrawn launch's lease to end", func() bool {
+		misses, err := s.alloc.LaunchMisses(t.Context(), began, alloc.LaunchMissCursor{}, 10)
+
+		return err == nil && len(misses) == 1
+	})
+
+	_, steps, err := rollout.New(s.db, rollout.WithClock(func() time.Time { return time.Now().Add(2 * time.Minute) })).
+		Watch(t.Context())
+	if err != nil || len(steps) != 2 || steps[0].LaunchFailed != 0 || steps[1].LaunchFailed != 0 {
+		t.Errorf("a cancelled launch is judged %+v, %v, want no failed launch", steps, err)
 	}
 }
 
@@ -185,24 +230,30 @@ func movedRollout(t *testing.T, db *state.DB, host string, at time.Time) {
 	}
 }
 
-// refuseLaunch makes every launch from now on fail with err.
-func (g *gatedProvider) refuseLaunch(err error) {
+// failLaunch makes every Launch from now fail with err, after its compute started where
+// started says so.
+func (g *gatedProvider) failLaunch(err error, started bool) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 
-	g.launchErr = err
+	g.launchErr, g.launchStarts = err, started
 }
 
 func (g *gatedProvider) Launch(ctx context.Context, spec provider.Spec) (*provider.Instance, error) {
 	g.mu.Lock()
-	err := g.launchErr
+	failed, starts := g.launchErr, g.launchStarts
 	g.mu.Unlock()
 
-	if err != nil {
-		return nil, err
+	if failed != nil && !starts {
+		return nil, failed
 	}
 
-	return g.Provider.Launch(ctx, spec)
+	inst, err := g.Provider.Launch(ctx, spec)
+	if failed != nil && err == nil {
+		return nil, failed
+	}
+
+	return inst, err
 }
 
 // await waits up to thirty seconds for what a test needs to have happened.

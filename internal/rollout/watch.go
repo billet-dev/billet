@@ -204,10 +204,14 @@ type outcome struct {
 	started, failed, lost int
 }
 
+// watchStamp is a moment as the allocator writes a job's times. FIXED WIDTH, unlike ts:
+// they are compared as text, and one with its zeros trimmed sorts after its own second.
+func watchStamp(t time.Time) string { return t.UTC().Format("2006-01-02T15:04:05.000000000Z07:00") }
+
 // outcomes is what became of the jobs queued from since until until, by minute.
 func outcomes(ctx context.Context, q state.ReadOps, since, until time.Time) ([]outcome, error) {
 	rows, err := q.ListJobOutcomesByMinute(ctx, ledgerdb.ListJobOutcomesByMinuteParams{
-		Since: ts(since), Until: ts(until)})
+		Since: watchStamp(since), Until: watchStamp(until)})
 	if err != nil {
 		return nil, fmt.Errorf("rollout: read what became of the jobs: %w", err)
 	}

@@ -774,7 +774,12 @@ func (l *Listener) retirePoolMember(ctx context.Context, member alloc.PoolRunner
 		return
 	}
 	if lease != nil {
-		if err := l.releaseAbsent(ctx, member.LaunchRequestID, lease, alloc.PhaseDone, ""); !releaseSettled(err) {
+		// A MEMBER WHOSE LAUNCH FAILED ran nothing, and its lease says so (launchSettled).
+		outcome, reason := alloc.PhaseDone, ""
+		if lease.FailureReason == alloc.LaunchFailedReason {
+			outcome, reason = alloc.PhaseFailed, lease.FailureReason
+		}
+		if err := l.releaseAbsent(ctx, member.LaunchRequestID, lease, outcome, reason); !releaseSettled(err) {
 			l.log.Error("could not release a retired pool member; its capacity stays held", "tier", l.tier,
 				"runner", member.RunnerName, "lease", lease.ID, "error", err)
 			return

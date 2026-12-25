@@ -18,11 +18,13 @@ import (
 // watching is a release watch over facts a test sets, its log and its clock.
 type watching struct {
 	*releaseWatch
-	log      bytes.Buffer
-	clock    time.Time
-	waiting  int
-	heldBy   string
-	stale    bool
+	log     bytes.Buffer
+	clock   time.Time
+	waiting int
+	heldBy  string
+	stale   bool
+	// others is what a second tier has waiting, where it has a queue at all.
+	others   *int
 	measured alloc.MeasuredRoom
 	// given is the jobs each host holds and has not begun, and launching the hosts that
 	// launch all the time.
@@ -42,8 +44,14 @@ func newWatching() *watching {
 				at = at.Add(-queueFresh - time.Second)
 			}
 
-			return []alloc.TierQueue{{Tier: "linux", ObservedAt: at.Format(time.RFC3339Nano),
-				Listener: alloc.ListenerCapacity{Unstarted: &w.waiting, HeldBy: w.heldBy}}}, nil
+			queues := []alloc.TierQueue{{Tier: "linux", ObservedAt: at.Format(time.RFC3339Nano),
+				Listener: alloc.ListenerCapacity{Unstarted: &w.waiting, HeldBy: w.heldBy}}}
+			if w.others != nil {
+				queues = append(queues, alloc.TierQueue{Tier: "wide", ObservedAt: at.Format(time.RFC3339Nano),
+					Listener: alloc.ListenerCapacity{Unstarted: w.others}})
+			}
+
+			return queues, nil
 		},
 		room:  func(context.Context, string) (alloc.MeasuredRoom, error) { return w.measured, w.err },
 		asked: func(context.Context, string) (map[string]int, error) { return w.given, nil },
@@ -104,10 +112,14 @@ func TestWorkThatWaitsForAReasonIsNotSaid(t *testing.T) {
 	t.Parallel()
 
 	for name, set := range map[string]func(*watching){
-		"nothing waits":           func(w *watching) { w.waiting = 0 },
-		"held for another tier":   func(w *watching) { w.heldBy = "big" },
-		"no host has room":        func(w *watching) { w.measured = alloc.MeasuredRoom{} },
-		"launches go on":          func(w *watching) { w.launching = map[string]bool{"epyc-1": true} },
+		"nothing waits":         func(w *watching) { w.waiting = 0 },
+		"held for another tier": func(w *watching) { w.heldBy = "big" },
+		"no host has room":      func(w *watching) { w.measured = alloc.MeasuredRoom{} },
+		"launches go on":        func(w *watching) { w.launching = map[string]bool{"epyc-1": true} },
+		"a host may be kept for another tier": func(w *watching) {
+			w.holds, w.others = true, new(int)
+			*w.others = 1
+		},
 		"an old count":            func(w *watching) { w.stale = true },
 		"a room it could not ask": func(w *watching) { w.err = errors.New("no answer") },
 	} {
@@ -117,6 +129,20 @@ func TestWorkThatWaitsForAReasonIsNotSaid(t *testing.T) {
 
 		if strings.Contains(w.log.String(), stuckSaid) {
 			t.Errorf("%s: it was said:\n%s", name, &w.log)
+		}
+	}
+
+	// NO HOST IS KEPT where nothing else waits, or under another admission order.
+	for name, set := range map[string]func(w *watching, others *int){
+		"nothing else waits": func(w *watching, others *int) { w.holds, w.others = true, others },
+		"another order":      func(w *watching, others *int) { *others, w.others = 1, others },
+	} {
+		w := newWatching()
+		set(w, new(int))
+		w.pass(t.Context(), 6*time.Minute)
+
+		if !strings.Contains(w.log.String(), stuckSaid) {
+			t.Errorf("%s: it was not said:\n%s", name, &w.log)
 		}
 	}
 

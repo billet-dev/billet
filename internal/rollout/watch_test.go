@@ -69,8 +69,9 @@ func (w *watched) runs(host, provider string) {
 const (
 	ran       = `started_at = $1, finished_at = $1`
 	red       = `started_at = $1, finished_at = $1, result = 'failed', result_at = $1`
-	missed    = `finished_at = $1, failure_reason = 'billet:launch-failed'`
-	stranded  = `finished_at = $1, failure_reason = 'billet:launch-failed', stranded = 'stranded', stranded_at = $1`
+	missed    = `launched_at = $1, finished_at = $1, failure_reason = 'billet:launch-failed'`
+	refused   = `finished_at = $1, failure_reason = 'billet:launch-failed'`
+	stranded  = `launched_at = $1, finished_at = $1, failure_reason = 'billet:launch-failed', stranded = 'stranded', stranded_at = $1`
 	lost      = `started_at = $1, finished_at = $1, disruption = 'node-forgotten', disrupted_at = $1`
 	reclaimed = `started_at = $1, finished_at = $1, disruption = 'reclaimed', disrupted_at = $1`
 	cancelled = `finished_at = $1`
@@ -85,10 +86,10 @@ func (w *watched) add(n int, at time.Time, node, provider, became string) {
 		w.jobs++
 		id := fmt.Sprintf("j%d", w.jobs)
 		w.exec(`INSERT INTO job_history (lease_id, tier, node, chosen_provider, queued_at)
-			VALUES ($1, 'linux', $2, $3, $4)`, id, node, provider, ts(at))
+			VALUES ($1, 'linux', $2, $3, $4)`, id, node, provider, watchStamp(at))
 
 		if became != queued {
-			w.exec(`UPDATE job_history SET `+became+` WHERE lease_id = $2`, ts(at.Add(time.Second)), id)
+			w.exec(`UPDATE job_history SET `+became+` WHERE lease_id = $2`, watchStamp(at.Add(time.Second)), id)
 		}
 	}
 }
@@ -142,9 +143,9 @@ func TestAReleaseIsJudgedByItsOwnFailures(t *testing.T) {
 		{name: "failures before it settled", put: func(w *watched) {
 			w.add(9, settled.Add(-time.Second), "epyc-1", "firecracker", missed)
 		}, at: 2 * time.Minute, controller: WatchWaiting, host: WatchWaiting},
-		{name: "a launch no host took is the control plane's alone", put: func(w *watched) {
-			w.add(5, settled, "", "", missed)
-		}, at: 2 * time.Minute, controller: WatchHolds, host: WatchWaiting},
+		{name: "launches cancelled or refused before they began", put: func(w *watched) {
+			w.add(9, settled, "epyc-1", "firecracker", refused)
+		}, at: watchMost, controller: WatchTooFew, host: WatchTooFew},
 		{name: "another host's failures are not this one's", put: func(w *watched) {
 			w.add(5, settled, "epyc-2", "firecracker", missed)
 		}, at: 2 * time.Minute, controller: WatchHolds, host: WatchWaiting},

@@ -71,8 +71,10 @@ type gatedProvider struct {
 	failLists   atomic.Int64
 	failedLists atomic.Int64
 
-	// launchErr, when set, is what every Launch answers, under mu.
-	launchErr error
+	// launchErr, when set, is what every Launch answers, after its compute started where
+	// launchStarts, both under mu.
+	launchErr    error
+	launchStarts bool
 
 	// browserEgress is each browser session's egress as its node asked the backend for it,
 	// by instance name, under mu.
