@@ -29,6 +29,7 @@ import (
 
 	"golang.org/x/sys/unix"
 
+	"github.com/billet-dev/billet/internal/deadline"
 	"github.com/billet-dev/billet/internal/guestcgroup"
 	"github.com/billet-dev/billet/internal/regularfile"
 )
@@ -277,6 +278,12 @@ func ioClass(err error) string {
 		return "too large"
 	case errors.Is(err, ErrPackInvalid):
 		return "not a profile pack can hold"
+	case errors.Is(err, errNotListening):
+		return "nothing answered at the port"
+	case deadline.Timeout(err):
+		return "out of time"
+	case errors.Is(err, errPortUnproved):
+		return "not proved Chrome's"
 	default:
 		return "other"
 	}
@@ -2481,11 +2488,11 @@ func (e *Engine) end(ctx context.Context, b *browser) bool {
 // the one wait on its own handle, which it starts then: a lost watch is never read as a
 // Chrome that went on running, so a clean exit is not taken for an unclean one.
 func chromeExited(b *browser, d time.Duration) bool {
-	deadline := time.Now().Add(d)
+	until := time.Now().Add(d)
 
 	for {
 		if b.lost != nil && b.lost.Load() {
-			return within(b.chromeWait.start(b.chrome, b.reap), max(time.Until(deadline), 0))
+			return within(b.chromeWait.start(b.chrome, b.reap), max(time.Until(until), 0))
 		}
 
 		select {
@@ -2494,7 +2501,7 @@ func chromeExited(b *browser, d time.Duration) bool {
 		default:
 		}
 
-		left := time.Until(deadline)
+		left := time.Until(until)
 		if left <= 0 {
 			return false
 		}

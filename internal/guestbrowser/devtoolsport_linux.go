@@ -15,6 +15,8 @@ import (
 	"strconv"
 	"syscall"
 	"time"
+
+	"github.com/billet-dev/billet/internal/deadline"
 )
 
 // ephemeralPorts is where the kernel's ephemeral range begins in a MicroVM (ip_local_port_range
@@ -49,7 +51,8 @@ var errNotListening = errors.New("guestbrowser: nothing answers at the DevTools 
 // the port, and the browser target's path is read there and held to the engine's grammar; the
 // host and port Chrome's answer names are never dialled. The target is closed whatever is found.
 // A port nothing answers at yet is asked again within the bound; anything else is
-// could-not-tell, refused.
+// could-not-tell, refused. ONE THAT ACCEPTS AND HAS NOT ANSWERED IS WAITED FOR as long: a first
+// start whose pages are still being fetched is slow and healthy (#2620).
 func (e *Engine) provePort(ctx context.Context, b *browser) error {
 	ctx, cancel := context.WithTimeout(ctx, e.firstStart(portFileBound))
 	defer cancel()
@@ -75,6 +78,8 @@ func (e *Engine) provePort(ctx context.Context, b *browser) error {
 	wait := time.NewTimer(verifyPoll)
 	defer wait.Stop()
 
+	refused := false
+
 	for {
 		path, err := devtoolsPath(ctx, e.cfg.DevToolsPort, created.TargetID)
 		if err == nil {
@@ -84,8 +89,16 @@ func (e *Engine) provePort(ctx context.Context, b *browser) error {
 		}
 
 		if !errors.Is(err, errNotListening) {
+			// THE BOUND ENDED THE REQUEST, no answer did: a port that had only refused is still one
+			// nothing answered at.
+			if ended := deadline.Passed(ctx, time.Now()); refused && ended != nil && deadline.Timeout(err) {
+				return fmt.Errorf("%w: %w", errNotListening, ended)
+			}
+
 			return err
 		}
+
+		refused = true
 
 		wait.Reset(verifyPoll)
 
@@ -96,16 +109,21 @@ func (e *Engine) provePort(ctx context.Context, b *browser) error {
 		}
 
 		// PAST ITS BOUND, never asked again: a poll and the bound can fire together.
-		if deadline, ok := ctx.Deadline(); ok && !time.Now().Before(deadline) {
-			return fmt.Errorf("%w: %w", err, context.DeadlineExceeded)
+		if ended := deadline.Passed(ctx, time.Now()); ended != nil {
+			return fmt.Errorf("%w: %w", err, ended)
 		}
 	}
 }
 
-// devtoolsClient asks Chrome's DevTools listener on the loopback, following no redirect.
-var devtoolsClient = &http.Client{Transport: chromeTransport, CheckRedirect: func(*http.Request, []*http.Request) error {
-	return http.ErrUseLastResponse
-}}
+// devtoolsClient asks Chrome's DevTools listener on the loopback, following no redirect. ITS
+// REQUEST'S CONTEXT IS ITS ONE BOUND: chromeTransport's own, the CDP proxy's, is shorter than what a
+// validation's start is given (Config.FirstStart), and refused a Chrome that was only slow.
+var devtoolsClient = &http.Client{
+	Transport: &http.Transport{DisableKeepAlives: true, Proxy: nil},
+	CheckRedirect: func(*http.Request, []*http.Request) error {
+		return http.ErrUseLastResponse
+	},
+}
 
 // devtoolsPath asks the listener at port for its targets and finds target among them, then for
 // its browser target's path, which it answers if it is of the engine's grammar.

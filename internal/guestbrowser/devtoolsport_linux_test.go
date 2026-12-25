@@ -210,6 +210,141 @@ func TestAPortNothingAnswersAtIsAskedAgainWithinItsBound(t *testing.T) {
 	closedWithin(t, closed)
 }
 
+// stallingPort is a port that refuses connections until late passes, when that is not zero, and
+// then lists pipeTarget only after delay.
+func stallingPort(t *testing.T, late, delay time.Duration) int {
+	t.Helper()
+
+	l, err := (&net.ListenConfig{}).Listen(t.Context(), "tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	addr, ok := l.Addr().(*net.TCPAddr)
+	if !ok {
+		t.Fatalf("a TCP listener's address is %T", l.Addr())
+	}
+
+	srv := &http.Server{ReadHeaderTimeout: time.Minute, Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/json/list" {
+			_, _ = fmt.Fprintf(w, `{"webSocketDebuggerUrl":"ws://127.0.0.1/devtools/browser/%s"}`, browserUUID)
+
+			return
+		}
+
+		select {
+		case <-time.After(delay):
+			_, _ = fmt.Fprintf(w, `[{"id":%q}]`, pipeTarget)
+		case <-r.Context().Done():
+		}
+	})}
+
+	served := make(chan struct{})
+
+	if late > 0 {
+		_ = l.Close()
+	}
+
+	go func() {
+		defer close(served)
+
+		if late > 0 {
+			time.Sleep(late)
+
+			var err error
+			if l, err = (&net.ListenConfig{}).Listen(context.WithoutCancel(t.Context()), "tcp", addr.String()); err != nil {
+				t.Errorf("the late listener: %v", err)
+
+				return
+			}
+		}
+
+		if err := srv.Serve(l); !errors.Is(err, http.ErrServerClosed) {
+			t.Errorf("the stand-in's listener: %v", err)
+		}
+	}()
+
+	t.Cleanup(func() {
+		_ = srv.Close()
+		<-served
+	})
+
+	return addr.Port
+}
+
+// A BOUND THAT ENDS A REQUEST IS NO ANSWER (#2620): a port that had only refused is still one
+// nothing answered at, and one that accepted from the first and never answered is unproved.
+func TestABoundThatEndsARequestIsNoAnswer(t *testing.T) {
+	t.Parallel()
+
+	for why, c := range map[string]struct {
+		late      time.Duration
+		want, not error
+	}{
+		"refused, then silent":  {300 * time.Millisecond, errNotListening, errPortUnproved},
+		"silent from the first": {0, errPortUnproved, errNotListening},
+	} {
+		t.Run(why, func(t *testing.T) {
+			t.Parallel()
+
+			f := newFakeChrome(t)
+			closed := answerPipe(t, f, pipeTarget)
+			b := &browser{cdp: f.conn}
+
+			e := NewEngine(Config{MicroVM: true, Launches: t.TempDir(), DevToolsPort: stallingPort(t, c.late, time.Hour)})
+
+			ctx, cancel := context.WithTimeout(t.Context(), 2*time.Second)
+			defer cancel()
+
+			err := e.provePort(ctx, b)
+			if !errors.Is(err, c.want) || errors.Is(err, c.not) || !errors.Is(err, context.DeadlineExceeded) {
+				t.Errorf("%v, want %v at its bound", err, c.want)
+			}
+
+			if b.port != 0 || b.path != "" {
+				t.Errorf("an unproved listener's %d %q was taken", b.port, b.path)
+			}
+
+			closedWithin(t, closed)
+		})
+	}
+}
+
+// WHAT BECAME OF THE PORT IS SAID IN THE ENGINE'S LOG, where a failed image's build shows it: each
+// way to fail by its own words, never "other".
+func TestAPortsFailureIsNamedInTheLog(t *testing.T) {
+	t.Parallel()
+
+	for want, err := range map[string]error{
+		"nothing answered at the port": fmt.Errorf("%w: %w", errNotListening, context.DeadlineExceeded),
+		"out of time":                  fmt.Errorf("%w: %w", errPortUnproved, context.DeadlineExceeded),
+		"not proved Chrome's":          fmt.Errorf("%w: it lists no target the pipe made", errPortUnproved),
+	} {
+		if got := ioClass(err); got != want {
+			t.Errorf("%v is logged as %q, want %q", err, got, want)
+		}
+	}
+}
+
+// A CHROME SLOW TO ITS FIRST ANSWER IS WAITED FOR as long as its step is given, which a
+// validation's start makes longer than the CDP proxy waits for a handshake (#2620).
+func TestAPortSlowerThanTheProxysBoundIsProvedWithinItsStart(t *testing.T) {
+	t.Parallel()
+
+	f := newFakeChrome(t)
+	closed := answerPipe(t, f, pipeTarget)
+	b := &browser{cdp: f.conn}
+
+	port := stallingPort(t, 0, cdpHeaderBound+time.Second)
+	e := NewEngine(Config{MicroVM: true, Launches: t.TempDir(), DevToolsPort: port, FirstStart: 2 * time.Minute})
+
+	if err := e.provePort(t.Context(), b); err != nil || b.port != port {
+		t.Errorf("a slow Chrome's port: %d, %v", b.port, err)
+	}
+
+	closedWithin(t, closed)
+}
+
 // closedWithin waits for the pipe's close of the target made, and says whether it was that one;
 // a close that never comes fails the test rather than holding it.
 func closedWithin(t *testing.T, closed <-chan bool) bool {

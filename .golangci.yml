@@ -1815,6 +1815,7 @@ linters:
           allow:
             - $gostd
             - golang.org/x/sys/unix$
+            - github.com/billet-dev/billet/internal/deadline$
             - github.com/billet-dev/billet/internal/durablefile$
             - github.com/billet-dev/billet/internal/guestcgroup$
             - github.com/billet-dev/billet/internal/regularfile$
