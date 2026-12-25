@@ -313,7 +313,7 @@ func (p *protocolProbe) open() {
 }
 
 // poll asks for one message at capacity, records it, and acknowledges it. A
-// poll that times out empty records nothing; a failed one records its error.
+// poll answered with nothing is logged and not recorded; a failed one records its error.
 func (p *protocolProbe) poll(capacity int) *server.Message {
 	p.t.Helper()
 
@@ -331,10 +331,15 @@ func (p *protocolProbe) pollOn(parent context.Context, capacity int) *server.Mes
 	session, last := p.session, p.lastID
 	p.mu.Unlock()
 
+	asked := time.Now()
 	msg, err := session.GetMessage(ctx, last, capacity)
 
 	switch {
 	case errors.Is(err, server.ErrNoMessage):
+		// LOGGED, since a wait that ends with no job is evidence only if GitHub answered it.
+		p.t.Logf("%s capacity=%d answered with nothing after %s", p.elapsed(), capacity,
+			time.Since(asked).Round(time.Second))
+
 		return nil
 	case err != nil:
 		p.record(protocolEvent{Capacity: capacity, Error: err.Error()})
@@ -1036,7 +1041,8 @@ func (p *protocolProbe) measureU10() {
 
 // measureExpiry is a stop whose gap holds an assignment's five minutes. BILLET_LIVE_ROUNDS
 // jobs are assigned, acknowledged and given no runner while the session goes on polling, as
-// a listener does; BILLET_LIVE_U10_AFTER (default 4m40s) after the first arrived the poll is
+// a listener does, waiting BILLET_LIVE_U10_PATIENCE (default 20m) for the first;
+// BILLET_LIVE_U10_AFTER (default 4m40s) after the first arrived the poll is
 // cancelled and the session closed, or, abandoned, only dropped, as a killed control plane
 // leaves it; another is opened BILLET_LIVE_U10_GAP (default 45s) later, or as soon as GitHub
 // allows, and listened on for BILLET_LIVE_U10_LISTEN (default 8m). Only a job whose own five
@@ -1063,8 +1069,10 @@ func (p *protocolProbe) measureExpiry(ask func(string), jobs int, abandon bool) 
 	firstJob, outcome := map[int64]string{}, map[int64]string{}
 	at := func() string { return time.Since(first).Round(100 * time.Millisecond).String() }
 
-	listen := func(until time.Time) {
-		for time.Now().Before(until) && p.t.Context().Err() == nil {
+	// A LISTEN'S END CUTS ITS LAST POLL, as a stop does, so what waits for a job must not be
+	// many short ones: a poll takes GitHub about 50 s to answer with nothing.
+	listen := func(until time.Time, enough func() bool) {
+		for time.Now().Before(until) && !enough() && p.t.Context().Err() == nil {
 			polling, stop := context.WithDeadline(p.t.Context(), until)
 			msg := p.pollOn(polling, jobs+2)
 			stop()
@@ -1101,15 +1109,15 @@ func (p *protocolProbe) measureExpiry(ask func(string), jobs int, abandon bool) 
 		}
 	}
 
-	for deadline := time.Now().Add(durationOr("BILLET_LIVE_U10_PATIENCE", 20*time.Minute)); first.IsZero(); {
-		if time.Now().After(deadline) || p.t.Context().Err() != nil {
-			p.t.Fatal("no job was assigned in time")
-		}
+	never := func() bool { return false }
 
-		listen(time.Now().Add(time.Minute))
+	listen(time.Now().Add(durationOr("BILLET_LIVE_U10_PATIENCE", 20*time.Minute)), func() bool { return !first.IsZero() })
+
+	if first.IsZero() {
+		p.t.Fatal("no job was assigned in time")
 	}
 
-	listen(first.Add(durationOr("BILLET_LIVE_U10_AFTER", 4*time.Minute+40*time.Second)))
+	listen(first.Add(durationOr("BILLET_LIVE_U10_AFTER", 4*time.Minute+40*time.Second)), never)
 
 	if !abandon {
 		p.closeSession()
@@ -1159,7 +1167,7 @@ func (p *protocolProbe) measureExpiry(ask func(string), jobs int, abandon bool) 
 			abandon, held)
 	}
 
-	listen(back.Add(durationOr("BILLET_LIVE_U10_LISTEN", 8*time.Minute)))
+	listen(back.Add(durationOr("BILLET_LIVE_U10_LISTEN", 8*time.Minute)), never)
 
 	judged := map[int64]string{}
 
