@@ -10,19 +10,32 @@ name: Cancel superseded CI
 # PULL REQUESTS ONLY. A main run is the check on what merged, and cancelling it
 # for the next merge left main with no completed run all day (see ci.yml).
 #
+# A MERGE CANCELS ITS OWN PULL REQUEST'S RUN, whose answer nothing waits for any more:
+# on 2026-12-25 two merged pull requests held 47 jobs that open ones were queued behind.
+# The merged code is still tested. The push to main gets a run, or a newer push's run
+# replaces it while it is pending and includes the code, and a release branch gets a
+# complete run of its own before anything is published. That holds only where ci.yml runs
+# on a push, so a merge into any other branch keeps its run. A pull request closed
+# without merging keeps its run too. Nothing reads a pull request's run after its merge:
+# the caches other runs restore are saved on a push alone, and main's coverage comes
+# from main's run.
+#
 # ON A GITHUB-HOSTED RUNNER, because a job queued behind the very fleet it is
 # trying to free would start after the runs it should have cancelled.
 on:
   pull_request:
-    types: [opened, synchronize, reopened]
+    types: [opened, synchronize, reopened, closed]
 
 permissions:
   actions: write
+  pull-requests: read
 
 jobs:
   cancel:
     # A fork's pull_request token is read-only and cannot cancel anything.
-    if: github.event.pull_request.head.repo.full_name == github.repository
+    if: >-
+      github.event.action != 'closed'
+      && github.event.pull_request.head.repo.full_name == github.repository
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
@@ -43,6 +56,45 @@ jobs:
           fi
           for id in $ids; do
             echo "force-cancelling superseded CI run $id on $BRANCH"
+            # A run that finished in the meantime answers 409; that is not a failure.
+            gh api -X POST "repos/$REPO/actions/runs/$id/force-cancel" >/dev/null || echo "run $id could not be cancelled (probably finished)"
+          done
+
+  merged:
+    if: >-
+      github.event.action == 'closed' && github.event.pull_request.merged == true
+      && (github.event.pull_request.base.ref == 'main' || startsWith(github.event.pull_request.base.ref, 'release/'))
+      && github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - name: Force-cancel the merged pull request's unfinished CI run
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          OWNER: ${{ github.repository_owner }}
+          BRANCH: ${{ github.event.pull_request.head.ref }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          NUMBER: ${{ github.event.pull_request.number }}
+        run: |
+          set -euo pipefail
+          # Another open pull request from this branch at this commit may be waiting for the
+          # same run. A list that cannot be read ends the job with nothing cancelled.
+          others=$(gh api --paginate -X GET "repos/$REPO/pulls" -f state=open -f head="$OWNER:$BRANCH" -f per_page=100 \
+            --jq ".[] | select(.head.sha == \"$HEAD_SHA\" and .number != $NUMBER) | .number")
+          if [ -n "$others" ]; then
+            echo "kept: open pull request ${others//$'\n'/, } has the same head"
+            exit 0
+          fi
+          ids=$(gh api --paginate -X GET "repos/$REPO/actions/workflows/ci.yml/runs" \
+            -f branch="$BRANCH" -f event=pull_request -f head_sha="$HEAD_SHA" -f per_page=100 \
+            --jq ".workflow_runs[] | select(.status != \"completed\" and .head_sha == \"$HEAD_SHA\" and .head_branch == \"$BRANCH\") | .id")
+          if [ -z "$ids" ]; then
+            echo "no unfinished CI run at $HEAD_SHA"
+            exit 0
+          fi
+          for id in $ids; do
+            echo "force-cancelling CI run $id of merged pull request $NUMBER"
             # A run that finished in the meantime answers 409; that is not a failure.
             gh api -X POST "repos/$REPO/actions/runs/$id/force-cancel" >/dev/null || echo "run $id could not be cancelled (probably finished)"
           done
