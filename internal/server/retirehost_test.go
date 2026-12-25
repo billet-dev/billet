@@ -128,3 +128,36 @@ func TestARetirementAsksOnlyTheHostItsLeaseRecords(t *testing.T) {
 		})
 	}
 }
+
+// A LAUNCH REFUSED BEFORE ANY HOST TOOK IT ASKS NO HOST (#2624): nothing started, so its
+// lease ends in the pass that heard the refusal, as a node's planned restart needs (#2623).
+func TestALaunchNoHostTookIsReleasedWithoutAskingOne(t *testing.T) {
+	t.Parallel()
+
+	for name, refusal := range map[string]string{
+		"its host withdrew":          `node "a" withdrew before taking this command, so nothing started`,
+		"its host is not registered": `lease x is pinned to node "a", which is not registered`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			tiers := []config.Tier{tier("billet-4vcpu-a")}
+			a := newAllocator(t, alloc.Limits{MaxVCPU: 32, MaxMemory: 256 * config.GiB}, tiers)
+			runner := &hostDestroyer{answer: errors.New("a host was asked")}
+			l := NewListener(a, tiers[0].Label, &fakeSession{}, WithRunner(runner),
+				WithRunnerRegistry(&fakeRunnerRegistry{}))
+			lease := holdRunning(t, l, a, tiers[0].Label, 11)
+
+			if _, err := l.launchSettled(t.Context(), lease, dispatch.Job{RequestID: 11}, errors.New(refusal)); err != nil {
+				t.Fatalf("launchSettled: %v", err)
+			}
+
+			if len(runner.asked) != 0 {
+				t.Errorf("hosts were asked: %q", runner.asked)
+			}
+			if q, err := a.Quiescence(t.Context()); err != nil || len(q.Outstanding) != 0 {
+				t.Errorf("the refused launch still holds %+v, %v", q.Outstanding, err)
+			}
+		})
+	}
+}

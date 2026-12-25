@@ -115,10 +115,10 @@ func TestAFrozenHostDoesNotHoldUpAnothersTier(t *testing.T) {
 
 // NO OTHER HOST'S WORD SETTLES A LEASE WHOSE HOST IS NOT REGISTERED, and the host that comes
 // back is asked again (#2624), here by a plane that delivered the launch and so knows its
-// owner; TestADestroyNamingAHostThatIsGoneProvesNothing is the plane that does not. A job runs, its node hands it off and leaves, and a healthy
-// host that holds nothing is registered: a destroy naming the lease's host is could-not-tell
-// and the job runs on. The host's next process adopts it under the same name, and only then
-// does the destroy end it.
+// owner; TestADestroyNamingAHostThatIsGoneProvesNothing is the plane that does not. A job
+// runs, its node hands it off and leaves, and a healthy host that holds nothing is
+// registered: a destroy naming the lease's host is could-not-tell and the job runs on. The
+// host's next process adopts it under the same name, and only then does the destroy end it.
 func TestADestroyWaitsForTheHostItsLeaseRecords(t *testing.T) {
 	const request int64 = 6301
 
@@ -177,6 +177,163 @@ func TestADestroyWaitsForTheHostItsLeaseRecords(t *testing.T) {
 
 		return err == nil && !found
 	})
+}
+
+// A RETIREMENT LEFT BY ONE CONTROLLER IS FINISHED BY THE NEXT ONCE ITS HOST REGISTERS, with
+// nobody asked to release anything (#2624), which is every upgrade's order: the controller
+// serves before its hosts are back. Until then the capacity is held, whether the host is
+// away for a moment or long enough for the lease to be quarantined.
+func TestARetirementAHostWasAwayForEndsWhenItRegisters(t *testing.T) {
+	const request int64 = 6501
+
+	for name, tc := range map[string]struct {
+		away time.Duration
+		// released is an operator's word that the host is gone for good, here a wrong one.
+		released bool
+	}{
+		"back before its lease expires":      {},
+		"back after its lease expired":       {away: time.Hour},
+		"back after an operator released it": {away: time.Hour, released: true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			first, _, gate := simulatedStack(t, overTheWire)
+			first.plane.mu.Lock()
+			first.plane.tier = simulatedTier
+			first.plane.mu.Unlock()
+			stop := first.run(t)
+
+			first.plane.queue(fakeactions.StatisticsJSON(1, 0),
+				fakeactions.JobJSON("JobAvailable", request, "push", simulatedTier))
+			awaitWithin(t, "billet to bid for the job", func() bool {
+				return containsID(first.plane.acquiredIDs(), request)
+			})
+			first.plane.queue(fakeactions.StatisticsJSON(0, 1),
+				fakeactions.JobJSON("JobAssigned", request, "push", simulatedTier))
+
+			instance := first.awaitOneRunning(t)[0]
+			leaseID, _ := provider.LeaseOf(instance)
+
+			// THE CONTROLLER STOPS WITH THE RUNNER RETIRING, and its host with the runner running.
+			stop()
+
+			if err := first.alloc.RetirePoolRunner(t.Context(), leaseID); err != nil {
+				t.Fatalf("RetirePoolRunner: %v", err)
+			}
+
+			first.stopNode()
+			first.closeDB()
+
+			clock := &offsetClock{}
+			s := newStackIn(t, first.dir, first.plane, overTheWire, withClock(clock.now),
+				withReapInterval(50*time.Millisecond), withTiers(first.tiers),
+				withBackend(config.ProviderSimulated, func(*testing.T, string) provider.Provider { return gate }),
+				func(c *stackConfig) { c.noFirstNode = true })
+			s.run(t)
+
+			// ANOTHER HOST, WHICH HOLDS NOTHING, is there before the one that matters.
+			empty, err := simulated.New(s.assembled.ctl.Deployment(), simulated.WithLogger(testLogger(t)))
+			if err != nil {
+				t.Fatalf("simulated.New: %v", err)
+			}
+			startHost(t, s, "healthy-1", empty)
+
+			// ITS REGISTRATION GOES FIRST, so the host has been asked for by then or is next.
+			awaitWithin(t, "the retirement to be asked", func() bool {
+				s.plane.mu.Lock()
+				defer s.plane.mu.Unlock()
+
+				return s.plane.registeredRunner == ""
+			})
+
+			if tc.away > 0 {
+				clock.advance(tc.away)
+				awaitWithin(t, "the lease to be quarantined", func() bool {
+					held, err := s.alloc.Quarantined(t.Context())
+
+					return err == nil && len(held) == 1 && held[0].ID == leaseID
+				})
+			}
+
+			if inst, found, err := gate.Find(t.Context(), instance); err != nil || !found || !inst.Running {
+				t.Fatalf("the runner is not running while its host is away: %+v, %v, %v", inst, found, err)
+			}
+			// SEVERAL PASSES LATER, since this service answers every poll at once.
+			time.Sleep(time.Second)
+			if after, err := s.alloc.Lease(t.Context(), leaseID); err != nil || after.Phase.Terminal() {
+				t.Fatalf("while its host is away the lease is %+v, %v, want it held", after, err)
+			}
+
+			settled := func() bool {
+				members, err := s.alloc.PoolRunners(t.Context(), simulatedTier)
+
+				return err == nil && len(members) == 0
+			}
+			if tc.released {
+				if _, err := s.alloc.ForceRelease(t.Context(), leaseID); err != nil {
+					t.Fatalf("ForceRelease: %v", err)
+				}
+				awaitWithin(t, "the released retirement to be forgotten", settled)
+			}
+
+			startHost(t, s, s.node, gate)
+			back := time.Now()
+
+			// ITS RUNNER GOES TOO, a wrongly released one as an instance no lease accounts for.
+			awaitWithin(t, "the host that came back to end the runner and its retirement", func() bool {
+				_, found, err := gate.Find(t.Context(), instance)
+
+				return err == nil && !found && settled()
+			})
+			t.Logf("settled %s after its host registered", time.Since(back).Round(time.Millisecond))
+
+			if after, err := s.alloc.Lease(t.Context(), leaseID); err == nil && !after.Phase.Terminal() {
+				t.Errorf("the lease is still %s, so its capacity is still held", after.Phase)
+			}
+		})
+	}
+}
+
+// A LAUNCH ITS HOST LEFT BEFORE TAKING IS RELEASED AT ONCE (#2623, #2624): nothing started,
+// the lease names no host, and no host is asked about it. A node's planned restart does this
+// to every launch queued for it.
+func TestALaunchALeavingHostNeverTookIsReleasedAtOnce(t *testing.T) {
+	const request int64 = 6401
+
+	s, _, _ := simulatedStack(t, overTheWire, func(c *stackConfig) { c.noFirstNode = true },
+		withAlsoConfigure(func(c *config.Config) {
+			for i := range c.Tiers {
+				c.Tiers[i].Node = frozenHost
+			}
+		}))
+	registerSilentHost(t, s.wireAddr, s.assembled.ctl.Deployment(), frozenHost, frozenIncarnation)
+	s.run(t)
+
+	s.plane.queue(fakeactions.StatisticsJSON(1, 0),
+		fakeactions.JobJSON("JobAvailable", request, "push", simulatedTier))
+	awaitWithin(t, "billet to bid for the job", func() bool { return containsID(s.plane.acquiredIDs(), request) })
+	s.plane.queue(fakeactions.StatisticsJSON(0, 1),
+		fakeactions.JobJSON("JobAssigned", request, "push", simulatedTier))
+	awaitWithin(t, "the launch to be queued for its host", func() bool {
+		return s.wire.QueuedForTest(frozenHost) > 0
+	})
+
+	if err := s.wire.Withdraw(t.Context(), frozenHost, frozenIncarnation); err != nil {
+		t.Fatalf("Withdraw: %v", err)
+	}
+	left := time.Now()
+
+	// NO MESSAGE IS SENT, so what releases it is the refusal alone.
+	awaitWithin(t, "the refused launch to give its capacity back", func() bool {
+		q, err := s.alloc.Quiescence(t.Context())
+
+		return err == nil && len(q.Outstanding) == 0
+	})
+	took := time.Since(left)
+	t.Logf("released %s after its host left", took.Round(time.Millisecond))
+
+	if took > 10*time.Second {
+		t.Errorf("a launch nobody took held its capacity for %s", took)
+	}
 }
 
 // startHost starts a node process named host over p and waits until the plane has it.
