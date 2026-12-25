@@ -16,9 +16,11 @@ import (
 // ledger behind a small controller's disk (2026-12-24). Every table here is STRICT, and
 // SQLite reads a STRICT table whole to add a column to it.
 //
-// So a migration may not name a table in largeTables in any statement but a CREATE TABLE
-// that refers to it. That is wider than the forms known to be slow (a column, an index, an
-// UPDATE, a copy), so a form nobody thought of is refused rather than passed. A new fact
+// So a migration may not name a large table, or an index on one, in any statement but a
+// CREATE TABLE that refers to it, nor delete from or drop a table a large one refers to, nor
+// use a statement of a kind no migration has used (ANALYZE, a PRAGMA). That is wider than
+// the forms known to be slow, and a table not listed as small counts as large, one already
+// dropped included, so what nobody thought of is refused rather than passed. A new fact
 // about a job goes in a table of its own, and work over the old rows goes in small
 // transactions after startup, as Server.numberUsage does.
 //
@@ -43,7 +45,7 @@ var largeTables = map[string]string{
 	"pool_slot_identities":     "one row a runner started ahead of its job, never deleted",
 	"run_pull_request_reads":   "one row a workflow run, never deleted",
 	"run_pull_requests":        "a row for each pull request of a workflow run, deleted only to be read again",
-	"job_series":               "one row a job of samples, until its detail is retired",
+	"job_series":               "one wide row a job of samples, until its series is retired",
 	"job_run_windows":          "one row a job, until its series is retired",
 	"job_guest_reports":        "one row a job and the widest of all, until its detail is retired",
 	"job_guest_memory":         "one row a job, until its detail is retired",
@@ -55,6 +57,11 @@ var largeTables = map[string]string{
 	"alert_marks":              "a row for each rule a job was judged by, for its retention",
 	"alert_outbox":             "one row a notice, for its retention",
 
+	"pull_request_comments":          "one row a pull request, never deleted",
+	"pool_orders":                    "one row a rented host, which follows demand, never deleted",
+	"sealing_events":                 "one row a data key made or destroyed, a browser context's included, never deleted",
+	"workspace_schedule_runs":        "one row a schedule's slot, never deleted",
+	"workspace_compute_homes":        "one row a workspace's VM with a home, never deleted",
 	"workspace_computes":             "one row a VM of a workspace, golden or browser session, never deleted",
 	"browser_sessions":               "one row a browser session, never deleted",
 	"browser_session_egress":         "one row a browser session, deleted by age",
@@ -79,8 +86,8 @@ var smallTables = map[string][]string{
 	"a row for each host, certificate or release, or for what an operator did": {
 		"alert_rules", "cache_blocks", "force_destroy_target", "issued_certs",
 		"join_tokens", "node_cache_stores", "node_custody_hashes", "node_egress", "node_enrollments",
-		"node_fingerprints", "node_inventory", "node_revocations", "nodes", "pool_orders", "rerun_tiers",
-		"revoked_certs", "rollout_nodes", "rollouts", "sealing_data_keys", "sealing_events", "sealing_keys",
+		"node_fingerprints", "node_inventory", "node_revocations", "nodes", "rerun_tiers",
+		"revoked_certs", "rollout_nodes", "rollouts", "sealing_data_keys", "sealing_keys",
 		"stranded_tiers",
 	},
 	"what is in flight, gone soon after it ends": {
@@ -96,16 +103,16 @@ var smallTables = map[string][]string{
 		"application_host_recording", "application_keys", "application_webhooks", "applications",
 		"browser_contexts", "browser_keepalive_schedules",
 	},
-	"a row for each golden an operator builds": {
+	"a row for each golden built, by an operator or on a repository's change": {
 		"golden_build_outputs", "golden_copies", "golden_rebuilds", "golden_requests", "golden_root_sizes",
 		"golden_store_listings", "goldens",
 	},
 	"a row for each person, or for what a person does by hand": {
 		"edge_github_links", "edge_sessions", "edge_token_retired", "edge_tokens", "efs_home_access_points",
 		"efs_home_owners", "efs_home_probes", "home_removal_events", "home_removals", "lost_workspace_stores",
-		"pull_request_comment_refusals", "pull_request_comments", "push_notified", "push_subscriptions",
-		"workspace_compute_homes", "workspace_conversations", "workspace_destroy_proofs", "workspace_dispatches",
-		"workspace_generations", "workspace_root_discards", "workspace_schedule_runs", "workspace_schedules",
+		"pull_request_comment_refusals", "push_notified", "push_subscriptions",
+		"workspace_conversations", "workspace_destroy_proofs", "workspace_dispatches",
+		"workspace_generations", "workspace_root_discards", "workspace_schedules",
 		"workspace_secret_events", "workspace_secret_repositories", "workspace_secret_sources",
 		"workspace_secrets", "workspace_share_events", "workspace_shares", "workspace_task_requests",
 		"workspace_tasks", "workspace_views", "workspaces",
@@ -118,9 +125,10 @@ const lastUnmeasured = 187
 // unmeasured are the published migrations that break the rule. Their bytes are frozen in
 // every deployment, so they stay; THE LIST IS CLOSED, and a later migration cannot join it.
 var unmeasured = []int{
-	5, 6, 7, 8, 9, 16, 19, 20, 21, 24, 30, 35, 47, 49, 55, 56, 58, 59,
-	61, 62, 63, 64, 65, 67, 68, 69, 71, 72, 74, 78, 81, 84, 85, 102, 113, 124,
-	125, 128, 131, 145, 147, 155, 160, 161, 163, 164, 166, 174, 177, 179, 181, 182, 183, 186,
+	5, 6, 7, 8, 9, 16, 19, 20, 21, 24, 30, 35, 47, 49, 54, 55, 56, 58,
+	59, 61, 62, 63, 64, 65, 67, 68, 69, 71, 72, 74, 76, 78, 79, 80, 81, 84,
+	85, 102, 113, 123, 124, 125, 126, 128, 131, 145, 147, 150, 155, 160, 161, 163, 164, 166,
+	174, 177, 179, 181, 182, 183, 186, 187,
 }
 
 // measuredMigration is what lets a migration after lastUnmeasured name a large table: how
@@ -137,7 +145,13 @@ type measuredMigration struct {
 // scan measured on a developer's disk says nothing of a small controller's.
 var measured = map[int]measuredMigration{}
 
-const fewestRows = 1_000_000
+const (
+	fewestRows = 1_000_000
+
+	// longestMeasured leaves an open most of its startup budget: a migration past the budget
+	// fails again at every restart.
+	longestMeasured = defaultStartupTimeout / 3
+)
 
 // sqlWords is a statement's words in lower case, whatever quotes or comments surround them.
 func sqlWords(stmt string) []string {
@@ -146,32 +160,152 @@ func sqlWords(stmt string) []string {
 	})
 }
 
-// readsLarge says which large table each statement of a migration may read, a line each.
-func readsLarge(stmts []string) []string {
+// ledgerShape is what the migrations read so far made: enough to tell what a statement of
+// the next one reaches.
+type ledgerShape struct {
+	made    map[string]bool     // every table there has ever been
+	indexOn map[string]string   // an index to its table
+	parents map[string][]string // a table to the tables it refers to
+}
+
+func newLedgerShape() *ledgerShape {
+	return &ledgerShape{made: map[string]bool{}, indexOn: map[string]string{}, parents: map[string][]string{}}
+}
+
+func isSmall(table string) bool {
+	for _, names := range smallTables {
+		if slices.Contains(names, table) {
+			return true
+		}
+	}
+
+	return false
+}
+
+func (l *ledgerShape) isLarge(table string) bool {
+	return largeTables[table] != "" || (l.made[table] && !isSmall(table))
+}
+
+// after is the word that follows the first run of these words, or "".
+func after(words []string, run ...string) string {
+	for i := range words {
+		if end := i + len(run); end < len(words) && slices.Equal(words[i:end], run) {
+			return words[end]
+		}
+	}
+
+	return ""
+}
+
+// apply takes one migration and says what each of its statements may read of a large table,
+// a line for each. A table the migration makes is empty until its end.
+func (l *ledgerShape) apply(stmts []string) []string {
 	var found []string
 
-	created := map[string]bool{}
+	fresh := map[string]bool{}
 
 	for _, stmt := range stmts {
 		words := sqlWords(stmt)
 
-		// A CREATE TABLE reads nothing, whatever it refers to, unless it selects its rows.
-		// The table it makes is empty for the rest of this migration.
-		if len(words) > 2 && words[0] == "create" && words[1] == "table" && !slices.Contains(words, "select") {
-			created[words[2]] = true
-
-			continue
+		for _, reached := range l.reaches(stmt, words, fresh) {
+			found = append(found, fmt.Sprintf("%s: %.90s", reached, strings.Join(strings.Fields(stmt), " ")))
 		}
 
-		for _, name := range slices.Sorted(maps.Keys(largeTables)) {
-			if slices.Contains(words, name) && !created[name] {
-				found = append(found, fmt.Sprintf("%s, %s: %.90s",
-					name, largeTables[name], strings.Join(strings.Fields(stmt), " ")))
+		if table := after(words, "create", "table"); table != "" {
+			l.made[table], fresh[table] = true, true
+
+			for i, word := range words[:len(words)-1] {
+				if word == "references" {
+					l.parents[table] = append(l.parents[table], words[i+1])
+				}
 			}
+		}
+
+		if index := after(words, "index"); index != "" && words[0] == "create" {
+			l.indexOn[index] = after(words, "on")
+		}
+
+		if renamed := after(words, "rename", "to"); renamed != "" && len(words) > 2 {
+			l.made[renamed], fresh[renamed] = true, fresh[words[2]]
+			l.parents[renamed] = append(l.parents[renamed], l.parents[words[2]]...)
+			delete(l.parents, words[2])
+		}
+
+		if dropped := after(words, "drop", "table"); dropped != "" {
+			delete(l.parents, dropped)
 		}
 	}
 
 	return found
+}
+
+// reaches names the large tables one statement may read, or why that cannot be told.
+func (l *ledgerShape) reaches(stmt string, words []string, fresh map[string]bool) []string {
+	if len(words) < 3 || !slices.Contains([]string{"alter", "create", "delete", "drop", "insert", "update"}, words[0]) {
+		return []string{"a kind of statement this check does not know"}
+	}
+
+	// The PostgreSQL files end a statement with one.
+	if strings.Contains(strings.TrimSuffix(strings.TrimSpace(stmt), ";"), ";") {
+		return []string{"more than one statement in one block"}
+	}
+
+	// A CREATE TABLE reads nothing, whatever it refers to, unless it selects its rows.
+	if words[0] == "create" && words[1] == "table" && !slices.Contains(words, "select") {
+		return nil
+	}
+
+	removes := slices.Contains(words, "delete") || slices.Contains(words, "drop") || slices.Contains(words, "replace")
+	reached := map[string]bool{}
+
+	for _, word := range words {
+		for _, table := range []string{word, l.indexOn[word]} {
+			if l.isLarge(table) && !fresh[table] {
+				reached[table] = true
+			}
+		}
+
+		if !removes {
+			continue
+		}
+
+		// A row removed is looked for in every table that refers to its table.
+		for child, parents := range l.parents {
+			if slices.Contains(parents, word) && l.isLarge(child) && !fresh[child] {
+				reached[child] = true
+			}
+		}
+	}
+
+	return slices.Sorted(maps.Keys(reached))
+}
+
+// judgeMigrations applies a timeline in order, and says which published migrations break the
+// rule and what is wrong with the later ones and with the exceptions.
+func judgeMigrations(migrations []migration, exceptions map[int]measuredMigration) (old []int, refusals []string) {
+	shape, seen := newLedgerShape(), map[int]bool{}
+
+	for _, m := range migrations {
+		seen[m.Version] = true
+		found := shape.apply(m.Stmts)
+
+		if m.Version <= lastUnmeasured && len(found) > 0 {
+			old = append(old, m.Version)
+		}
+
+		exception, excepted := exceptions[m.Version]
+		if refusal := refuseMigration(m.Version, found, exception, excepted); refusal != "" {
+			refusals = append(refusals, fmt.Sprintf("migration %d (%s) %s", m.Version, m.Name, refusal))
+		}
+	}
+
+	for _, version := range slices.Sorted(maps.Keys(exceptions)) {
+		if !seen[version] {
+			refusals = append(refusals, fmt.Sprintf("measured names migration %d, and there is none", version))
+		}
+	}
+
+	return old, refusals
 }
 
 // refuseMigration says what is wrong with a migration that reads what found says, or "".
@@ -186,10 +320,12 @@ func refuseMigration(version int, found []string, exception measuredMigration, e
 	case len(found) == 0:
 		return ""
 	case !excepted:
-		return fmt.Sprintf("names a table that grows with the deployment's history, and may read all of it "+
+		return fmt.Sprintf("may read all of a table that grows with the deployment's history "+
 			"while no job can start:\n\t%s\nPut a new fact in a table of its own, and work over the old rows "+
 			"in small transactions after startup. If it must be here, time it on %d rows or more and add it "+
 			"to measured.", strings.Join(found, "\n\t"), fewestRows)
+	case exception.Took > longestMeasured:
+		return fmt.Sprintf("took %s, and an open gives every migration together %s", exception.Took, defaultStartupTimeout)
 	case exception.Took <= 0 || exception.Rows < fewestRows || exception.On == "" || exception.Why == "":
 		return fmt.Sprintf("has a measurement that is incomplete, or of fewer than %d rows: %+v", fewestRows, exception)
 	default:
@@ -204,33 +340,60 @@ func TestNoNewMigrationReadsALargeTable(t *testing.T) {
 		t.Run(tl.engine, func(t *testing.T) {
 			t.Parallel()
 
-			var old []int
-
-			for _, m := range loadedTimeline(t, tl) {
-				found := readsLarge(m.Stmts)
-
-				if m.Version <= lastUnmeasured && len(found) > 0 {
-					old = append(old, m.Version)
-				}
-
-				exception, excepted := measured[m.Version]
-				if refusal := refuseMigration(m.Version, found, exception, excepted); refusal != "" {
-					t.Errorf("migration %d (%s) %s", m.Version, m.Name, refusal)
-				}
+			old, refusals := judgeMigrations(loadedTimeline(t, tl), measured)
+			for _, refusal := range refusals {
+				t.Error(refusal)
 			}
 
 			if !slices.Equal(old, unmeasured) {
-				t.Errorf("the published migrations that name a large table are\n%v, and unmeasured says\n%v",
+				t.Errorf("the published migrations that may read a large table are\n%v, and unmeasured says\n%v",
 					old, unmeasured)
 			}
 		})
 	}
+}
 
-	newest := LatestSchemaVersion()
-	for version := range measured {
-		if version > newest {
-			t.Errorf("measured names migration %d, and the newest is %d", version, newest)
-		}
+// The real timeline holds no migration the gate refuses, so this proves it would.
+func TestTheGateRefusesTheNextMigrationThatReadsALargeTable(t *testing.T) {
+	t.Parallel()
+
+	next := func(stmts ...string) []migration {
+		set := slices.Clone(loadedMigrations(t))
+		set = slices.DeleteFunc(set, func(m migration) bool { return m.Version > lastUnmeasured })
+
+		return append(set, migration{Version: 188, Name: "next", Stmts: stmts})
+	}
+	column := next("ALTER TABLE job_history ADD COLUMN x TEXT")
+	whole := measuredMigration{Took: time.Second, Rows: fewestRows, On: "a small controller, 2027-01-01", Why: "y"}
+
+	for name, tc := range map[string]struct {
+		set        []migration
+		exceptions map[int]measuredMigration
+		want       []string
+	}{
+		"a column":          {column, nil, []string{"migration 188 (next)", "job_history: ALTER TABLE"}},
+		"a measured column": {column, map[int]measuredMigration{188: whole}, nil},
+		"a small table":     {next("ALTER TABLE nodes ADD COLUMN x TEXT"), nil, nil},
+		"a dropped index":   {next("DROP INDEX job_history_queued_idx"), nil, []string{"job_history: DROP INDEX"}},
+		"a parent's rows":   {next("DELETE FROM nodes WHERE name = 'x'"), nil, []string{"leases: DELETE FROM nodes"}},
+		"an exception for no migration": {
+			next("CREATE TABLE x (y TEXT) STRICT"), map[int]measuredMigration{189: whole}, []string{"189, and there is none"},
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			_, refusals := judgeMigrations(tc.set, tc.exceptions)
+			if (len(refusals) == 0) != (len(tc.want) == 0) || len(refusals) > 1 {
+				t.Fatalf("refused with %q, want %q", refusals, tc.want)
+			}
+
+			for _, want := range tc.want {
+				if !strings.Contains(refusals[0], want) {
+					t.Errorf("refused with %q, want %q in it", refusals[0], want)
+				}
+			}
+		})
 	}
 }
 
@@ -281,43 +444,95 @@ func TestEveryTableIsLargeOrSmall(t *testing.T) {
 func TestAStatementThatMayReadALargeTableIsFound(t *testing.T) {
 	t.Parallel()
 
+	const unknown, several = "a kind of statement this check does not know", "more than one statement in one block"
+
+	// An earlier migration: a table that was large and is listed nowhere now, and leases,
+	// rebuilt under its own name, which refers to nodes.
+	before := []string{
+		"CREATE TABLE was_large (id TEXT)",
+		"CREATE TABLE leases_new (id TEXT, node TEXT REFERENCES nodes(name) ON DELETE SET NULL)",
+		"ALTER TABLE leases_new RENAME TO leases",
+		"CREATE UNIQUE INDEX leases_idx ON leases(id)",
+		"CREATE INDEX tokens_idx ON join_tokens(id)",
+		"CREATE TABLE goldens (id TEXT, made_by TEXT REFERENCES applications(id))",
+	}
+
 	for name, tc := range map[string]struct {
 		stmts []string
-		want  int
+		want  []string
 	}{
-		"a column":                   {[]string{"ALTER TABLE job_history ADD COLUMN x TEXT"}, 1},
-		"a quoted name, any case":    {[]string{"alter table \"Job_History\" add column x TEXT"}, 1},
-		"a bracketed name":           {[]string{"ALTER TABLE [leases]\n\tADD COLUMN x TEXT"}, 1},
-		"a schema's name":            {[]string{"ALTER TABLE main.leases ADD COLUMN x TEXT"}, 1},
-		"an index":                   {[]string{"CREATE INDEX i ON job_history(tier)"}, 1},
-		"a partial index":            {[]string{"CREATE UNIQUE INDEX i ON leases (id) WHERE tier = 'x'"}, 1},
-		"an update":                  {[]string{"UPDATE leases SET tier = 'x'"}, 1},
-		"an update with a where":     {[]string{"UPDATE leases SET tier = 'x' WHERE phase = 'busy'"}, 1},
-		"a delete":                   {[]string{"DELETE FROM job_usage WHERE node = ''"}, 1},
-		"a drop":                     {[]string{"DROP TABLE job_series"}, 1},
-		"a small table filled by it": {[]string{"UPDATE nodes SET name = (SELECT MAX(node) FROM leases)"}, 1},
-		"a table made from it":       {[]string{"CREATE TABLE x AS SELECT * FROM job_history"}, 1},
-		"a comment inside the form":  {[]string{"CREATE /* a */ TABLE x (y TEXT REFERENCES leases(id))"}, 1},
+		"a column":                   {[]string{"ALTER TABLE job_history ADD COLUMN x TEXT"}, []string{"job_history"}},
+		"a quoted name, any case":    {[]string{"alter table \"Job_History\" add column x TEXT"}, []string{"job_history"}},
+		"a bracketed name":           {[]string{"ALTER TABLE [leases]\n\tADD COLUMN x TEXT"}, []string{"leases"}},
+		"a schema's name":            {[]string{"ALTER TABLE main.leases ADD COLUMN x TEXT"}, []string{"leases"}},
+		"an index":                   {[]string{"CREATE INDEX i ON job_history(tier)"}, []string{"job_history"}},
+		"a partial index":            {[]string{"CREATE UNIQUE INDEX i ON leases (id) WHERE id = 'x'"}, []string{"leases"}},
+		"an index dropped":           {[]string{"DROP INDEX leases_idx"}, []string{"leases"}},
+		"an update":                  {[]string{"UPDATE leases SET tier = 'x'"}, []string{"leases"}},
+		"an update with a where":     {[]string{"UPDATE leases SET tier = 'x' WHERE phase = 'busy'"}, []string{"leases"}},
+		"a delete":                   {[]string{"DELETE FROM job_usage WHERE node = ''"}, []string{"job_usage"}},
+		"a drop":                     {[]string{"DROP TABLE job_series"}, []string{"job_series"}},
+		"a drop, then made again":    {[]string{"DROP TABLE job_series", "CREATE TABLE job_series (x TEXT)"}, []string{"job_series"}},
+		"two in one statement":       {[]string{"INSERT INTO job_usage SELECT id FROM leases"}, []string{"job_usage", "leases"}},
+		"a small table filled by it": {[]string{"UPDATE nodes SET name = (SELECT MAX(node) FROM leases)"}, []string{"leases"}},
+		"a table made from it":       {[]string{"CREATE TABLE x AS SELECT * FROM job_history"}, []string{"job_history"}},
+		"a comment inside the form":  {[]string{"CREATE /* a */ TABLE x (y TEXT REFERENCES leases(id))"}, []string{"leases"}},
+		"one that is listed nowhere": {
+			[]string{"CREATE TABLE x (id TEXT)", "INSERT INTO x SELECT id FROM was_large", "DROP TABLE was_large"},
+			[]string{"was_large", "was_large"},
+		},
 		"a rebuild by copying": {[]string{
-			"CREATE TABLE leases_new (id TEXT PRIMARY KEY) STRICT", "INSERT INTO leases_new SELECT id FROM leases",
-			"DROP TABLE leases", "ALTER TABLE leases_new RENAME TO leases",
-		}, 3},
+			"CREATE TABLE job_usage_new (id TEXT PRIMARY KEY) STRICT", "INSERT INTO job_usage_new SELECT id FROM job_usage",
+			"DROP TABLE job_usage", "ALTER TABLE job_usage_new RENAME TO job_usage",
+		}, []string{"job_usage", "job_usage", "job_usage"}},
 		"a table not made after all": {[]string{
 			"CREATE TABLE IF NOT EXISTS leases (id TEXT)", "CREATE INDEX i ON leases (id)",
-		}, 1},
+		}, []string{"leases"}},
+		"a parent's rows removed":  {[]string{"DELETE FROM nodes"}, []string{"leases"}},
+		"a parent dropped":         {[]string{"DROP TABLE nodes"}, []string{"leases"}},
+		"a parent's rows replaced": {[]string{"INSERT OR REPLACE INTO nodes VALUES ('x')"}, []string{"leases"}},
+		"an old table under a new name": {[]string{
+			"ALTER TABLE join_tokens RENAME TO y", "CREATE INDEX i ON y (id)",
+		}, []string{"y"}},
+		"every table analysed": {[]string{"ANALYZE"}, []string{unknown}},
+		"a pragma":             {[]string{"PRAGMA foreign_key_check(nodes, x)"}, []string{unknown}},
+		"a second statement behind a harmless one": {
+			[]string{"CREATE TABLE x (y TEXT); ALTER TABLE leases ADD COLUMN z TEXT"}, []string{several},
+		},
 
-		"a new table that refers to one": {[]string{"CREATE TABLE x (y TEXT REFERENCES leases(id)) STRICT"}, 0},
+		"a new table that refers to one": {[]string{"CREATE TABLE x (y TEXT REFERENCES leases(id)) STRICT"}, nil},
 		"an index on a table just made": {[]string{
 			"CREATE TABLE job_series (lease_id TEXT) STRICT", "CREATE INDEX i ON job_series (lease_id)",
-		}, 0},
-		"a small table":            {[]string{"ALTER TABLE nodes ADD COLUMN x TEXT"}, 0},
-		"a name that contains one": {[]string{"CREATE INDEX leases_x ON pool_runners (leases_of)"}, 0},
+		}, nil},
+		"a new table renamed": {[]string{
+			"CREATE TABLE x (id TEXT)", "ALTER TABLE x RENAME TO y", "CREATE INDEX i ON y (id)",
+		}, nil},
+		"a small table":                     {[]string{"ALTER TABLE nodes ADD COLUMN x TEXT"}, nil},
+		"a parent's rows changed":           {[]string{"UPDATE nodes SET vcpu = 1"}, nil},
+		"rows only a small table refers to": {[]string{"DELETE FROM applications"}, nil},
+		"rows only a table just made refers to": {[]string{
+			"CREATE TABLE job_series (x TEXT REFERENCES tier_releases(tier))", "DELETE FROM tier_releases",
+		}, nil},
+		"a small table's index":          {[]string{"DROP INDEX tokens_idx"}, nil},
+		"one that ends with a semicolon": {[]string{"CREATE TABLE x (y TEXT);"}, nil},
+		"a small table's rows":           {[]string{"DELETE FROM join_tokens"}, nil},
+		"a name that contains one":       {[]string{"CREATE INDEX leases_x ON pool_runners (leases_of)"}, nil},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 
-			if got := readsLarge(tc.stmts); len(got) != tc.want {
-				t.Errorf("found %d, want %d: %q", len(got), tc.want, got)
+			shape := newLedgerShape()
+			shape.apply(before)
+
+			var got []string
+
+			for _, line := range shape.apply(tc.stmts) {
+				reached, _, _ := strings.Cut(line, ": ")
+				got = append(got, reached)
+			}
+
+			if !slices.Equal(got, tc.want) {
+				t.Errorf("found %q, want %q", got, tc.want)
 			}
 		})
 	}
@@ -327,10 +542,12 @@ func TestAnExceptionNeedsItsMeasurement(t *testing.T) {
 	t.Parallel()
 
 	whole := measuredMigration{Took: time.Second, Rows: fewestRows, On: "a small controller, 2027-01-01", Why: "y"}
-	untimed, small, placeless, unexplained := whole, whole, whole, whole
+	untimed, small, placeless, unexplained, slow := whole, whole, whole, whole, whole
 	untimed.Took, small.Rows, placeless.On, unexplained.Why = 0, fewestRows-1, "", ""
+	slow.Took = longestMeasured + 1
 
-	const next = lastUnmeasured + 1
+	// THE NUMBER, not lastUnmeasured+1: moving the baseline on is what this refuses.
+	const next = 188
 
 	reads := []string{"job_history"}
 
@@ -342,12 +559,13 @@ func TestAnExceptionNeedsItsMeasurement(t *testing.T) {
 		want      string
 	}{
 		"reads nothing":               {next, nil, measuredMigration{}, false, ""},
-		"reads and is not excepted":   {next, reads, measuredMigration{}, false, "names a table that grows"},
+		"reads and is not excepted":   {next, reads, measuredMigration{}, false, "\tjob_history\n"},
 		"reads and is measured":       {next, reads, whole, true, ""},
 		"no time":                     {next, reads, untimed, true, "incomplete"},
 		"too few rows":                {next, reads, small, true, "incomplete"},
 		"no host or date":             {next, reads, placeless, true, "incomplete"},
 		"no reason":                   {next, reads, unexplained, true, "incomplete"},
+		"too long":                    {next, reads, slow, true, "an open gives every migration"},
 		"measured and reads nothing":  {next, nil, whole, true, "remove it from measured"},
 		"published":                   {lastUnmeasured, reads, measuredMigration{}, false, ""},
 		"published and also measured": {lastUnmeasured, reads, whole, true, "needs no measurement"},
