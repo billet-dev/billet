@@ -109,6 +109,11 @@ func (p *pendingCleanup) failed(now time.Time, first, ceiling time.Duration) {
 // not is retried like any other.
 const cleanupConcurrency = 16
 
+// lostConcurrency is how many of those may be for leases this listener lost. Losing them
+// is something a ledger does to every running job at once, each asks GitHub first, and a
+// GitHub that hangs would otherwise hold every place a finished job's teardown needs.
+const lostConcurrency = cleanupConcurrency / 2
+
 // cleanupLoop retries cleanup obligations on its own clock.
 //
 // EVERY ATTEMPT RETURNS BEFORE THIS DOES, because joining this loop is how a teardown
@@ -196,16 +201,27 @@ func (l *Listener) startAttempts(ctx context.Context, pending []dispatch.Job) {
 
 			return
 		}
-		l.attempting[job.RequestID] = true
 
 		var parkedAt time.Time
+		lost := false
 		if entry := l.cleanup[job.RequestID]; entry != nil {
 			parkedAt = entry.parkedAt
+			lost = entry.lost != nil && entry.job.Result == ""
 		}
+		if lost && l.attemptingLost >= lostConcurrency {
+			l.attemptsWaiting = true
+			l.mu.Unlock()
+
+			continue
+		}
+		if lost {
+			l.attemptingLost++
+		}
+		l.attempting[job.RequestID] = true
 		l.mu.Unlock()
 
 		l.attempts.Go(func() {
-			defer l.endAttempt(job.RequestID, parkedAt)
+			defer l.endAttempt(job.RequestID, parkedAt, lost)
 
 			l.attempt(ctx, job)
 		})
@@ -222,9 +238,12 @@ func (l *Listener) startAttempts(ctx context.Context, pending []dispatch.Job) {
 // own backoff, and a tombstone or a retirement that could not be written sets none, so
 // with every place taken each end would wake the next attempt at the same failure, at
 // the speed the ledger refuses it.
-func (l *Listener) endAttempt(requestID int64, parkedAt time.Time) {
+func (l *Listener) endAttempt(requestID int64, parkedAt time.Time, lost bool) {
 	l.mu.Lock()
 	delete(l.attempting, requestID)
+	if lost {
+		l.attemptingLost--
+	}
 
 	entry, pending := l.cleanup[requestID]
 	if pending && entry.due(time.Now()) {
