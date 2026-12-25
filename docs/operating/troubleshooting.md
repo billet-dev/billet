@@ -104,7 +104,7 @@ The first signal alone waits for every running job, up to the unit's 24 hours, a
 
 `systemctl kill -s KILL` is the last resort. The node leaves without telling the control plane, which goes on counting it as present: ten minutes when this was tried, on 2026-12-25, since a command was waiting for it.
 
-**`a retiring runner's compute could not be proved gone` needs nothing while its host is coming back**, as in an upgrade or a reboot. The capacity is held on that host until it registers, even if the lease is listed as quarantined meanwhile. Only if the host is gone for good, list the lease with `billet leases quarantined` and give its capacity back with `billet leases release <lease> --force`.
+**`a retiring runner's compute could not be proved gone` needs nothing while its host is coming back**, as in an upgrade or a reboot. The capacity is held on that host until it registers, even if the lease is listed as quarantined meanwhile. Only if the host is gone for good, list the lease with `billet leases quarantined` and give its capacity back with `billet leases release <lease> --force`. If that host does come back, its node ends whatever still runs under the released lease, a job included.
 
 ## Something looks wrong in the cache
 
