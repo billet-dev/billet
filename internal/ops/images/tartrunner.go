@@ -15,6 +15,7 @@ import (
 	"github.com/billet-dev/billet/internal/cli"
 	"github.com/billet-dev/billet/internal/config"
 	"github.com/billet-dev/billet/internal/durablefile"
+	"github.com/billet-dev/billet/internal/httptransport"
 	"github.com/billet-dev/billet/internal/provider/tart"
 	"github.com/billet-dev/billet/internal/regularfile"
 	"github.com/billet-dev/billet/internal/runnerrelease"
@@ -28,7 +29,7 @@ var runnerArchiveURL = func(version, name string) string {
 
 // runnerArchiveClient fetches the archive: bounded, since a pull is the
 // operator's command and an archive is about 200 MB.
-var runnerArchiveClient = &http.Client{Timeout: 15 * time.Minute}
+var runnerArchiveClient = &http.Client{Transport: httptransport.Shared(), Timeout: 15 * time.Minute}
 
 // fetchTartRunnerArchives keeps, under node.state_dir, the archive of the runner
 // billet pins for each guest OS this node's tart tiers boot, so a launch can give a

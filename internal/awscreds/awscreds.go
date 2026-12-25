@@ -30,6 +30,7 @@ import (
 	"time"
 
 	"github.com/billet-dev/billet/internal/awssig"
+	"github.com/billet-dev/billet/internal/httptransport"
 )
 
 // errNoCredentials is what every source reports when it has nothing, so a caller
@@ -449,7 +450,7 @@ func InstanceIdentity(ctx context.Context, endpoint string) ([]byte, string, err
 		endpoint = defaultIMDSEndpoint
 	}
 
-	client := &http.Client{Timeout: imdsTimeout}
+	client := &http.Client{Transport: httptransport.Shared(), Timeout: imdsTimeout}
 
 	token, err := imdsToken(ctx, client, endpoint)
 	if err != nil {
@@ -525,7 +526,7 @@ func (i *IMDS) fetch(ctx context.Context) (awssig.Credentials, time.Time, error)
 
 	client := i.HTTP
 	if client == nil {
-		client = &http.Client{Timeout: imdsTimeout}
+		client = &http.Client{Transport: httptransport.Shared(), Timeout: imdsTimeout}
 	}
 
 	token, err := imdsToken(ctx, client, endpoint)
@@ -773,7 +774,7 @@ func InstancePublicIPv4(ctx context.Context, endpoint string) (netip.Addr, bool,
 		endpoint = defaultIMDSEndpoint
 	}
 
-	client := &http.Client{Timeout: imdsTimeout}
+	client := &http.Client{Transport: httptransport.Shared(), Timeout: imdsTimeout}
 
 	token, err := imdsToken(ctx, client, endpoint)
 	if err != nil {

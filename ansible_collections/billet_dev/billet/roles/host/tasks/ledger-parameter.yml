@@ -1,0 +1,121 @@
+---
+# THE LEDGER'S PARAMETER, READ AS THIS ROLE'S OWN COMMANDS WILL READ IT (#2587). The server
+# reads its connection string from the parameter with whatever credentials its unit has,
+# billet_server_environment's among them. The commands this role runs as root have the host's
+# own role alone, and one of them opens the ledger at the start of every converge (the
+# retirement's classification). So a host whose only AWS credentials are in
+# billet_server_environment took the parameter, and its next converge was refused, saying
+# something of a retirement (2026-12-24).
+#
+# WITH NOTHING OF server.env, which would pass on exactly that host, and before anything is
+# installed, configured or stopped. The value is never printed: billet names the parameter
+# alone.
+#
+# WHEREVER THE CONFIGURATION NAMES ONE, a server this converge does not run included: the
+# commands that open the ledger as root ask the configuration, not billet_enable_server. A
+# node prepared for `billet join` is asked nothing, since its configuration is the join's.
+#
+# THE BILLET ASKED IS THE ONE THAT WILL READ IT: the staged candidate in a binary upgrade, else
+# the managed binary. A dry run stages no candidate, so it asks the installed one. A billet that
+# is absent or does not know the question is not asked, and what it cannot say is reported.
+- name: Decide whether the configuration names a ledger parameter, and whether it is one
+  vars:
+    billet_ledger_parameter_state: "{{ (billet_effective_config.server | default({}, true)).state | default({}, true) }}"
+    billet_ledger_parameter: "{{ (billet_ledger_parameter_state.postgres | default({}, true)).dsn_ssm_parameter | default({}, true) }}"
+  ansible.builtin.set_fact:
+    billet_ledger_parameter_named: >-
+      {{ billet_ledger_parameter_state.backend | default('') == 'postgres'
+         and (billet_ledger_parameter_state.postgres | default({}, true)).dsn_ssm_parameter | default(none) is not none
+         and not (billet_node_prepare_only | default(false) | bool) }}
+    billet_ledger_parameter_shaped: >-
+      {{ billet_ledger_parameter is mapping
+         and billet_ledger_parameter.region | default('', true) | string is match('[a-z]{2,}(-[a-z]+)+-[0-9]+\Z')
+         and billet_ledger_parameter.name | default('', true) | string is match('(/[A-Za-z0-9_.-]+)+\Z') }}
+  # A connection string written in the parameter's place would be logged with its password.
+  no_log: true
+
+# BEFORE IT IS ANY PROCESS'S ARGUMENT, which every account on the host can read.
+- name: Refuse a ledger parameter that is not a region and a parameter's name
+  ansible.builtin.assert:
+    that: billet_ledger_parameter_shaped | bool
+    quiet: true
+    fail_msg: >-
+      server.state.postgres.dsn_ssm_parameter needs `region`, the AWS region the parameter is
+      in, and `name`, the parameter's whole name from its leading '/'. Neither is printed here,
+      in case the connection string was written in its place.
+  when: billet_ledger_parameter_named | bool
+
+- name: Ask whether this host's own role reads the ledger's parameter
+  when: billet_ledger_parameter_named | bool
+  block:
+    - name: Name the billet that will read the ledger's parameter
+      ansible.builtin.set_fact:
+        billet_ledger_parameter_binary: >-
+          {{ (billet_upgrade_recovery_dir ~ '/billet.candidate')
+             if billet_binary_upgrade | default(false) | bool and not ansible_check_mode
+             else (billet_exclusion_binary | default('/usr/bin/billet')) }}
+
+    - name: Ask that billet whether it can read a parameter alone
+      ansible.builtin.command:
+        argv: [timeout, -k, "10", "60", "{{ billet_ledger_parameter_binary }}", check, -h]
+      register: billet_ledger_parameter_help
+      changed_when: false
+      failed_when: false
+      check_mode: false
+      become: "{{ billet_ledger_parameter_become | default(true) | bool }}"
+
+    - name: Record whether that billet reads a parameter alone
+      ansible.builtin.set_fact:
+        billet_ledger_parameter_known: >-
+          {{ billet_ledger_parameter_help.rc | default(1) == 0
+             and ((billet_ledger_parameter_help.stdout | default('')) ~ '\n' ~ (billet_ledger_parameter_help.stderr | default('')))
+                 is search('(?m)^[ \t]+--?dsn-parameter([ \t]|$)') }}
+
+    - name: Report a ledger parameter that was not read first
+      ansible.builtin.debug:
+        msg: >-
+          {{ billet_ledger_parameter_binary }} is absent or cannot read a parameter alone
+          (`billet check --dsn-parameter`), so whether this host's own AWS role can read the
+          ledger's parameter is not known before this converge changes the host.
+      register: billet_ledger_parameter_unread
+      when: not billet_ledger_parameter_known | bool
+
+    - name: Read the ledger's parameter as this role's own commands will
+      vars:
+        billet_ledger_parameter: "{{ billet_effective_config.server.state.postgres.dsn_ssm_parameter }}"
+      ansible.builtin.command:
+        argv:
+          - timeout
+          - -k
+          - "10"
+          - "60"
+          - "{{ billet_ledger_parameter_binary }}"
+          - check
+          - --dsn-parameter
+          - "{{ billet_ledger_parameter.region | default('') }}:{{ billet_ledger_parameter.name | default('') }}"
+        expand_argument_vars: false
+      # A connection string written where the name goes would be in this task's own arguments.
+      no_log: true
+      register: billet_ledger_parameter_read
+      changed_when: false
+      failed_when: false
+      check_mode: false
+      become: "{{ billet_ledger_parameter_become | default(true) | bool }}"
+      when: billet_ledger_parameter_known | bool
+
+    - name: Refuse a ledger parameter this role's own commands cannot read
+      ansible.builtin.assert:
+        that:
+          - billet_ledger_parameter_read.rc is defined
+          - billet_ledger_parameter_read.rc == 0
+        quiet: true
+        fail_msg: >-
+          The ledger's parameter could not be used from this host as root, so nothing was
+          installed, configured or stopped: {{ (billet_ledger_parameter_read.stderr | default('') | trim | truncate(2000))
+                      or ('its time ran out' if billet_ledger_parameter_read.rc | default(1) in [124, 137]
+                          else 'no answer, exit ' ~ (billet_ledger_parameter_read.rc | default('none'))) }}.
+          The commands this role runs as root read the parameter themselves, and AWS credentials
+          set in billet_server_environment reach only the server. If it has no credentials of
+          its own or was denied, give the host a role that has ssm:GetParameter on the
+          parameter, and kms:Decrypt on its key if you chose the key, then converge again.
+      when: billet_ledger_parameter_known | bool

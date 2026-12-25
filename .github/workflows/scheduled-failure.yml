@@ -21,6 +21,7 @@ on:
       - Guest image
       - Local lifecycle
       - Runner release
+      - Upstream toolsets
     types: [completed]
 
 permissions: {}

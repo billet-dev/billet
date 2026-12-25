@@ -8,6 +8,7 @@ import (
 
 	"github.com/billet-dev/billet/internal/application"
 	"github.com/billet-dev/billet/internal/config"
+	"github.com/billet-dev/billet/internal/state/ledgertest"
 )
 
 // devTestHost is a host whose exclusions hold nothing and whose notifications go nowhere.
@@ -22,7 +23,7 @@ func devTestHost() Host {
 // made a Local application in it, any other control plane refuses to open it, as ErrDevLedger, and
 // the dev plane opens it again.
 func TestADevLedgerIsOpenedByTheDevPlaneAlone(t *testing.T) {
-	dir := t.TempDir()
+	dir := ledgertest.Dir(t)
 	cfg := &config.Config{Server: &config.ServerConfig{Listen: "127.0.0.1:0", IdentityDir: dir, MaxVCPU: 8,
 		MaxMemory: 16 * config.GiB}}
 

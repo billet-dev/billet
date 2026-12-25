@@ -15,6 +15,8 @@ import (
 	"net/http"
 	"net/url"
 	"strconv"
+
+	"github.com/billet-dev/billet/internal/httptransport"
 )
 
 // maxBody bounds a plug's answer; Switch.GetStatus answers in under 1 KB.
@@ -47,7 +49,7 @@ type Shelly struct {
 // A REDIRECT IS A FAILED READING, never followed: it would let the device on
 // the other end send the node's request somewhere else on its network, and
 // take another plug's answer as this host's power.
-var noRedirects = &http.Client{CheckRedirect: func(*http.Request, []*http.Request) error {
+var noRedirects = &http.Client{Transport: httptransport.Shared(), CheckRedirect: func(*http.Request, []*http.Request) error {
 	return http.ErrUseLastResponse
 }}
 

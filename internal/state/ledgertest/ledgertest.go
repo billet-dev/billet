@@ -1,8 +1,11 @@
 // Package ledgertest gives a test a migrated SQLite ledger without migrating one
 // from empty.
 //
-// MIGRATING IS MOST OF WHAT OPENING A FRESH LEDGER COSTS A TEST: 1.27s an open
-// under -race, against 31ms for a seeded one (measured 2026-10-03). Seed writes
+// MIGRATING IS MOST OF WHAT OPENING A FRESH LEDGER COSTS A TEST: 14.5s of CPU an open
+// under -race and coverage at schema 187 (measured 2026-12-25), against 31ms for a seeded
+// one (2026-10-03). SQLite parses the whole schema again at every ALTER TABLE, so the cost
+// grows faster than the migrations do, and two such opens on one core use up the open's
+// thirty-second startup budget (#2562). Seed writes
 // a template that this test binary migrated once into the test's own fresh
 // directory, and the caller then opens it with the real state.Open. So
 // everything an open proves still runs for real against a directory nothing else
