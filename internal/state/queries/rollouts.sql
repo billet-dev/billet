@@ -139,3 +139,44 @@ SELECT node, phase, attempts, next_attempt_at, blocker, prior_release,
 -- difference between a cheap question and the whole table.
 SELECT node, phase FROM rollout_nodes
  WHERE rollout_id = @rollout_id ORDER BY node;
+
+-- name: ListJobOutcomesByMinute :many
+-- What became of the jobs queued in a window, by the minute it became known, the host
+-- and the provider: started, failed to launch before a job started, or lost by billet
+-- after one did. A job still waiting, and one GitHub took back before it started, is in
+-- none. The words are alloc.LaunchFailedReason and lease's disruptions; one an outside
+-- party or an operator's own limit caused is not billet's failure and is not here.
+--
+-- AN OPEN LEASE ANSWERS FOR A FAILURE THE HISTORY DOES NOT HOLD YET: a job's row is given
+-- its failure only when its lease closes, and a launch that failed keeps its lease until
+-- its compute is proved gone, which may be never. It is dated by when its host gave up on
+-- it, before and after the lease closes alike. The provider is empty until it closes.
+SELECT node, provider, CAST(at_minute AS TEXT) AS at_minute, CAST(SUM(started) AS BIGINT) AS started,
+       CAST(SUM(launch_failed) AS BIGINT) AS launch_failed, CAST(SUM(lost) AS BIGINT) AS lost
+  FROM (
+    SELECT COALESCE(s.node, '') AS node,
+           s.chosen_provider AS provider,
+           CAST(substr(s.started_at, 1, 16) AS TEXT) AS at_minute, 1 AS started, 0 AS launch_failed, 0 AS lost
+      FROM job_history s
+     WHERE s.queued_at >= @since AND s.queued_at < @until AND COALESCE(s.started_at, '') <> ''
+    UNION ALL
+    SELECT COALESCE(f.node, '') AS node,
+           f.chosen_provider AS provider,
+           CAST(substr(COALESCE(NULLIF(f.custody_at, ''), NULLIF(f.teardown_at, ''), f.finished_at), 1, 16) AS TEXT) AS at_minute,
+           0 AS started, 1 AS launch_failed, 0 AS lost
+      FROM job_history f
+      LEFT JOIN leases l ON l.id = f.lease_id
+     WHERE f.queued_at >= @since AND f.queued_at < @until AND COALESCE(f.started_at, '') = ''
+       AND 'billet:launch-failed' IN (f.failure_reason, COALESCE(l.failure_reason, ''))
+       AND COALESCE(NULLIF(f.custody_at, ''), NULLIF(f.teardown_at, ''), f.finished_at, '') <> ''
+    UNION ALL
+    SELECT COALESCE(d.node, '') AS node,
+           d.chosen_provider AS provider,
+           CAST(substr(d.disrupted_at, 1, 16) AS TEXT) AS at_minute, 0 AS started, 0 AS launch_failed, 1 AS lost
+      FROM job_history d
+     WHERE d.queued_at >= @since AND d.queued_at < @until AND COALESCE(d.started_at, '') <> ''
+       AND d.disrupted_at <> ''
+       AND d.disruption IN ('node-forgotten', 'guest-absent', 'root-pool-full', 'egress-unrestored')
+  ) AS outcomes
+ GROUP BY node, provider, at_minute
+ ORDER BY at_minute, node, provider;

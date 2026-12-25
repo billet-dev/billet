@@ -36,6 +36,7 @@ Each invariant below is one line here and stated in full, with the incident or m
 - **A registration epoch is the only causal evidence the coordinator has.**
 - **A refused dispatch records its reason, and `rollout status --json` is the ledger's own account.**
 - **The upgrade dispatch carries the whole spec.**
+- **What a release did to jobs is judged from the ledger and reported, a host at a time, and holds nothing yet (#2611).**
 - **A version is a name and the manifest is the bytes.** A host's provenance is proved, blocked, or converged with the absence recorded.
 
 ### The host-upgrade transaction: [references/host-upgrade.md](references/host-upgrade.md)

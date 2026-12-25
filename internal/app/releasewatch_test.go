@@ -1,0 +1,191 @@
+package app
+
+import (
+	"bytes"
+	"context"
+	"errors"
+	"log/slog"
+	"maps"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/billet-dev/billet/internal/alloc"
+	"github.com/billet-dev/billet/internal/rollout"
+)
+
+// watching is a release watch over facts a test sets, its log and its clock.
+type watching struct {
+	*releaseWatch
+	log      bytes.Buffer
+	clock    time.Time
+	waiting  int
+	heldBy   string
+	stale    bool
+	measured alloc.MeasuredRoom
+	// given is the jobs each host holds and has not begun, and launching the hosts that
+	// launch all the time.
+	given     map[string]int
+	launching map[string]bool
+	err       error
+	judged    []rollout.WatchStep
+}
+
+func newWatching() *watching {
+	w := &watching{clock: time.Date(2026, 12, 24, 12, 0, 0, 0, time.UTC), waiting: 2,
+		measured: alloc.MeasuredRoom{Hosts: []string{"epyc-1"}}}
+	w.releaseWatch = &releaseWatch{
+		queues: func(context.Context) ([]alloc.TierQueue, error) {
+			at := w.clock
+			if w.stale {
+				at = at.Add(-queueFresh - time.Second)
+			}
+
+			return []alloc.TierQueue{{Tier: "linux", ObservedAt: at.Format(time.RFC3339Nano),
+				Listener: alloc.ListenerCapacity{Unstarted: &w.waiting, HeldBy: w.heldBy}}}, nil
+		},
+		room:  func(context.Context, string) (alloc.MeasuredRoom, error) { return w.measured, w.err },
+		asked: func(context.Context, string) (map[string]int, error) { return w.given, nil },
+		launched: func(context.Context, string, time.Time) ([]string, error) {
+			return slices.Sorted(maps.Keys(w.launching)), nil
+		},
+		steps: func(context.Context) (*rollout.Rollout, []rollout.WatchStep, error) {
+			return &rollout.Rollout{ID: "r1", TargetVersion: "v0.93.0"}, w.judged, nil
+		},
+		release: "v0.93.0", now: func() time.Time { return w.clock },
+		log:  slog.New(slog.NewTextHandler(&w.log, nil)),
+		idle: map[tierHost]*idleSpell{}, verdicts: map[string]rollout.WatchVerdict{},
+	}
+
+	return w
+}
+
+// pass looks every half minute for d.
+func (w *watching) pass(ctx context.Context, d time.Duration) {
+	for end := w.clock.Add(d); w.clock.Before(end); w.clock = w.clock.Add(watchEvery) {
+		w.look(ctx)
+	}
+	w.look(ctx)
+}
+
+const (
+	stuckSaid   = "a host starts none of the work that waits"
+	unstuckSaid = "a host that started nothing is over it"
+)
+
+// WORK THAT WAITS BESIDE A HOST WITH ROOM is said once after five minutes, and once more
+// when it ends.
+func TestWorkThatWaitsWhileNothingStartsIsSaid(t *testing.T) {
+	t.Parallel()
+
+	w := newWatching()
+	w.pass(t.Context(), nothingStartsFor-watchEvery)
+
+	if w.log.Len() != 0 {
+		t.Fatalf("it spoke before five minutes:\n%s", &w.log)
+	}
+
+	w.pass(t.Context(), 10*time.Minute)
+
+	if n := strings.Count(w.log.String(), stuckSaid); n != 1 || !strings.Contains(w.log.String(), "epyc-1") {
+		t.Fatalf("it was said %d times, want once naming the host:\n%s", n, &w.log)
+	}
+
+	w.launching = map[string]bool{"epyc-1": true}
+	w.look(t.Context())
+
+	if !strings.Contains(w.log.String(), unstuckSaid) {
+		t.Errorf("its end was not said:\n%s", &w.log)
+	}
+}
+
+func TestWorkThatWaitsForAReasonIsNotSaid(t *testing.T) {
+	t.Parallel()
+
+	for name, set := range map[string]func(*watching){
+		"nothing waits":           func(w *watching) { w.waiting = 0 },
+		"held for another tier":   func(w *watching) { w.heldBy = "big" },
+		"no host has room":        func(w *watching) { w.measured = alloc.MeasuredRoom{} },
+		"launches go on":          func(w *watching) { w.launching = map[string]bool{"epyc-1": true} },
+		"an old count":            func(w *watching) { w.stale = true },
+		"a room it could not ask": func(w *watching) { w.err = errors.New("no answer") },
+	} {
+		w := newWatching()
+		set(w)
+		w.pass(t.Context(), 20*time.Minute)
+
+		if strings.Contains(w.log.String(), stuckSaid) {
+			t.Errorf("%s: it was said:\n%s", name, &w.log)
+		}
+	}
+
+	// A HOST THAT GAVE NO READING is said apart, not taken for one without room.
+	w := newWatching()
+	w.measured = alloc.MeasuredRoom{Unread: []string{"epyc-1"}}
+	w.pass(t.Context(), 6*time.Minute)
+
+	if !strings.Contains(w.log.String(), "gave no reading") {
+		t.Errorf("a host with no reading is not said apart:\n%s", &w.log)
+	}
+}
+
+// ANOTHER HOST'S LAUNCHES DO NOT HIDE IT, nor does a queue GitHub counts empty because
+// its jobs were given to the host that starts none.
+func TestAHostThatStartsNothingIsSaidBesideOneThatDoes(t *testing.T) {
+	t.Parallel()
+
+	for name, set := range map[string]func(*watching){
+		"it has room":    func(w *watching) { w.measured.Hosts = []string{"epyc-1", "epyc-2"} },
+		"it holds a job": func(w *watching) { w.waiting, w.given = 0, map[string]int{"epyc-1": 1, "epyc-2": 1} },
+	} {
+		w := newWatching()
+		w.launching = map[string]bool{"epyc-2": true}
+		set(w)
+		w.pass(t.Context(), 20*time.Minute)
+
+		if got := w.log.String(); strings.Count(got, stuckSaid) != 1 || !strings.Contains(got, "node=epyc-1") {
+			t.Errorf("%s: want epyc-1 alone said, once:\n%s", name, got)
+		}
+	}
+}
+
+// AN ANSWER THAT DID NOT COME ENDS NOTHING: the spell goes on from where it began.
+func TestAnUnreadLookNeitherBeginsNorEndsASpell(t *testing.T) {
+	t.Parallel()
+
+	w := newWatching()
+	w.pass(t.Context(), 3*time.Minute)
+	w.stale = true
+	w.pass(t.Context(), time.Minute)
+	w.stale = false
+	w.pass(t.Context(), 2*time.Minute)
+
+	if !strings.Contains(w.log.String(), stuckSaid) {
+		t.Errorf("a minute it could not read began the count again:\n%s", &w.log)
+	}
+}
+
+// EACH VERDICT IS SAID ONCE, and one reached long ago not at all.
+func TestAStepsVerdictIsSaidOnce(t *testing.T) {
+	t.Parallel()
+
+	w := newWatching()
+	w.waiting = 0
+	old := w.clock.Add(-verdictFresh - time.Minute)
+	w.judged = []rollout.WatchStep{{Verdict: rollout.WatchGoesOn, Until: old},
+		{Host: "epyc-1", Verdict: rollout.WatchWaiting, Until: w.clock}}
+	w.pass(t.Context(), 20*time.Minute)
+
+	if w.log.Len() != 0 {
+		t.Fatalf("an old verdict or an open step was said:\n%s", &w.log)
+	}
+
+	w.judged[1].Verdict, w.judged[1].Until = rollout.WatchHolds, w.clock
+	w.pass(t.Context(), 20*time.Minute)
+
+	if got := w.log.String(); strings.Count(got, "judged a step") != 1 ||
+		!strings.Contains(got, "level=WARN") || !strings.Contains(got, "step=epyc-1 verdict=holds") {
+		t.Errorf("the hold was not said once as a warning:\n%s", got)
+	}
+}

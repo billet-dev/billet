@@ -1,0 +1,260 @@
+package app
+
+import (
+	"context"
+	"log/slog"
+	"slices"
+	"time"
+
+	"github.com/billet-dev/billet/internal/alloc"
+	"github.com/billet-dev/billet/internal/rollout"
+)
+
+const (
+	// watchEvery is how often the waiting work is looked at, and watchStepsEvery the
+	// newest rollout's steps, whose read covers a week of jobs.
+	watchEvery      = 30 * time.Second
+	watchStepsEvery = 5 * time.Minute
+	// nothingStartsFor is how long a host starts none of the waiting work before it is said.
+	nothingStartsFor = 5 * time.Minute
+	// queueFresh is how old a tier's published queue may be and still speak for now.
+	queueFresh = 2 * time.Minute
+	// verdictFresh is how long after a verdict was reached a control plane that has just
+	// started still says it.
+	verdictFresh = 4 * time.Hour
+)
+
+// releaseWatch says in the log what the rule of #2611 would have done with the release
+// a rollout installed. REPORT ONLY: it holds nothing, writes nothing, and nothing reads
+// what it decides.
+type releaseWatch struct {
+	queues   func(ctx context.Context) ([]alloc.TierQueue, error)
+	room     func(ctx context.Context, tier string) (alloc.MeasuredRoom, error)
+	asked    func(ctx context.Context, tier string) (map[string]int, error)
+	launched func(ctx context.Context, tier string, since time.Time) ([]string, error)
+	steps    func(ctx context.Context) (*rollout.Rollout, []rollout.WatchStep, error)
+	release  string
+	now      func() time.Time
+	log      *slog.Logger
+
+	// idle is each host that starts none of a tier's waiting work, and verdicts what was
+	// last said of each step.
+	idle      map[tierHost]*idleSpell
+	verdicts  map[string]rollout.WatchVerdict
+	nextSteps time.Time
+}
+
+// tierHost is one host and one tier it serves. JUDGED A HOST AT A TIME, because the
+// others, still on the old release, go on launching beside the one that does not.
+type tierHost struct{ tier, host string }
+
+// idleSpell is one spell of a host starting nothing while it could.
+type idleSpell struct {
+	since time.Time
+	said  bool
+}
+
+func newReleaseWatch(a *alloc.Allocator, store *rollout.Store, release string, log *slog.Logger) *releaseWatch {
+	return &releaseWatch{queues: a.TierQueues, room: a.MeasuredRoom, asked: a.HostsAsked, launched: a.HostsLaunched,
+		steps: store.Watch, release: release, now: time.Now, log: log, idle: map[tierHost]*idleSpell{},
+		verdicts: map[string]rollout.WatchVerdict{}}
+}
+
+func (w *releaseWatch) run(ctx context.Context) {
+	ticker := time.NewTicker(watchEvery)
+	defer ticker.Stop()
+
+	for {
+		w.look(ctx)
+
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+		}
+	}
+}
+
+func (w *releaseWatch) look(ctx context.Context) {
+	w.lookQueues(ctx)
+
+	if now := w.now(); !now.Before(w.nextSteps) {
+		w.nextSteps = now.Add(watchStepsEvery)
+		w.lookSteps(ctx)
+	}
+}
+
+// lookQueues is the second signal: a host was given jobs, or has room by its own measure
+// for those GitHub has assigned, and launches none.
+func (w *releaseWatch) lookQueues(ctx context.Context) {
+	queues, err := w.queues(ctx)
+	if err != nil {
+		w.unread(ctx, "the tiers' queues", err)
+
+		return
+	}
+
+	for i := range queues {
+		if err := w.lookQueue(ctx, &queues[i]); err != nil {
+			w.unread(ctx, "whether tier "+queues[i].Tier+"'s work is stuck", err)
+		}
+	}
+}
+
+// Why a host is expected to launch, a closed set.
+const (
+	idleAsked  = "jobs were given to it"
+	idleRoom   = "it has room by its own measure"
+	idleUnread = "it has room by its charges, and gave no reading"
+)
+
+// lookQueue follows one tier's spells. What could not be read leaves them as they were: it
+// neither begins one nor ends one.
+func (w *releaseWatch) lookQueue(ctx context.Context, q *alloc.TierQueue) error {
+	now := w.now()
+
+	if q.Unreadable || q.Listener.Unstarted == nil || !freshQueue(q.ObservedAt, now) {
+		return nil
+	}
+
+	expected, err := w.expected(ctx, q)
+	if err != nil {
+		return err
+	}
+
+	for key := range w.idle {
+		if _, still := expected[key.host]; key.tier == q.Tier && !still {
+			w.ended(key, "it is no longer expected to launch")
+		}
+	}
+
+	for host, why := range expected {
+		key := tierHost{q.Tier, host}
+
+		spell := w.idle[key]
+		if spell == nil {
+			w.idle[key] = &idleSpell{since: now}
+
+			continue
+		}
+
+		launched, err := w.launched(ctx, q.Tier, spell.since)
+		if err != nil {
+			return err
+		}
+
+		if slices.Contains(launched, host) {
+			w.ended(key, "it began a launch")
+			w.idle[key] = &idleSpell{since: now}
+
+			continue
+		}
+
+		if spell.said || now.Sub(spell.since) < nothingStartsFor {
+			continue
+		}
+
+		spell.said = true
+		w.log.Warn("a host starts none of the work that waits; in a rollout this would hold the next host "+
+			"(report only, #2611)", "tier", q.Tier, "node", host, "why", why, "since", spell.since,
+			"waiting", *q.Listener.Unstarted, "refusal", q.Listener.Refusal, "release", w.release)
+	}
+
+	return nil
+}
+
+// freshQueue says whether a queue published at at still speaks for now.
+func freshQueue(at string, now time.Time) bool {
+	published, err := time.Parse(time.RFC3339Nano, at)
+
+	return err == nil && now.Sub(published) <= queueFresh
+}
+
+// expected is each host that should be launching a tier's work, and why.
+func (w *releaseWatch) expected(ctx context.Context, q *alloc.TierQueue) (map[string]string, error) {
+	out := map[string]string{}
+
+	// WORK HELD BEHIND ANOTHER TIER IS THE ADMISSION ORDER'S DOING, and the tier it waits
+	// for is looked at itself.
+	if *q.Listener.Unstarted > 0 && q.Listener.HeldBy == "" {
+		room, err := w.room(ctx, q.Tier)
+		if err != nil {
+			return nil, err
+		}
+
+		for _, host := range room.Unread {
+			out[host] = idleUnread
+		}
+		for _, host := range room.Hosts {
+			out[host] = idleRoom
+		}
+	}
+
+	asked, err := w.asked(ctx, q.Tier)
+	if err != nil {
+		return nil, err
+	}
+
+	for host := range asked {
+		out[host] = idleAsked
+	}
+
+	return out, nil
+}
+
+// ended ends a host's spell, and says how long one that was said lasted.
+func (w *releaseWatch) ended(key tierHost, why string) {
+	if spell := w.idle[key]; spell.said {
+		w.log.Info("a host that started nothing is over it (report only, #2611)", "tier", key.tier, "node", key.host,
+			"why", why, "lasted", w.now().Sub(spell.since).Round(time.Second), "release", w.release)
+	}
+
+	delete(w.idle, key)
+}
+
+// lookSteps is the first signal: what the newest rollout's steps came to, each verdict
+// said once.
+func (w *releaseWatch) lookSteps(ctx context.Context) {
+	r, steps, err := w.steps(ctx)
+	if err != nil {
+		w.unread(ctx, "the newest rollout's jobs", err)
+
+		return
+	}
+
+	for i := range steps {
+		s := &steps[i]
+		key := r.ID + "/" + s.Host
+
+		if w.verdicts[key] == s.Verdict || s.Verdict == rollout.WatchWaiting || s.Verdict == rollout.WatchUnknown {
+			continue
+		}
+
+		w.verdicts[key] = s.Verdict
+
+		if w.now().Sub(s.Until) > verdictFresh {
+			continue
+		}
+
+		step := "the control plane"
+		if s.Host != "" {
+			step = s.Host
+		}
+
+		level := slog.LevelInfo
+		if s.Verdict == rollout.WatchHolds {
+			level = slog.LevelWarn
+		}
+
+		w.log.Log(ctx, level, "judged a step of the rollout (report only, #2611)", "rollout", r.ID,
+			"release", r.TargetVersion, "step", step, "verdict", s.Verdict, "jobs", s.Jobs,
+			"launches_failed", s.LaunchFailed, "jobs_lost", s.Lost, "usual_share", s.Usual,
+			"usual_days", s.UsualDays, "from", s.From, "until", s.Until)
+	}
+}
+
+func (w *releaseWatch) unread(ctx context.Context, what string, err error) {
+	if ctx.Err() == nil {
+		w.log.Warn("could not read "+what+"; the release watch looks again (report only, #2611)", "error", err)
+	}
+}

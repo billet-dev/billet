@@ -1,0 +1,91 @@
+package alloc
+
+import (
+	"slices"
+	"testing"
+	"time"
+
+	"github.com/billet-dev/billet/internal/config"
+	"github.com/billet-dev/billet/internal/state"
+)
+
+// THE ROOM IS THE HOST'S OWN READING, not what its guard makes of it: v0.90's guard
+// charged adopted guests twice and sold nothing on a host with 147 GiB available (#2564).
+func TestMeasuredRoomIsTheHostsOwnReading(t *testing.T) {
+	const gib = config.GiB
+
+	for _, tc := range []struct {
+		name      string
+		available config.ByteSize
+		pressure  float64
+		age       time.Duration
+		unread    bool
+		charged   int
+		// limit is an operator's own, set once the charges are.
+		limit func(a *Allocator)
+		seal  bool
+		want  MeasuredRoom
+	}{
+		{name: "room the guard hides", available: 60 * gib, charged: 10, want: MeasuredRoom{Hosts: []string{"host-1"}}},
+		{name: "no room", available: 57 * gib},
+		{name: "under pressure", available: 200 * gib, pressure: 50},
+		{name: "no reading", unread: true, want: MeasuredRoom{Unread: []string{"host-1"}}},
+		{name: "an old reading", available: 200 * gib, age: time.Hour, want: MeasuredRoom{Unread: []string{"host-1"}}},
+		{name: "every GiB charged", available: 200 * gib, charged: 60},
+		{name: "at the tier's cap", available: 200 * gib, charged: 1, limit: func(a *Allocator) {
+			t := a.tiers["big"]
+			t.MaxConcurrent = 1
+			a.tiers["big"] = t
+		}},
+		{name: "at the deployment's ceiling", available: 200 * gib, charged: 1, limit: func(a *Allocator) {
+			a.limits.MaxVCPU = 1
+		}},
+		{name: "sealed", available: 200 * gib, seal: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			a, readings, now := guardedFleet(t, NodeMemoryGuard{MinAvailable: 50 * gib, MaxFullPressure: 10})
+
+			if tc.charged > 0 {
+				readings.set("inc-1", MemoryReading{Available: 900 * gib, At: *now})
+
+				if got := bought(t, a, tc.charged); got != tc.charged {
+					t.Fatalf("bought %d, want %d", got, tc.charged)
+				}
+			}
+
+			if tc.unread {
+				readings.readings = nil
+			} else {
+				readings.set("inc-1", MemoryReading{Available: tc.available, FullPressure: tc.pressure,
+					At: now.Add(-tc.age)})
+			}
+
+			if tc.limit != nil {
+				tc.limit(a)
+			}
+
+			if tc.seal {
+				if _, err := a.db.Seal(t.Context(), state.SealRequest{Provenance: state.ProvenanceOperator,
+					Reason: "maintenance", Actor: "tester"}); err != nil {
+					t.Fatalf("Seal: %v", err)
+				}
+			}
+
+			got, err := a.MeasuredRoom(t.Context(), "big")
+			if err != nil {
+				t.Fatalf("MeasuredRoom: %v", err)
+			}
+
+			if !slices.Equal(got.Hosts, tc.want.Hosts) || !slices.Equal(got.Unread, tc.want.Unread) {
+				t.Errorf("the room is %+v, want %+v", got, tc.want)
+			}
+
+			// AND THE GUARD DOES HIDE IT, or the first case proves nothing.
+			if tc.name == "room the guard hides" {
+				if n := bought(t, a, 1); n != 0 {
+					t.Errorf("the guard sold %d", n)
+				}
+			}
+		})
+	}
+}

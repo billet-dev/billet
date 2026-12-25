@@ -334,6 +334,46 @@ func (q *Queries) ListCacheOutcomes(ctx context.Context, arg ListCacheOutcomesPa
 	return items, nil
 }
 
+const listHostsThatLaunched = `-- name: ListHostsThatLaunched :many
+SELECT DISTINCT n.name
+  FROM job_history h
+  JOIN nodes n ON n.incarnation = h.launch_incarnation
+ WHERE h.tier = $1 AND h.queued_at >= $2 AND h.launched_at >= $3
+   AND h.launch_incarnation <> ''
+ ORDER BY n.name
+`
+
+type ListHostsThatLaunchedParams struct {
+	Tier        string
+	QueuedSince string
+	Since       string
+}
+
+// The hosts that began a launch of a tier since a moment, by the process that began it,
+// among the jobs queued since an earlier one, which bounds the rows it reads.
+func (q *Queries) ListHostsThatLaunched(ctx context.Context, arg ListHostsThatLaunchedParams) ([]string, error) {
+	rows, err := q.db.QueryContext(ctx, listHostsThatLaunched, arg.Tier, arg.QueuedSince, arg.Since)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []string
+	for rows.Next() {
+		var name string
+		if err := rows.Scan(&name); err != nil {
+			return nil, err
+		}
+		items = append(items, name)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const listJobConclusionsForRequest = `-- name: ListJobConclusionsForRequest :many
 SELECT conclusion FROM job_history
  WHERE request_id = $1 AND conclusion IS NOT NULL

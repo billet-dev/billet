@@ -1376,6 +1376,41 @@ func TestRolloutStatusTextShowsTheRefusalLast(t *testing.T) {
 	}
 }
 
+// WHAT THE WATCH SAYS IS IN WORDS, and an unknown share or beginning is a dash, never a
+// zero.
+func TestRolloutStatusSaysWhatTheWatchWouldDo(t *testing.T) {
+	at := time.Date(2026, 12, 24, 12, 5, 0, 0, time.UTC)
+	out := capture(t, func() {
+		printWatchSteps(processEnv(), []rollout.WatchStep{
+			{Verdict: rollout.WatchUnknown},
+			{Host: "bad", From: at, Jobs: 5, LaunchFailed: 4, Lost: 1, Usual: 0.002, UsualDays: 7, Verdict: rollout.WatchHolds},
+			{Host: "new", From: at, Jobs: 3, Need: 20, Verdict: rollout.WatchWaiting},
+			{Host: "good", From: at, Jobs: 50, Verdict: rollout.WatchGoesOn},
+			{Host: "quiet", From: at, Jobs: 1, Verdict: rollout.WatchTooFew},
+		})
+	})
+
+	for host, want := range map[string]string{
+		"control": "control plane - 0 0 0 - cannot tell when it moved",
+		"bad":     "bad 2026-12-24T12:05:00Z 5 4 1 0.2% would hold",
+		"new":     "new 2026-12-24T12:05:00Z 3 0 0 - would still wait: 20 jobs are enough",
+		"good":    "good 2026-12-24T12:05:00Z 50 0 0 - would go on",
+		"quiet":   "quiet 2026-12-24T12:05:00Z 1 0 0 - would go on: too few jobs to compare",
+	} {
+		if got := strings.Join(strings.Fields(lineFor(t, out, host)), " "); got != want {
+			t.Errorf("the line reads %q, want %q", got, want)
+		}
+	}
+
+	if !strings.Contains(out, "nothing is held") {
+		t.Errorf("the report does not say it holds nothing:\n%s", out)
+	}
+
+	if out := capture(t, func() { printWatchSteps(processEnv(), nil) }); out != "" {
+		t.Errorf("a rollout that moved nothing prints %q", out)
+	}
+}
+
 func lineFor(t *testing.T, out, node string) string {
 	t.Helper()
 

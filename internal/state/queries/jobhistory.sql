@@ -660,3 +660,12 @@ UPDATE job_history
    AND COALESCE(repo, '') = CAST(@repo AS TEXT)
    AND repository_run_id <> CAST(@run_id AS BIGINT);
 
+-- name: ListHostsThatLaunched :many
+-- The hosts that began a launch of a tier since a moment, by the process that began it,
+-- among the jobs queued since an earlier one, which bounds the rows it reads.
+SELECT DISTINCT n.name
+  FROM job_history h
+  JOIN nodes n ON n.incarnation = h.launch_incarnation
+ WHERE h.tier = @tier AND h.queued_at >= @queued_since AND h.launched_at >= @since
+   AND h.launch_incarnation <> ''
+ ORDER BY n.name;

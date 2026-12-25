@@ -395,6 +395,8 @@ func cmdRolloutStatus(ctx context.Context, env cli.Env, args []string) error {
 			return err
 		}
 
+		printWatch(ctx, env, store)
+
 		return printKeptClaims(ctx, env, store, nil)
 	}
 
@@ -419,6 +421,7 @@ func cmdRolloutStatus(ctx context.Context, env cli.Env, args []string) error {
 	}
 
 	printRolloutNodes(env, nodes)
+	printWatch(ctx, env, store)
 
 	return printKeptClaims(ctx, env, store, movingHosts(nodes))
 }
@@ -652,6 +655,69 @@ func printRolloutNodes(env cli.Env, nodes []rollout.Node) {
 	}
 
 	fmt.Fprintln(env.Stdout)
+}
+
+// printWatch says what the release watch makes of the newest rollout (#2611). It never
+// fails the command: the report is of what already happened, and holds nothing.
+func printWatch(ctx context.Context, env cli.Env, store *rollout.Store) {
+	_, steps, err := store.Watch(ctx)
+	if err != nil {
+		fmt.Fprintf(env.Stdout, "\nrelease watch unavailable: %v\n", err)
+
+		return
+	}
+
+	printWatchSteps(env, steps)
+}
+
+func printWatchSteps(env cli.Env, steps []rollout.WatchStep) {
+	if len(steps) == 0 {
+		return
+	}
+
+	fmt.Fprintf(env.Stdout, "\nHow jobs went after each step, by the rule that will one day hold a bad release. It "+
+		"only reports; nothing is held.\n")
+
+	w := tabwriter.NewWriter(env.Stdout, 0, 0, 3, ' ', 0)
+	fmt.Fprintln(w, "STEP\tCOUNTED FROM\tJOBS\tNOT LAUNCHED\tLOST\tUSUAL\tVERDICT")
+
+	for i := range steps {
+		s := &steps[i]
+
+		name, from, usual := s.Host, "-", "-"
+		if name == "" {
+			name = "control plane"
+		}
+		if !s.From.IsZero() {
+			from = s.From.Format(time.RFC3339)
+		}
+		if s.UsualDays > 0 {
+			usual = fmt.Sprintf("%.1f%%", s.Usual*100)
+		}
+
+		fmt.Fprintf(w, "%s\t%s\t%d\t%d\t%d\t%s\t%s\n", name, from, s.Jobs, s.LaunchFailed, s.Lost, usual,
+			describeWatch(s))
+	}
+
+	_ = w.Flush()
+}
+
+// describeWatch is a verdict in words.
+func describeWatch(s *rollout.WatchStep) string {
+	switch s.Verdict {
+	case rollout.WatchGoesOn:
+		return "would go on"
+	case rollout.WatchTooFew:
+		return "would go on: too few jobs to compare"
+	case rollout.WatchHolds:
+		return "would hold"
+	case rollout.WatchWaiting:
+		return fmt.Sprintf("would still wait: %d jobs are enough", s.Need)
+	case rollout.WatchUnknown:
+		return "cannot tell when it moved"
+	}
+
+	return string(s.Verdict)
 }
 
 // describeProof says what a rollout accepted as evidence for one host.

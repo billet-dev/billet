@@ -72,6 +72,11 @@ type guardRoom struct {
 	// is whether there is such a reading at all.
 	net   config.ByteSize
 	fresh bool
+	// measured is what the host itself says it can still give, its reading's MemAvailable
+	// less what it must keep, whatever is charged beside it; zero under its pressure
+	// limit, and nothing where read is false.
+	measured config.ByteSize
+	read     bool
 }
 
 // guardRooms is what each guarded host may still be sold in memory, from its newest
@@ -122,7 +127,7 @@ func (a *Allocator) guardRooms(ctx context.Context, tx querier, guards map[strin
 		case age > memoryReadingStale:
 			rooms[host] = guardRoom{why: fmt.Sprintf("its newest memory reading is %s old", age.Round(time.Second))}
 		case reading.FullPressure*memoryPressureScale > float64(g.maxFullCenti):
-			rooms[host] = guardRoom{why: fmt.Sprintf("memory pressure %.2f%% is above its guard's %.2f%%",
+			rooms[host] = guardRoom{read: true, why: fmt.Sprintf("memory pressure %.2f%% is above its guard's %.2f%%",
 				reading.FullPressure, float64(g.maxFullCenti)/memoryPressureScale)}
 		default:
 			readings[host] = reading
@@ -166,7 +171,8 @@ func (a *Allocator) guardRooms(ctx context.Context, tx querier, guards map[strin
 			why += fmt.Sprintf(" (%s charged to adopted guests, %s of it already in use)",
 				sum.charged.Approx(), sum.held.Approx())
 		}
-		rooms[host] = guardRoom{room: room, net: net, fresh: true, why: why}
+		rooms[host] = guardRoom{room: room, net: net, fresh: true, why: why, read: true,
+			measured: max(reading.Available-g.minAvailable, 0)}
 	}
 
 	return rooms, nil

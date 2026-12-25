@@ -550,3 +550,13 @@ SELECT l.launch_incarnation, l.launch_custody_hash, COALESCE(n.incarnation, '') 
        l.proved_holder, l.proved_custody_hash
   FROM leases l LEFT JOIN nodes n ON n.name = l.node
  WHERE l.id = @id;
+
+-- name: ListHostsAskedToLaunch :many
+-- The hosts a tier's jobs were given to and have not begun to launch, one row a host: a
+-- lease becomes launching only when its host's own node says so.
+SELECT CAST(COALESCE(node, target_node) AS TEXT) AS host, CAST(COUNT(*) AS BIGINT) AS jobs
+  FROM leases
+ WHERE tier = @tier AND phase NOT IN ('done','failed') AND phase = 'assigned'
+   AND COALESCE(node, target_node, '') <> ''
+ GROUP BY COALESCE(node, target_node)
+ ORDER BY host;

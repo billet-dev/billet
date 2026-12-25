@@ -773,6 +773,45 @@ func (q *Queries) ListFinishedStillHeld(ctx context.Context, now string) ([]List
 	return items, nil
 }
 
+const listHostsAskedToLaunch = `-- name: ListHostsAskedToLaunch :many
+SELECT CAST(COALESCE(node, target_node) AS TEXT) AS host, CAST(COUNT(*) AS BIGINT) AS jobs
+  FROM leases
+ WHERE tier = $1 AND phase NOT IN ('done','failed') AND phase = 'assigned'
+   AND COALESCE(node, target_node, '') <> ''
+ GROUP BY COALESCE(node, target_node)
+ ORDER BY host
+`
+
+type ListHostsAskedToLaunchRow struct {
+	Host string
+	Jobs int64
+}
+
+// The hosts a tier's jobs were given to and have not begun to launch, one row a host: a
+// lease becomes launching only when its host's own node says so.
+func (q *Queries) ListHostsAskedToLaunch(ctx context.Context, tier string) ([]ListHostsAskedToLaunchRow, error) {
+	rows, err := q.db.QueryContext(ctx, listHostsAskedToLaunch, tier)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ListHostsAskedToLaunchRow
+	for rows.Next() {
+		var i ListHostsAskedToLaunchRow
+		if err := rows.Scan(&i.Host, &i.Jobs); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const listLeaseIDsOnNode = `-- name: ListLeaseIDsOnNode :many
 SELECT id FROM leases
  WHERE node || '' = CAST($1 AS TEXT)
