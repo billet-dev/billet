@@ -120,7 +120,8 @@ func (l *Listener) abandon(
 // difference between a shutdown and an emergency. `cleanup` holds destroy
 // obligations for jobs GitHub has already CONCLUDED, so tearing one down ends
 // nothing — it is the teardown that completion asked for — and jobs whose lease
-// this listener lost, which may be running and which a shutdown leaves. `running` holds jobs
+// this listener lost, which may be running and which a shutdown leaves unless GitHub has
+// confirmed the runner gone. `running` holds jobs
 // that are still executing, and destroying one fails that build, because GitHub
 // does not requeue a job whose runner vanished after it started.
 //
