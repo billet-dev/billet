@@ -9,7 +9,7 @@ description: "Load when touching internal/alloc, internal/server/listener*.go, i
 
 `internal/alloc` is the allocator: the capacity ledger, the lease state machine (`validTransitions`), placement, floors, the compute barrier, quarantine, force operations, enrollment and revocation records. `internal/server` runs one listener per tier against GitHub's scale-set API and consumes escrow; `internal/nodeplane` dispatches commands to hosts over the wire and `internal/node` executes them, holding custody of what it cannot account for. The one sentence everything below serves: billet must never promise a machine it does not have, and capacity is handed back only on proof that the compute is gone.
 
-Each invariant below is one line here and stated in full, with the incident or measurement behind it, in the reference file its group names. Read the reference before changing anything the invariant covers.
+Each invariant below is one line here and stated in full, with its incident or measurement, in the reference its group names. Read that before changing anything it covers.
 
 ## Invariants
 
@@ -37,6 +37,7 @@ Each invariant below is one line here and stated in full, with the incident or m
 - **A heartbeat pass's budget starts after it holds the mutex.**
 - **Exactly one party renews a lease, and every defect here was a moment when that count was zero.**
 - **An inventory that shrinks is capacity that gets resold.**
+- **A lost lease ends no job.**
 - **billet attributes a lost job, and re-runs one only for a tier that asks and only on GitHub's proof of a lost runner.**
 - **A job GitHub stopped offering is found on GitHub's word and billet's own record, never on a timer alone, and decided once (#911).**
 - **A stranded job is recovered only for a tier that asks, by a cancel that ends nothing running and a re-run sent only once that very attempt is over, once per run, with the ledger between the two.**

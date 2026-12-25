@@ -94,6 +94,11 @@ type plane struct {
 	// on the create body was asserting on nothing.
 	exists           bool
 	registeredRunner string
+	// runnerBusy makes GitHub refuse to remove that runner, as it does while a job runs on it.
+	runnerBusy bool
+	// runsUnknown makes a run's record a 404, for a scenario that outlives the interval the
+	// plane reads them at and is about nothing they say.
+	runsUnknown bool
 
 	// tier is the label this service's one scale set carries, so a second
 	// fake can stand in for a second target with a tier of its own.
@@ -207,9 +212,37 @@ func (p *plane) route(w http.ResponseWriter, r *http.Request) {
 
 	case r.Method == http.MethodDelete && strings.Contains(path, "/agents/99"):
 		p.mu.Lock()
-		p.registeredRunner = ""
+		busy := p.runnerBusy
+		if !busy {
+			p.registeredRunner = ""
+		}
 		p.mu.Unlock()
+		if busy {
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(http.StatusBadRequest)
+			fakeactions.WriteJSON(p.t, w, map[string]any{
+				"typeName": "GitHub.DistributedTask.WebApi.JobStillRunningException",
+				"message":  "Runner is currently running a job and cannot be deleted.",
+			})
+
+			return
+		}
 		w.WriteHeader(http.StatusNoContent)
+
+	// WHETHER THE RUNNER IS BUSY, which billet asks of one whose job it never heard of.
+	case r.Method == http.MethodGet && strings.HasSuffix(path, "/actions/runners"):
+		runners := []map[string]any{}
+		p.mu.Lock()
+		if p.registeredRunner != "" {
+			runners = append(runners, map[string]any{
+				"id": 99, "name": p.registeredRunner, "status": "online", "busy": p.runnerBusy,
+			})
+		}
+		p.mu.Unlock()
+		fakeactions.WriteJSON(p.t, w, map[string]any{"total_count": len(runners), "runners": runners})
+
+	case p.runsUnknown && strings.Contains(path, "/actions/runs/"):
+		w.WriteHeader(http.StatusNotFound)
 
 	case strings.HasSuffix(path, "/sessions"):
 		fakeactions.WriteJSON(p.t, w, fakeactions.SessionJSON(

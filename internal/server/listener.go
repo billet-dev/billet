@@ -379,7 +379,9 @@ type Listener struct {
 	// that one due found no room among them, and attempts joins them all.
 	attempting      map[int64]bool
 	attemptsWaiting bool
-	attempts        sync.WaitGroup
+	// attemptingLost counts those of attempting that lostConcurrency bounds.
+	attemptingLost int
+	attempts       sync.WaitGroup
 
 	// Stops the cleanup loop starting anything new. Set under l.mu before the loop
 	// is cancelled, so "no new attempts" and "what is in flight" are one decision.

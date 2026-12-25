@@ -236,7 +236,7 @@ func (l *Listener) parkCompletion(ctx context.Context, job dispatch.Job) bool {
 		// A heartbeat can create the obligation before GitHub's completion arrives,
 		// and its retry must take the same result-dependent path this one would.
 		if job.Result != "" {
-			entry.job = job
+			entry.conclude(job)
 		}
 		if !pastRemoval {
 			entry.deregistered = deregistered

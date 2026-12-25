@@ -81,6 +81,7 @@ The failure mode of this system is a job that queues rather than an error. Start
 | Symptom | Cause | Fix |
 |---|---|---|
 | `billet leases held` shows a lease in `quarantine` | its holder stopped heartbeating while something was running behind it; the capacity stays charged until the host reports | it resolves on the host's next sweep; `billet leases release --force` records your assertion instead |
+| the control plane logs `left a job running whose lease this control plane lost` | it could not renew the job's lease for 90 seconds (the ledger was away, or its machine stood still), and GitHub has not confirmed that the job's runner is gone. The job is left running and its capacity stays held | nothing while GitHub says the runner is busy: the job's end settles it. If the error is about access to GitHub, restore the App or the target; if that cannot be done, check that the job is over, then `billet leases release --force` |
 | a lease in `teardown` for minutes on EC2 | `TerminateInstances` returns when the request is accepted, not when the machine stops | wait; a wedged one can be forced without stopping the node |
 | a lease in `custody` with a live holder | compute billet adopted after a restart, or an ambiguous launch | `billet leases release --force` goes through the holder |
 | `billet drain --wait` never proves clear | a host is off, decommissioned by force, or on a protocol too old to be asked | `billet nodes decommission`, or `--without-compute-proof`, which prints a different conclusion |
