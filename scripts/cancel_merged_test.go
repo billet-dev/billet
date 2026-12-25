@@ -148,24 +148,24 @@ func TestAMergedPullRequestsRunIsCancelled(t *testing.T) {
 			t.Parallel()
 
 			dir := t.TempDir()
-			write := func(file, body string, mode os.FileMode) {
-				if err := os.WriteFile(filepath.Join(dir, file), []byte(body), mode); err != nil {
+			write := func(file, body string) {
+				if err := os.WriteFile(filepath.Join(dir, file), []byte(body), 0o600); err != nil {
 					t.Fatalf("write %s: %v", file, err)
 				}
 			}
 
-			write("gh", fakeCancelGH, 0o700)
+			writeExecutable(t, filepath.Join(dir, "gh"), fakeCancelGH)
 
 			if tc.pulls != "" {
-				write("pulls", tc.pulls, 0o600)
+				write("pulls", tc.pulls)
 			}
 
 			if tc.runs != "" {
-				write("runs", tc.runs, 0o600)
+				write("runs", tc.runs)
 			}
 
 			if tc.finished {
-				write("finished", "", 0o600)
+				write("finished", "")
 			}
 
 			cmd := exec.CommandContext(t.Context(), "bash", "-c", script)
