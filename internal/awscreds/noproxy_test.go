@@ -25,19 +25,27 @@ func TestTheMetadataServiceIsNeverAskedThroughAProxy(t *testing.T) {
 	const nowhere = "http://192.0.2.1"
 
 	if os.Getenv(noProxyChild) != "" {
-		ctx, cancel := context.WithTimeout(t.Context(), 300*time.Millisecond)
-		defer cancel()
+		// A BOUND EACH: one they shared would be spent by the first, and the rest never sent.
+		for name, ask := range map[string]func(context.Context) error{
+			"the role's credentials": func(ctx context.Context) error {
+				_, err := (&IMDS{Endpoint: nowhere + "/role"}).Credentials(ctx)
+				return err
+			},
+			"the identity document": func(ctx context.Context) error {
+				_, _, err := InstanceIdentity(ctx, nowhere+"/identity")
+				return err
+			},
+			"the public address": func(ctx context.Context) error {
+				_, _, err := InstancePublicIPv4(ctx, nowhere+"/address")
+				return err
+			},
+		} {
+			ctx, cancel := context.WithTimeout(t.Context(), 300*time.Millisecond)
+			if ask(ctx) == nil {
+				t.Errorf("%s: answered", name)
+			}
 
-		if _, err := (&IMDS{Endpoint: nowhere + "/role"}).Credentials(ctx); err == nil {
-			t.Error("the role's credentials were answered")
-		}
-
-		if _, _, err := InstanceIdentity(ctx, nowhere+"/identity"); err == nil {
-			t.Error("the identity document was answered")
-		}
-
-		if _, _, err := InstancePublicIPv4(ctx, nowhere+"/address"); err == nil {
-			t.Error("the public address was answered")
+			cancel()
 		}
 
 		req, err := http.NewRequestWithContext(t.Context(), http.MethodGet, nowhere+"/control", http.NoBody)

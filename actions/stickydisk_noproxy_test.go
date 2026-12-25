@@ -12,10 +12,11 @@ import (
 	"testing"
 )
 
-// THE STICKY DISK ASKS THE METADATA SERVICE PAST THE JOB'S PROXY (#2618), where Node's global
-// agent would follow it under NODE_USE_ENV_PROXY. The control request, by that agent, proves
-// this Node does; one too old to skips.
-func TestTheStickyDiskAsksTheMetadataServiceWithNoProxy(t *testing.T) {
+// THE STICKY DISK SENDS NO TOKEN THROUGH THE JOB'S PROXY (#2618), the metadata service's or its
+// cache's, where Node's global agent follows it under NODE_USE_ENV_PROXY. That agent is made to
+// connect to the proxy here, so a Node too old for the variable proves it as well, and the
+// control request proves it does.
+func TestTheStickyDiskSendsNoTokenThroughAProxy(t *testing.T) {
 	t.Parallel()
 
 	node, err := exec.LookPath("node")
@@ -41,11 +42,16 @@ func TestTheStickyDiskAsksTheMetadataServiceWithNoProxy(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// The metadata request goes first, and the process ends once the later control is answered.
+	// The two requests go first, and the process ends once the later control is answered.
 	const script = `
-require(process.argv[1]).credentials().catch(() => {});
+const http = require("http");
+const proxy = new URL(process.env.HTTP_PROXY);
+http.globalAgent.createConnection = () => require("net").connect(proxy.port, proxy.hostname);
+const lib = require(process.argv[1]);
+lib.credentials().catch(() => {});
+lib.cacheCall("http://192.0.2.2", "token", "/v1/volumes", {}).catch(() => {});
 setTimeout(() => {
-  const req = require("http").get("http://192.0.2.1/control", { timeout: 1000 }, () => process.exit(0));
+  const req = http.get("http://192.0.2.1/control", { timeout: 1000 }, () => process.exit(0));
   req.on("timeout", () => process.exit(0));
   req.on("error", () => process.exit(0));
 }, 500);
@@ -66,11 +72,7 @@ setTimeout(() => {
 	mu.Lock()
 	defer mu.Unlock()
 
-	if slices.ContainsFunc(asked, func(h string) bool { return strings.HasPrefix(h, "169.254.") }) {
-		t.Errorf("the job's proxy was asked for the metadata service: %q", asked)
-	}
-
-	if !slices.Contains(asked, "192.0.2.1") {
-		t.Skipf("this Node follows no proxy from its environment (asked: %q)", asked)
+	if !slices.Equal(asked, []string{"192.0.2.1"}) {
+		t.Errorf("the job's proxy was asked for %q, want the control request alone", asked)
 	}
 }

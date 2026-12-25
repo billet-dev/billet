@@ -93,8 +93,10 @@ function request(url, options = {}, body) {
       method: options.method || "GET",
       headers: options.headers || {},
       timeout: options.timeout || 10000,
-      ...(options.agent ? { agent: options.agent } : {}),
-      ...(secure ? { ca: trustedCAs() } : {}),
+      // AN AGENT OF ITS OWN for plain HTTP, which reads no proxy from the job's environment as
+      // Node's global one does under NODE_USE_ENV_PROXY: every such request carries a token, to
+      // this machine's own address or its node's, which a proxy cannot answer for and would read.
+      ...(secure ? { ca: trustedCAs() } : { agent: new http.Agent() }),
     }, (res) => {
       let response = "";
       res.setEncoding("utf8");
@@ -121,17 +123,13 @@ async function credentials() {
   if (process.env.BILLET_CACHE_ENDPOINT && process.env.BILLET_CACHE_TOKEN) {
     return { endpoint: process.env.BILLET_CACHE_ENDPOINT, token: process.env.BILLET_CACHE_TOKEN };
   }
-  // AN AGENT OF ITS OWN, which reads no proxy from the job's environment as Node's global one
-  // does under NODE_USE_ENV_PROXY: a proxy cannot answer for this machine's own address.
-  const agent = new http.Agent();
   const token = await request(`${MMDS}/latest/api/token`, {
     method: "PUT",
-    agent,
     headers: { "X-metadata-token-ttl-seconds": "60" },
   });
   const headers = { "X-metadata-token": token };
-  const endpoint = await request(`${MMDS}/latest/meta-data/billet/cache-endpoint`, { headers, agent });
-  const cacheToken = await request(`${MMDS}/latest/meta-data/billet/cache-token`, { headers, agent });
+  const endpoint = await request(`${MMDS}/latest/meta-data/billet/cache-endpoint`, { headers });
+  const cacheToken = await request(`${MMDS}/latest/meta-data/billet/cache-token`, { headers });
   return { endpoint: endpoint.trim(), token: cacheToken.trim() };
 }
 
