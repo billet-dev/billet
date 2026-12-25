@@ -46,7 +46,7 @@ Each invariant below is one line here and stated in full, with the incident or m
 
 - **A hold delays a destroy a completion already asked for, and never authorises one; a pool member's retirement asks about it too.**
 - **Compute billet cannot account for is a named state, never resold.**
-- **A pool member's retirement asks only the host its lease records, and a host that cannot answer keeps its capacity held (#2624).**
+- **A pool member's retirement asks only its lease's host (#2624).**
 - **`Recover` runs at every registration, not only at start, so what it finds includes this process's own jobs (#227).**
 - **A drain waits for compute, not for entries.**
 - **Quarantine holds capacity for compute nobody has accounted for.**
@@ -79,7 +79,7 @@ Each invariant below is one line here and stated in full, with the incident or m
 - **A workspace is a resource of its own, and its VMMs are a compute lease kind of their own, in `workspace_computes`, never rows in `leases` (ADR-017, #509).**
 - **Every capacity sum and every count of what holds a host reads workspace computes beside leases, and a structural test refuses one that does not.**
 - **A workspace compute has no TTL and leaves its charge only on a proof: the backend's confirmation, the host's positive absence twice across a grace, or an operator's assertion for a decommissioned host.**
-- **A lost host's root disk is discarded by another host, on the ledger's and the store's proof (#2336).**
+- **Another host discards a lost host's root disk, on proof (#2336).**
 - **A node never sweeps, recovers as an orphan or adopts as a job an instance whose id is a workspace compute, and stops with nothing destroyed when it cannot tell which those are.**
 - **A node destroys an orphan only once its plane accepted the list it is in, and the plane refuses a list naming a lease or a workspace compute the ledger charges to another node (#1081).**
 - **Only an explicit request suspends, resumes or destroys a workspace; idle time warns once and stops nothing.**
@@ -95,7 +95,7 @@ Each invariant below is one line here and stated in full, with the incident or m
 - **A create's clone is recorded pending, asked of its first VMM's host, and settled once on the guest's word, which decides nothing (#1150).**
 - **A workspace's VMM is started with its repository token, given the next before the last expires, and loses it on GitHub's refusal or as soon as it is not its running workspace's current VMM (#1001).**
 - **A workspace's CephFS home key is owed its revocation from before it is made, and the control plane revokes it on its compute's proof alone, whatever its node did (#1214, #1215).**
-- **A workspace's agent starts on a conversation billet chose, one open workspace of its owner's holds it, and a resume is the owner's own, in its own repository and home, on its newest holder's branch (#1037).**
+- **A workspace's agent starts on a conversation billet chose, one open workspace of its owner's holds it, and a resume is the owner's own, on its newest holder's branch (#1037).**
 - **A workspace's VMM with a home is stopped only after its guest is asked to settle the home, and a stop left unsettled is recorded and refuses a resume (#1316).**
 - **A workspace's agent's state is its guest's word, read on demand, unknown when unread, and decides nothing but its own scheduled run's end (#1324).**
 - **A keep-alive's slot fires once under the deployment's cap, and saves only a proved sign-in (#1032).**

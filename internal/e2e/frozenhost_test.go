@@ -114,7 +114,8 @@ func TestAFrozenHostDoesNotHoldUpAnothersTier(t *testing.T) {
 }
 
 // NO OTHER HOST'S WORD SETTLES A LEASE WHOSE HOST IS NOT REGISTERED, and the host that comes
-// back is asked again (#2624). A job runs, its node hands it off and leaves, and a healthy
+// back is asked again (#2624), here by a plane that delivered the launch and so knows its
+// owner; TestADestroyNamingAHostThatIsGoneProvesNothing is the plane that does not. A job runs, its node hands it off and leaves, and a healthy
 // host that holds nothing is registered: a destroy naming the lease's host is could-not-tell
 // and the job runs on. The host's next process adopts it under the same name, and only then
 // does the destroy end it.

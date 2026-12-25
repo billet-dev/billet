@@ -486,7 +486,7 @@ func TestACancellationNamingOnlyARunnerIDStillSettles(t *testing.T) {
 // A RUNNER RECOVERED BUSY IS LEFT TO RECOVERY, never asked about by the pool's
 // recheck: recovery inspects it at GitHub on the node's adoption, and the
 // retirement the recheck uses destroys by request, which after a restart cannot
-// tell an unreachable holder from no compute at all.
+// tell a superseded process that still holds the compute from no compute at all.
 func TestARunnerRecoveredBusyIsLeftToRecovery(t *testing.T) {
 	t.Parallel()
 

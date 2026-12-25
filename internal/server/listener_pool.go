@@ -763,6 +763,7 @@ func (l *Listener) retirePoolMember(ctx context.Context, member alloc.PoolRunner
 			// stops a delayed JobStarted recreating a busy binding after the node
 			// was already told to tear this guest down. The next reconciliation
 			// retries and forgets it only after custody no longer owns compute.
+			l.reportRetiringHeld(member, lease, err)
 			l.dropPoolMember(member)
 			return
 		}
@@ -806,6 +807,33 @@ func (l *Listener) retirePoolMember(ctx context.Context, member alloc.PoolRunner
 		return
 	}
 	l.dropPoolMember(member)
+
+	l.mu.Lock()
+	delete(l.retiringHeld, member.LeaseID)
+	l.mu.Unlock()
+}
+
+// reportRetiringHeld says once that a retiring member's compute could not be proved gone,
+// and which host its lease records: with that host gone, no node reports it.
+func (l *Listener) reportRetiringHeld(member alloc.PoolRunner, lease *alloc.Lease, err error) {
+	l.mu.Lock()
+	told := l.retiringHeld[member.LeaseID]
+	if l.retiringHeld == nil {
+		l.retiringHeld = map[string]bool{}
+	}
+	l.retiringHeld[member.LeaseID] = true
+	l.mu.Unlock()
+
+	if told {
+		return
+	}
+
+	host := ""
+	if lease != nil {
+		host = lease.Node
+	}
+	l.log.Warn("a retiring runner's compute could not be proved gone; its capacity stays held until it is",
+		"tier", l.tier, "runner", member.RunnerName, "lease", member.LeaseID, "node", host, "error", err)
 }
 
 // undate forgets GitHub's word on the statistics in hand: the count made from
@@ -849,8 +877,8 @@ const (
 //
 // ONLY WHAT THIS PROCESS REINSTATED, never a runner recovered busy after a
 // restart: recovery inspects that one at GitHub on the node's adoption, and the
-// retirement here destroys by request, which after a restart cannot tell an
-// unreachable holder from no compute at all. A restart therefore leaves a
+// retirement here destroys by request, which after a restart cannot tell a
+// superseded process that still holds the compute from no compute at all. A restart therefore leaves a
 // reinstated member as recovery leaves its own, waiting for its job's start or
 // completion.
 func (l *Listener) recheckReinstated(ctx context.Context, runners []alloc.PoolRunner) {

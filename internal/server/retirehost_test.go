@@ -1,10 +1,13 @@
 package server
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/billet-dev/billet/internal/alloc"
@@ -42,10 +45,16 @@ func TestARetirementAsksOnlyTheHostItsLeaseRecords(t *testing.T) {
 		// answer is what the hosts asked say.
 		answer error
 		held   bool
+		// renewed is whether this listener still renews the lease.
+		renewed bool
+		// said is what the log names, once however often the retirement is retried.
+		said string
 	}{
-		"its host confirms":                {bound: true},
-		"its host cannot be asked":         {bound: true, answer: fmt.Errorf("%w: not registered", dispatch.ErrCustody), held: true},
-		"its host does not answer":         {bound: true, answer: errors.New("did not answer"), held: true},
+		"its host confirms": {bound: true},
+		"its host cannot be asked": {bound: true, answer: fmt.Errorf("%w: not registered", dispatch.ErrCustody), held: true,
+			said: "could not be proved gone"},
+		"its host does not answer": {bound: true, answer: errors.New("did not answer"), held: true,
+			renewed: true},
 		"no host is recorded, all confirm": {},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -53,7 +62,9 @@ func TestARetirementAsksOnlyTheHostItsLeaseRecords(t *testing.T) {
 			a := newAllocator(t, alloc.Limits{MaxVCPU: 32, MaxMemory: 256 * config.GiB}, tiers)
 			runner := &hostDestroyer{answer: tc.answer}
 			registry := &fakeRunnerRegistry{}
-			l := NewListener(a, tiers[0].Label, &fakeSession{}, WithRunner(runner), WithRunnerRegistry(registry))
+			var logged bytes.Buffer
+			l := NewListener(a, tiers[0].Label, &fakeSession{}, WithRunner(runner), WithRunnerRegistry(registry),
+				WithLogger(slog.New(slog.NewTextHandler(&logged, nil))))
 
 			lease := holdRunning(t, l, a, tiers[0].Label, 11)
 			want := everyHost
@@ -82,6 +93,23 @@ func TestARetirementAsksOnlyTheHostItsLeaseRecords(t *testing.T) {
 			// WITHDRAWN FROM GITHUB FIRST, whichever host is asked.
 			if !slices.Equal(registry.names, []string{member.RunnerName}) {
 				t.Errorf("the registrations removed are %q, want %q", registry.names, member.RunnerName)
+			}
+
+			// WHO RENEWS IT NOW: a host that failed is asked again under this listener's lease,
+			// and one in custody is left to its holder, or to the reaper's quarantine.
+			l.mu.Lock()
+			_, renewed := l.running[11]
+			l.mu.Unlock()
+			if renewed != tc.renewed {
+				t.Errorf("the listener renews the lease: %v, want %v", renewed, tc.renewed)
+			}
+
+			if tc.said != "" {
+				l.retirePoolMember(t.Context(), member)
+				if n := strings.Count(logged.String(), tc.said); n != 1 || !strings.Contains(logged.String(), want) {
+					t.Errorf("a retirement held twice was reported %d times, want once naming %s:\n%s", n, want,
+						logged.String())
+				}
 			}
 
 			after, err := a.Lease(t.Context(), lease.ID)

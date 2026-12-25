@@ -430,6 +430,9 @@ type Listener struct {
 	// reinstated is when this listener last reinstated each member busy with its
 	// job unknown, for recheckReinstated, under mu.
 	reinstated map[string]time.Time
+	// retiringHeld is each retiring member already reported as held in custody, by lease:
+	// its retirement is retried at every pass.
+	retiringHeld map[string]bool
 	// claimRetirement stands in for alloc.RetirePoolRunner on the offline path,
 	// so a test can fail the ledger write after GitHub accepted the withdrawal.
 	claimRetirement func(context.Context, string) error

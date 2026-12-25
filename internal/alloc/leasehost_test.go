@@ -118,11 +118,15 @@ func TestOnlyBindWritesALeasesHost(t *testing.T) {
 		comment = regexp.MustCompile(`(?m)--.*$`)
 		name    = regexp.MustCompile(`(?m)^-- name: (\w+)`)
 		// The columns an UPDATE of leases sets, up to its WHERE.
-		update  = regexp.MustCompile(`(?is)\bUPDATE\s+leases\b(?:\s+AS\s+\w+)?\s+SET\b(.*?)(?:\bWHERE\b|;)`)
-		host    = regexp.MustCompile(`(?i)(?:^|[\s,(])node\s*[=,)]`)
-		deletes = regexp.MustCompile(`(?i)\bDELETE\s+FROM\s+nodes\b`)
-		writers []string
-		updates int
+		update = regexp.MustCompile(`(?is)\bUPDATE\s+leases\b(?:\s+AS\s+\w+)?\s+SET\b(.*?)(?:\bWHERE\b|;)`)
+		host   = regexp.MustCompile(`(?i)(?:^|[\s,(])node\s*[=,)]`)
+		// Every statement that could write a row of leases, however it spells it.
+		named    = regexp.MustCompile(`(?i)\bUPDATE\s+leases\b`)
+		upserts  = regexp.MustCompile(`(?is)\bINSERT\s+(?:OR\s+REPLACE\s+)?INTO\s+leases\b.*\bON\s+CONFLICT\b|\bREPLACE\s+INTO\s+leases\b`)
+		deletes  = regexp.MustCompile(`(?i)\bDELETE\s+FROM\s+nodes\b`)
+		subquery = regexp.MustCompile(`(?i)\bSELECT\b`)
+		writers  []string
+		updates  int
 	)
 
 	for _, file := range files {
@@ -144,8 +148,21 @@ func TestOnlyBindWritesALeasesHost(t *testing.T) {
 				t.Errorf("%s (%s) deletes a node", query, filepath.Base(file))
 			}
 
-			for _, set := range update.FindAllStringSubmatch(statement, -1) {
+			if upserts.MatchString(statement) {
+				t.Errorf("%s (%s) upserts a lease, whose host this test cannot judge", query, filepath.Base(file))
+			}
+
+			sets := update.FindAllStringSubmatch(statement, -1)
+			if n := len(named.FindAllString(statement, -1)); n != len(sets) {
+				t.Errorf("%s (%s) updates leases %d times and %d were read", query, filepath.Base(file), n, len(sets))
+			}
+
+			for _, set := range sets {
 				updates++
+				if subquery.MatchString(set[1]) {
+					t.Errorf("%s (%s) sets a lease from a subquery, which this test does not read past", query,
+						filepath.Base(file))
+				}
 				if host.MatchString(set[1]) {
 					writers = append(writers, query)
 				}
