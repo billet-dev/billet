@@ -108,6 +108,21 @@ func (w *watched) look(at time.Time) []WatchStep {
 	return steps
 }
 
+// A LAUNCH GITHUB REGISTERED NO RUNNER FOR counts, and is counted apart.
+func TestALaunchThatRegisteredNothingIsCountedApart(t *testing.T) {
+	t.Parallel()
+
+	w := newWatched(t)
+	w.add(2, noon.Add(watchSettle), "epyc-1", "firecracker", missed)
+	w.add(3, noon.Add(watchSettle), "epyc-1", "firecracker", `registered_at = $1, `+missed)
+
+	for _, step := range w.look(noon.Add(watchSettle + 2*time.Minute)) {
+		if step.LaunchFailed != 5 || step.Unregistered != 2 || step.Verdict != WatchHolds {
+			t.Errorf("the step is %+v, want 5 failed launches, 2 of them unregistered, and a hold", step)
+		}
+	}
+}
+
 func TestAReleaseIsJudgedByItsOwnFailures(t *testing.T) {
 	t.Parallel()
 

@@ -95,13 +95,60 @@ func failingReleaseIsHeld(t *testing.T, started bool) {
 	await(t, "each failed launch's lease to end as failed", func() bool {
 		var failed int
 		if err := s.db.View(t.Context(), func(tx state.Querier) error {
-			return tx.QueryRowContext(t.Context(), `SELECT COUNT(*) FROM leases WHERE phase = 'failed'`).Scan(&failed)
+			return tx.QueryRowContext(t.Context(), `SELECT COUNT(*) FROM leases WHERE phase = 'failed'
+				AND failure_reason = '`+alloc.LaunchFailedReason+`'`).Scan(&failed)
 		}); err != nil {
 			t.Fatalf("count the failed leases: %v", err)
 		}
 
 		return failed == jobs
 	})
+}
+
+// THE REASON IS A REPORT, NEVER A CONDITION: a failed launch whose reason cannot be
+// written still gives its room back on the proof its compute is gone.
+func TestAFailedLaunchWhoseReasonCannotBeWrittenStillEndsItsLease(t *testing.T) {
+	const request int64 = 6051
+
+	s, _, gate := simulatedStack(t, overTheWire)
+	gate.failLaunch(errors.New("the kernel would not boot"), true)
+
+	if err := s.db.Tx(t.Context(), func(tx *sql.Tx) error {
+		_, err := tx.ExecContext(t.Context(), `CREATE TRIGGER reason_refused BEFORE UPDATE OF failure_reason ON leases
+			WHEN NEW.failure_reason = '`+alloc.LaunchFailedReason+`' BEGIN SELECT RAISE(ABORT, 'refused'); END`)
+
+		return err
+	}); err != nil {
+		t.Fatalf("refuse the reason: %v", err)
+	}
+
+	stop := s.run(t)
+	defer stop()
+
+	s.plane.queue(fakeactions.StatisticsJSON(1, 0),
+		fakeactions.JobJSON("JobAvailable", request, "push", simulatedTier))
+	await(t, "billet to bid for the job", func() bool { return containsID(s.plane.acquiredIDs(), request) })
+	s.plane.queue(fakeactions.StatisticsJSON(0, 1),
+		fakeactions.JobJSON("JobAssigned", request, "push", simulatedTier))
+
+	var phase, reason string
+
+	await(t, "the lease of the failed launch to end", func() bool {
+		err := s.db.View(t.Context(), func(tx state.Querier) error {
+			return tx.QueryRowContext(t.Context(), `SELECT phase, failure_reason FROM leases
+				ORDER BY created_at LIMIT 1`).Scan(&phase, &reason)
+		})
+		if err != nil && !errors.Is(err, sql.ErrNoRows) {
+			t.Fatalf("read the lease: %v", err)
+		}
+
+		return phase == string(alloc.PhaseDone) || phase == string(alloc.PhaseFailed)
+	})
+
+	// WITHOUT ITS REASON, or the refusal above never happened and this proves nothing.
+	if reason != "" {
+		t.Errorf("the lease ended %s for %q, though its reason was refused", phase, reason)
+	}
 }
 
 // A HOST THAT TAKES JOBS AND STARTS NONE fails nothing, and GitHub's count of what waits

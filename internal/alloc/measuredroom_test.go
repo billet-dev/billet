@@ -26,11 +26,12 @@ func TestMeasuredRoomIsTheHostsOwnReading(t *testing.T) {
 		seal  bool
 		want  MeasuredRoom
 	}{
-		{name: "room the guard hides", available: 60 * gib, charged: 10, want: MeasuredRoom{Hosts: []string{"host-1"}}},
+		{name: "room the guard hides", available: 60 * gib, charged: 10, want: MeasuredRoom{Host: "host-1", Refused: true}},
+		{name: "room it sells", available: 200 * gib, want: MeasuredRoom{Host: "host-1"}},
 		{name: "no room", available: 57 * gib},
 		{name: "under pressure", available: 200 * gib, pressure: 50},
-		{name: "no reading", unread: true, want: MeasuredRoom{Unread: []string{"host-1"}}},
-		{name: "an old reading", available: 200 * gib, age: time.Hour, want: MeasuredRoom{Unread: []string{"host-1"}}},
+		{name: "no reading", unread: true, want: MeasuredRoom{Host: "host-1", Unread: true}},
+		{name: "an old reading", available: 200 * gib, age: time.Hour, want: MeasuredRoom{Host: "host-1", Unread: true}},
 		{name: "every GiB charged", available: 200 * gib, charged: 60},
 		{name: "at the tier's cap", available: 200 * gib, charged: 1, limit: func(a *Allocator) {
 			t := a.tiers["big"]
@@ -85,7 +86,7 @@ func TestMeasuredRoomIsTheHostsOwnReading(t *testing.T) {
 				t.Fatalf("MeasuredRoom: %v", err)
 			}
 
-			if !slices.Equal(got.Hosts, tc.want.Hosts) || !slices.Equal(got.Unread, tc.want.Unread) {
+			if got != tc.want {
 				t.Errorf("the room is %+v, want %+v", got, tc.want)
 			}
 
@@ -96,6 +97,36 @@ func TestMeasuredRoomIsTheHostsOwnReading(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// ONLY THE HOST PLACEMENT WOULD CHOOSE IS NAMED: a second with room is rightly idle while
+// the first still takes the work.
+func TestMeasuredRoomIsTheHostPlacementWouldChoose(t *testing.T) {
+	for _, tc := range []struct {
+		policy config.PlacementPolicy
+		want   string
+	}{{config.PlacementPack, "small"}, {config.PlacementSpread, "large"}} {
+		a := newBareAllocator(t, Limits{MaxVCPU: 200, MaxMemory: 400 * config.GiB},
+			[]config.Tier{tier("big", 4, 8*config.GiB)}, WithPlacement(tc.policy))
+
+		for host, vcpu := range map[string]int{"small": 32, "large": 128} {
+			reg := testRegistration(host, config.ProviderFirecracker)
+			reg.VCPU, reg.Memory = vcpu, config.ByteSize(2*vcpu)*config.GiB
+			if _, err := a.RegisterNode(t.Context(), reg); err != nil {
+				t.Fatalf("RegisterNode: %v", err)
+			}
+		}
+
+		got, err := a.MeasuredRoom(t.Context(), "big")
+		if err != nil || got != (MeasuredRoom{Host: tc.want}) {
+			t.Errorf("%s: the room is %+v, %v, want %s", tc.policy, got, err, tc.want)
+		}
+
+		leases, err := a.Escrow(t.Context(), "big", 1)
+		if err != nil || len(leases) != 1 || leases[0].TargetNode != tc.want {
+			t.Errorf("%s: placement chose %+v, %v, want %s", tc.policy, leases, err, tc.want)
+		}
 	}
 }
 

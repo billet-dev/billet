@@ -3,23 +3,29 @@ package alloc
 import (
 	"context"
 	"fmt"
+	"maps"
 	"time"
 
 	"github.com/billet-dev/billet/internal/state"
 	"github.com/billet-dev/billet/internal/state/ledgerdb"
 )
 
-// MeasuredRoom is which hosts could take one more of a tier by what they measure.
-// Diagnostic only: nothing is bought by it.
+// MeasuredRoom is the host that would be given a tier's next lease by what the hosts
+// measure. Diagnostic only: nothing is bought by it.
 type MeasuredRoom struct {
-	// Hosts have the room: uncharged CPU and memory for the tier's shape and, on a
-	// guarded host, that much memory available by its own reading.
-	Hosts []string
-	// Unread would have it by their charges, and gave no reading to say so.
-	Unread []string
+	// Host has the room, uncharged CPU and memory for the tier's shape and, on a guarded
+	// host, that much memory available by its own reading, and is the one placement would
+	// choose: another with room is rightly given nothing while this one has it. Empty
+	// where none has room.
+	Host string
+	// Unread is that it has the room by its charges and gave no reading to say so.
+	Unread bool
+	// Refused is that its own guard refuses what its reading allows, as the guard should
+	// where adopted guests have yet to use what they are charged.
+	Refused bool
 }
 
-// MeasuredRoom reads which hosts could take one more of a tier now, taking a guarded
+// MeasuredRoom reads which host would be given one more of a tier now, taking a guarded
 // host's reading as it stands rather than what the guard makes of it, so a guard that
 // is itself the fault does not hide the room (#2564, #2611). A limit an operator set (a
 // sealed admission, the tier's cap, its target's share, the ceiling, another tier's
@@ -58,6 +64,7 @@ func (a *Allocator) MeasuredRoom(ctx context.Context, tier string) (MeasuredRoom
 			return err
 		}
 
+		sold := maps.Clone(free.memory)
 		for host, room := range free.guardRooms {
 			free.memory[host] = free.uncharged[host]
 			if room.read {
@@ -72,18 +79,9 @@ func (a *Allocator) MeasuredRoom(ctx context.Context, tier string) (MeasuredRoom
 
 		p := free.forTier(a, t)
 
-		var hosts, unread []string
-
-		for _, n := range p.order {
-			if p.roomFor(n.name, t) <= 0 {
-				continue
-			}
-
-			if room, guarded := free.guardRooms[n.name]; guarded && !room.read {
-				unread = append(unread, n.name)
-			} else {
-				hosts = append(hosts, n.name)
-			}
+		host, cost, ok := p.clone().next(t)
+		if !ok {
+			return nil
 		}
 
 		var pots RoomRefusal
@@ -92,7 +90,9 @@ func (a *Allocator) MeasuredRoom(ctx context.Context, tier string) (MeasuredRoom
 		}
 
 		if !pots.ShareBound && !pots.CeilingBound && !pots.Budgets {
-			out = MeasuredRoom{Hosts: hosts, Unread: unread}
+			room, guarded := free.guardRooms[host]
+			out = MeasuredRoom{Host: host, Unread: guarded && !room.read,
+				Refused: guarded && room.read && sold[host] < cost.memory}
 		}
 
 		return nil

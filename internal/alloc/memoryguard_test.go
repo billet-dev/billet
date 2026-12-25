@@ -598,13 +598,16 @@ func TestAWorkspaceComputeIsAlwaysCounted(t *testing.T) {
 
 	// NOR IS IT ROOM BY THE HOST'S OWN MEASURE, or a guard doing its work would be
 	// reported as a host that starts nothing.
-	for available, want := range map[config.ByteSize]int{12 * config.GiB: 1, 11 * config.GiB: 0} {
+	for available, want := range map[config.ByteSize]MeasuredRoom{
+		// Refused, as the guard also holds back what the lease just sold has yet to use.
+		12 * config.GiB: {Host: wsHost, Refused: true}, 11 * config.GiB: {},
+	} {
 		readings.mu.Lock()
 		readings.readings[wsHost+"\x00inc-1"] = MemoryReading{Available: available, At: now}
 		readings.mu.Unlock()
 
-		if room, err := a.MeasuredRoom(t.Context(), "small"); err != nil || len(room.Hosts) != want || len(room.Unread) != 0 {
-			t.Errorf("with %s available the measured room is %+v, %v, want %d host(s)", available, room, err, want)
+		if room, err := a.MeasuredRoom(t.Context(), "small"); err != nil || room != want {
+			t.Errorf("with %s available the measured room is %+v, %v, want %+v", available, room, err, want)
 		}
 	}
 }

@@ -55,14 +55,15 @@ type tierHost struct{ tier, host string }
 // idleSpell is one spell of a host starting nothing while it could.
 type idleSpell struct {
 	since time.Time
+	why   string
 	said  bool
 }
 
 func newReleaseWatch(a *alloc.Allocator, store *rollout.Store, order config.AdmissionOrder, release string,
 	log *slog.Logger,
 ) *releaseWatch {
-	return &releaseWatch{holds: order == config.AdmissionHold, queues: a.TierQueues, room: a.MeasuredRoom, asked: a.HostsAsked, launched: a.HostsLaunched,
-		steps: store.Watch, release: release, now: time.Now, log: log, idle: map[tierHost]*idleSpell{},
+	return &releaseWatch{holds: order == config.AdmissionHold, queues: a.TierQueues, room: a.MeasuredRoom,
+		asked: a.HostsAsked, launched: a.HostsLaunched, steps: store.Watch, release: release, now: time.Now, log: log, idle: map[tierHost]*idleSpell{},
 		verdicts: map[string]rollout.WatchVerdict{}}
 }
 
@@ -122,6 +123,7 @@ const (
 	idleAsked  = "jobs were given to it"
 	idleRoom   = "it has room by its own measure"
 	idleUnread = "it has room by its charges, and gave no reading"
+	idleGuard  = "it has room by its own measure, and its memory guard refuses it"
 )
 
 // lookQueue follows one tier's spells. What could not be read leaves them as they were: it
@@ -139,7 +141,9 @@ func (w *releaseWatch) lookQueue(ctx context.Context, q *alloc.TierQueue, kept b
 	}
 
 	for key := range w.idle {
-		if _, still := expected[key.host]; key.tier == q.Tier && !still {
+		_, still := expected[key.host]
+		// NOR DOES ROOM THAT IS NO EVIDENCE NOW say that a host is over it.
+		if key.tier == q.Tier && !still && (!kept || w.idle[key].why == idleAsked) {
 			w.ended(key, "it is no longer expected to launch")
 		}
 	}
@@ -149,10 +153,12 @@ func (w *releaseWatch) lookQueue(ctx context.Context, q *alloc.TierQueue, kept b
 
 		spell := w.idle[key]
 		if spell == nil {
-			w.idle[key] = &idleSpell{since: now}
+			w.idle[key] = &idleSpell{since: now, why: why}
 
 			continue
 		}
+
+		spell.why = why
 
 		launched, err := w.launched(ctx, q.Tier, spell.since)
 		if err != nil {
@@ -161,7 +167,7 @@ func (w *releaseWatch) lookQueue(ctx context.Context, q *alloc.TierQueue, kept b
 
 		if slices.Contains(launched, host) {
 			w.ended(key, "it began a launch")
-			w.idle[key] = &idleSpell{since: now}
+			w.idle[key] = &idleSpell{since: now, why: why}
 
 			continue
 		}
@@ -199,11 +205,14 @@ func (w *releaseWatch) expected(ctx context.Context, q *alloc.TierQueue, kept bo
 			return nil, err
 		}
 
-		for _, host := range room.Unread {
-			out[host] = idleUnread
-		}
-		for _, host := range room.Hosts {
-			out[host] = idleRoom
+		switch {
+		case room.Host == "":
+		case room.Unread:
+			out[room.Host] = idleUnread
+		case room.Refused:
+			out[room.Host] = idleGuard
+		default:
+			out[room.Host] = idleRoom
 		}
 	}
 
@@ -265,7 +274,7 @@ func (w *releaseWatch) lookSteps(ctx context.Context) {
 
 		w.log.Log(ctx, level, "judged a step of the rollout (report only, #2611)", "rollout", r.ID,
 			"release", r.TargetVersion, "step", step, "verdict", s.Verdict, "jobs", s.Jobs,
-			"launches_failed", s.LaunchFailed, "jobs_lost", s.Lost, "usual_share", s.Usual,
+			"launches_failed", s.LaunchFailed, "before_registration", s.Unregistered, "jobs_lost", s.Lost, "usual_share", s.Usual,
 			"usual_days", s.UsualDays, "from", s.From, "until", s.Until)
 	}
 }

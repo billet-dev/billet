@@ -36,7 +36,7 @@ type watching struct {
 
 func newWatching() *watching {
 	w := &watching{clock: time.Date(2026, 12, 24, 12, 0, 0, 0, time.UTC), waiting: 2,
-		measured: alloc.MeasuredRoom{Hosts: []string{"epyc-1"}}}
+		measured: alloc.MeasuredRoom{Host: "epyc-1"}}
 	w.releaseWatch = &releaseWatch{
 		queues: func(context.Context) ([]alloc.TierQueue, error) {
 			at := w.clock
@@ -147,12 +147,18 @@ func TestWorkThatWaitsForAReasonIsNotSaid(t *testing.T) {
 	}
 
 	// A HOST THAT GAVE NO READING is said apart, not taken for one without room.
-	w := newWatching()
-	w.measured = alloc.MeasuredRoom{Unread: []string{"epyc-1"}}
-	w.pass(t.Context(), 6*time.Minute)
+	// So is one whose own guard refuses it.
+	for says, room := range map[string]alloc.MeasuredRoom{
+		"gave no reading":             {Host: "epyc-1", Unread: true},
+		"its memory guard refuses it": {Host: "epyc-1", Refused: true},
+	} {
+		w := newWatching()
+		w.measured = room
+		w.pass(t.Context(), 6*time.Minute)
 
-	if !strings.Contains(w.log.String(), "gave no reading") {
-		t.Errorf("a host with no reading is not said apart:\n%s", &w.log)
+		if !strings.Contains(w.log.String(), says) {
+			t.Errorf("%+v is not said apart:\n%s", room, &w.log)
+		}
 	}
 }
 
@@ -162,7 +168,7 @@ func TestAHostThatStartsNothingIsSaidBesideOneThatDoes(t *testing.T) {
 	t.Parallel()
 
 	for name, set := range map[string]func(*watching){
-		"it has room":    func(w *watching) { w.measured.Hosts = []string{"epyc-1", "epyc-2"} },
+		"it has room":    func(*watching) {},
 		"it holds a job": func(w *watching) { w.waiting, w.given = 0, map[string]int{"epyc-1": 1, "epyc-2": 1} },
 	} {
 		w := newWatching()
@@ -189,6 +195,41 @@ func TestAnUnreadLookNeitherBeginsNorEndsASpell(t *testing.T) {
 
 	if !strings.Contains(w.log.String(), stuckSaid) {
 		t.Errorf("a minute it could not read began the count again:\n%s", &w.log)
+	}
+}
+
+// A SECOND TIER THAT WAITS NOW AND THEN DOES NOT HIDE IT: under hold, room is no evidence
+// while it does, and that ends no spell.
+func TestAnotherTiersWaitEndsNoSpell(t *testing.T) {
+	t.Parallel()
+
+	w := newWatching()
+	w.holds, w.others = true, new(int)
+
+	for range 4 {
+		*w.others = 0
+		w.pass(t.Context(), 2*time.Minute)
+		*w.others = 1
+		w.look(t.Context())
+	}
+
+	*w.others = 0
+	w.look(t.Context())
+
+	if !strings.Contains(w.log.String(), stuckSaid) {
+		t.Errorf("it was hidden:\n%s", &w.log)
+	}
+
+	// BUT A JOB IT NO LONGER HOLDS is over, whoever waits.
+	w = newWatching()
+	w.waiting, w.holds, w.others = 1, true, new(int)
+	*w.others, w.given = 1, map[string]int{"epyc-1": 1}
+	w.pass(t.Context(), 6*time.Minute)
+	w.given = nil
+	w.look(t.Context())
+
+	if !strings.Contains(w.log.String(), unstuckSaid) {
+		t.Errorf("its end was not said:\n%s", &w.log)
 	}
 }
 

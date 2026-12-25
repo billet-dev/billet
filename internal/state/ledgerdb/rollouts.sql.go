@@ -230,18 +230,20 @@ func (q *Queries) InsertRolloutNode(ctx context.Context, arg InsertRolloutNodePa
 
 const listJobOutcomesByMinute = `-- name: ListJobOutcomesByMinute :many
 SELECT node, provider, CAST(at_minute AS TEXT) AS at_minute, CAST(SUM(started) AS BIGINT) AS started,
-       CAST(SUM(launch_failed) AS BIGINT) AS launch_failed, CAST(SUM(lost) AS BIGINT) AS lost
+       CAST(SUM(launch_failed) AS BIGINT) AS launch_failed,
+       CAST(SUM(unregistered) AS BIGINT) AS unregistered, CAST(SUM(lost) AS BIGINT) AS lost
   FROM (
     SELECT COALESCE(s.node, '') AS node,
            s.chosen_provider AS provider,
-           CAST(substr(s.started_at, 1, 16) AS TEXT) AS at_minute, 1 AS started, 0 AS launch_failed, 0 AS lost
+           CAST(substr(s.started_at, 1, 16) AS TEXT) AS at_minute, 1 AS started, 0 AS launch_failed, 0 AS unregistered, 0 AS lost
       FROM job_history s
      WHERE s.queued_at >= $1 AND s.queued_at < $2 AND COALESCE(s.started_at, '') <> ''
     UNION ALL
     SELECT COALESCE(f.node, '') AS node,
            f.chosen_provider AS provider,
            CAST(substr(COALESCE(NULLIF(f.custody_at, ''), NULLIF(f.teardown_at, ''), f.finished_at), 1, 16) AS TEXT) AS at_minute,
-           0 AS started, 1 AS launch_failed, 0 AS lost
+           0 AS started, 1 AS launch_failed,
+           CASE WHEN f.registered_at = '' THEN 1 ELSE 0 END AS unregistered, 0 AS lost
       FROM job_history f
       LEFT JOIN leases l ON l.id = f.lease_id
      WHERE f.queued_at >= $1 AND f.queued_at < $2 AND COALESCE(f.started_at, '') = ''
@@ -251,7 +253,8 @@ SELECT node, provider, CAST(at_minute AS TEXT) AS at_minute, CAST(SUM(started) A
     UNION ALL
     SELECT COALESCE(d.node, '') AS node,
            d.chosen_provider AS provider,
-           CAST(substr(d.disrupted_at, 1, 16) AS TEXT) AS at_minute, 0 AS started, 0 AS launch_failed, 1 AS lost
+           CAST(substr(d.disrupted_at, 1, 16) AS TEXT) AS at_minute, 0 AS started, 0 AS launch_failed,
+           0 AS unregistered, 1 AS lost
       FROM job_history d
      WHERE d.queued_at >= $1 AND d.queued_at < $2 AND COALESCE(d.started_at, '') <> ''
        AND d.disrupted_at <> ''
@@ -272,6 +275,7 @@ type ListJobOutcomesByMinuteRow struct {
 	AtMinute     string
 	Started      int64
 	LaunchFailed int64
+	Unregistered int64
 	Lost         int64
 }
 
@@ -290,6 +294,8 @@ type ListJobOutcomesByMinuteRow struct {
 // any host took it, and one a draining host refused, end with the same reason, which
 // jobstranded.sql needs, and are no failure of billet's: a rollout drains every host. A
 // host that refuses before it begins is the other signal's, as one that starts nothing.
+// One whose runner GitHub never registered is counted, and counted apart too: a release
+// that broke registering looks the same here as GitHub not answering.
 func (q *Queries) ListJobOutcomesByMinute(ctx context.Context, arg ListJobOutcomesByMinuteParams) ([]ListJobOutcomesByMinuteRow, error) {
 	rows, err := q.db.QueryContext(ctx, listJobOutcomesByMinute, arg.Since, arg.Until)
 	if err != nil {
@@ -305,6 +311,7 @@ func (q *Queries) ListJobOutcomesByMinute(ctx context.Context, arg ListJobOutcom
 			&i.AtMinute,
 			&i.Started,
 			&i.LaunchFailed,
+			&i.Unregistered,
 			&i.Lost,
 		); err != nil {
 			return nil, err

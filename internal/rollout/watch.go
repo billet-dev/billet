@@ -65,6 +65,9 @@ type WatchStep struct {
 	// Jobs started, or failed to launch before one did, which LaunchFailed counts. Lost
 	// are jobs that started and billet then lost.
 	Jobs, LaunchFailed, Lost int
+	// Unregistered is how many of LaunchFailed ended before GitHub registered a runner,
+	// which GitHub not answering does as well as a bad release.
+	Unregistered int
 	// Need is how many jobs are enough.
 	Need int
 	// Usual is the usual share of failures, and UsualDays how many days it is taken from;
@@ -202,6 +205,8 @@ type outcome struct {
 	node, provider        string
 	at                    time.Time
 	started, failed, lost int
+	// unregistered is how many of failed no runner was registered for.
+	unregistered int
 }
 
 // watchStamp is a moment as the allocator writes a job's times. FIXED WIDTH, unlike ts:
@@ -225,7 +230,8 @@ func outcomes(ctx context.Context, q state.ReadOps, since, until time.Time) ([]o
 		}
 
 		out = append(out, outcome{node: rows[i].Node, provider: rows[i].Provider, at: at,
-			started: int(rows[i].Started), failed: int(rows[i].LaunchFailed), lost: int(rows[i].Lost)})
+			started: int(rows[i].Started), failed: int(rows[i].LaunchFailed),
+			unregistered: int(rows[i].Unregistered), lost: int(rows[i].Lost)})
 	}
 
 	return out, nil
@@ -259,6 +265,7 @@ func judgeStep(step *WatchStep, since, before []outcome, began, now time.Time) {
 			if o := since[0]; step.Host == "" || o.node == step.Host {
 				step.Jobs += o.started + o.failed
 				step.LaunchFailed += o.failed
+				step.Unregistered += o.unregistered
 				step.Lost += o.lost
 			}
 
