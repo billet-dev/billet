@@ -42,9 +42,11 @@ export function isViewer(candidate, viewerUrl) {
 }
 
 // fromViewer says a message's sender, as the WebView names it, is the viewer page: iOS names the
-// page's address, and Android its origin alone (react-native-webview 14.0.1, measured 2026-12-24).
-// AN ORIGIN SAYS NOT WHICH DOCUMENT OF IT SPOKE, and need not: the WebView is taken to the viewer page
-// alone, and openScript's script gives the token to no other document.
+// page's address, and Android its origin alone (react-native-webview 14.0.1 on WebView 133, measured
+// 2026-12-24; an older WebView names the address). AN ORIGIN SAYS NOT WHICH DOCUMENT OF IT SPOKE, nor
+// which frame. That origin is the edge's own and is trusted, and the viewer page may hold no frame; and
+// openScript's script checks, as it hands the token over, that it runs in the top document at the
+// viewer's address.
 export function fromViewer(from, viewerUrl) {
   const want = viewerURL(viewerUrl);
   return !!want && (from === want.origin || isViewer(from, viewerUrl));
