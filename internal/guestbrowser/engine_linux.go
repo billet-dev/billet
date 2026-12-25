@@ -278,6 +278,8 @@ func ioClass(err error) string {
 		return "too large"
 	case errors.Is(err, ErrPackInvalid):
 		return "not a profile pack can hold"
+	case errors.Is(err, context.Canceled):
+		return "cancelled"
 	case errors.Is(err, errNotListening):
 		return "nothing answered at the port"
 	case deadline.Timeout(err):

@@ -81,8 +81,9 @@ func devtoolsListener(t *testing.T, targets []string, version string, status ...
 }
 
 // answerPipe answers the engine's pipe as Chrome would: the target it is asked to make, made
-// with id, and its close; it says whether the close came, for the target made.
-func answerPipe(t *testing.T, f *fakeChrome, id string) <-chan bool {
+// with id, and its close; it says whether the close came, for the target made. Each of making runs
+// just before the target is said made.
+func answerPipe(t *testing.T, f *fakeChrome, id string, making ...func()) <-chan bool {
 	t.Helper()
 
 	closed := make(chan bool, 1)
@@ -93,6 +94,10 @@ func answerPipe(t *testing.T, f *fakeChrome, id string) <-chan bool {
 
 			switch m["method"] {
 			case "Target.createTarget":
+				for _, do := range making {
+					do()
+				}
+
 				_, _ = fmt.Fprintf(f.out, `{"id":%d,"result":{"targetId":%q}}`+"\x00", int(msgID), id)
 			case "Target.closeTarget":
 				params, _ := m["params"].(map[string]any) //nolint:errcheck // checked by its value
@@ -210,9 +215,49 @@ func TestAPortNothingAnswersAtIsAskedAgainWithinItsBound(t *testing.T) {
 	closedWithin(t, closed)
 }
 
-// stallingPort is a port that refuses connections until late passes, when that is not zero, and
-// then lists pipeTarget only after delay.
-func stallingPort(t *testing.T, late, delay time.Duration) int {
+// stalling is a stand-in listener that answers as the pipe's Chrome does, but for where it stalls
+// for delay: before its list ("list"), partway through it ("body"), or before its version.
+type stalling struct {
+	at    string
+	delay time.Duration
+	asked atomic.Int32
+}
+
+func (s *stalling) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	s.asked.Add(1)
+
+	stall := func(at string) {
+		if at != s.at {
+			return
+		}
+
+		select {
+		case <-time.After(s.delay):
+		case <-r.Context().Done():
+		}
+	}
+
+	if r.URL.Path != "/json/list" {
+		stall("version")
+
+		_, _ = fmt.Fprintf(w, `{"webSocketDebuggerUrl":"ws://127.0.0.1/devtools/browser/%s"}`, browserUUID)
+
+		return
+	}
+
+	stall("list")
+
+	_, _ = fmt.Fprint(w, "[")
+	_ = http.NewResponseController(w).Flush()
+
+	stall("body")
+
+	_, _ = fmt.Fprintf(w, `{"id":%q}]`, pipeTarget)
+}
+
+// serve answers a port of the loopback s listens on once listen is called, and refuses there until
+// then.
+func (s *stalling) serve(t *testing.T) (port int, listen func(after time.Duration)) {
 	t.Helper()
 
 	l, err := (&net.ListenConfig{}).Listen(t.Context(), "tcp", "127.0.0.1:0")
@@ -225,38 +270,26 @@ func stallingPort(t *testing.T, late, delay time.Duration) int {
 		t.Fatalf("a TCP listener's address is %T", l.Addr())
 	}
 
-	srv := &http.Server{ReadHeaderTimeout: time.Minute, Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path != "/json/list" {
-			_, _ = fmt.Fprintf(w, `{"webSocketDebuggerUrl":"ws://127.0.0.1/devtools/browser/%s"}`, browserUUID)
+	_ = l.Close()
 
-			return
-		}
-
-		select {
-		case <-time.After(delay):
-			_, _ = fmt.Fprintf(w, `[{"id":%q}]`, pipeTarget)
-		case <-r.Context().Done():
-		}
-	})}
-
-	served := make(chan struct{})
-
-	if late > 0 {
-		_ = l.Close()
-	}
+	srv := &http.Server{Handler: s, ReadHeaderTimeout: time.Minute}
+	asked, served := make(chan time.Duration, 1), make(chan struct{})
 
 	go func() {
 		defer close(served)
 
-		if late > 0 {
-			time.Sleep(late)
+		after, ok := <-asked
+		if !ok {
+			return
+		}
 
-			var err error
-			if l, err = (&net.ListenConfig{}).Listen(context.WithoutCancel(t.Context()), "tcp", addr.String()); err != nil {
-				t.Errorf("the late listener: %v", err)
+		time.Sleep(after)
 
-				return
-			}
+		l, err := (&net.ListenConfig{}).Listen(context.WithoutCancel(t.Context()), "tcp", addr.String())
+		if err != nil {
+			t.Errorf("the late listener: %v", err)
+
+			return
 		}
 
 		if err := srv.Serve(l); !errors.Is(err, http.ErrServerClosed) {
@@ -265,40 +298,53 @@ func stallingPort(t *testing.T, late, delay time.Duration) int {
 	}()
 
 	t.Cleanup(func() {
+		close(asked)
 		_ = srv.Close()
 		<-served
 	})
 
-	return addr.Port
+	return addr.Port, func(after time.Duration) { asked <- after }
 }
 
-// A BOUND THAT ENDS A REQUEST IS NO ANSWER (#2620): a port that had only refused is still one
-// nothing answered at, and one that accepted from the first and never answered is unproved.
+// A BOUND THAT ENDS A REQUEST IS NO ANSWER (#2620): a port that refused and then only accepted is
+// one nothing answered at; one heard from, in part or by its list, is one that ran out of time.
 func TestABoundThatEndsARequestIsNoAnswer(t *testing.T) {
 	t.Parallel()
 
-	for why, c := range map[string]struct {
-		late      time.Duration
+	for at, c := range map[string]struct {
 		want, not error
+		logged    string
 	}{
-		"refused, then silent":  {300 * time.Millisecond, errNotListening, errPortUnproved},
-		"silent from the first": {0, errPortUnproved, errNotListening},
+		"list":    {errNotListening, errPortUnproved, "nothing answered at the port"},
+		"body":    {errPortUnproved, errNotListening, "out of time"},
+		"version": {errPortUnproved, errNotListening, "out of time"},
 	} {
-		t.Run(why, func(t *testing.T) {
+		t.Run(at, func(t *testing.T) {
 			t.Parallel()
 
+			s := &stalling{at: at, delay: time.Hour}
+			port, listen := s.serve(t)
+
+			// REFUSED FOR A WHILE FROM THE PROOF'S FIRST REQUEST, however slow this test was to it.
 			f := newFakeChrome(t)
-			closed := answerPipe(t, f, pipeTarget)
+			closed := answerPipe(t, f, pipeTarget, func() { listen(time.Second) })
 			b := &browser{cdp: f.conn}
+			e := NewEngine(Config{MicroVM: true, Launches: t.TempDir(), DevToolsPort: port})
 
-			e := NewEngine(Config{MicroVM: true, Launches: t.TempDir(), DevToolsPort: stallingPort(t, c.late, time.Hour)})
-
-			ctx, cancel := context.WithTimeout(t.Context(), 2*time.Second)
+			ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 			defer cancel()
 
 			err := e.provePort(ctx, b)
 			if !errors.Is(err, c.want) || errors.Is(err, c.not) || !errors.Is(err, context.DeadlineExceeded) {
 				t.Errorf("%v, want %v at its bound", err, c.want)
+			}
+
+			if got := ioClass(err); got != c.logged {
+				t.Errorf("logged as %q, want %q", got, c.logged)
+			}
+
+			if s.asked.Load() == 0 {
+				t.Error("the listener was never asked, so nothing stalled")
 			}
 
 			if b.port != 0 || b.path != "" {
@@ -310,6 +356,36 @@ func TestABoundThatEndsARequestIsNoAnswer(t *testing.T) {
 	}
 }
 
+// A VERDICT STANDS WHENEVER IT CAME: only a request the bound or a cancel ended, at a port that had
+// refused and never been heard, is a port nothing answered at.
+func TestOnlyAnUnansweredPortsEndIsNothingAnswered(t *testing.T) {
+	t.Parallel()
+
+	timeout := fmt.Errorf("%w: %w", errPortUnproved, context.DeadlineExceeded)
+	cancelled := fmt.Errorf("%w: %w", errPortUnproved, context.Canceled)
+	verdict := fmt.Errorf("%w: it lists no target the pipe made", errPortUnproved)
+
+	for why, c := range map[string]struct {
+		err            error
+		refused, heard bool
+		ended          error
+		nothing        bool
+	}{
+		"its bound":              {timeout, true, false, context.DeadlineExceeded, true},
+		"a cancel":               {cancelled, true, false, context.Canceled, true},
+		"a verdict at the bound": {verdict, true, false, context.DeadlineExceeded, false},
+		"heard before":           {timeout, true, true, context.DeadlineExceeded, false},
+		"never refused":          {timeout, false, false, context.DeadlineExceeded, false},
+		"a bound not passed":     {timeout, true, false, nil, false},
+	} {
+		got := portFailure(c.err, c.refused, c.heard, c.ended)
+		if errors.Is(got, errNotListening) != c.nothing || (c.nothing && !errors.Is(got, c.ended)) ||
+			(!c.nothing && !errors.Is(got, c.err)) {
+			t.Errorf("%s: %v", why, got)
+		}
+	}
+}
+
 // WHAT BECAME OF THE PORT IS SAID IN THE ENGINE'S LOG, where a failed image's build shows it: each
 // way to fail by its own words, never "other".
 func TestAPortsFailureIsNamedInTheLog(t *testing.T) {
@@ -318,6 +394,7 @@ func TestAPortsFailureIsNamedInTheLog(t *testing.T) {
 	for want, err := range map[string]error{
 		"nothing answered at the port": fmt.Errorf("%w: %w", errNotListening, context.DeadlineExceeded),
 		"out of time":                  fmt.Errorf("%w: %w", errPortUnproved, context.DeadlineExceeded),
+		"cancelled":                    fmt.Errorf("%w: %w", errNotListening, context.Canceled),
 		"not proved Chrome's":          fmt.Errorf("%w: it lists no target the pipe made", errPortUnproved),
 	} {
 		if got := ioClass(err); got != want {
@@ -331,11 +408,11 @@ func TestAPortsFailureIsNamedInTheLog(t *testing.T) {
 func TestAPortSlowerThanTheProxysBoundIsProvedWithinItsStart(t *testing.T) {
 	t.Parallel()
 
-	f := newFakeChrome(t)
-	closed := answerPipe(t, f, pipeTarget)
-	b := &browser{cdp: f.conn}
+	port, listen := (&stalling{at: "list", delay: cdpHeaderBound + time.Second}).serve(t)
 
-	port := stallingPort(t, 0, cdpHeaderBound+time.Second)
+	f := newFakeChrome(t)
+	closed := answerPipe(t, f, pipeTarget, func() { listen(0) })
+	b := &browser{cdp: f.conn}
 	e := NewEngine(Config{MicroVM: true, Launches: t.TempDir(), DevToolsPort: port, FirstStart: 2 * time.Minute})
 
 	if err := e.provePort(t.Context(), b); err != nil || b.port != port {
