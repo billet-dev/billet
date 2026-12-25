@@ -1032,7 +1032,7 @@ func (c *Controller) Schedule(
 	// AND WHAT WATCHES THE RELEASE IT INSTALLED (#2611), which holds nothing yet. A plane
 	// that runs no job has none to judge by.
 	if !cp.dev && cp.cfg.Server.RunsJobs() {
-		c.loops.Background("release watch", newReleaseWatch(cp.allocator, rollout.New(cp.db),
+		c.loops.Background("release watch", newReleaseWatch(cp.allocator, wire.nodes.OpenLaunches, rollout.New(cp.db),
 			cp.cfg.Server.AdmissionOrder, version.Version(), slog.Default()).run)
 	}
 

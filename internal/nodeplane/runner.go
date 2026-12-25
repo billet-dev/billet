@@ -58,6 +58,9 @@ func (r *Runner) Launch(ctx context.Context, lease *alloc.Lease, job dispatch.Jo
 		return err
 	}
 
+	answered := r.plane.launchOpened(lease, n.name)
+	defer answered()
+
 	// THE SHAPE TRAVELS WITH THE COMMAND. A node keeps no catalogue, so a tier
 	// this plane does not know is refused here rather than on the far side of a
 	// wire, where the node's answer would be about a file the operator would then

@@ -660,12 +660,14 @@ UPDATE job_history
    AND COALESCE(repo, '') = CAST(@repo AS TEXT)
    AND repository_run_id <> CAST(@run_id AS BIGINT);
 
--- name: ListHostsThatLaunched :many
--- The hosts that began a launch of a tier since a moment, by the process that began it,
--- among the jobs queued since an earlier one, which bounds the rows it reads.
-SELECT DISTINCT n.name
+-- name: ListLaunchesSince :many
+-- The launches of a tier begun since a moment that have not failed, each by the host whose
+-- process began it, among the jobs queued since an earlier one, which bounds the rows it
+-- reads. BEGUN IS NOT CARRIED OUT: one that hangs is here, and the plane that sent it knows.
+SELECT n.name AS host, h.lease_id
   FROM job_history h
   JOIN nodes n ON n.incarnation = h.launch_incarnation
+  LEFT JOIN leases l ON l.id = h.lease_id
  WHERE h.tier = @tier AND h.queued_at >= @queued_since AND h.launched_at >= @since
-   AND h.launch_incarnation <> ''
- ORDER BY n.name;
+   AND h.launch_incarnation <> '' AND h.failure_reason = '' AND COALESCE(l.failure_reason, '') = ''
+ ORDER BY n.name, h.lease_id;

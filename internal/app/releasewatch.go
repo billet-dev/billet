@@ -4,6 +4,7 @@ import (
 	"context"
 	"log/slog"
 	"slices"
+	"strconv"
 	"time"
 
 	"github.com/billet-dev/billet/internal/alloc"
@@ -31,9 +32,11 @@ const (
 type releaseWatch struct {
 	queues   func(ctx context.Context) ([]alloc.TierQueue, error)
 	room     func(ctx context.Context, tier string) ([]alloc.MeasuredRoom, error)
-	asked    func(ctx context.Context, tier string) (map[string]int, error)
-	launched func(ctx context.Context, tier string, since time.Time) ([]string, error)
-	steps    func(ctx context.Context) (*rollout.Rollout, []rollout.WatchStep, error)
+	asked    func(ctx context.Context, tier string, failedSince time.Time) (map[string]int, error)
+	launched func(ctx context.Context, tier string, since time.Time, open map[string]string) ([]string, error)
+	// open is a tier's launches no host has answered, each lease with its host.
+	open  func(tier string) map[string]string
+	steps func(ctx context.Context) (*rollout.Rollout, []rollout.WatchStep, error)
 	// holds is server.admission_order: hold, under which a host is kept for a tier that
 	// waits and another tier that is refused it is not told so.
 	holds   bool
@@ -64,11 +67,11 @@ type idleSpell struct {
 	said     bool
 }
 
-func newReleaseWatch(a *alloc.Allocator, store *rollout.Store, order config.AdmissionOrder, release string,
-	log *slog.Logger,
+func newReleaseWatch(a *alloc.Allocator, open func(tier string) map[string]string, store *rollout.Store,
+	order config.AdmissionOrder, release string, log *slog.Logger,
 ) *releaseWatch {
 	return &releaseWatch{holds: order == config.AdmissionHold, queues: a.TierQueues, room: a.MeasuredRooms,
-		asked: a.HostsAsked, launched: a.HostsLaunched, steps: store.Watch, release: release, now: time.Now,
+		asked: a.HostsAsked, launched: a.HostsLaunched, open: open, steps: store.Watch, release: release, now: time.Now,
 		log: log, idle: map[tierHost]*idleSpell{},
 		verdicts: map[string]rollout.WatchVerdict{}}
 }
@@ -125,6 +128,10 @@ func (w *releaseWatch) lookQueues(ctx context.Context) {
 	}
 }
 
+// givenBackFor is how long a job a host gave back failed still says it was given one: a
+// refused job is bought for again within a minute.
+const givenBackFor = 2 * time.Minute
+
 // Why a host is expected to launch, a closed set.
 const (
 	idleAsked  = "jobs were given to it"
@@ -138,16 +145,22 @@ const (
 func (w *releaseWatch) lookQueue(ctx context.Context, q *alloc.TierQueue, kept bool) error {
 	now := w.now()
 
-	if q.Unreadable || q.Listener.Unstarted == nil || !freshQueue(q.ObservedAt, now) {
-		return nil
+	// WHAT GITHUB HAS WAITING MAY BE UNKNOWN, and is while a tier's only launch hangs. The
+	// jobs a host was given are in the ledger all the same.
+	known := !q.Unreadable && q.Listener.Unstarted != nil && freshQueue(q.ObservedAt, now)
+	waiting := "unknown"
+	if known {
+		waiting = strconv.Itoa(*q.Listener.Unstarted)
 	}
 
 	// WORK HELD BEHIND ANOTHER TIER IS THE ADMISSION ORDER'S DOING, and the tier it waits for
 	// is looked at itself: room is no evidence then, of a host's fault or of its end.
-	waits := *q.Listener.Unstarted > 0
+	waits := known && *q.Listener.Unstarted > 0
 	silent := waits && (kept || q.Listener.HeldBy != "")
 
-	expected, err := w.expected(ctx, q, waits && !silent)
+	open := w.open(q.Tier)
+
+	expected, err := w.expected(ctx, q, waits && !silent, open)
 	if err != nil {
 		return err
 	}
@@ -157,7 +170,7 @@ func (w *releaseWatch) lookQueue(ctx context.Context, q *alloc.TierQueue, kept b
 			continue
 		}
 
-		launched, err := w.launched(ctx, q.Tier, spell.since)
+		launched, err := w.launched(ctx, q.Tier, spell.since, open)
 		if err != nil {
 			return err
 		}
@@ -166,8 +179,9 @@ func (w *releaseWatch) lookQueue(ctx context.Context, q *alloc.TierQueue, kept b
 
 		switch {
 		case slices.Contains(launched, key.host):
-			w.ended(key, "it began a launch")
+			w.ended(key, "it carried out a launch")
 		case still:
+		case !known && spell.why != idleAsked:
 		case silent && spell.why != idleAsked:
 			spell.seen = now
 		default:
@@ -196,7 +210,7 @@ func (w *releaseWatch) lookQueue(ctx context.Context, q *alloc.TierQueue, kept b
 		spell.said = true
 		w.log.Warn("a host starts none of the work that waits; in a rollout this would hold the next host "+
 			"(report only, #2611)", "tier", q.Tier, "node", host, "why", why, "since", spell.since,
-			"waiting", *q.Listener.Unstarted, "refusal", q.Listener.Refusal, "release", w.release)
+			"waiting", waiting, "refusal", q.Listener.Refusal, "release", w.release)
 	}
 
 	return nil
@@ -211,7 +225,8 @@ func freshQueue(at string, now time.Time) bool {
 
 // expected is each host that should be launching a tier's work, and why, its room among the
 // reasons only where byRoom.
-func (w *releaseWatch) expected(ctx context.Context, q *alloc.TierQueue, byRoom bool) (map[string]string, error) {
+func (w *releaseWatch) expected(ctx context.Context, q *alloc.TierQueue, byRoom bool, open map[string]string,
+) (map[string]string, error) {
 	out := map[string]string{}
 
 	if byRoom {
@@ -232,12 +247,16 @@ func (w *releaseWatch) expected(ctx context.Context, q *alloc.TierQueue, byRoom 
 		}
 	}
 
-	asked, err := w.asked(ctx, q.Tier)
+	asked, err := w.asked(ctx, q.Tier, w.now().Add(-givenBackFor))
 	if err != nil {
 		return nil, err
 	}
 
 	for host := range asked {
+		out[host] = idleAsked
+	}
+
+	for _, host := range open {
 		out[host] = idleAsked
 	}
 

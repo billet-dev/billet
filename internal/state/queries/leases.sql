@@ -552,11 +552,22 @@ SELECT l.launch_incarnation, l.launch_custody_hash, COALESCE(n.incarnation, '') 
  WHERE l.id = @id;
 
 -- name: ListHostsAskedToLaunch :many
--- The hosts a tier's jobs were given to and have not begun to launch, one row a host: a
--- lease becomes launching only when its host's own node says so.
-SELECT CAST(COALESCE(node, target_node) AS TEXT) AS host, CAST(COUNT(*) AS BIGINT) AS jobs
-  FROM leases
- WHERE tier = @tier AND phase NOT IN ('done','failed') AND phase = 'assigned'
-   AND COALESCE(node, target_node, '') <> ''
- GROUP BY COALESCE(node, target_node)
- ORDER BY host;
+-- The hosts a tier's jobs were given to and have not become a runner on, one row a host:
+-- one not begun, and one the host gave back failed since a moment, which is how a host that
+-- refuses every job looks: each is gone from the open leases within a second, and the next
+-- is bought a minute later. A launch that hangs is not here, since a lease says launching
+-- until a job starts on its runner; the plane that sent it knows.
+SELECT CAST(given.host AS TEXT) AS host, CAST(COUNT(*) AS BIGINT) AS jobs
+  FROM (
+    SELECT COALESCE(l.node, l.target_node, '') AS host
+      FROM leases l
+     WHERE l.tier = @tier AND l.phase NOT IN ('done','failed') AND l.phase = 'assigned'
+    UNION ALL
+    SELECT COALESCE(h.node, '') AS host
+      FROM job_history h
+     WHERE h.tier = @tier AND h.queued_at >= @queued_since AND COALESCE(h.finished_at, '') >= CAST(@failed_since AS TEXT)
+       AND h.failure_reason = 'billet:launch-failed' AND COALESCE(h.started_at, '') = ''
+  ) AS given
+ WHERE given.host <> ''
+ GROUP BY given.host
+ ORDER BY given.host;

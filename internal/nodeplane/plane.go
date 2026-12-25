@@ -84,6 +84,9 @@ const defaultPollTimeout = 50 * time.Second
 
 // Plane tracks nodes and routes commands to them.
 type Plane struct {
+	// launches has a lock of its own, so asking about them waits on no registration.
+	launches openLaunches
+
 	// memory is each guarded node's newest memory reading (#754), which the
 	// allocator asks through MemoryReading.
 	memory memoryReadings

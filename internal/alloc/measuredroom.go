@@ -3,6 +3,7 @@ package alloc
 import (
 	"context"
 	"fmt"
+	"slices"
 	"time"
 
 	"github.com/billet-dev/billet/internal/state"
@@ -110,14 +111,16 @@ func (a *Allocator) MeasuredRooms(ctx context.Context, tier string) ([]MeasuredR
 	return out, err
 }
 
-// HostsAsked reads which hosts hold a job of a tier they have not begun to launch, and how
-// many each. A node that takes no command leaves its jobs there until the plane gives up
-// on it, and GitHub's count of what waits no longer has them.
-func (a *Allocator) HostsAsked(ctx context.Context, tier string) (map[string]int, error) {
+// HostsAsked reads which hosts were given a job of a tier that has not become a runner, and
+// how many each: one it holds and has not begun, or one whose launch failed since. A
+// node that takes no command leaves its jobs there until the plane gives up on it, and
+// GitHub's count of what waits no longer has them.
+func (a *Allocator) HostsAsked(ctx context.Context, tier string, failedSince time.Time) (map[string]int, error) {
 	var out map[string]int
 
 	err := a.db.View(ctx, func(tx querier) error {
-		rows, err := state.ReadQueries(tx).ListHostsAskedToLaunch(ctx, tier)
+		rows, err := state.ReadQueries(tx).ListHostsAskedToLaunch(ctx, ledgerdb.ListHostsAskedToLaunchParams{Tier: tier,
+			QueuedSince: ts(failedSince.Add(-24 * time.Hour)), FailedSince: ts(failedSince)})
 		if err != nil {
 			return err
 		}
@@ -136,17 +139,29 @@ func (a *Allocator) HostsAsked(ctx context.Context, tier string) (map[string]int
 	return out, nil
 }
 
-// HostsLaunched reads which hosts began a launch of a tier at or after since, for a job
-// queued within the day before it.
-func (a *Allocator) HostsLaunched(ctx context.Context, tier string, since time.Time) ([]string, error) {
+// HostsLaunched reads which hosts carried out a launch of a tier they began at or after
+// since, for a job queued within the day before it. OPEN IS THE LAUNCHES THAT HAVE NOT COME
+// BACK, by lease, which the ledger cannot tell from a runner that waits for its job.
+func (a *Allocator) HostsLaunched(ctx context.Context, tier string, since time.Time,
+	open map[string]string,
+) ([]string, error) {
 	var hosts []string
 
 	err := a.db.View(ctx, func(tx querier) error {
-		var err error
-		hosts, err = state.ReadQueries(tx).ListHostsThatLaunched(ctx, ledgerdb.ListHostsThatLaunchedParams{Tier: tier,
+		rows, err := state.ReadQueries(tx).ListLaunchesSince(ctx, ledgerdb.ListLaunchesSinceParams{Tier: tier,
 			QueuedSince: ts(since.Add(-24 * time.Hour)), Since: ts(since)})
+		if err != nil {
+			return err
+		}
 
-		return err
+		hosts = nil
+		for _, row := range rows {
+			if _, hangs := open[row.LeaseID]; !hangs && !slices.Contains(hosts, row.Host) {
+				hosts = append(hosts, row.Host)
+			}
+		}
+
+		return nil
 	})
 	if err != nil {
 		return nil, fmt.Errorf("alloc: read the hosts that launched tier %s: %w", tier, err)

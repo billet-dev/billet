@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"maps"
 	"slices"
 	"strings"
 	"testing"
@@ -86,6 +87,16 @@ func failingReleaseIsHeld(t *testing.T, started bool) {
 	if steps[1].Host != s.node {
 		t.Errorf("the host judged is %q, want %q", steps[1].Host, s.node)
 	}
+
+	// IT BEGAN EVERY LAUNCH AND CARRIED OUT NONE.
+	await(t, "every launch to have failed", func() bool {
+		hosts, err := s.alloc.HostsLaunched(t.Context(), simulatedTier, moved, nil)
+		if err != nil {
+			t.Fatalf("HostsLaunched: %v", err)
+		}
+
+		return len(hosts) == 0
+	})
 
 	if !started {
 		return
@@ -188,13 +199,18 @@ func TestAHostThatStartsNothingIsNamedByTheLedger(t *testing.T) {
 		fakeactions.JobJSON("JobAssigned", request, "push", simulatedTier))
 	await(t, "the launch to reach the host's queue", func() bool { return s.wire.QueuedLaunchForTest(silent, request) })
 
-	asked, err := s.alloc.HostsAsked(t.Context(), simulatedTier)
+	asked, err := s.alloc.HostsAsked(t.Context(), simulatedTier, began)
 	if err != nil || asked[silent] != 1 || len(asked) != 1 {
 		t.Errorf("the hosts asked are %v, %v, want one job on %s", asked, err, silent)
 	}
 
-	if hosts, err := s.alloc.HostsLaunched(t.Context(), simulatedTier, began); err != nil || len(hosts) != 0 {
+	if hosts, err := s.alloc.HostsLaunched(t.Context(), simulatedTier, began, s.wire.OpenLaunches(simulatedTier)); err != nil || len(hosts) != 0 {
 		t.Errorf("the hosts that launched are %v, %v, want none", hosts, err)
+	}
+
+	// THE LAUNCH IS OPEN from when it is sent, and closed once it is over.
+	if open := s.wire.OpenLaunches(simulatedTier); len(open) != 1 || !slices.Contains(slices.Collect(maps.Values(open)), silent) {
+		t.Errorf("the open launches are %v, want one on %s", open, silent)
 	}
 
 	// GITHUB CANCELS THE JOB before the host takes it: the lease ends with the reason a
@@ -207,6 +223,10 @@ func TestAHostThatStartsNothingIsNamedByTheLedger(t *testing.T) {
 
 		return err == nil && len(misses) == 1
 	})
+
+	if open := s.wire.OpenLaunches(simulatedTier); len(open) != 0 {
+		t.Errorf("a launch that is over is open: %v", open)
+	}
 
 	_, steps, err := rollout.New(s.db, rollout.WithClock(func() time.Time { return time.Now().Add(2 * time.Minute) })).
 		Watch(t.Context())
@@ -230,12 +250,16 @@ func TestAHostThatLaunchesIsNamedByTheLedger(t *testing.T) {
 		fakeactions.JobJSON("JobAssigned", 6201, "push", simulatedTier))
 	s.awaitOneRunning(t)
 
-	if hosts, err := s.alloc.HostsLaunched(t.Context(), simulatedTier, began); err != nil ||
-		!slices.Equal(hosts, []string{s.node}) {
-		t.Errorf("the hosts that launched are %v, %v, want %s", hosts, err, s.node)
-	}
+	await(t, "the launch to be carried out", func() bool {
+		hosts, err := s.alloc.HostsLaunched(t.Context(), simulatedTier, began, s.wire.OpenLaunches(simulatedTier))
+		if err != nil {
+			t.Fatalf("HostsLaunched: %v", err)
+		}
 
-	if asked, err := s.alloc.HostsAsked(t.Context(), simulatedTier); err != nil || len(asked) != 0 {
+		return slices.Equal(hosts, []string{s.node})
+	})
+
+	if asked, err := s.alloc.HostsAsked(t.Context(), simulatedTier, began); err != nil || len(asked) != 0 {
 		t.Errorf("the hosts asked and not launching are %v, %v, want none", asked, err)
 	}
 }

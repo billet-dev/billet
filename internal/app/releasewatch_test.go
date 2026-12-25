@@ -32,6 +32,10 @@ type watching struct {
 	// launch all the time.
 	given     map[string]int
 	launching map[string]bool
+	// hung is the launches no host has answered.
+	hung map[string]string
+	// uncounted is a listener that cannot say what GitHub has waiting.
+	uncounted bool
 	err       error
 	judged    []rollout.WatchStep
 }
@@ -48,6 +52,9 @@ func newWatching() *watching {
 
 			queues := []alloc.TierQueue{{Tier: "linux", ObservedAt: at.Format(time.RFC3339Nano),
 				Listener: alloc.ListenerCapacity{Unstarted: &w.waiting, HeldBy: w.heldBy}}}
+			if w.uncounted {
+				queues[0].Listener.Unstarted = nil
+			}
 			if w.others != nil {
 				if w.othersDead {
 					at = at.Add(-time.Hour)
@@ -60,10 +67,11 @@ func newWatching() *watching {
 			return queues, nil
 		},
 		room:  func(context.Context, string) ([]alloc.MeasuredRoom, error) { return w.measured, w.err },
-		asked: func(context.Context, string) (map[string]int, error) { return w.given, nil },
-		launched: func(context.Context, string, time.Time) ([]string, error) {
+		asked: func(context.Context, string, time.Time) (map[string]int, error) { return w.given, nil },
+		launched: func(context.Context, string, time.Time, map[string]string) ([]string, error) {
 			return slices.Sorted(maps.Keys(w.launching)), nil
 		},
+		open: func(string) map[string]string { return w.hung },
 		steps: func(context.Context) (*rollout.Rollout, []rollout.WatchStep, error) {
 			return &rollout.Rollout{ID: "r1", TargetVersion: "v0.93.0"}, w.judged, nil
 		},
@@ -201,6 +209,48 @@ func TestAnUnreadLookNeitherBeginsNorEndsASpell(t *testing.T) {
 
 	if !strings.Contains(w.log.String(), stuckSaid) {
 		t.Errorf("a minute it could not read began the count again:\n%s", &w.log)
+	}
+}
+
+// A HOST THAT HOLDS A JOB IS SAID WHOEVER CAN COUNT THE QUEUE: while a tier's only launch
+// hung, its listener said nothing of what waits, and the host was never named (a frozen
+// Docker, 2026-12-25). Room alone says nothing then.
+func TestAHostThatHoldsAJobIsSaidWithoutTheQueue(t *testing.T) {
+	t.Parallel()
+
+	blind := map[string]func(w *watching){
+		"no count":     func(w *watching) { w.uncounted = true },
+		"an old count": func(w *watching) { w.stale = true },
+	}
+	holds := map[string]func(w *watching){
+		"a job it was given":  func(w *watching) { w.given = map[string]int{"epyc-1": 1} },
+		"a launch that hangs": func(w *watching) { w.hung = map[string]string{"lease-1": "epyc-1"} },
+	}
+
+	for how, blinded := range blind {
+		for what, hold := range holds {
+			w := newWatching()
+			blinded(w)
+			w.pass(t.Context(), 10*time.Minute)
+
+			if w.log.Len() != 0 {
+				t.Errorf("%s: room alone was said:\n%s", how, &w.log)
+			}
+
+			hold(w)
+			w.pass(t.Context(), 6*time.Minute)
+
+			if !strings.Contains(w.log.String(), stuckSaid) || !strings.Contains(w.log.String(), "waiting=unknown") {
+				t.Errorf("%s, %s: it was not said:\n%s", how, what, &w.log)
+			}
+
+			w.given, w.hung = nil, nil
+			w.look(t.Context())
+
+			if !strings.Contains(w.log.String(), unstuckSaid) {
+				t.Errorf("%s, %s: its end was not said:\n%s", how, what, &w.log)
+			}
+		}
 	}
 }
 
