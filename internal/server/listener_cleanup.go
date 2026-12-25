@@ -2,6 +2,7 @@ package server
 
 import (
 	"context"
+	"errors"
 	"time"
 
 	"github.com/billet-dev/billet/internal/alloc"
@@ -20,6 +21,9 @@ type pendingCleanup struct {
 	// capacity to release, and it names the runner GitHub is asked to remove before the
 	// compute is touched: a lease is lost by a ledger or a clock, never by the job.
 	lost *alloc.Lease
+	// gone is when GitHub first confirmed a lost lease's runner gone, which starts the wait
+	// for the job's result (lostCompletionWait).
+	gone time.Time
 	// outcome is how the lease should be archived, or empty for the ordinary
 	// completion. A launch that never started must not be recorded as `done`:
 	// "done" for a runner that never ran is a lie the history keeps.
@@ -70,6 +74,16 @@ func (p *pendingCleanup) due(now time.Time) bool {
 	return !now.Before(p.at)
 }
 
+// conclude gives the obligation GitHub's completion. One that had no result was waiting
+// out refusals for a job still running, which say nothing of one that has ended.
+func (p *pendingCleanup) conclude(job dispatch.Job) {
+	if p.job.Result == "" && job.Result != "" {
+		p.wait, p.at = 0, time.Time{}
+	}
+
+	p.job = job
+}
+
 // failed pushes the next attempt out, doubling the wait to a ceiling.
 //
 // The FIRST failure is what created the entry, so the first retry is immediate:
@@ -113,6 +127,40 @@ const cleanupConcurrency = 16
 // is something a ledger does to every running job at once, each asks GitHub first, and a
 // GitHub that hangs would otherwise hold every place a finished job's teardown needs.
 const lostConcurrency = cleanupConcurrency / 2
+
+// lostCompletionWait is how long a lost lease's compute is kept once its runner is gone
+// from GitHub. A runner goes as its job ends, before the completion is read, and only a
+// destroy that carries the result publishes the job's cache and honours a failed job's hold.
+const lostCompletionWait = time.Minute
+
+var (
+	errCompletionAwaited = errors.New("server: the runner is gone from GitHub; waiting for its job's completion")
+	errCompletionArrived = errors.New("server: the job's completion arrived; its destroy is asked again with the result")
+)
+
+// awaitLostCompletion says whether a lost lease's compute may be destroyed with no result,
+// its runner having been confirmed gone.
+func (l *Listener) awaitLostCompletion(requestID int64) error {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+
+	entry := l.cleanup[requestID]
+
+	switch {
+	case entry == nil:
+		return nil
+	case entry.job.Result != "":
+		return errCompletionArrived
+	case entry.gone.IsZero():
+		entry.gone, entry.wait = time.Now(), 0
+
+		return errCompletionAwaited
+	case time.Since(entry.gone) < lostCompletionWait:
+		return errCompletionAwaited
+	default:
+		return nil
+	}
+}
 
 // cleanupLoop retries cleanup obligations on its own clock.
 //
@@ -165,6 +213,11 @@ func (l *Listener) retryCleanup(ctx context.Context) {
 	pending := make([]dispatch.Job, 0, len(l.cleanup))
 
 	for id, entry := range l.cleanup {
+		// NOT WHILE THE LOST LEASE'S LAUNCH IS OUT: its runner may not be registered yet, and
+		// absent would read as gone.
+		if entry.lost != nil && l.flights[entry.lost.ID] != nil {
+			continue
+		}
 		if entry.due(now) && !l.attempting[id] {
 			pending = append(pending, entry.job)
 		}

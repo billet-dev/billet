@@ -1072,10 +1072,24 @@ func (l *Listener) complete(ctx context.Context, job dispatch.Job) {
 		// daemon hiccup while cleaning up ONE finished job would take down the
 		// fleet. That is the same disproportion already rejected for an unbacked
 		// assignment.
-		l.log.Error("could not destroy the compute for a finished job; keeping its capacity "+
-			"held and retrying, because releasing it now would let another tier use a "+
-			"machine this job may still be on",
-			"tier", l.tier, "request", job.RequestID, "error", err)
+		lost := l.lostLease(job.RequestID)
+
+		switch {
+		case errors.Is(err, errCompletionAwaited), errors.Is(err, errCompletionArrived):
+			l.log.Info("a job whose lease this control plane lost has left GitHub; its machine is "+
+				"destroyed once its result is read, or after a short wait for it",
+				"tier", l.tier, "request", job.RequestID, "reason", err)
+		case lost != nil && job.Result == "":
+			l.log.Warn("left a job running whose lease this control plane lost: its runner is not "+
+				"proved gone from GitHub, or its host could not end it; its capacity stays held and "+
+				"this is tried again",
+				"tier", l.tier, "request", job.RequestID, "lease", lost.ID, "error", err)
+		default:
+			l.log.Error("could not destroy the compute for a finished job; keeping its capacity "+
+				"held and retrying, because releasing it now would let another tier use a "+
+				"machine this job may still be on",
+				"tier", l.tier, "request", job.RequestID, "error", err)
+		}
 
 		// AND RETRIED, which is what turns "held" into something other than a leak.
 		//
@@ -1097,7 +1111,7 @@ func (l *Listener) complete(ctx context.Context, job dispatch.Job) {
 			// arrives. Keep the authoritative result so its retry takes the same
 			// result-dependent teardown path as this attempt.
 			if job.Result != "" {
-				entry.job = job
+				entry.conclude(job)
 			}
 			// A RETRY THAT FAILED AGAIN, so it waits longer before the next one.
 			entry.failed(time.Now(), l.retryFirst, l.retryMax)
@@ -1369,6 +1383,11 @@ func (l *Listener) destroyCompleted(
 		}
 		if _, err := l.deregisterCompleted(ctx, job, named); err != nil {
 			return err
+		}
+		if lease == nil && named != nil && job.Result == "" {
+			if err := l.awaitLostCompletion(job.RequestID); err != nil {
+				return err
+			}
 		}
 	}
 	if outcome == "" {

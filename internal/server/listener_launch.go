@@ -240,8 +240,18 @@ func (l *Listener) launchSettled(ctx context.Context, lease *alloc.Lease, job di
 
 		if destroyErr := l.destroyCompleted(ctx, job, lease, alloc.PhaseFailed); destroyErr != nil {
 			l.log.Error("could not destroy compute whose lease was reclaimed; it is running "+
-				"unaccounted for and needs manual cleanup",
+				"unaccounted for, and is tried again",
 				"tier", l.tier, "request", job.RequestID, "error", destroyErr)
+
+			l.mu.Lock()
+			if l.cleanup == nil {
+				l.cleanup = make(map[int64]*pendingCleanup)
+			}
+			if l.cleanup[job.RequestID] == nil {
+				l.cleanup[job.RequestID] = &pendingCleanup{
+					job: dispatch.Job{RequestID: job.RequestID}, lost: lease}
+			}
+			l.mu.Unlock()
 		}
 
 		return false, nil

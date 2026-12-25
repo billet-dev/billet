@@ -296,7 +296,7 @@ func (l *Listener) adoptHanded(ctx context.Context) {
 			// destroys by the lease's binding, as restore's merge has it do.
 			if entry := l.cleanup[request]; entry != nil {
 				if entry.job.Result == "" {
-					entry.job = job
+					entry.conclude(job)
 					if entry.lease == nil {
 						entry.lease = &alloc.Lease{ID: c.LeaseID, Epoch: c.LeaseEpoch, Node: c.LeaseNode}
 						entry.outcome = alloc.Phase(c.Outcome)

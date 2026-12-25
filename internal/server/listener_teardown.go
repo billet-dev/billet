@@ -119,7 +119,8 @@ func (l *Listener) abandon(
 // includeRunning DECIDES WHETHER THIS FAILS SOMEBODY'S BUILD, and it is the whole
 // difference between a shutdown and an emergency. `cleanup` holds destroy
 // obligations for jobs GitHub has already CONCLUDED, so tearing one down ends
-// nothing — it is the teardown that completion asked for. `running` holds jobs
+// nothing — it is the teardown that completion asked for — and jobs whose lease
+// this listener lost, which may be running and which a shutdown leaves. `running` holds jobs
 // that are still executing, and destroying one fails that build, because GitHub
 // does not requeue a job whose runner vanished after it started.
 //
@@ -157,7 +158,7 @@ func (l *Listener) destroyAll(
 	// second one would win the single teardown slot and spend the budget on work
 	// already in progress while unrelated requests are never reached.
 	skipped := make([]int64, 0, len(l.destroying))
-	var left []int64
+	var left, lost []int64
 
 	if includeRunning {
 		for id := range l.running {
@@ -197,6 +198,14 @@ func (l *Listener) destroyAll(
 
 	for id, entry := range l.cleanup {
 		if entry.releaseOnly || entry.retireOnly {
+			continue
+		}
+
+		// A JOB WHOSE LEASE WAS LOST MAY STILL BE RUNNING, and stopping says nothing about it. Its
+		// host keeps it and the next process recovers it, as it does a running one.
+		if entry.lost != nil && entry.job.Result == "" && !includeRunning {
+			lost = append(lost, id)
+
 			continue
 		}
 
@@ -263,6 +272,11 @@ func (l *Listener) destroyAll(
 	for _, id := range left {
 		l.log.Info("leaving a finished job's destroy to the next control plane, which restores "+
 			"it from the ledger", "tier", l.tier, "request", id)
+	}
+
+	for _, id := range lost {
+		l.log.Warn("leaving a job whose lease this control plane lost to its host; its runner was not "+
+			"proved gone from GitHub, so it may still be running", "tier", l.tier, "request", id)
 	}
 
 	for _, id := range skipped {

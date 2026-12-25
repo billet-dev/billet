@@ -15,7 +15,8 @@ import (
 // node restarts in the same upgrade, leaving its guest running: the lease is quarantined
 // when the next control plane starts, and a node process that never launched the job adopts
 // it. Both halves of what the ledger can know of the runner are held: its job named, and
-// its job not yet heard of, where GitHub is asked and says it is busy.
+// its job not yet heard of. A new process holds no lost lease, so this holds the claim that
+// an upgrade is not such a loss, and not the cleanup's own rule (lostlease_test.go).
 func TestAnUpgradeLongerThanALeaseEndsNoJob(t *testing.T) {
 	for _, named := range []bool{true, false} {
 		name := "the job is named"
