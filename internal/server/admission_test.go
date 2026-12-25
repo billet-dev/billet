@@ -7,6 +7,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -1202,11 +1203,20 @@ func TestAnUnreadableAdmissionStateBuysNothing(t *testing.T) {
 		return nil
 	}}
 
-	l := NewListener(a, tiers[0].Label, session, WithRunner(runner), stopsWithoutWaiting())
+	var logged drainLog
+
+	l := NewListener(a, tiers[0].Label, session, WithRunner(runner), stopsWithoutWaiting(), logged.option())
 
 	if err := l.Run(ctx); err != nil && !errors.Is(err, context.Canceled) &&
 		!errors.Is(err, context.DeadlineExceeded) {
 		t.Fatalf("Run: %v", err)
+	}
+
+	// NOT "SEALED", which nobody did and nothing read.
+	said := advertisementsLogged(&logged)
+	if want := `capacity=0 reason="could not read whether this deployment takes new work, so only the ` +
+		`work it has" github_last_said_available=0 github_last_said_assigned=1`; !slices.Contains(said, want) {
+		t.Errorf("the log says of the advertisement %q, want %s", said, want)
 	}
 
 	mu.Lock()
@@ -1225,6 +1235,138 @@ func TestAnUnreadableAdmissionStateBuysNothing(t *testing.T) {
 
 	if !l.isQuiesced() {
 		t.Error("an unreadable admission state left the listener taking work")
+	}
+}
+
+// advertisementsLogged is what a listener's log says it advertised, in order.
+func advertisementsLogged(logged *drainLog) []string {
+	var said []string
+
+	for line := range strings.Lines(logged.String()) {
+		if !strings.Contains(line, "telling GitHub how many jobs this tier can run") {
+			continue
+		}
+
+		if at := strings.Index(line, "capacity="); at >= 0 {
+			said = append(said, strings.TrimSpace(line[at:]))
+		}
+	}
+
+	return said
+}
+
+// A LISTENER SAYS WHAT IT ADVERTISES BEFORE THE POLL THAT CARRIES IT, once for each
+// number and reason and never once a poll: a job left waiting on a tier that is polling
+// is explained by these lines or by GitHub (#2629).
+func TestAListenerSaysWhatItAdvertisesWheneverThatChanges(t *testing.T) {
+	tiers := []config.Tier{tier("billet-4vcpu-says")}
+	db := openState(t)
+
+	a, err := alloc.New(db, alloc.Limits{MaxVCPU: 16, MaxMemory: 64 * config.GiB}, tiers)
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	registerHost(t, a)
+
+	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
+	defer cancel()
+
+	generation := func() int64 {
+		current, err := db.Admission(t.Context())
+		if err != nil {
+			t.Errorf("Admission: %v", err)
+		}
+
+		return current.Generation
+	}
+
+	seal := func() {
+		if _, err := db.Seal(t.Context(), state.SealRequest{
+			Expect: generation(), Provenance: state.ProvenanceOperator, Actor: "ops",
+		}); err != nil {
+			t.Errorf("Seal: %v", err)
+		}
+	}
+
+	resume := func() {
+		if _, err := db.Resume(t.Context(), state.ResumeRequest{
+			Expect: generation(), Actor: "ops",
+		}); err != nil {
+			t.Errorf("Resume: %v", err)
+		}
+	}
+
+	const (
+		open   = `capacity=4 reason="its ceiling, or the work it has where that is more" `
+		sealed = `capacity=0 reason="admission sealed, so only the work it has" `
+		unread = `capacity=0 reason="could not read whether this deployment takes new work, ` +
+			`so only the work it has" `
+		seven = "github_last_said_available=7 github_last_said_assigned=0"
+		nine  = "github_last_said_available=9 github_last_said_assigned=0"
+	)
+
+	// What was said by the time each poll went out, the last said again to the end.
+	want := [][]string{
+		{open + seven},
+		{open + seven, sealed + seven},
+		{open + seven, sealed + seven, open + nine},
+		{open + seven, sealed + seven, open + nine, sealed + nine},
+		{open + seven, sealed + seven, open + nine, sealed + nine, unread + nine},
+		{open + seven, sealed + seven, open + nine, sealed + nine, unread + nine},
+	}
+
+	var (
+		polls  atomic.Int32
+		logged drainLog
+	)
+
+	session := &fakeSession{stats: &Statistics{TotalAvailableJobs: 7}}
+
+	session.onPoll = func(int) {
+		n := int(polls.Add(1))
+		if n > len(want) {
+			return
+		}
+
+		if said := advertisementsLogged(&logged); !slices.Equal(said, want[n-1]) {
+			t.Errorf("as poll %d went out the log said\n%s\nwant\n%s", n,
+				strings.Join(said, "\n"), strings.Join(want[n-1], "\n"))
+		}
+
+		switch n {
+		case 1, 3:
+			seal()
+		case 2:
+			resume()
+		case 4:
+			if err := db.Tx(t.Context(), func(tx *sql.Tx) error {
+				_, err := tx.ExecContext(t.Context(), `DROP TABLE admission`)
+
+				return err
+			}); err != nil {
+				t.Errorf("drop admission: %v", err)
+			}
+		case len(want):
+			cancel()
+		}
+	}
+
+	session.onGet = func() (*Message, error) {
+		if polls.Load() == 2 {
+			return &Message{MessageID: 1, Statistics: &Statistics{TotalAvailableJobs: 9}}, nil
+		}
+
+		return nil, ErrNoMessage
+	}
+
+	l := NewListener(a, tiers[0].Label, session, logged.option())
+
+	if err := l.Run(ctx); err != nil && !errors.Is(err, context.Canceled) {
+		t.Fatalf("Run: %v", err)
+	}
+
+	if got := int(polls.Load()); got < len(want) {
+		t.Errorf("%d polls went out, want at least %d", got, len(want))
 	}
 }
 
@@ -1260,9 +1402,8 @@ func TestAnIdleTierHoldsNothingAndASealWithdrawsItsAdvertisement(t *testing.T) {
 		sent []struct{ advertised, held int }
 	)
 
-	session := &fakeSession{stats: &Statistics{TotalAvailableJobs: 7, TotalAssignedJobs: 0}}
-	logged := &drainLog{}
-	l := NewListener(a, tiers[0].Label, session, logged.option())
+	session := &fakeSession{}
+	l := NewListener(a, tiers[0].Label, session)
 
 	session.onPoll = func(capacity int) {
 		mu.Lock()
@@ -1317,23 +1458,5 @@ func TestAnIdleTierHoldsNothingAndASealWithdrawsItsAdvertisement(t *testing.T) {
 			t.Errorf("poll %d advertised %d after the seal; a sealed deployment "+
 				"advertises committed work only: %+v", i+2, p.advertised, got)
 		}
-	}
-
-	// SAID ONCE FOR EACH NUMBER, not once a poll.
-	var said []string
-	for line := range strings.Lines(logged.String()) {
-		if _, after, found := strings.Cut(line, "telling GitHub how many jobs this tier can run"); found {
-			said = append(said, strings.TrimSpace(after))
-		}
-	}
-
-	want := []string{
-		`" tier=billet-4vcpu-withdraw capacity=4 reason="its ceiling" github_available=7 github_assigned=0`,
-		`" tier=billet-4vcpu-withdraw capacity=0 reason="only the work it has: admission sealed" ` +
-			`github_available=7 github_assigned=0`,
-	}
-	if !slices.Equal(said, want) {
-		t.Errorf("the log says of the advertisement:\n%s\nwant:\n%s",
-			strings.Join(said, "\n"), strings.Join(want, "\n"))
 	}
 }

@@ -76,26 +76,44 @@ func (l *Listener) steadyAdvertisement() int {
 	return max(advertised, 0)
 }
 
-// logAdvertisement says what the next poll tells GitHub this tier can run, at the first
-// poll and whenever the number changes, beside what GitHub last said is waiting. GitHub
+// advertisement is what a poll tells GitHub this tier can run, and why that number.
+type advertisement struct {
+	capacity int
+	reason   string
+}
+
+// advertisementReason says why the next poll advertises what it does. A SEAL IS NAMED
+// ONLY WHEN IT WAS READ, as markAdmission says it.
+func (l *Listener) advertisementReason(draining, quiesced, admissionKnown bool) string {
+	switch {
+	case draining:
+		return "draining, so only the work it has"
+	case quiesced && !admissionKnown:
+		return "could not read whether this deployment takes new work, so only the work it has"
+	case quiesced:
+		return "admission sealed, so only the work it has"
+	case l.maxCapacity != nil:
+		return "a cap this control plane was started with"
+	default:
+		return "its ceiling, or the work it has where that is more"
+	}
+}
+
+// logAdvertisement says what the next poll advertises, at the first poll and whenever
+// the number or its reason changes, beside what GitHub last said is waiting. GitHub
 // assigns nothing to a tier that advertises zero, so a job left waiting is explained by
 // this line or is not billet's doing.
-func (l *Listener) logAdvertisement(advertised int, draining, sealed bool) {
-	if l.advertisedLogged != nil && *l.advertisedLogged == advertised {
+func (l *Listener) logAdvertisement(next advertisement) {
+	if l.advertisedLogged == next {
 		return
 	}
 
-	l.advertisedLogged = &advertised
+	l.advertisedLogged = next
 
-	reason := "its ceiling"
-	if draining || sealed {
-		reason = "only the work it has: " + refusalReason(draining)
-	}
-
-	attrs := []any{"tier", l.tier, "capacity", advertised, "reason", reason}
+	attrs := []any{"tier", l.tier, "capacity", next.capacity, "reason", next.reason}
 	if l.observed != nil {
-		attrs = append(attrs, "github_available", l.observed.TotalAvailableJobs,
-			"github_assigned", l.observed.TotalAssignedJobs)
+		attrs = append(attrs, "github_last_said_available", l.observed.TotalAvailableJobs,
+			"github_last_said_assigned", l.observed.TotalAssignedJobs)
 	}
 
 	l.log.Info("telling GitHub how many jobs this tier can run", attrs...)
