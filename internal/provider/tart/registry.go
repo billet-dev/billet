@@ -12,6 +12,8 @@ import (
 	"net/url"
 	"strings"
 	"time"
+
+	"github.com/billet-dev/billet/internal/httptransport"
 )
 
 // manifestLimit bounds a manifest read. A VM image's manifest names a few hundred disk
@@ -41,7 +43,8 @@ var errRegistryNeedsCredentials = errors.New("the registry does not answer anony
 // the registry.
 func registryClient() *http.Client {
 	return &http.Client{
-		Timeout: registryTimeout,
+		Transport: httptransport.Shared(),
+		Timeout:   registryTimeout,
 		CheckRedirect: func(req *http.Request, via []*http.Request) error {
 			if req.URL.Scheme != "https" {
 				return fmt.Errorf("the registry redirected to %s, which is not TLS", req.URL.Host)

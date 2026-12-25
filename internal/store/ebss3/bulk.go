@@ -15,6 +15,7 @@ import (
 
 	"github.com/billet-dev/billet/internal/awss3"
 	"github.com/billet-dev/billet/internal/awssig"
+	"github.com/billet-dev/billet/internal/httptransport"
 )
 
 const (
@@ -78,11 +79,7 @@ type bulkAPI interface {
 // bulkClient is the transport of whole objects. Not the state client's, whose
 // thirty-second bound on a whole exchange would cut every large transfer.
 func bulkClient() *http.Client {
-	transport, ok := http.DefaultTransport.(*http.Transport)
-	if !ok {
-		transport = &http.Transport{}
-	}
-	transport = transport.Clone()
+	transport := httptransport.Shared().Clone()
 	transport.ResponseHeaderTimeout = bulkHeaderLimit
 	transport.MaxIdleConnsPerHost = bulkConnections
 	transport.MaxConnsPerHost = 0

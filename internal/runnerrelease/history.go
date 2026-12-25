@@ -10,6 +10,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/billet-dev/billet/internal/httptransport"
 )
 
 // ReleasesURL is the release history billet reads.
@@ -240,7 +242,7 @@ func (f Freshness) Remaining(now time.Time) time.Duration { return f.Deadline().
 // as a fleet about to stop working.
 func Resolve(ctx context.Context, client *http.Client, installed string) (Freshness, error) {
 	if client == nil {
-		client = &http.Client{Timeout: 15 * time.Second}
+		client = &http.Client{Transport: httptransport.Shared(), Timeout: 15 * time.Second}
 	}
 
 	return resolveFrom(ctx, client, ReleasesURL, installed)
