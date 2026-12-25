@@ -832,8 +832,8 @@ func (l *Listener) reportRetiringHeld(member alloc.PoolRunner, lease *alloc.Leas
 	if lease != nil {
 		host = lease.Node
 	}
-	l.log.Warn("a retiring runner's compute could not be proved gone; its capacity stays held until it is",
-		"tier", l.tier, "runner", member.RunnerName, "lease", member.LeaseID, "node", host, "error", err)
+	l.log.Warn("a retiring runner's compute could not be proved gone; its capacity stays held, "+
+		"and comes back by itself once its host answers", "tier", l.tier, "runner", member.RunnerName, "lease", member.LeaseID, "node", host, "error", err)
 }
 
 // undate forgets GitHub's word on the statistics in hand: the count made from

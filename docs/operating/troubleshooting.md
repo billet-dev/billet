@@ -85,6 +85,27 @@ The failure mode of this system is a job that queues rather than an error. Start
 | `billet drain --wait` never proves clear | a host is off, decommissioned by force, or on a protocol too old to be asked | `billet nodes decommission`, or `--without-compute-proof`, which prints a different conclusion |
 | a CodeBuild registration path shows as unswept | a node registered before wire version 18, or changed its path | upgrade the node; remove the old path's parameters by hand |
 
+### A host that stopped answering
+
+A host can stop answering and still look alive: its Docker hangs, say, while its node process goes on renewing leases, so the control plane never drops it. A tier waiting for that host launches nothing until it answers.
+
+- **Signs:** jobs queue for one tier while others run, `billet status` shows that tier's advertisement as minutes old, and the control plane logs `could not retire an idle pool member; its capacity stays held` with `context deadline exceeded`, or a `could not sweep` or `could not tend` line naming the host, again and again.
+- **Not always a fault:** a healthy host busy ending many jobs at once can also be slow to answer. Look at its node's log first; if it is still finishing work, leave it.
+
+**If the host is stuck, take its node out of the fleet.** Its running jobs go on. As root on that host:
+
+```bash
+systemctl stop --no-block billet-node
+systemctl kill -s TERM --kill-whom=main billet-node
+systemctl is-active billet-node
+```
+
+The first signal alone waits for every running job, up to the unit's 24 hours, and the node counts as present all that time. The second ends the wait: the node leaves the fleet at once and logs `LEFT RUNNING`, and the last command says `inactive` within a few seconds; if it goes on saying `deactivating`, send the second signal again. Repair what was stuck, then `systemctl start billet-node`. The node adopts the jobs still running and clears up after any that finished while it was away.
+
+`systemctl kill -s KILL` is the last resort. The node leaves without telling the control plane, which goes on counting it as present: ten minutes when this was tried, on 2026-12-25, since a command was waiting for it.
+
+**`a retiring runner's compute could not be proved gone` needs nothing while its host is coming back**, as in an upgrade or a reboot. The capacity is held on that host until it registers, even if the lease is listed as quarantined meanwhile. Only if the host is gone for good, list the lease with `billet leases quarantined` and give its capacity back with `billet leases release <lease> --force`.
+
 ## Something looks wrong in the cache
 
 | Symptom | Cause | Fix |
