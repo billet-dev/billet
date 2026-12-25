@@ -1040,9 +1040,15 @@ func (p *protocolProbe) measureU10() {
 // cancelled and the session closed, or, abandoned, only dropped, as a killed control plane
 // leaves it; another is opened BILLET_LIVE_U10_GAP (default 45s) later, or as soon as GitHub
 // allows, and listened on for BILLET_LIVE_U10_LISTEN (default 8m). Only a job whose own five
-// minutes fell while no session was open is judged, by whether it was assigned again.
+// minutes fell while no session was open is judged: assigned again, cancelled and not, or
+// neither said, for the last message's statistics to settle.
 func (p *protocolProbe) measureExpiry(ask func(string), jobs int, abandon bool) {
-	const kept = 5 * time.Minute
+	const (
+		kept          = 5 * time.Minute
+		assignedAgain = "assigned again"
+	)
+
+	again := map[int64]string{}
 
 	p.open()
 
@@ -1054,7 +1060,7 @@ func (p *protocolProbe) measureExpiry(ask func(string), jobs int, abandon bool) 
 
 	arrived := map[int64]time.Time{}
 	timeline := map[int64][]string{}
-	assignedAgain := map[int64]bool{}
+	firstJob, outcome := map[int64]string{}, map[int64]string{}
 	at := func() string { return time.Since(first).Round(100 * time.Millisecond).String() }
 
 	listen := func(until time.Time) {
@@ -1073,22 +1079,31 @@ func (p *protocolProbe) measureExpiry(ask func(string), jobs int, abandon bool) 
 
 			for _, j := range jobsOf(msg) {
 				timeline[j.RunID] = append(timeline[j.RunID], fmt.Sprintf("%s %s %s %s", at(), j.Kind, j.JobID, j.Result))
+
+				// A MESSAGE SENT AGAIN CARRIES THE SAME JOB ID; an assignment made again has its own.
+				switch first, seen := firstJob[j.RunID]; {
+				case !seen:
+					firstJob[j.RunID] = j.JobID
+				case j.JobID != first && outcome[j.RunID] != assignedAgain:
+					outcome[j.RunID] = assignedAgain
+					again[j.RunID] = at()
+				case j.JobID == first && j.Result != "" && outcome[j.RunID] == "":
+					outcome[j.RunID] = "cancelled, and not assigned again"
+				}
 			}
 
 			for i := range msg.Assigned {
 				run := msg.Assigned[i].RunID
-				if _, again := arrived[run]; again {
-					assignedAgain[run] = true
-				} else {
+				if _, seen := arrived[run]; !seen {
 					arrived[run] = time.Now()
 				}
 			}
 		}
 	}
 
-	for deadline := time.Now().Add(20 * time.Minute); first.IsZero(); {
+	for deadline := time.Now().Add(durationOr("BILLET_LIVE_U10_PATIENCE", 20*time.Minute)); first.IsZero(); {
 		if time.Now().After(deadline) || p.t.Context().Err() != nil {
-			p.t.Fatal("no job was assigned within 20 minutes")
+			p.t.Fatal("no job was assigned in time")
 		}
 
 		listen(time.Now().Add(time.Minute))
@@ -1139,22 +1154,26 @@ func (p *protocolProbe) measureExpiry(ask func(string), jobs int, abandon bool) 
 	p.find("refused_as_held", held)
 	p.find("no_session_until", at())
 
-	if abandon && held == 0 {
-		p.t.Error("the abandoned session was not held, so this run models no killed control plane")
+	if abandon != (held > 0) {
+		p.t.Errorf("abandoned=%v, and its successor was refused as held %d time(s): this run is not the stop it names",
+			abandon, held)
 	}
 
 	listen(back.Add(durationOr("BILLET_LIVE_U10_LISTEN", 8*time.Minute)))
 
-	judged := map[int64]bool{}
+	judged := map[int64]string{}
 
 	for run, came := range arrived {
 		if due := came.Add(kept); due.After(gone) && due.Add(10*time.Second).Before(back) {
-			judged[run] = assignedAgain[run]
+			judged[run] = strings.TrimSpace(outcome[run] + " " + again[run])
+			if outcome[run] == "" {
+				judged[run] = "nothing said of it"
+			}
 		}
 	}
 
 	p.find("timeline", timeline)
-	p.find("assigned_again_by_run_whose_deadline_fell_in_the_gap", judged)
+	p.find("runs_whose_five_minutes_fell_in_the_gap", judged)
 
 	if len(judged) == 0 {
 		p.t.Error("no job's five minutes fell while no session was open, so this run measured nothing")
