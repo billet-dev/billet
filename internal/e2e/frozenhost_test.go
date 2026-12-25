@@ -4,10 +4,12 @@ import (
 	"context"
 	"errors"
 	"log/slog"
+	"net/http"
 	"sync/atomic"
 	"testing"
 	"time"
 
+	"github.com/billet-dev/billet/internal/alloc"
 	"github.com/billet-dev/billet/internal/config"
 	"github.com/billet-dev/billet/internal/dispatch"
 	"github.com/billet-dev/billet/internal/fakeactions"
@@ -333,6 +335,160 @@ func TestALaunchALeavingHostNeverTookIsReleasedAtOnce(t *testing.T) {
 
 	if took > 10*time.Second {
 		t.Errorf("a launch nobody took held its capacity for %s", took)
+	}
+}
+
+// notBeside is a returning host whose backend takes a while to end the runner it came back
+// with, and says whether the host was taking work, or began a launch, while that runner was
+// still there.
+type notBeside struct {
+	*gatedProvider
+
+	leftover *provider.Instance
+	serving  func() bool
+	launched atomic.Int64
+	early    atomic.Bool
+}
+
+func (n *notBeside) Launch(ctx context.Context, spec provider.Spec) (*provider.Instance, error) {
+	if _, found, err := n.Find(ctx, n.leftover.Name); err != nil || found {
+		n.early.Store(true)
+	}
+	n.launched.Add(1)
+
+	return n.gatedProvider.Launch(ctx, spec)
+}
+
+func (n *notBeside) Destroy(ctx context.Context, id string) (provider.Teardown, error) {
+	if id == n.leftover.ID {
+		for began := time.Now(); time.Since(began) < 500*time.Millisecond; time.Sleep(10 * time.Millisecond) {
+			if n.serving() {
+				n.early.Store(true)
+			}
+		}
+	}
+
+	return n.gatedProvider.Destroy(ctx, id)
+}
+
+// A HOST THAT COMES BACK AFTER A FORCED RELEASE ENDS THE JOB IT WAS STILL RUNNING (#2624):
+// the operator's word was wrong, and the capacity is no longer that job's. This is what the
+// operator's page warns of.
+func TestAForcedReleaseEndsTheJobItsHostComesBackWith(t *testing.T) {
+	const request, next int64 = 6601, 6602
+
+	for name, tc := range map[string]struct {
+		// readopted is a job a restarted node took back before its host went, so its lease is
+		// in custody and only that host can carry the release out.
+		readopted bool
+	}{
+		"released in quarantine, at once":      {},
+		"released in custody, by its own host": {readopted: true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			first, _, gate := simulatedStack(t, overTheWire)
+			first.plane.mu.Lock()
+			first.plane.tier = simulatedTier
+			first.plane.mu.Unlock()
+			// ITS RUN IS NOT ON RECORD HERE, which decides nothing about the job.
+			first.plane.setREST(http.NotFound)
+			stop := first.run(t)
+
+			first.plane.queue(fakeactions.StatisticsJSON(1, 0),
+				fakeactions.JobJSON("JobAvailable", request, "push", simulatedTier))
+			awaitWithin(t, "billet to bid for the job", func() bool {
+				return containsID(first.plane.acquiredIDs(), request)
+			})
+			first.plane.queue(fakeactions.StatisticsJSON(0, 1),
+				fakeactions.JobJSON("JobAssigned", request, "push", simulatedTier))
+
+			instance := first.awaitOneRunning(t)[0]
+			leaseID, _ := provider.LeaseOf(instance)
+
+			started := fakeactions.JobFields{RunnerID: 99, RunnerName: instance}
+			first.plane.queue(fakeactions.StatisticsJSON(0, 1),
+				started.Apply(fakeactions.JobJSON("JobStarted", request, "push", simulatedTier)))
+			awaitWithin(t, "the job to be recorded as running", func() bool {
+				job, err := first.alloc.Job(t.Context(), leaseID)
+
+				return err == nil && job.StartedAt != ""
+			})
+
+			// REFUSED WHILE ITS CONTROLLER HOLDS THE LEASE, however long its host is silent.
+			if _, err := first.alloc.ForceRelease(t.Context(), leaseID); !errors.Is(err, alloc.ErrBadTransition) {
+				t.Fatalf("ForceRelease of a held job's lease = %v, want it refused", err)
+			}
+
+			// CONTROLLER AND HOST GO TOGETHER, and the host is away as the release is forced.
+			stop()
+			first.stopNode()
+			first.closeDB()
+
+			clock := &offsetClock{}
+			held := alloc.PhaseCustody
+			if !tc.readopted {
+				clock.advance(time.Hour)
+				held = alloc.PhaseQuarantine
+			}
+
+			s := newStackIn(t, first.dir, first.plane, overTheWire, withClock(clock.now),
+				withReapInterval(50*time.Millisecond), withTiers(first.tiers),
+				withBackend(config.ProviderSimulated, func(*testing.T, string) provider.Provider { return gate }),
+				func(c *stackConfig) { c.noFirstNode = !tc.readopted })
+			s.run(t)
+
+			awaitWithin(t, "the running job's lease to be held as "+string(held), func() bool {
+				lease, err := s.alloc.Lease(t.Context(), leaseID)
+
+				return err == nil && lease.Phase == held
+			})
+			if tc.readopted {
+				// THE SECOND SIGNAL, without which a stop waits for the job.
+				s.hurryOnce.Do(func() { close(s.hurry) })
+				s.stopNode()
+			}
+
+			if result, err := s.alloc.ForceRelease(t.Context(), leaseID); err != nil || result.Pending != tc.readopted {
+				t.Fatalf("ForceRelease = %+v, %v, want pending %v", result, err, tc.readopted)
+			}
+			leftover, found, err := gate.Find(t.Context(), instance)
+			if err != nil || !found || !leftover.Running {
+				t.Fatalf("the job is not running as its host comes back: %+v, %v, %v", leftover, found, err)
+			}
+
+			// ANOTHER JOB WAITS FOR THAT ROOM as the host returns.
+			s.plane.queue(fakeactions.StatisticsJSON(1, 1),
+				fakeactions.JobJSON("JobAvailable", next, "push", simulatedTier))
+			s.plane.queue(fakeactions.StatisticsJSON(0, 2),
+				fakeactions.JobJSON("JobAssigned", next, "push", simulatedTier))
+
+			back := &notBeside{
+				gatedProvider: gate, leftover: leftover,
+				serving: func() bool {
+					return s.wire.WaitersForTest(s.node) > 0 || s.wire.InflightForTest(s.node) > 0
+				},
+			}
+			startHost(t, s, s.node, back)
+
+			awaitWithin(t, "the returning host to end the job it was running", func() bool {
+				_, found, err := gate.Find(t.Context(), instance)
+
+				return err == nil && !found
+			})
+			awaitWithin(t, "the ended job to be recorded as failed by the release", func() bool {
+				job, err := s.alloc.Job(t.Context(), leaseID)
+
+				return err == nil && job.Conclusion == string(alloc.PhaseFailed) &&
+					job.FailureReason == alloc.ForceReleasedReason
+			})
+			awaitWithin(t, "the waiting job to be launched there", func() bool { return back.launched.Load() > 0 })
+
+			// ITS ROOM WAS SOLD WHILE IT WAS AWAY, so its recovery ends the job before it takes work.
+			// One in custody is given back by the host itself and ended by a sweep after (#2630).
+			if !tc.readopted && back.early.Load() {
+				t.Error("the host took work into the released job's room with that job still there")
+			}
+		})
 	}
 }
 
