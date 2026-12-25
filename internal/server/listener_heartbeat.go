@@ -211,7 +211,7 @@ func (l *Listener) heartbeatHeld(ctx context.Context) {
 		delete(l.confirmed, lease.ID)
 
 		if _, pending := l.cleanup[id]; !pending {
-			l.cleanup[id] = &pendingCleanup{job: dispatch.Job{RequestID: id}}
+			l.cleanup[id] = &pendingCleanup{job: dispatch.Job{RequestID: id}, lost: lease}
 		}
 	}
 

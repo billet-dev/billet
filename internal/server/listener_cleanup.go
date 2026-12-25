@@ -16,6 +16,10 @@ type pendingCleanup struct {
 	// whose release did not land. complete looks here when the running map has
 	// nothing, because the request id has already been given up.
 	lease *alloc.Lease
+	// lost is the lease this listener stopped holding while its job still ran. It is no
+	// capacity to release, and it names the runner GitHub is asked to remove before the
+	// compute is touched: a lease is lost by a ledger or a clock, never by the job.
+	lost *alloc.Lease
 	// outcome is how the lease should be archived, or empty for the ordinary
 	// completion. A launch that never started must not be recorded as `done`:
 	// "done" for a runner that never ran is a lie the history keeps.

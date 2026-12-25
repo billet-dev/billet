@@ -1344,6 +1344,18 @@ func (l *Listener) deregisterCompleted(ctx context.Context, job dispatch.Job, le
 	return true, nil
 }
 
+// lostLease is the lease a cleanup was recorded for when this listener lost it, or nil.
+func (l *Listener) lostLease(requestID int64) *alloc.Lease {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+
+	if entry := l.cleanup[requestID]; entry != nil {
+		return entry.lost
+	}
+
+	return nil
+}
+
 func (l *Listener) destroyCompleted(
 	ctx context.Context,
 	job dispatch.Job,
@@ -1351,7 +1363,11 @@ func (l *Listener) destroyCompleted(
 	outcome alloc.Phase,
 ) error {
 	if !l.deregisteredWhenParked(job) {
-		if _, err := l.deregisterCompleted(ctx, job, lease); err != nil {
+		named := lease
+		if named == nil && job.RunnerName == "" {
+			named = l.lostLease(job.RequestID)
+		}
+		if _, err := l.deregisterCompleted(ctx, job, named); err != nil {
 			return err
 		}
 	}
