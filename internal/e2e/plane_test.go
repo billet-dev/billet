@@ -229,6 +229,18 @@ func (p *plane) route(w http.ResponseWriter, r *http.Request) {
 		}
 		w.WriteHeader(http.StatusNoContent)
 
+	// WHETHER THE RUNNER IS BUSY, which billet asks of one whose job it never heard of.
+	case r.Method == http.MethodGet && strings.HasSuffix(path, "/actions/runners"):
+		runners := []map[string]any{}
+		p.mu.Lock()
+		if p.registeredRunner != "" {
+			runners = append(runners, map[string]any{
+				"id": 99, "name": p.registeredRunner, "status": "online", "busy": p.runnerBusy,
+			})
+		}
+		p.mu.Unlock()
+		fakeactions.WriteJSON(p.t, w, map[string]any{"total_count": len(runners), "runners": runners})
+
 	case p.runsUnknown && strings.Contains(path, "/actions/runs/"):
 		w.WriteHeader(http.StatusNotFound)
 

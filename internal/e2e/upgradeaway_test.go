@@ -1,6 +1,7 @@
 package e2e
 
 import (
+	"errors"
 	"testing"
 	"time"
 
@@ -12,18 +13,19 @@ import (
 )
 
 // AN UPGRADE ENDS NO JOB. The control plane is away for longer than a lease lives and the
-// node restarts in the same upgrade, leaving its guest running: the lease is quarantined
-// when the next control plane starts, and a node process that never launched the job adopts
-// it. Both halves of what the ledger can know of the runner are held: its job named, and
-// its job not yet heard of. A new process holds no lost lease, so this holds the claim that
+// node restarts in the same upgrade, leaving its guest running, so a node process that never
+// launched the job adopts it. Both halves of what the ledger can know of the runner are held:
+// its job named, and its job not yet heard of. And both orders of the start: the lease
+// quarantined before the node adopts it, which it then stays while the node holds it, and
+// the two left to race, which a quick node wins and takes the lease into custody. A new process holds no lost lease, so this holds the claim that
 // an upgrade is not such a loss, and not the cleanup's own rule (lostlease_test.go).
 func TestAnUpgradeLongerThanALeaseEndsNoJob(t *testing.T) {
-	for _, named := range []bool{true, false} {
-		name := "the job is named"
-		if !named {
-			name = "the job's start was never heard"
-		}
-
+	for name, tc := range map[string]struct{ named, quarantinedFirst bool }{
+		"the job is named":                                   {named: true},
+		"the job is named, quarantined first":                {named: true, quarantinedFirst: true},
+		"the job's start was never heard":                    {},
+		"the job's start was never heard, quarantined first": {quarantinedFirst: true},
+	} {
 		t.Run(name, func(t *testing.T) {
 			const requestID = 5301
 
@@ -45,7 +47,7 @@ func TestAnUpgradeLongerThanALeaseEndsNoJob(t *testing.T) {
 			s.plane.runnerBusy = true
 			s.plane.mu.Unlock()
 
-			if named {
+			if tc.named {
 				started := fakeactions.JobFields{RunnerID: 99, RunnerName: names[0]}
 				s.plane.queue(fakeactions.StatisticsJSON(0, 1),
 					started.Apply(fakeactions.JobJSON("JobStarted", requestID, "push", testTier)))
@@ -57,25 +59,33 @@ func TestAnUpgradeLongerThanALeaseEndsNoJob(t *testing.T) {
 			}
 
 			stop()
-			s.closeDB()
 			clock.advance(8 * time.Minute)
+			if tc.quarantinedFirst {
+				// BEFORE THE NEXT STACK IS BUILT, since its node adopts as soon as it is.
+				if _, err := s.alloc.Reap(t.Context()); err != nil {
+					t.Fatalf("Reap: %v", err)
+				}
+				if lease, err := s.alloc.Lease(t.Context(), leaseID); err != nil ||
+					lease.Phase != alloc.PhaseQuarantine {
+					t.Fatalf("lease = %+v, %v; want it quarantined before the node is back", lease, err)
+				}
+			}
+			s.closeDB()
 
 			next := newStackIn(t, s.dir, s.plane, append([]stackOpt{overTheWire,
 				withClock(clock.now), withReapInterval(100 * time.Millisecond)}, s.sameBackend()...)...)
 			stopNext := next.runBarrierStack(t)
 
-			// HELD BY THE NODE THAT ADOPTED IT, past the quarantine the restart began with.
-			awaitTrue(t, "the restarted node never took the job's lease back", func() bool {
-				lease, err := next.alloc.Lease(t.Context(), leaseID)
-
-				return err == nil && lease.Phase == alloc.PhaseCustody
+			awaitTrue(t, "the restarted node never took the job back", func() bool {
+				return next.runner.HoldsInCustodyForTest(leaseID)
 			})
 			next.assertStillRunning(t, leaseID)
 
 			// SEVERAL REAPS AND TENDS LATER it is still there, and still charged.
 			time.Sleep(2 * time.Second)
 			next.assertStillRunning(t, leaseID)
-			if lease, err := next.alloc.Lease(t.Context(), leaseID); err != nil || lease.VCPU == 0 {
+			if lease, err := next.alloc.Lease(t.Context(), leaseID); err != nil || lease.VCPU == 0 ||
+				(lease.Phase != alloc.PhaseCustody && lease.Phase != alloc.PhaseQuarantine) {
 				t.Errorf("lease = %+v, %v; a running job's room was given back", lease, err)
 			}
 			if row, err := next.alloc.PoolRunnerByLease(t.Context(), leaseID); err != nil ||
@@ -91,6 +101,11 @@ func TestAnUpgradeLongerThanALeaseEndsNoJob(t *testing.T) {
 			s.plane.queue(fakeactions.StatisticsJSON(0, 0),
 				completed.Apply(fakeactions.JobJSON("JobCompleted", requestID, "push", testTier)))
 			next.awaitGone(t)
+			awaitTrue(t, "the ended job's lease was never given back", func() bool {
+				_, err := next.alloc.Lease(t.Context(), leaseID)
+
+				return errors.Is(err, alloc.ErrLeaseNotFound)
+			})
 			stopNext()
 		})
 	}
