@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/billet-dev/billet/internal/config"
@@ -332,6 +333,205 @@ func TestASettlementForAClosingSessionDoesNotWait(t *testing.T) {
 	defer cancel()
 	if err := service.SettleCompleted(ctx, instance, true, publishingAuthority()); err != nil {
 		t.Fatalf("SettleCompleted on a closing session = %v, want nil at once", err)
+	}
+}
+
+// A STORE ITS GUEST GAVE UP IS NOT WAITED FOR, though the site's store refused the
+// discard and it stays in its slot. Teardowns run one at a time, and seventeen that each
+// waited the whole window stopped a host for 34 minutes (2026-12-20, #2625). The
+// session's cleanup still discards it, and nothing is published.
+func TestASettlementDoesNotWaitForAStoreItsGuestGaveUp(t *testing.T) {
+	t.Parallel()
+
+	trustedOnly := defaultBranchCache()
+	trustedOnly.Publish = config.CachePublishTrustedOnly
+
+	for _, policy := range []struct {
+		name  string
+		trust provider.TrustClass
+		spec  *config.CacheSpec
+	}{
+		{"default-branch", provider.TrustUntrusted, defaultBranchCache()},
+		{"trusted-only", provider.TrustTrusted, trustedOnly},
+	} {
+		for _, settlingFirst := range []bool{false, true} {
+			name := policy.name + ", given up before the settlement"
+			if settlingFirst {
+				name = policy.name + ", given up while it waits"
+			}
+
+			t.Run(name, func(t *testing.T) {
+				t.Parallel()
+
+				synctest.Test(t, func(t *testing.T) {
+					storage := &fakeCacheStore{discardFailures: 1}
+					service, token, instance := scopedService(t, policy.trust, policy.spec,
+						&fakeAuthority{authority: publishingAuthority()}, storage)
+
+					if got := cacheRequest(t, service, token, "/v1/docker-store",
+						map[string]any{"architecture": "amd64"}); got.Code != http.StatusCreated {
+						t.Fatalf("Docker store status = %d: %s", got.Code, got.Body.String())
+					}
+
+					giveUp := func() {
+						cacheRequest(t, service, token, "/v1/volumes/0/discard", nil)
+
+						if storage.discarded != 1 || service.sessionOf(instance).slots[0] == nil {
+							t.Fatal("the failed discard did not leave the store in its slot")
+						}
+					}
+					if !settlingFirst {
+						giveUp()
+					}
+
+					start := time.Now()
+					settled := make(chan error, 1)
+					go func() {
+						settled <- service.SettleCompleted(t.Context(), instance, true, publishingAuthority())
+					}()
+					synctest.Wait()
+
+					if settlingFirst {
+						select {
+						case err := <-settled:
+							t.Fatalf("the settlement of a store still in use did not wait: %v", err)
+						default:
+						}
+
+						giveUp()
+					}
+
+					if err := <-settled; err != nil {
+						t.Fatalf("SettleCompleted = %v, want nothing to settle", err)
+					}
+					if waited := time.Since(start); waited > time.Second {
+						t.Fatalf("the teardown waited %s for a store its guest gave up", waited)
+					}
+
+					if err := service.Cleanup(t.Context(), instance); err != nil {
+						t.Fatalf("Cleanup: %v", err)
+					}
+					if storage.discarded != 2 || storage.published != 0 {
+						t.Fatalf("the cleanup left %d discard(s) and %d publication(s), want 2 and 0",
+							storage.discarded, storage.published)
+					}
+				})
+			})
+		}
+	}
+}
+
+// A GUEST THAT IS ONLY SLOW KEEPS ITS WHOLE WINDOW: its store is still being written back,
+// and is published once it says so.
+func TestASettlementWaitsForAGuestStillWritingItsStoreBack(t *testing.T) {
+	t.Parallel()
+
+	synctest.Test(t, func(t *testing.T) {
+		storage := &fakeCacheStore{}
+		service, token, instance := scopedService(t, provider.TrustUntrusted, defaultBranchCache(),
+			&fakeAuthority{authority: publishingAuthority()}, storage)
+
+		if got := cacheRequest(t, service, token, "/v1/docker-store",
+			map[string]any{"architecture": "amd64"}); got.Code != http.StatusCreated {
+			t.Fatalf("Docker store status = %d: %s", got.Code, got.Body.String())
+		}
+
+		settled := make(chan error, 1)
+		go func() {
+			settled <- service.SettleCompleted(t.Context(), instance, true, publishingAuthority())
+		}()
+
+		time.Sleep(dockerSettleWait - 5*time.Second)
+		synctest.Wait()
+
+		select {
+		case err := <-settled:
+			t.Fatalf("the settlement ended before its window did: %v", err)
+		default:
+		}
+
+		if got := cacheRequest(t, service, token, "/v1/docker-store/ready", map[string]any{
+			"filesystem": map[string]any{"type": "ext4", "uuid": "fs-1", "clean": true},
+		}); got.Code != http.StatusOK {
+			t.Fatalf("readiness = %d: %s", got.Code, got.Body.String())
+		}
+
+		if err := <-settled; err != nil {
+			t.Fatalf("SettleCompleted = %v", err)
+		}
+		if err := service.Cleanup(t.Context(), instance); err != nil {
+			t.Fatalf("Cleanup: %v", err)
+		}
+		if storage.published != 1 {
+			t.Fatalf("published %d store(s), want the slow guest's", storage.published)
+		}
+	})
+}
+
+// SEVERAL TEARDOWNS AT ONCE DO NOT ADD UP. The runner carries them out one at a time, so a
+// wait in each is a wait for every one behind it.
+func TestTeardownsOfGivenUpStoresDoNotAddUp(t *testing.T) {
+	t.Parallel()
+
+	const jobs = 3
+
+	p := &fakeProvider{kind: config.ProviderDocker}
+	storage := &fakeCacheStore{discardFailures: jobs}
+	service, err := NewCacheService("http://172.20.0.1:7718", "test-deployment",
+		t.TempDir(), storage, &fakeVolumeAttacher{}, slog.New(slog.DiscardHandler))
+	if err != nil {
+		t.Fatalf("NewCacheService: %v", err)
+	}
+
+	a, host := newAllocatorWithHost(t)
+	runner := New(a, host, &fakeJIT{setID: 7}, p, nil, WithCacheService(service))
+	authorities := make([]dispatch.CacheAuthority, jobs)
+
+	for i := range jobs {
+		lease := assignedLease(t, a)
+		spec := dockerSpec()
+		spec.Cache = defaultBranchCache()
+
+		if err := runner.Launch(t.Context(), lease, spec, Job{RequestID: int64(11 + i)}); err != nil {
+			t.Fatalf("Launch: %v", err)
+		}
+
+		authorities[i] = publishingAuthority()
+		authorities[i].LeaseID = lease.ID
+
+		token := p.launched[i].CacheToken
+		if got := cacheRequest(t, service, token, "/v1/docker-store",
+			map[string]any{"architecture": "amd64"}); got.Code != http.StatusCreated {
+			t.Fatalf("Docker store status = %d: %s", got.Code, got.Body.String())
+		}
+
+		cacheRequest(t, service, token, "/v1/volumes/0/discard", nil)
+	}
+
+	if storage.discarded != jobs || storage.discardFailures != 0 {
+		t.Fatalf("%d discard(s) asked and %d still to fail, want every one to have failed",
+			storage.discarded, storage.discardFailures)
+	}
+
+	// FAR INSIDE ONE WINDOW, on the real clock: the allocator's ledger runs on it.
+	ctx, cancel := context.WithTimeout(t.Context(), dockerSettleWait/4)
+	defer cancel()
+
+	ended := make(chan error, jobs)
+	for i := range jobs {
+		go func() {
+			ended <- runner.DestroyCompleted(ctx, int64(11+i), "succeeded", authorities[i])
+		}()
+	}
+
+	for range jobs {
+		if err := <-ended; err != nil {
+			t.Errorf("DestroyCompleted: %v", err)
+		}
+	}
+
+	if err := ctx.Err(); err != nil {
+		t.Fatalf("%d teardowns took more than %s together", jobs, dockerSettleWait/4)
 	}
 }
 

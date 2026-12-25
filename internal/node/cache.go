@@ -1856,8 +1856,8 @@ func (s *CacheService) SettleDocker(ctx context.Context, instance string, succee
 }
 
 // errNoDockerStore is awaitDockerReady's answer for a session with no Docker
-// image store, one its guest never mounted, or one replaced while settlement
-// waited: there is nothing to settle.
+// image store, one its guest never mounted or has discarded, or one replaced while
+// settlement waited: there is nothing to settle.
 var errNoDockerStore = errors.New("this session has no Docker image store")
 
 // awaitDockerReady opens the Docker store's settlement and waits for the guest
@@ -1911,8 +1911,13 @@ func (s *CacheService) awaitDockerReady(
 		// THE STORE THIS SETTLEMENT OPENED, OR NONE. A guest can discard it and
 		// ask for another while this waits, and the replacement, mounted or not,
 		// was never opened for settlement, so no readiness for it can arrive.
+		//
+		// NOR ONE THE GUEST DISCARDED, before this began or since: a discard the site's
+		// store refused leaves it in its slot for the session's cleanup, no readiness for
+		// it will come, and a publication would refuse it. Seventeen jobs torn down one
+		// after another each waited the whole window for one (#2625).
 		attachment := session.slots[0]
-		if attachment != opened {
+		if attachment != opened || attachment.Discarded {
 			session.mu.Unlock()
 
 			return nil, errNoDockerStore
