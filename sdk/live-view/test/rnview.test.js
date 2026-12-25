@@ -214,3 +214,10 @@ test("the page's input and session events are told while the view is open", () =
   assert.deepEqual(told(effects), [{ type: "connected" }, { type: "input", held: true },
     { type: "session", recordsHosts: true }]);
 });
+
+test("the component takes messages from the viewer's origin, and navigates to its address alone", () => {
+  const component = readFileSync(new URL("../react-native/BilletLiveView.js", import.meta.url), "utf8");
+  assert.ok(component.includes("onMessage={onMessage}"));
+  assert.ok(component.includes("if (!from || !fromViewer(from, viewer.current)) {"));
+  assert.ok(component.includes("onShouldStartLoadWithRequest={(req) => isViewer(req.url, viewer.current)}"));
+});

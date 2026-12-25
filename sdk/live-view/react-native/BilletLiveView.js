@@ -17,7 +17,7 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { WebView } from "react-native-webview";
 
-import { isViewer, parseEvent, startView, step, viewerURL } from "./protocol";
+import { fromViewer, isViewer, parseEvent, startView, step, viewerURL } from "./protocol";
 
 // monotonic is the clock both deadlines are kept on, which a device's clock corrected
 // backwards never stretches.
@@ -90,8 +90,8 @@ export default function BilletLiveView({ viewerUrl, token, onEvent, style }) {
 
   const onMessage = useCallback((e) => {
     const { data, url: from } = e.nativeEvent;
-    // A MESSAGE IS THE VIEWER'S ONLY FROM THE VIEWER'S OWN ADDRESS.
-    if (!from || !isViewer(from, viewer.current)) {
+    // A MESSAGE IS THE VIEWER'S ONLY FROM THE VIEWER'S OWN ADDRESS, or its origin where that is all it says.
+    if (!from || !fromViewer(from, viewer.current)) {
       return;
     }
     const ev = parseEvent(data);
