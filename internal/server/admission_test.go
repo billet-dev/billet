@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -1259,8 +1260,9 @@ func TestAnIdleTierHoldsNothingAndASealWithdrawsItsAdvertisement(t *testing.T) {
 		sent []struct{ advertised, held int }
 	)
 
-	session := &fakeSession{}
-	l := NewListener(a, tiers[0].Label, session)
+	session := &fakeSession{stats: &Statistics{TotalAvailableJobs: 7, TotalAssignedJobs: 0}}
+	logged := &drainLog{}
+	l := NewListener(a, tiers[0].Label, session, logged.option())
 
 	session.onPoll = func(capacity int) {
 		mu.Lock()
@@ -1315,5 +1317,23 @@ func TestAnIdleTierHoldsNothingAndASealWithdrawsItsAdvertisement(t *testing.T) {
 			t.Errorf("poll %d advertised %d after the seal; a sealed deployment "+
 				"advertises committed work only: %+v", i+2, p.advertised, got)
 		}
+	}
+
+	// SAID ONCE FOR EACH NUMBER, not once a poll.
+	var said []string
+	for line := range strings.Lines(logged.String()) {
+		if _, after, found := strings.Cut(line, "telling GitHub how many jobs this tier can run"); found {
+			said = append(said, strings.TrimSpace(after))
+		}
+	}
+
+	want := []string{
+		`" tier=billet-4vcpu-withdraw capacity=4 reason="its ceiling" github_available=7 github_assigned=0`,
+		`" tier=billet-4vcpu-withdraw capacity=0 reason="only the work it has: admission sealed" ` +
+			`github_available=7 github_assigned=0`,
+	}
+	if !slices.Equal(said, want) {
+		t.Errorf("the log says of the advertisement:\n%s\nwant:\n%s",
+			strings.Join(said, "\n"), strings.Join(want, "\n"))
 	}
 }

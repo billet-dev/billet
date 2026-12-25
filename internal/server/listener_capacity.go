@@ -76,6 +76,31 @@ func (l *Listener) steadyAdvertisement() int {
 	return max(advertised, 0)
 }
 
+// logAdvertisement says what the next poll tells GitHub this tier can run, at the first
+// poll and whenever the number changes, beside what GitHub last said is waiting. GitHub
+// assigns nothing to a tier that advertises zero, so a job left waiting is explained by
+// this line or is not billet's doing.
+func (l *Listener) logAdvertisement(advertised int, draining, sealed bool) {
+	if l.advertisedLogged != nil && *l.advertisedLogged == advertised {
+		return
+	}
+
+	l.advertisedLogged = &advertised
+
+	reason := "its ceiling"
+	if draining || sealed {
+		reason = "only the work it has: " + refusalReason(draining)
+	}
+
+	attrs := []any{"tier", l.tier, "capacity", advertised, "reason", reason}
+	if l.observed != nil {
+		attrs = append(attrs, "github_available", l.observed.TotalAvailableJobs,
+			"github_assigned", l.observed.TotalAssignedJobs)
+	}
+
+	l.log.Info("telling GitHub how many jobs this tier can run", attrs...)
+}
+
 // targetCapacity is the escrow this listener should hold with nothing in hand:
 // exactly what is committed. There is no idle escrow to keep; see
 // steadyAdvertisement.

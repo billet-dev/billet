@@ -307,6 +307,9 @@ type Listener struct {
 	capacitySent      *int
 	capacityConfirmed *int
 	capacityExchange  string
+	// advertisedLogged is the advertisement last logged, nil before the first poll.
+	// Touched only by the poll goroutine.
+	advertisedLogged *int
 
 	lastMessageID int64
 	// Guarded by mu. A hold blocks reconciliation until its message is settled
@@ -1157,6 +1160,7 @@ func (l *Listener) Run(ctx context.Context) error {
 		l.stepped(&step, StepReconcilePool)
 		l.reportCapacity(pollCtx, &advertised, "in flight")
 		l.stepped(&step, StepReportCapacity)
+		l.logAdvertisement(advertised, draining, quiesced)
 		answer := l.exchange(pollCtx, advertised, !draining)
 		step = time.Now()
 		if answer.beside != nil {
