@@ -895,6 +895,7 @@ func (p *protocolProbe) measureU9() {
 // queue-<round>-held, waits for that job, closes, writes queue-<round>-gap, waits
 // BILLET_LIVE_U10_GAP (default 10s) and opens another. Whoever runs it queues one job for
 // each file as it appears in BILLET_LIVE_REPORT_DIR. The scale set is deleted at the end.
+// "expiring" and "expiring-abandoned" are measureExpiry's.
 func (p *protocolProbe) measureU10() {
 	dir := required(p.t, "BILLET_LIVE_REPORT_DIR")
 	gap := durationOr("BILLET_LIVE_U10_GAP", 10*time.Second)
@@ -911,8 +912,16 @@ func (p *protocolProbe) measureU10() {
 	}
 
 	variant := envOr("BILLET_LIVE_U10", "unacknowledged")
+	if variant == "expiring" || variant == "expiring-abandoned" {
+		p.find("u10_variant", variant)
+		p.measureExpiry(ask, gap, rounds, variant == "expiring-abandoned")
+
+		return
+	}
+
 	if variant != "unacknowledged" && variant != "polling" {
-		p.t.Fatalf("BILLET_LIVE_U10=%q names no variant (unacknowledged, polling)", variant)
+		p.t.Fatalf("BILLET_LIVE_U10=%q names no variant (unacknowledged, polling, expiring, "+
+			"expiring-abandoned)", variant)
 	}
 
 	p.find("u10_variant", variant)
@@ -1015,6 +1024,102 @@ func (p *protocolProbe) measureU10() {
 		}
 	}
 
+	p.closeAndDelete()
+}
+
+// measureExpiry is a stop whose gap holds an assignment's five minutes: BILLET_LIVE_ROUNDS
+// jobs are assigned, acknowledged and given no runner, the session is closed (or, abandoned,
+// only dropped, as a killed control plane leaves it) BILLET_LIVE_U10_AFTER (default 4m40s)
+// after the first arrived, and another is opened BILLET_LIVE_U10_GAP later, or as soon as
+// GitHub allows. It then listens for BILLET_LIVE_U10_LISTEN (default 8m) and says when each
+// job was cancelled and assigned again.
+func (p *protocolProbe) measureExpiry(ask func(string), gap time.Duration, jobs int, abandon bool) {
+	p.open()
+
+	for i := 1; i <= jobs; i++ {
+		ask(fmt.Sprintf("queue-%d-held", i))
+	}
+
+	var first time.Time
+
+	timeline := map[int64][]string{}
+	note := func(msg *server.Message) {
+		if msg == nil {
+			return
+		}
+
+		if first.IsZero() && len(msg.Assigned) > 0 {
+			first = time.Now()
+		}
+
+		for _, j := range jobsOf(msg) {
+			timeline[j.RunID] = append(timeline[j.RunID], fmt.Sprintf("%s %s %s %s",
+				time.Since(first).Round(100*time.Millisecond), j.Kind, j.JobID, j.Result))
+		}
+	}
+
+	for deadline := time.Now().Add(5 * time.Minute); len(timeline) < jobs; {
+		if time.Now().After(deadline) || p.t.Context().Err() != nil {
+			p.t.Fatalf("%d of %d jobs were assigned within 5 minutes", len(timeline), jobs)
+		}
+
+		note(p.poll(jobs + 2))
+	}
+
+	select {
+	case <-time.After(time.Until(first.Add(durationOr("BILLET_LIVE_U10_AFTER", 4*time.Minute+40*time.Second)))):
+	case <-p.t.Context().Done():
+		p.t.Fatal("the test ended before the stop")
+	}
+
+	if !abandon {
+		p.closeSession()
+	}
+
+	p.find("no_session_from", time.Since(first).Round(100*time.Millisecond).String())
+
+	select {
+	case <-time.After(gap):
+	case <-p.t.Context().Done():
+		p.t.Fatal("the test ended with its session closed")
+	}
+
+	refusals := 0
+
+	for {
+		next, err := p.client.Session(probeCtx(p.t), p.set.ID, envOr("BILLET_LIVE_OWNER", "billet-measure"))
+		if err == nil {
+			p.mu.Lock()
+			p.session, p.lastID = next, 0
+			p.mu.Unlock()
+			p.find("statistics_at_open", next.Statistics())
+
+			break
+		}
+
+		refusals++
+
+		select {
+		case <-time.After(5 * time.Second):
+		case <-p.t.Context().Done():
+			p.t.Fatalf("no successor opened: %v", err)
+		}
+	}
+
+	p.find("refusals", refusals)
+	p.find("no_session_until", time.Since(first).Round(100*time.Millisecond).String())
+
+	listen := durationOr("BILLET_LIVE_U10_LISTEN", 8*time.Minute)
+	for opened := time.Now(); time.Since(opened) < listen && p.t.Context().Err() == nil; {
+		note(p.poll(jobs + 2))
+	}
+
+	p.find("timeline", timeline)
+	p.closeAndDelete()
+}
+
+// closeAndDelete ends a measurement's session and its scale set.
+func (p *protocolProbe) closeAndDelete() {
 	p.closeSession()
 
 	deleted, err := p.client.DeleteScaleSet(probeCtx(p.t), p.set.Name, "", []string{p.set.Name}, false)

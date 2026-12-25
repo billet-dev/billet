@@ -528,15 +528,28 @@ func TestAStartSetsItsTargetsUpBesideEachOther(t *testing.T) {
 	other := map[string]string{"org-a": "app-a", "app-a": "org-a"}
 
 	var (
-		mu    sync.Mutex
-		order = map[string][]string{}
+		mu     sync.Mutex
+		order  = map[string][]string{}
+		inside = map[string]int{}
 	)
 
 	provisioner := func(target string) *fakeProvisioner {
 		return &fakeProvisioner{onEnsure: func(name string) error {
 			mu.Lock()
 			order[target] = append(order[target], name)
+			inside[target]++
+			beside := inside[target]
 			mu.Unlock()
+
+			defer func() {
+				mu.Lock()
+				inside[target]--
+				mu.Unlock()
+			}()
+
+			if beside != 1 {
+				return fmt.Errorf("%s was set up beside another of its target's tiers", name)
+			}
 
 			if own, first := begun[name]; first {
 				close(own)

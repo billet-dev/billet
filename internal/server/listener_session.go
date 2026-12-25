@@ -406,20 +406,30 @@ const (
 // closeForHandoff closes this listener's session for the next control plane to open its
 // own, and says what became of it. ASIDE, since a close can wait on the vendored client's
 // per-target mutex, which no context reaches: the bound ends the wait whatever the close
-// is doing, and the stop goes on.
+// is doing, and the stop goes on. A session an open is still bringing is waited for and
+// closed too, and a controller replaced since the teardown began closes nothing.
 func (l *Listener) closeForHandoff(ctx context.Context) string {
-	if l.session == nil || l.sessionClosed {
-		return handoffSessionNone
+	if l.fenced() {
+		return handoffSessionLeft
 	}
 
 	closeCtx, endClose := context.WithTimeout(ctx, min(l.closeGrace, handoffCloseGrace))
 	defer endClose()
 
-	if l.closing == nil {
-		l.startClose(closeCtx, func() {})
+	err := l.takeOpening(closeCtx)
+	if err == nil {
+		if l.session == nil || l.sessionClosed {
+			return handoffSessionNone
+		}
+
+		if l.closing == nil {
+			l.startClose(closeCtx, func() {})
+		}
+
+		_, err = l.awaitClose(closeCtx)
 	}
 
-	if _, err := l.awaitClose(closeCtx); err != nil {
+	if err != nil {
 		l.log.Warn("could not close this tier's message session before handing over, so the next control "+
 			"plane waits for GitHub to expire it, a minute or more; queued jobs are not lost while it waits",
 			"tier", l.tier, "error", err)
@@ -430,9 +440,32 @@ func (l *Listener) closeForHandoff(ctx context.Context) string {
 	return handoffSessionClosed
 }
 
+// takeOpening waits for an open under way and makes its session this listener's, only to be
+// closed. An error is an open whose session, if GitHub made one, nobody here can close.
+func (l *Listener) takeOpening(ctx context.Context) error {
+	if l.opening == nil {
+		return nil
+	}
+
+	select {
+	case opened := <-l.opening:
+		l.opening = nil
+		if opened.err != nil {
+			return fmt.Errorf("a session was being opened: %w", opened.err)
+		}
+
+		l.session, l.sessionClosed, l.closing = opened.session, false, nil
+
+		return nil
+	case <-ctx.Done():
+		return fmt.Errorf("a session is still being opened: %w", ctx.Err())
+	}
+}
+
 // openReplacement opens the replacement session, or waits for the open an
 // earlier attempt started. A session that open delivers after this listener has
-// stopped waiting for good is never closed, and GitHub expires it.
+// stopped waiting for good is closed by a handoff (closeForHandoff) and by nothing
+// else, and GitHub expires it.
 func (l *Listener) openReplacement(ctx context.Context) (Session, error) {
 	if l.opening == nil {
 		done := make(chan openedSession, 1)

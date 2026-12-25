@@ -627,8 +627,8 @@ func TestARefusedNodeWireReleasesItsIdentityAccess(t *testing.T) {
 }
 
 // A STOP DOES NOT WAIT FOR AN IDLE COMMAND POLL, which every node always has one of: it is
-// answered with no command as the stop begins, over the served wire. Bounded far under the
-// five seconds the listener is given to drain, and under the poll's own window.
+// answered with no command as the stop begins, over the served wire. A stop that waited
+// would cut it after five seconds instead, far inside the poll's own window.
 func TestAStoppingWireDoesNotWaitForAnIdlePoll(t *testing.T) {
 	t.Parallel()
 
@@ -695,12 +695,7 @@ func TestAStoppingWireDoesNotWaitForAnIdlePoll(t *testing.T) {
 		t.Fatal("the poll never arrived")
 	}
 
-	began := time.Now()
 	stop()
-
-	if took := time.Since(began); took >= 4*time.Second {
-		t.Errorf("the stop took %s with only an idle poll open", took)
-	}
 
 	// ANSWERED, never cut: a cut poll is an error the node logs and backs off from.
 	if err := <-answered; err != nil {
