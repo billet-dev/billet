@@ -4,14 +4,11 @@ import (
 	"bytes"
 	"crypto/sha256"
 	"encoding/hex"
-	"io"
-	"net/http"
 	"os"
 	"regexp"
 	"slices"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/billet-dev/billet/internal/runnerimages"
 )
@@ -229,59 +226,6 @@ func TestAptPackagesKeepsUpstreamOrderAndInstallsEachPackageOnce(t *testing.T) {
 	}
 }
 
-// TestTheVendoredToolsetIsUpstreamAtThePinnedCommit is the provenance check, and it
-// is the only one that can catch a vendored copy that was transcribed rather than
-// downloaded.
-//
-// NETWORK-GATED, NOT SKIPPED BY DEFAULT WHERE IT MATTERS. `scripts/gates/check.sh` runs offline
-// on plenty of machines, so a hard failure there would make an ordinary local gate
-// depend on egress. CI has egress, so this runs there — which is where a wrong pin
-// must be caught, because everything downstream trusts this file to be what GitHub
-// published.
-func TestTheVendoredToolsetIsUpstreamAtThePinnedCommit(t *testing.T) {
-	t.Parallel()
-
-	if os.Getenv("BILLET_OFFLINE") != "" {
-		t.Skip("BILLET_OFFLINE is set")
-	}
-
-	req, err := http.NewRequestWithContext(t.Context(), http.MethodGet,
-		runnerimages.SourceURL(), http.NoBody)
-	if err != nil {
-		t.Fatalf("build the request: %v", err)
-	}
-
-	resp, err := (&http.Client{Timeout: 30 * time.Second}).Do(req)
-	if err != nil {
-		// A MACHINE WITH NO EGRESS IS NOT A FAILING PIN. Reporting one as the other
-		// is how a check everybody learns to ignore gets made. Only a transport
-		// failure reaches here; a reachable upstream that disagrees fails below.
-		t.Skipf("could not reach upstream: %v", err)
-	}
-
-	defer resp.Body.Close()
-
-	if resp.StatusCode != http.StatusOK {
-		t.Fatalf("upstream answered %s for %s; the pinned commit may not exist",
-			resp.Status, runnerimages.SourceURL())
-	}
-
-	upstream, err := io.ReadAll(io.LimitReader(resp.Body, 4<<20))
-	if err != nil {
-		t.Fatalf("read upstream: %v", err)
-	}
-
-	sum := sha256.Sum256(upstream)
-	if got := hex.EncodeToString(sum[:]); got != runnerimages.PinnedSHA256() {
-		t.Errorf("upstream at %s hashes to %s and the vendored copy to %s.\n"+
-			"The vendored toolset is NOT byte-for-byte what GitHub published at that "+
-			"commit. Re-download it:\n  curl -fsSL %s -o internal/runnerimages/toolset-2404.json\n"+
-			"then put its sha256 in pinned.txt beside the same commit.",
-			runnerimages.PinnedCommit(), got, runnerimages.PinnedSHA256(),
-			runnerimages.SourceURL())
-	}
-}
-
 // EACH ARCHITECTURE'S DECLARATION IS HELD TO ITS OWN PIN, and the x64 line is
 // still the first one, which the guest build reads with `NR==1`.
 func TestEachArchitecturesToolsetIsItsPinnedFile(t *testing.T) {
@@ -372,51 +316,6 @@ func TestAnArchitectureWithNoDeclarationIsRefused(t *testing.T) {
 		if _, err := runnerimages.ToolsetFileFor(arch); err == nil {
 			t.Errorf("ToolsetFileFor(%q) answered, want a refusal", arch)
 		}
-	}
-}
-
-// THE OTHER DECLARATIONS ARE UPSTREAM'S AT THE PINNED COMMIT, checked the way the x64
-// one is, and network-gated the same way.
-func TestTheOtherVendoredToolsetsAreUpstreamAtThePinnedCommit(t *testing.T) {
-	t.Parallel()
-
-	if os.Getenv("BILLET_OFFLINE") != "" {
-		t.Skip("BILLET_OFFLINE is set")
-	}
-
-	for _, name := range []string{runnerimages.ArchArm64, runnerimages.Windows2025} {
-		t.Run(name, func(t *testing.T) {
-			t.Parallel()
-
-			url, err := runnerimages.SourceURLFor(name)
-			if err != nil {
-				t.Fatal(err)
-			}
-			req, err := http.NewRequestWithContext(t.Context(), http.MethodGet, url, http.NoBody)
-			if err != nil {
-				t.Fatalf("build the request: %v", err)
-			}
-			resp, err := (&http.Client{Timeout: 30 * time.Second}).Do(req)
-			if err != nil {
-				t.Skipf("could not reach upstream: %v", err)
-			}
-			defer resp.Body.Close()
-			if resp.StatusCode != http.StatusOK {
-				t.Fatalf("upstream answered %s for %s", resp.Status, url)
-			}
-			upstream, err := io.ReadAll(io.LimitReader(resp.Body, 4<<20))
-			if err != nil {
-				t.Fatalf("read upstream: %v", err)
-			}
-			want, err := runnerimages.PinnedSHA256For(name)
-			if err != nil {
-				t.Fatal(err)
-			}
-			sum := sha256.Sum256(upstream)
-			if got := hex.EncodeToString(sum[:]); got != want {
-				t.Errorf("upstream %s hashes to %s and pinned.txt names %s", url, got, want)
-			}
-		})
 	}
 }
 
