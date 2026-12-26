@@ -608,25 +608,75 @@ func TestATouchsTimesNeverGoBack(t *testing.T) {
 	})
 }
 
-// AN ENDED VIEWER'S NEXT INPUT IS NOT BEGUN, though nothing has dropped its queue yet.
+// AN ENDED VIEWER'S NEXT INPUT IS NOT BEGUN, whether its queue has been dropped yet or not, but for the
+// lifts of keys that come first: the page has their presses, and one behind a press it was never sent is
+// not its to have.
 func TestAnEndedViewersNextInputIsNotBegun(t *testing.T) {
 	t.Parallel()
 
-	ended := make(chan struct{})
-	q := newInputQueue(ended)
-
-	for i := range 2 {
-		q.put(queuedInput{method: "Input.insertText", params: map[string]any{"text": fmt.Sprint(i)}})
+	key := func(kind, key string) queuedInput {
+		return queuedInput{target: inputTarget{key, 1}, method: "Input.dispatchKeyEvent", params: map[string]any{"type": kind}}
 	}
 
-	if _, ok := q.take(); !ok {
-		t.Fatal("nothing was taken before it ended")
+	for _, dropped := range []bool{false, true} {
+		t.Run(fmt.Sprintf("dropped %v", dropped), func(t *testing.T) {
+			t.Parallel()
+
+			ended := make(chan struct{})
+			q := newInputQueue(ended)
+
+			for _, in := range []queuedInput{key("keyDown", "a"), key("keyUp", "a"), key("keyUp", "Shift"),
+				key("keyDown", "b"), key("keyUp", "b")} {
+				q.put(in)
+			}
+
+			q.take()
+
+			if dropped {
+				q.drop()
+			} else {
+				close(ended)
+			}
+
+			var got []string
+
+			for in, ok := q.take(); ok; in, ok = q.take() {
+				got = append(got, in.target.page)
+			}
+
+			if want := []string{"a", "Shift"}; !slices.Equal(got, want) {
+				t.Errorf("took %v once it had ended, want the lifts of %v", got, want)
+			}
+		})
 	}
+}
 
-	close(ended)
+// A TOUCH'S TIMES ARE ONE CLOCK'S, the wall's at its first finger, so a clock set while it goes on moves none
+// of it and the next touch is by the clock as it then is.
+func TestATouchsClockIsTheWallsAtItsFirstFinger(t *testing.T) {
+	t.Parallel()
 
-	if in, ok := q.take(); ok {
-		t.Errorf("took %+v once it had ended", in)
+	wall := time.Unix(1000, 0)
+
+	var c touchClock
+
+	for i, e := range []struct {
+		kind     string
+		fingers  int
+		wall, up time.Duration
+		want     time.Duration
+	}{
+		{"touchStart", 1, 0, 5 * time.Second, 0},
+		{"touchMove", 1, time.Second, 6 * time.Second, time.Second},
+		{"touchMove", 1, -30 * time.Second, 7 * time.Second, 2 * time.Second},
+		{"touchStart", 2, -29 * time.Second, 8 * time.Second, 3 * time.Second},
+		{"touchEnd", 0, -28 * time.Second, 9 * time.Second, 4 * time.Second},
+		{"touchStart", 1, -20 * time.Second, 17 * time.Second, -20 * time.Second},
+		{"touchMove", 1, -19 * time.Second, 18 * time.Second, -19 * time.Second},
+	} {
+		if got := c.at(map[string]any{"type": e.kind, "touchPoints": make([]map[string]any, e.fingers)}, wall.Add(e.wall), e.up).Sub(wall); got != e.want {
+			t.Errorf("event %d came at %v, want %v", i, got, e.want)
+		}
 	}
 }
 

@@ -1503,7 +1503,7 @@ func writeViewer(conn net.Conn, v *viewer) {
 // reading, and all of it is over when readViewer returns.
 func readViewer(ctx context.Context, conn net.Conn, h *hub, v *viewer) {
 	queue, acted := newInputQueue(v.done), make(chan struct{})
-	began := time.Now()
+	began, touches := time.Now(), touchClock{}
 
 	go func() {
 		defer close(acted)
@@ -1574,14 +1574,31 @@ func readViewer(ctx context.Context, conn net.Conn, h *hub, v *viewer) {
 		}
 
 		// WHEN IT CAME, not when its turn does: Chrome reads a flick's speed from its moves' times, and
-		// those that waited are sent at none of the finger's (#2600). BY WHAT PASSED SINCE THE VIEWER CAME,
-		// not by the wall clock, which may be set while a finger is down.
+		// those that waited are sent at none of the finger's (#2600).
 		if p, ok := params.(map[string]any); ok && kind == kindTouch {
-			p["timestamp"] = float64(began.Add(time.Since(began)).UnixMicro()) / 1e6
+			p["timestamp"] = float64(touches.at(p, time.Now(), time.Since(began)).UnixMicro()) / 1e6
 		}
 
 		queue.put(queuedInput{target: target, method: method, params: params})
 	}
+}
+
+// touchClock says when each of a touch's events came: by the wall clock at its first finger, and by what
+// has passed since for the rest, as the clock may be set while a finger is down.
+type touchClock struct {
+	wall time.Time
+	up   time.Duration
+}
+
+// at is the time of touch, an event that came at wall, up after its viewer.
+func (c *touchClock) at(touch map[string]any, wall time.Time, up time.Duration) time.Time {
+	points, _ := touch["touchPoints"].([]map[string]any) //nolint:errcheck // none is no first finger
+
+	if c.wall.IsZero() || touch["type"] == "touchStart" && len(points) == 1 {
+		c.wall, c.up = wall, up
+	}
+
+	return c.wall.Add(up - c.up)
 }
 
 // connSet is a server's accepted connections: closed with its listener when its

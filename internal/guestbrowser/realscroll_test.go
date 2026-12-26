@@ -25,10 +25,11 @@ const scrollPage = `<!doctype html><meta name=viewport content="width=device-wid
 <input id=s class=at type=range min=0 max=1000 value=0><div id=d class=at draggable=true></div><div id=z class=at></div><div id=p class=at></div>
 <script>
 const busy = +new URLSearchParams(location.search).get("busy");
-window.got = {turned: 0, turns: 0, at: 0, path: [], up: 0, dropped: 0, touches: 0, lifts: 0};
+window.got = {turned: 0, turns: 0, at: 0, path: [], up: 0, dropped: 0, touches: 0, lifts: 0, slid: []};
 addEventListener("wheel", (e) => { got.turned += e.deltaY; got.turns++; got.at = Date.now(); }, {passive: false});
 addEventListener("touchend", () => got.lifts++);
 addEventListener("touchmove", () => { got.touches++; got.at = Date.now(); }, {passive: false});
+s.onpointerup = () => got.slid.push(+s.value);
 z.ondragover = (e) => e.preventDefault();
 z.ondrop = (e) => { e.preventDefault(); got.dropped++; };
 d.ondragstart = (e) => e.dataTransfer.setData("text/plain", "x");
@@ -124,6 +125,7 @@ func TestRealChromeJoinsTheInputABusyPageKeepsWaiting(t *testing.T) {
 				Dropped int          `json:"dropped"`
 				Touches int          `json:"touches"`
 				Lifts   int          `json:"lifts"`
+				Slid    []float64    `json:"slid"`
 			}
 
 			// until reads the page until done, for at most thirty seconds.
@@ -160,12 +162,8 @@ func TestRealChromeJoinsTheInputABusyPageKeepsWaiting(t *testing.T) {
 			}
 
 			drag(28, 35, 170, 35)
-			until("the slider's drag", func(got) bool {
-				var v float64
-
-				r.eval(t, session, `+s.value`, &v)
-
-				return v > 480 && v < 520
+			until("the slider let go where the drag ended", func(g got) bool {
+				return len(g.Slid) == 1 && g.Slid[0] > 480 && g.Slid[0] < 520
 			})
 
 			drag(40, 230, 300, 330)
@@ -226,7 +224,8 @@ func TestRealChromeJoinsTheInputABusyPageKeepsWaiting(t *testing.T) {
 				t.Error("the page had not stood still 20 s after the flick")
 			}
 
-			if to-from < 250 {
+			// MEASURED AT 658 TO 694 px; carried on far past that is a flick read wrong.
+			if to-from < 250 || to-from > 1500 {
 				t.Errorf("a flick of 300 px scrolled %.0f px", to-from)
 			}
 		})

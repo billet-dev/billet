@@ -31,10 +31,9 @@ type inputQueue struct {
 	mu      sync.Mutex
 	changed *sync.Cond
 	waiting []queuedInput
-	// closed takes no more, and what waits is still dispatched; dropped is a viewer that has ended, and
-	// nothing more of its is.
-	closed, dropped bool
-	// ended is closed as its viewer ends, which may be before it is dropped.
+	// closed takes no more, and what waits is still dispatched.
+	closed bool
+	// ended is closed as its viewer ends, which may be before drop.
 	ended <-chan struct{}
 }
 
@@ -52,7 +51,7 @@ func (q *inputQueue) put(in queuedInput) bool {
 	defer q.mu.Unlock()
 
 	for {
-		if q.closed || q.dropped {
+		if q.closed {
 			return false
 		}
 
@@ -100,21 +99,24 @@ func (q *inputQueue) endsInMoves() bool {
 func isTouch(in queuedInput) bool { return in.method == "Input.dispatchTouchEvent" }
 
 // take is the next input, waiting for one, or false once there will be none. AN ENDED VIEWER'S NEXT IS NOT
-// BEGUN, its queue dropped yet or not; the one already begun is finished, or a key's lift might be lost.
+// BEGUN, its queue dropped yet or not; the one already begun is finished, and so are the lifts of keys right
+// after it.
 func (q *inputQueue) take() (queuedInput, bool) {
 	q.mu.Lock()
 	defer q.mu.Unlock()
 
 	for {
+		ended := false
+
 		select {
 		case <-q.ended:
-			return queuedInput{}, false
+			ended = true
+
+			q.keepLifts()
 		default:
 		}
 
 		switch {
-		case q.dropped:
-			return queuedInput{}, false
 		case len(q.waiting) > 0:
 			in := q.waiting[0]
 			q.waiting[0] = queuedInput{}
@@ -122,7 +124,7 @@ func (q *inputQueue) take() (queuedInput, bool) {
 			q.changed.Broadcast()
 
 			return in, true
-		case q.closed:
+		case ended || q.closed:
 			return queuedInput{}, false
 		}
 
@@ -139,13 +141,28 @@ func (q *inputQueue) close() {
 	q.changed.Broadcast()
 }
 
-// drop ends the queue with whatever waits in it.
+// drop ends the queue with whatever waits in it but keepLifts' own.
 func (q *inputQueue) drop() {
 	q.mu.Lock()
 	defer q.mu.Unlock()
 
-	q.dropped, q.waiting = true, nil
+	q.closed = true
+	q.keepLifts()
 	q.changed.Broadcast()
+}
+
+// keepLifts leaves waiting only the lifts of keys that come first, WHOSE PRESSES THE PAGE HAS: without
+// them a key would stay down. One behind anything else may be the lift of a press never sent. Under mu.
+func (q *inputQueue) keepLifts() {
+	n := 0
+
+	for ; n < len(q.waiting); n++ {
+		if p, ok := q.waiting[n].params.(map[string]any); !ok || p["type"] != "keyUp" {
+			break
+		}
+	}
+
+	q.waiting = q.waiting[:n]
 }
 
 // joinInputs is next joined to last, the input waiting right before it, neither of them changed: turns of
