@@ -5,6 +5,7 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -313,6 +314,7 @@ func TestAnOperatorsSourceFallsBackOnAForbiddenAndNothingElse(t *testing.T) {
 		fallback bool
 	}{
 		{"403", http.StatusForbidden, true},
+		{"500", http.StatusInternalServerError, false},
 		{"401", http.StatusUnauthorized, false},
 	} {
 		asked := &requests{}
@@ -331,14 +333,14 @@ func TestAnOperatorsSourceFallsBackOnAForbiddenAndNothingElse(t *testing.T) {
 		}))
 		t.Cleanup(srv.Close)
 
-		c := &Client{HTTP: srv.Client(), Source: Source{BaseURL: srv.URL}, Machine: "aarch64"}
+		c := &Client{HTTP: srv.Client(), Source: Source{BaseURL: srv.URL}, Machine: "aarch64", backoff: time.Millisecond}
 
 		_, err := c.Manifest(t.Context(), Policy{})
 		if tc.fallback && err != nil {
 			t.Errorf("%s: a mirror refusing the aarch64 manifest did not fall back: %v", tc.name, err)
 		}
 
-		if !tc.fallback && (err == nil || len(asked.all()) != 1) {
+		if !tc.fallback && (err == nil || slices.Contains(asked.all(), "/manifest.json")) {
 			t.Errorf("%s: Manifest = %v after asking %v, want the failure and no fallback", tc.name, err, asked.all())
 		}
 	}
@@ -392,6 +394,7 @@ func TestAFailedFallbackIsAbsenceOnlyWhenItWasNotFoundToo(t *testing.T) {
 		absent bool
 	}{
 		{"404 then 404", http.StatusNotFound, true},
+		{"404 then 500", http.StatusInternalServerError, false},
 		{"404 then 401", http.StatusUnauthorized, false},
 	} {
 		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -405,7 +408,7 @@ func TestAFailedFallbackIsAbsenceOnlyWhenItWasNotFoundToo(t *testing.T) {
 		}))
 		t.Cleanup(srv.Close)
 
-		c := &Client{HTTP: srv.Client(), Source: Source{BaseURL: srv.URL}, Machine: "aarch64"}
+		c := &Client{HTTP: srv.Client(), Source: Source{BaseURL: srv.URL}, Machine: "aarch64", backoff: time.Millisecond}
 
 		_, err := c.Manifest(t.Context(), Policy{})
 		if err == nil || errors.Is(err, ErrNotFound) != tc.absent {

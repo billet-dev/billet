@@ -90,6 +90,8 @@ type Client struct {
 
 	// backoff is the wait before a small document's second try, doubling after it; zero is getBackoff.
 	backoff time.Duration
+	// attempt bounds one try at a small document, its body included; zero is getBound.
+	attempt time.Duration
 	// waiting, when set, is told a failed fetch has begun its wait to try again, so a test can cancel it
 	// there.
 	waiting func()
@@ -451,6 +453,10 @@ const (
 	getBackoff  = time.Second
 )
 
+// getBound is how long one try may take, its body included: a check asks under a context with no deadline,
+// and a body that stops arriving would hold it for good.
+const getBound = 2 * time.Minute
+
 // get retrieves a small document whole, bounded, trying again after a transport failure, a body that
 // breaks off, a 5xx or a 429 while ctx allows. A 404, a 403 and any other answer are final.
 func (c *Client) get(ctx context.Context, url string, limit int64) ([]byte, error) {
@@ -478,12 +484,25 @@ func (c *Client) get(ctx context.Context, url string, limit int64) ([]byte, erro
 		case <-timer.C:
 		}
 
+		// BOTH MAY BE READY, and a try under an ended context would lose what failed.
+		if ctx.Err() != nil {
+			return nil, err
+		}
+
 		wait *= 2
 	}
 }
 
 // getOnce is one fetch, and whether its failure is worth another.
-func (c *Client) getOnce(ctx context.Context, url string, limit int64) ([]byte, bool, error) {
+func (c *Client) getOnce(asked context.Context, url string, limit int64) ([]byte, bool, error) {
+	bound := c.attempt
+	if bound == 0 {
+		bound = getBound
+	}
+
+	ctx, cancel := context.WithTimeout(asked, bound)
+	defer cancel()
+
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, http.NoBody)
 	if err != nil {
 		return nil, false, fmt.Errorf("imagesource: could not build a request for %s: %w", url, err)
@@ -491,7 +510,8 @@ func (c *Client) getOnce(ctx context.Context, url string, limit int64) ([]byte, 
 
 	resp, err := c.httpClient().Do(req)
 	if err != nil {
-		return nil, ctx.Err() == nil, fmt.Errorf("imagesource: could not reach %s: %w", url, WithoutSignedQuery(err))
+		// A REDIRECT THE CLIENT REFUSED comes with the answer that named it, and is refused as well again.
+		return nil, asked.Err() == nil && resp == nil, fmt.Errorf("imagesource: could not reach %s: %w", url, WithoutSignedQuery(err))
 	}
 
 	defer func() { _ = resp.Body.Close() }()
@@ -514,12 +534,12 @@ func (c *Client) getOnce(ctx context.Context, url string, limit int64) ([]byte, 
 	// that was truncated, and silently truncating a manifest produces a parse
 	// error that blames the publisher for something the reader did.
 	body, err := io.ReadAll(io.LimitReader(resp.Body, limit+1))
-	if err != nil {
-		return nil, ctx.Err() == nil, fmt.Errorf("imagesource: could not read %s: %w", url, err)
-	}
-
 	if int64(len(body)) > limit {
 		return nil, false, fmt.Errorf("imagesource: %s returned more than %d bytes", url, limit)
+	}
+
+	if err != nil {
+		return nil, asked.Err() == nil, fmt.Errorf("imagesource: could not read %s: %w", url, err)
 	}
 
 	return body, false, nil

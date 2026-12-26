@@ -4,12 +4,16 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"io"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strconv"
 	"strings"
 	"sync/atomic"
 	"testing"
+	"testing/iotest"
+	"testing/synctest"
 	"time"
 )
 
@@ -56,6 +60,25 @@ func brokenOff(w http.ResponseWriter, _ *http.Request) {
 	panic(http.ErrAbortHandler)
 }
 
+func redirected(w http.ResponseWriter, r *http.Request) {
+	http.Redirect(w, r, "/elsewhere", http.StatusFound)
+}
+
+// stalled sends part of a body and then nothing, until its caller goes.
+func stalled(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Content-Length", strconv.Itoa(len("whole")))
+
+	if _, err := w.Write([]byte("wh")); err != nil {
+		panic(err)
+	}
+
+	if err := http.NewResponseController(w).Flush(); err != nil {
+		panic(err)
+	}
+
+	<-r.Context().Done()
+}
+
 // A SMALL DOCUMENT IS ASKED FOR AGAIN after what a moment can cause, at most three times, and an answer a
 // caller decides from is taken the first time (#2622).
 func TestASmallDocumentIsAskedForAgainOnlyAfterWhatAMomentCanCause(t *testing.T) {
@@ -77,13 +100,21 @@ func TestASmallDocumentIsAskedForAgainOnlyAfterWhatAMomentCanCause(t *testing.T)
 		"a 403":                                {[]http.HandlerFunc{status(403), saying("whole")}, 1, errForbidden, "refused"},
 		"a 401":                                {[]http.HandlerFunc{status(401), saying("whole")}, 1, nil, "401"},
 		"a body over its bound":                {[]http.HandlerFunc{saying("whole and more"), saying("whole")}, 1, nil, "more than 5 bytes"},
+		"a redirect the client refuses":        {[]http.HandlerFunc{redirected, saying("whole")}, 1, nil, "refused redirect"},
+		"a body that stops arriving":           {[]http.HandlerFunc{stalled, saying("whole")}, 2, nil, ""},
 		"a 503 and then a 404, which is final": {[]http.HandlerFunc{status(503), status(404), saying("whole")}, 2, ErrNotFound, "no such artifact"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 
 			srv, served := answering(t, tc.answers...)
-			c := &Client{HTTP: srv.Client(), backoff: time.Millisecond}
+			client := srv.Client()
+			client.CheckRedirect = func(*http.Request, []*http.Request) error { return errors.New("refused redirect") }
+
+			c := &Client{HTTP: client, backoff: time.Millisecond, attempt: 10 * time.Second}
+			if name == "a body that stops arriving" {
+				c.attempt = 200 * time.Millisecond
+			}
 
 			body, err := c.get(t.Context(), srv.URL, int64(len("whole")))
 			if got := served.Load(); got != tc.asked {
@@ -114,14 +145,15 @@ func TestAFetchCancelledWhileItWaitsAsksNoMore(t *testing.T) {
 	t.Cleanup(cancel)
 
 	// THE HOUR IS WHAT A FETCH THAT DID NOT STOP WOULD WAIT OUT.
-	c := &Client{HTTP: srv.Client(), backoff: time.Hour, waiting: cancel}
+	waits := 0
+	c := &Client{HTTP: srv.Client(), backoff: time.Hour, waiting: func() { waits++; cancel() }}
 
 	if _, err := c.get(ctx, srv.URL, 5); err == nil || !strings.Contains(err.Error(), "503") {
 		t.Errorf("a cancelled fetch = %v, want the 503 it was waiting out", err)
 	}
 
-	if got := served.Load(); got != 1 {
-		t.Errorf("asked %d times, want once", got)
+	if got := served.Load(); got != 1 || waits != 1 {
+		t.Errorf("asked %d times over %d waits, want once each", got, waits)
 	}
 }
 
@@ -153,5 +185,56 @@ func TestTheChannelIsFoundThroughOne503(t *testing.T) {
 
 	if !strings.Contains(c.Source.BaseURL, "guest-20260821-000000") {
 		t.Errorf("the source is %q, want the channel's release", c.Source.BaseURL)
+	}
+}
+
+// tries answers every request with a 503, or what body says, and keeps when each came.
+type tries struct {
+	at   []time.Time
+	body io.Reader
+}
+
+func (r *tries) RoundTrip(req *http.Request) (*http.Response, error) {
+	r.at = append(r.at, time.Now())
+
+	if r.body != nil {
+		return &http.Response{StatusCode: http.StatusOK, Status: "200 OK", Body: io.NopCloser(r.body), Request: req}, nil
+	}
+
+	return &http.Response{StatusCode: http.StatusServiceUnavailable, Status: "503 Service Unavailable",
+		Body: http.NoBody, Request: req}, nil
+}
+
+// THE WAITS ARE ONE SECOND AND THEN TWO.
+func TestASmallDocumentIsAskedForAtOnceThenAfterOneSecondThenTwo(t *testing.T) {
+	t.Parallel()
+
+	synctest.Test(t, func(t *testing.T) {
+		began, asked := time.Now(), &tries{}
+
+		if _, err := (&Client{HTTP: &http.Client{Transport: asked}}).get(t.Context(), "https://channel.test/", 5); err == nil {
+			t.Fatal("three 503s gave a document")
+		}
+
+		var waits []time.Duration
+		for _, at := range asked.at {
+			waits = append(waits, at.Sub(began))
+		}
+
+		if want := []time.Duration{0, time.Second, 3 * time.Second}; !slices.Equal(waits, want) {
+			t.Errorf("asked after %v, want %v", waits, want)
+		}
+	})
+}
+
+// A BODY PAST ITS BOUND IS FINAL though its last read failed too: it is known to be too long.
+func TestABodyPastItsBoundIsFinalThoughItBrokeOff(t *testing.T) {
+	t.Parallel()
+
+	asked := &tries{body: iotest.DataErrReader(io.MultiReader(strings.NewReader("whole!"), iotest.ErrReader(io.ErrUnexpectedEOF)))}
+
+	_, err := (&Client{HTTP: &http.Client{Transport: asked}, backoff: time.Millisecond}).get(t.Context(), "https://channel.test/", 5)
+	if err == nil || !strings.Contains(err.Error(), "more than 5 bytes") || len(asked.at) != 1 {
+		t.Errorf("get = %v after %d tries, want the bound's refusal after one", err, len(asked.at))
 	}
 }
