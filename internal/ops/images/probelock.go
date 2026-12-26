@@ -40,9 +40,18 @@ import (
 // No packaged unit's stop removes the directory any more, but a host a rollout
 // upgraded keeps the units it had, so hold() is asked again before each act
 // that only the holder may perform.
+//
+// ASKING AGAIN IS NOT ENOUGH, since the name can move between the answer and the
+// act, and the act is then done to another verification's live probe (#2421). So the
+// exclusion between two verifications of this billet is a second lock, vms, in the
+// jailer's chroot base, beside the microVMs it protects and taken first: nothing that
+// replaces the lock directory touches it (unless a configuration puts the chroot base
+// inside that directory), and replacing the chroot base takes the probe with it. The first lock stays for a billet before it, which takes that one alone.
 type probeLock struct {
 	file *os.File
 	path string
+	// vms is the lock beside the microVMs, nil on the locks hold makes to retake the first.
+	vms *probeLock
 }
 
 // probeLockAttempts is how often a lock whose name was replaced between the
@@ -56,8 +65,9 @@ var probeLockOpened func(path string, file *os.File)
 // errProbeLockContended is a flock another open file description holds.
 var errProbeLockContended = errors.New("billet images verify: the lock is held by another verification")
 
-// takeProbeLock acquires it, or says who has it in terms an operator can act on.
-func takeProbeLock(dir, deployment string) (*probeLock, error) {
+// takeProbeLock acquires it, in the lock directory dir and in the jailer's chroot base,
+// or says who has it in terms an operator can act on.
+func takeProbeLock(dir, chrootBase, deployment string) (*probeLock, error) {
 	// CHECKED NEXT TO THE INTERPOLATION, which is the rule state.LockDeployment
 	// follows for the same reason: this builds a filename out of the value, and an
 	// identity carrying a path separator lands outside the lock directory or fails to
@@ -72,8 +82,42 @@ func takeProbeLock(dir, deployment string) (*probeLock, error) {
 		return nil, fmt.Errorf("billet images verify: refusing to lock: %w", err)
 	}
 
-	path := probeLockPath(dir, deployment)
+	vms, err := takeVMsLock(chrootBase, deployment)
+	if err != nil {
+		return nil, err
+	}
 
+	lock, err := takeNamedLock(probeLockPath(dir, deployment))
+	if err != nil {
+		return nil, errors.Join(err, vms.release())
+	}
+
+	lock.vms = vms
+
+	return lock, nil
+}
+
+// vmsLockPath is the one spelling of the path of the lock beside the microVMs.
+func vmsLockPath(chrootBase, deployment string) string {
+	return filepath.Join(chrootBase, ".billet-imageverify-"+deployment+".lock")
+}
+
+// takeVMsLock takes the lock beside the microVMs, making their directory where it is missing.
+func takeVMsLock(chrootBase, deployment string) (*probeLock, error) {
+	if chrootBase == "" {
+		return nil, errors.New("billet images verify: refusing to lock: the node names no chroot base")
+	}
+
+	// THE CHROOT BASE'S OWN MODE, the provider's, should this be what makes it.
+	if err := os.MkdirAll(chrootBase, 0o700); err != nil {
+		return nil, fmt.Errorf("billet images verify: make the chroot base %s: %w", chrootBase, err)
+	}
+
+	return takeNamedLock(vmsLockPath(chrootBase, deployment))
+}
+
+// takeNamedLock takes the lock at path, and holds it only once path still leads to it.
+func takeNamedLock(path string) (*probeLock, error) {
 	var lost error
 
 	for range probeLockAttempts {
@@ -175,6 +219,18 @@ func (l *probeLock) named() error {
 	return nil
 }
 
+// kept is whether both locks' names still lead to what this verification holds, taking
+// nothing again: what a failure may be said to be the image's by.
+func (l *probeLock) kept() error {
+	if l.vms != nil {
+		if err := l.vms.named(); err != nil {
+			return err
+		}
+	}
+
+	return l.named()
+}
+
 // hold makes sure this verification holds the lock its name leads to before an
 // act only the holder may perform. A name that moved under the lock (#175) is
 // taken again, without waiting, from whatever the path holds now: a lock taken
@@ -184,6 +240,13 @@ func (l *probeLock) named() error {
 // undo what the other's cleanup already did. The units this release ships keep
 // the directory across a node stop, so on them the name never moves.
 func (l *probeLock) hold() error {
+	// A LOCK BESIDE THE MICROVMS THAT MOVED is never retaken: what was beside it went too.
+	if l.vms != nil {
+		if err := l.vms.named(); err != nil {
+			return err
+		}
+	}
+
 	moved := l.named()
 	if moved == nil {
 		return nil
@@ -229,5 +292,5 @@ func (l *probeLock) release() error {
 
 	unlockErr := unix.Flock(int(l.file.Fd()), unix.LOCK_UN)
 
-	return errors.Join(unlockErr, l.file.Close())
+	return errors.Join(unlockErr, l.file.Close(), l.vms.release())
 }
