@@ -179,6 +179,12 @@ func (h *launchdHost) HideBinary(_ context.Context) error {
 	return nil
 }
 
+// BinaryHidden reports whether the installed executable is gone.
+func (h *launchdHost) BinaryHidden() bool { return installedBinaryGone() }
+
+// ProveDrained has nothing to ask: a tart pull boots nothing.
+func (h *launchdHost) ProveDrained(context.Context, bool) error { return nil }
+
 // InstallCandidate puts the staged binary in place.
 func (h *launchdHost) InstallCandidate(_ context.Context) error {
 	return copyFile(h.staged, installedBinary)

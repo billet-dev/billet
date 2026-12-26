@@ -39,6 +39,9 @@ type fakeHost struct {
 	// imagesSettled is what DownloadImages answers, and drains is what each StopNode was told.
 	imagesSettled bool
 	drains        []bool
+	// byRecord is what each ProveDrained was told, and hidden what BinaryHidden answers.
+	byRecord []bool
+	hidden   bool
 	// onStopNode runs as the node is stopped.
 	onStopNode func()
 	// takes is how long an operation sleeps before it answers.
@@ -96,6 +99,14 @@ func (h *fakeHost) StopNode(_ context.Context, drain bool) error {
 
 	return h.record("stop-node")
 }
+
+func (h *fakeHost) ProveDrained(_ context.Context, byRecord bool) error {
+	h.byRecord = append(h.byRecord, byRecord)
+
+	return h.record("prove-drained")
+}
+
+func (h *fakeHost) BinaryHidden() bool { return h.hidden }
 
 func (h *fakeHost) StopServer(context.Context) error { return h.record("stop-server") }
 func (h *fakeHost) HideBinary(context.Context) error { return h.record("hide-binary") }
@@ -233,6 +244,8 @@ func TestAHealthyUpgradeRunsInOrder(t *testing.T) {
 		// Then the binary goes, so no operator command can enter through either
 		// version while the swap is underway.
 		"hide-binary",
+		// PROVED ONCE NOTHING CAN START THE NODE, and before a guest image may be booted.
+		"prove-drained",
 		// A GENERATION THE CANDIDATE ACCEPTS IS PULLED WHILE NOTHING RUNS AND
 		// BEFORE THE FENCE: a pull records in the cluster, not the ledger, and a
 		// host whose new binary refuses every image it holds is not upgraded.
@@ -851,38 +864,74 @@ func TestTheNodeDrainsUnlessNoGuestImageIsNeeded(t *testing.T) {
 	}
 }
 
-// A RUN THAT CARRIES ANOTHER ON PAST ITS STOP proves the drain before anything may boot, since a
-// release before #2644 let a handoff pass, and refuses where it cannot. One whose images were
-// settled asks nothing.
-func TestAResumedUpgradeProvesTheDrainBeforeItAsksAboutImages(t *testing.T) {
+// WHAT THE NODE LEFT IS PROVED WITH THE BINARY HIDDEN, before anything may boot, since a node
+// started after its stop took jobs; a run that carries another on asks for the node's own record,
+// since a release before #2644 let a handoff pass. Neither stops the node again, and one whose
+// images were settled asks nothing.
+func TestNoGuestImageIsBootedBeforeTheDrainIsProvedAgain(t *testing.T) {
 	for name, tc := range map[string]struct {
-		settled bool
-		failAt  string
-		drains  []bool
-		asked   bool
+		resumed, settled bool
+		failAt           string
+		byRecord         []bool
+		asked            bool
 	}{
-		"settled":            {settled: true},
-		"drained":            {drains: []bool{true}, asked: true},
-		"handed over before": {failAt: "stop-node", drains: []bool{true}},
+		"settled":                       {resumed: true, settled: true},
+		"drained":                       {resumed: true, byRecord: []bool{true}, asked: true},
+		"handed over before":            {resumed: true, failAt: "prove-drained", byRecord: []bool{true}},
+		"in one run":                    {byRecord: []bool{false}, asked: true},
+		"in one run, but started since": {failAt: "prove-drained", byRecord: []bool{false}},
 	} {
 		t.Run(name, func(t *testing.T) {
 			j := newJournal(t)
-			j.Resumed, j.ImagesSettled = true, tc.settled
-			if err := j.Advance(StepStopped); err != nil {
-				t.Fatal(err)
+			j.Resumed, j.ImagesSettled = tc.resumed, tc.settled
+			if tc.resumed {
+				if err := j.Advance(StepStopped); err != nil {
+					t.Fatal(err)
+				}
 			}
 
 			h := &fakeHost{failAt: tc.failAt}
 			err := runUnwinding(t, j, h)
 
-			if (tc.failAt != "") != errors.Is(err, ErrRolledBack) {
-				t.Errorf("the resumed upgrade answered %v", err)
+			if tc.failAt == "" && err != nil || tc.failAt != "" && !errors.Is(err, ErrRolledBack) {
+				t.Errorf("the upgrade answered %v", err)
 			}
-			if !slices.Equal(h.drains, tc.drains) {
-				t.Errorf("the node was stopped with drain %v, want %v", h.drains, tc.drains)
+			if !slices.Equal(h.byRecord, tc.byRecord) {
+				t.Errorf("the drain was proved with byRecord %v, want %v", h.byRecord, tc.byRecord)
+			}
+			if tc.resumed && len(h.drains) != 0 {
+				t.Errorf("a run past the stop stopped the node again: %v", h.drains)
+			}
+			if hid, proved := slices.Index(h.did, "hide-binary"), slices.Index(h.did, "prove-drained"); !tc.resumed &&
+				(hid < 0 || proved < hid) {
+				t.Errorf("the drain was not proved after the binary was hidden: %v", h.did)
 			}
 			if asked := slices.Contains(h.did, "prepare-images"); asked != tc.asked {
 				t.Errorf("the images were prepared: %v, want %v", asked, tc.asked)
+			}
+		})
+	}
+}
+
+// A RUN THAT DIED BETWEEN HIDING THE BINARY AND RECORDING ITS STOP left a journal that says nothing
+// was stopped. Rolling that back puts the binary back before it starts anything; on a host whose
+// binary is there, it restores nothing.
+func TestARollbackPutsBackABinaryItsJournalNeverSaidWasHidden(t *testing.T) {
+	for name, hidden := range map[string]bool{"hidden": true, "still there": false} {
+		t.Run(name, func(t *testing.T) {
+			j := newJournal(t)
+			j.Resumed = true
+
+			h := &fakeHost{hidden: hidden, failAt: "stop-node"}
+			if err := runUnwinding(t, j, h); !errors.Is(err, ErrRolledBack) {
+				t.Errorf("the resumed upgrade answered %v", err)
+			}
+
+			restored, started := slices.Index(h.did, "restore-preserved"), slices.IndexFunc(h.did, func(did string) bool {
+				return strings.HasPrefix(did, "start-services")
+			})
+			if (restored >= 0) != hidden || started < 0 || started < restored {
+				t.Errorf("the rollback did %v, want the binary restored first: %v", h.did, hidden)
 			}
 		})
 	}

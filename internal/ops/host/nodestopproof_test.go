@@ -217,10 +217,14 @@ func TestTheUpgradeAsksTheNodeToDrainAndWithdrawsIt(t *testing.T) {
 			writeFile(t, systemctl, strings.Replace(string(body), "stop) ",
 				`stop) [ -e "`+nodeDrainRequestFile+`" ] && : >"`+seen+`"; `, 1), 0o755)
 
-			h.host.journal = &hostupgrade.Journal{Dir: t.TempDir(), Step: hostupgrade.StepStaged,
-				DrainRequested: tc.leftover == "ours"}
-			if tc.leftover != "" {
+			h.host.journal = &hostupgrade.Journal{Dir: t.TempDir(), Step: hostupgrade.StepStaged}
+			h.host.cfg.Node.Provider, h.host.cfg.Node.Ceph = config.ProviderFirecracker, &config.CephConfig{}
+
+			switch tc.leftover {
+			case "another's":
 				writeFile(t, nodeDrainRequestFile, "drain\n", 0o644)
+			case "ours":
+				writeFile(t, nodeDrainRequestFile, h.host.drainRequest(), 0o644)
 			}
 
 			err = h.host.StopNode(t.Context(), true)
@@ -235,14 +239,125 @@ func TestTheUpgradeAsksTheNodeToDrainAndWithdrawsIt(t *testing.T) {
 			if kept := err == nil; kept != (tc.leftover == "another's") {
 				t.Errorf("after the stop the request is there: %v (%v)", kept, err)
 			}
+		})
+	}
+}
 
-			j, err := hostupgrade.ReadJournal(h.host.journal.Dir)
-			if tc.leftover == "another's" {
-				if err == nil {
-					t.Errorf("the journal took another operation's request for its own: %+v", j)
-				}
-			} else if err != nil || j.DrainRequested {
-				t.Errorf("the journal reads %+v, %v, want the request withdrawn", j, err)
+// A REQUEST ANOTHER OPERATION WROTE OVER THE UPGRADE'S IS NOT THE UPGRADE'S TO WITHDRAW, whichever
+// of the two came first.
+func TestTheUpgradeWithdrawsOnlyItsOwnDrainRequest(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "drain")
+
+	if err := requestNodeDrainAs(path, "ours\n"); err != nil {
+		t.Fatal(err)
+	}
+	if err := requestNodeDrain(path); err != nil {
+		t.Fatal(err)
+	}
+	if err := requestNodeDrainAs(path, "ours\n"); err != nil {
+		t.Fatal(err)
+	}
+	if err := withdrawNodeDrain(path, "ours\n"); err != nil {
+		t.Fatal(err)
+	}
+
+	if body, err := os.ReadFile(path); err != nil || string(body) != "drain\n" {
+		t.Errorf("the other operation's request is %q, %v, want it kept", body, err)
+	}
+}
+
+// A HOST THAT BOOTS NO GUEST IMAGES IS NOT DRAINED FOR ONE: a run that carries on a journal from
+// before the question was asked still lets a node with remote compute hand over.
+func TestAnUpgradeDrainsNoNodeWithoutGuestImages(t *testing.T) {
+	h := newStopProofHost(t, cleanAfter)
+	h.record(t, nodeending.HandedOff)
+	h.host.cfg.Node.Provider = config.ProviderEC2
+
+	if err := h.host.StopNode(t.Context(), true); err != nil {
+		t.Errorf("StopNode = %v, want the handoff to pass", err)
+	}
+	if err := h.host.ProveDrained(t.Context(), true); err != nil {
+		t.Errorf("ProveDrained = %v, want nothing asked", err)
+	}
+}
+
+// WHAT A GUEST IMAGE MAY BE BOOTED OVER (#2644): a drain the node recorded; systemd's word alone
+// only for the run that judged the stop itself; never a handoff, and never a node that runs.
+func TestAGuestImageIsBootedOnlyOverAProvedDrain(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		unit     string
+		ending   nodeending.Ending // empty for a node that recorded none
+		byRecord bool
+		wantErr  string
+	}{
+		{"it drained", cleanAfter, nodeending.Drained, true, ""},
+		{"it handed over", cleanAfter, nodeending.HandedOff, false, "never adopted it"},
+		{"no ending, one run", cleanAfter, "", false, ""},
+		{"no ending, carried on", cleanAfter, "", true, "only systemd speaks"},
+		{"it runs again", runningUnit, nodeending.Drained, false, "not proved gone"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h := newStopProofHost(t, cleanAfter)
+			h.host.cfg.Node.Provider, h.host.cfg.Node.Ceph = config.ProviderFirecracker, &config.CephConfig{}
+			writeFile(t, h.state, tc.unit, 0o644)
+			if tc.ending != "" {
+				h.record(t, tc.ending)
+			}
+
+			err := h.host.ProveDrained(t.Context(), tc.byRecord)
+			if (tc.wantErr == "") != (err == nil) || err != nil && !strings.Contains(err.Error(), tc.wantErr) {
+				t.Errorf("ProveDrained = %v, want %q", err, tc.wantErr)
+			}
+			if h.verbs(t) != "" {
+				t.Errorf("proving the drain asked systemctl for %q", h.verbs(t))
+			}
+		})
+	}
+}
+
+// A DRAIN WAITS FOR ITS CONTROL PLANE, so a run that finds the node started again beside the server
+// the run before it stopped refuses, stopping nothing, rather than waiting on itself.
+func TestACarriedOnUpgradeAsksForNoDrainWithItsServerStopped(t *testing.T) {
+	for name, tc := range map[string]struct {
+		server  string
+		wantErr bool
+	}{
+		"the server is stopped": {cleanAfter, true},
+		"the server runs":       {runningUnit, false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			h := newStopProofHost(t, cleanAfter)
+			h.record(t, nodeending.Drained)
+			h.host.cfg.Node.Provider, h.host.cfg.Node.Ceph = config.ProviderFirecracker, &config.CephConfig{}
+			h.host.cfg.Server = &config.ServerConfig{}
+			h.host.journal = &hostupgrade.Journal{Dir: t.TempDir(), Resumed: true}
+
+			dir := t.TempDir()
+			prev := nodeDrainRequestFile
+			nodeDrainRequestFile = filepath.Join(dir, "drain")
+			t.Cleanup(func() { nodeDrainRequestFile = prev })
+
+			// systemctl answers the server from a file of its own.
+			server := filepath.Join(dir, "server")
+			writeFile(t, server, tc.server, 0o644)
+			systemctl := filepath.Join(filepath.Dir(h.state), "systemctl")
+			body, err := os.ReadFile(systemctl)
+			if err != nil {
+				t.Fatal(err)
+			}
+			writeFile(t, systemctl, strings.Replace(string(body), `case "$1" in`+"\nshow) ",
+				`case "$1 $*" in "show "*`+serverUnit+`*) cat "`+server+`"; exit ;; esac`+"\n"+`case "$1" in`+"\nshow) ", 1), 0o755)
+
+			err = h.host.StopNode(t.Context(), true)
+			if tc.wantErr != (err != nil) || err != nil && !strings.Contains(err.Error(), "could not finish the drain") {
+				t.Errorf("StopNode = %v, want a refusal: %v", err, tc.wantErr)
+			}
+			if stopped := h.verbs(t) != ""; stopped == tc.wantErr {
+				t.Errorf("systemctl was asked %q", h.verbs(t))
+			}
+			if _, err := os.Stat(nodeDrainRequestFile); !os.IsNotExist(err) {
+				t.Errorf("a drain request was left: %v", err)
 			}
 		})
 	}

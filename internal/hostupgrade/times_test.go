@@ -151,6 +151,24 @@ func TestAnUpgradeEndedWhileItDownloadedIsRolledBack(t *testing.T) {
 	}
 }
 
+// A JOURNAL THAT CANNOT SAY WHAT THE IMAGES NEED ENDS THE UPGRADE BEFORE ITS FIRST STOP, and so
+// touches nothing, once the disk takes the decision again.
+func TestAnUpgradeThatCannotRecordItsImagesTouchesNothing(t *testing.T) {
+	t.Parallel()
+
+	j := newJournal(t)
+	kept := j.Dir
+	h := &fakeHost{onDownload: func() { j.Dir = filepath.Join(kept, "gone") }}
+
+	err := Run(t.Context(), Request{Journal: j, Host: loaded{h}, Log: quiet()})
+	if err == nil || !j.Untouched {
+		t.Errorf("the upgrade answered %v and its journal holds %+v, want it untouched", err, j)
+	}
+	if slices.Contains(h.did, "stop-node") || slices.Contains(h.did, "start-services") {
+		t.Errorf("it did %v, want nothing to the services", h.did)
+	}
+}
+
 // fullDisk is a host whose disk fills as its services start, after the commit.
 type fullDisk struct {
 	*fakeHost

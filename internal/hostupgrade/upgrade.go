@@ -28,6 +28,11 @@ type Host interface {
 	// what its last process left.
 	StopNode(ctx context.Context, drain bool) error
 
+	// ProveDrained proves, stopping nothing, that the stopped node left no compute running
+	// here. With byRecord, systemd's word that a stop was clean is not enough: a handoff
+	// by a release that recorded no ending passes it too.
+	ProveDrained(ctx context.Context, byRecord bool) error
+
 	// DownloadImages fetches and verifies what PrepareImages will need, while the host
 	// still serves, so its download is not downtime (#2558). It imports nothing and boots
 	// nothing. True only where it was answered that this host's guest images need nothing,
@@ -50,6 +55,10 @@ type Host interface {
 	// HideBinary removes the installed executable so a concurrent operator
 	// cannot enter through either version while the swap is underway.
 	HideBinary(ctx context.Context) error
+
+	// BinaryHidden reports whether the installed executable is gone, or cannot be told to
+	// be there.
+	BinaryHidden() bool
 
 	// PrepareImages puts a guest generation the candidate's contract accepts in
 	// the cluster for every image this host's microVM tiers boot, or does nothing
@@ -136,7 +145,8 @@ var ErrRolledBack = errors.New("hostupgrade: the upgrade failed and the previous
 // recovery journal intact and tell a person.
 var ErrCordoned = errors.New("hostupgrade: the upgrade failed and the rollback could not be proved")
 
-// errEndedAhead is a transaction ended while it downloaded ahead of the stop.
+// errEndedAhead is a transaction ended before its first stop: cancelled while it downloaded,
+// or unable to record what the download answered.
 var errEndedAhead = errors.New("hostupgrade: ended before anything was stopped")
 
 // ErrUnsafeToRestore is what a step wraps when it failed in a way that leaves the
@@ -336,7 +346,7 @@ func advance(ctx context.Context, req Request, log *slog.Logger) error {
 				// ON THE DISK BEFORE THE STOP IT DECIDES, so a run that carries this one on
 				// neither asks again beside guests this stop left nor drains for nothing.
 				if err := j.Write(); err != nil {
-					return fmt.Errorf("recording what the guest images need: %w", err)
+					return fmt.Errorf("%w: recording what the guest images need: %w", errEndedAhead, err)
 				}
 			}
 
@@ -382,12 +392,12 @@ func advance(ctx context.Context, req Request, log *slog.Logger) error {
 				return nil
 			}
 
-			// A RUN THAT CARRIES ANOTHER ON PROVES THE DRAIN AGAIN, since the stop may be
-			// one a release before #2644 made, which a handoff passed.
-			if j.Resumed {
-				if err := host.StopNode(ctx, true); err != nil {
-					return err
-				}
+			// PROVED AGAIN NOW THAT THE BINARY IS HIDDEN and nothing can start the node: one
+			// started after its stop took jobs, and the stop a resumed run finds may be one a
+			// release before #2644 let a handoff pass. Never by another stop, whose drain
+			// would wait on a control plane this step finds stopped.
+			if err := host.ProveDrained(ctx, j.Resumed); err != nil {
+				return err
 			}
 
 			return host.PrepareImages(ctx)
@@ -628,7 +638,9 @@ func rollBack(ctx context.Context, req Request, log *slog.Logger, cause error) e
 		}
 	}
 
-	if j.Reached(StepStopped) {
+	// HIDDEN BEFORE ITS STEP IS RECORDED, so a run that died between the two left a journal
+	// that says nothing was stopped about a host with no billet to start.
+	if j.Reached(StepStopped) || host.BinaryHidden() {
 		if err := host.RestorePreserved(ctx, j.Dir); err != nil {
 			return cordon("restoring the previous binary, units and configuration", err)
 		}

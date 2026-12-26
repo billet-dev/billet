@@ -64,6 +64,43 @@ func requestNodeDrain(path string) error {
 	return nil
 }
 
+// requestNodeDrainAs writes the request in its writer's own words, so withdrawNodeDrain can tell
+// it from another operation's, and leaves a request that is there already.
+func requestNodeDrainAs(path, words string) error {
+	f, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o644)
+	if errors.Is(err, fs.ErrExist) {
+		return nil
+	}
+	if err != nil {
+		return fmt.Errorf("ask the node to drain rather than hand over: %w", err)
+	}
+
+	_, err = f.WriteString(words)
+	if err := errors.Join(err, f.Close()); err != nil {
+		return fmt.Errorf("ask the node to drain rather than hand over: %w", err)
+	}
+
+	return nil
+}
+
+// withdrawNodeDrain removes the request written in words, and no other: an operation that
+// wrote its own over it still needs the node to drain.
+func withdrawNodeDrain(path, words string) error {
+	body, err := os.ReadFile(path)
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return fmt.Errorf("read whose request that the node drain is there: %w", err)
+	}
+
+	if string(body) != words {
+		return nil
+	}
+
+	return releaseNodeDrain(path)
+}
+
 // releaseNodeDrain removes the request once the node is meant to run again.
 func releaseNodeDrain(path string) error {
 	if err := os.Remove(path); err != nil && !errors.Is(err, fs.ErrNotExist) {

@@ -28,6 +28,7 @@ import (
 	"github.com/billet-dev/billet/internal/initconfig"
 	"github.com/billet-dev/billet/internal/lifeops"
 	"github.com/billet-dev/billet/internal/nodeapi"
+	"github.com/billet-dev/billet/internal/nodeending"
 	"github.com/billet-dev/billet/internal/provenance"
 	"github.com/billet-dev/billet/internal/provider/firecracker"
 	"github.com/billet-dev/billet/internal/regularfile"
@@ -2167,16 +2168,32 @@ func (h *systemdHost) StopNode(ctx context.Context, drain bool) error {
 		return h.stop(ctx, nodeUnit)
 	}
 
-	asked := drainRequestedAt(nodeDrainRequestFile)
-	if drain && !asked {
-		if err := h.requestDrain(); err != nil {
+	// NOTHING THIS UPGRADE BOOTS CAN MEET A GUEST ON A HOST WITH NO GUEST IMAGES, so one that
+	// launches elsewhere still hands over, a resumed run that never asked about images too.
+	drain = drain && h.bootsGuestImages()
+
+	if drain && h.journal != nil && h.journal.Resumed {
+		if err := h.canDrain(ctx); err != nil {
 			return err
 		}
 	}
 
 	// WITHDRAWN HOWEVER THE STOP ENDS: a node proved drained needs it no more, and one
-	// that was not is started over by nothing here that needs it to drain.
-	defer h.releaseDrain()
+	// that was not is started over by nothing here that needs it to drain. A run that died
+	// left its own, which this withdraws too.
+	mine := h.drainRequest()
+	defer func() {
+		if err := withdrawNodeDrain(nodeDrainRequestFile, mine); err != nil {
+			fmt.Fprintf(h.env.Stdout, "  %v; until it is removed, every stop of this node drains\n", err)
+		}
+	}()
+
+	asked := drainRequestedAt(nodeDrainRequestFile)
+	if drain && !asked {
+		if err := requestNodeDrainAs(nodeDrainRequestFile, mine); err != nil {
+			return err
+		}
+	}
 
 	how, err := stopNodeProved(ctx, h.converge, h.inspect, h.cfg, drain || asked)
 	if err != nil {
@@ -2188,39 +2205,64 @@ func (h *systemdHost) StopNode(ctx context.Context, drain bool) error {
 	return nil
 }
 
-// requestDrain asks the node to drain on its next stop. JOURNALED FIRST, so a run that
-// carries on one that died during the drain knows the request is this upgrade's; left
-// behind, it would make every later stop of this node a drain until the host reboots.
-func (h *systemdHost) requestDrain() error {
-	if h.journal != nil {
-		h.journal.DrainRequested = true
-
-		if err := h.journal.Write(); err != nil {
-			return fmt.Errorf("record that this upgrade asks the node to drain: %w", err)
-		}
+// drainRequest is what this upgrade writes as its request that the node drain, which names it
+// by its recovery directory so that it withdraws its own request and never another's.
+func (h *systemdHost) drainRequest() string {
+	if h.journal == nil {
+		return "drain for a host upgrade\n"
 	}
 
-	return requestNodeDrain(nodeDrainRequestFile)
+	return "drain for the host upgrade in " + h.journal.Dir + "\n"
 }
 
-// releaseDrain withdraws the request this upgrade made, and no other's. A failure is only
-// said: a request left behind makes a later stop drain, which is slow and safe.
-func (h *systemdHost) releaseDrain() {
-	if h.journal == nil || !h.journal.DrainRequested {
-		return
+// canDrain refuses to ask a running node to drain while this host's control plane is stopped,
+// as a run that died after stopping it leaves the two when somebody starts the node again: a
+// drain waits for its control plane, and this upgrade is what would start it.
+func (h *systemdHost) canDrain(ctx context.Context) error {
+	if h.cfg.Server == nil {
+		return nil
 	}
 
-	if err := releaseNodeDrain(nodeDrainRequestFile); err != nil {
-		fmt.Fprintf(h.env.Stdout, "  %v; until it is removed, every stop of this node drains\n", err)
-
-		return
+	node, err := h.inspect.UnitProperties(ctx, nodeUnit, nodeUnitProperties...)
+	if err != nil {
+		return fmt.Errorf("ask systemd whether %s runs: %w", nodeUnit, err)
 	}
 
-	// NEITHER IS A JOURNAL THAT COULD NOT SAY SO: the step's own record is written next.
-	h.journal.DrainRequested = false
-	if err := h.journal.Write(); err != nil {
-		fmt.Fprintf(h.env.Stdout, "  could not record that the drain request was withdrawn: %v\n", err)
+	server, err := h.inspect.UnitProperties(ctx, serverUnit, nodeUnitProperties...)
+	if err != nil {
+		return fmt.Errorf("ask systemd whether %s runs: %w", serverUnit, err)
 	}
+
+	// Only a node proved gone needs no drain, and only a server proved gone rules one out.
+	nodeGone, _ := nodeUnitFrom(node).NoProcess()
+	serverGone, _ := nodeUnitFrom(server).NoProcess()
+
+	if nodeGone != nodeending.Proved && serverGone == nodeending.Proved {
+		return fmt.Errorf("%s runs and %s is stopped, so the node could not finish the drain this upgrade "+
+			"needs; nothing was stopped", nodeUnit, serverUnit)
+	}
+
+	return nil
+}
+
+// ProveDrained judges what the stopped node left here, before a guest image may be booted.
+func (h *systemdHost) ProveDrained(ctx context.Context, byRecord bool) error {
+	if h.cfg == nil || h.cfg.Node == nil || !h.bootsGuestImages() {
+		return nil
+	}
+
+	j := judgeNodeStop(ctx, h.inspect, h.cfg, "", true)
+
+	switch {
+	case j.Verdict != nodeending.Proved:
+		return fmt.Errorf("no guest image is booted beside what %s may have left: that it drained is %s: %s%s",
+			nodeUnit, j.Answer, j.Why, acknowledgeRemedy(j))
+	case byRecord && j.Proof == nodeending.ProofSystemd:
+		return fmt.Errorf("no guest image is booted beside what %s may have left: only systemd speaks for its "+
+			"stop, which a handoff passes too: %s", nodeUnit, j.Why)
+	}
+
+	return nil
 }
 
 // StopServer stops the control plane, after the node's custody has settled.
@@ -2362,6 +2404,17 @@ func (h *systemdHost) HideBinary(_ context.Context) error {
 	}
 
 	return nil
+}
+
+// BinaryHidden reports whether the installed executable is gone.
+func (h *systemdHost) BinaryHidden() bool { return installedBinaryGone() }
+
+// installedBinaryGone answers yes when it cannot tell: what follows puts the preserved binary
+// back, which is the same file where it was there after all.
+func installedBinaryGone() bool {
+	_, err := os.Lstat(installedBinary)
+
+	return err != nil
 }
 
 // Fence makes already-open operator handles refuse transactions.
@@ -2719,11 +2772,16 @@ func (h *systemdHost) DownloadImages(ctx context.Context) bool {
 	return false
 }
 
+// bootsGuestImages reports whether this host's node boots billet's guest images from a store,
+// the only ones an upgrade asks about, pulls or boots.
+func (h *systemdHost) bootsGuestImages() bool {
+	return h.cfg.Node != nil && h.cfg.Node.Provider == config.ProviderFirecracker && h.cfg.Node.Ceph != nil
+}
+
 // imagesToRefresh is each image this host boots that needs a generation the candidate
 // accepts, as the candidate says when it is asked.
 func (h *systemdHost) imagesToRefresh(ctx context.Context, ask ...string) ([]string, error) {
-	if h.cfg.Node == nil || h.cfg.Node.Provider != config.ProviderFirecracker ||
-		h.cfg.Node.Ceph == nil {
+	if !h.bootsGuestImages() {
 		return nil, nil
 	}
 
