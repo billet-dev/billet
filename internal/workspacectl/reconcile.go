@@ -475,7 +475,7 @@ func (c *Controller) remove(ctx context.Context, g workspace.Golden) error {
 
 		left++
 
-		_, inContact := c.wire.WorkspaceTargetOf(node)
+		target, inContact := c.wire.WorkspaceTargetOf(node)
 		if !inContact {
 			// A HOST AN OPERATOR DECOMMISSIONED TOOK ITS COPY WITH IT, on the operator's
 			// word, which is what a decommission is; a host merely out of contact is
@@ -525,7 +525,7 @@ func (c *Controller) remove(ctx context.Context, g workspace.Golden) error {
 			Snapshot: g.Snapshot, Golden: goldenEvidence(g),
 			// ONLY TO A PROCESS ON THE GOLDEN'S OWN PROVIDER: one registered on another since it was read above
 			// may answer done having removed nothing.
-		}, nodeplane.WorkspaceDispatch{Provider: g.Provider})
+		}, nodeplane.WorkspaceDispatch{Incarnation: target.Incarnation, Provider: g.Provider})
 		if err != nil {
 			errs = append(errs, fmt.Errorf("remove the copy on %s: %w", node, err))
 

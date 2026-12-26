@@ -99,9 +99,10 @@ func TestAGoldensCopyOnAMovedHostGoesOnAnOperatorsWord(t *testing.T) {
 		t.Fatalf("remove with a copy on a moved host: %v, want what to delete and run", err)
 	}
 
-	// THE MOVED HOST IS ASKED FOR NOTHING, and every other only as a process of the golden's provider: one that
-	// registered on another meanwhile may answer done having removed nothing.
-	if want := map[string]config.ProviderKind{netHost: g.Provider, other: g.Provider}; g.Provider == "" ||
+	// THE MOVED HOST IS ASKED FOR NOTHING, and every other only as the process read, on the golden's provider: one
+	// that registered on another meanwhile may answer done having removed nothing.
+	fence := nodeplane.WorkspaceDispatch{Incarnation: netHolder, Provider: config.ProviderFirecracker}
+	if want := map[string]nodeplane.WorkspaceDispatch{netHost: fence, other: fence}; g.Provider != fence.Provider ||
 		!maps.Equal(wire.removals, want) {
 		t.Fatalf("asked to remove a copy: %v, want %v", wire.removals, want)
 	}
@@ -133,11 +134,15 @@ func TestAGoldensCopyOnAMovedHostGoesOnAnOperatorsWord(t *testing.T) {
 			return err
 		}
 
-		for _, r := range rows {
-			if r.Node == movedHost && (r.ForgottenBy != "ops" || r.ForgottenReason != "deleted by hand") {
-				t.Errorf("the copy on %s was forgotten by %q for %q, want ops, deleted by hand", r.Node,
-					r.ForgottenBy, r.ForgottenReason)
-			}
+		kept := false
+		for i := range rows {
+			r := &rows[i]
+			kept = kept || r.Node == movedHost && r.State == string(workspace.CopyRemoved) &&
+				r.ForgottenBy == "ops" && r.ForgottenReason == "deleted by hand"
+		}
+
+		if !kept {
+			t.Errorf("the copies are %+v, want %s's removed, forgotten by ops as deleted by hand", rows, movedHost)
 		}
 
 		return nil
