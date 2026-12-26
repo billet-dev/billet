@@ -215,6 +215,8 @@ func (l *Listener) launchSettled(ctx context.Context, lease *alloc.Lease, job di
 		// to use any more.
 		l.mu.Lock()
 		_, stillOurs := l.running[job.RequestID]
+		entry := l.cleanup[job.RequestID]
+		owned := entry != nil && entry.lost != nil && entry.lost.ID == lease.ID
 		l.mu.Unlock()
 
 		if stillOurs {
@@ -232,6 +234,16 @@ func (l *Listener) launchSettled(ctx context.Context, lease *alloc.Lease, job di
 				return false, fmt.Errorf("server: verify pool runner for lease %s: %w", lease.ID, regErr)
 			}
 			return true, nil
+		}
+
+		// THE CLEANUP LOOP OWNS IT where the renewal that lost the lease left it one: it asks
+		// GitHub and waits for the job's result, which a destroy here would not.
+		if owned {
+			l.log.Warn("the lease was lost while its job was starting; its machine is kept until GitHub "+
+				"says its runner is gone",
+				"tier", l.tier, "request", job.RequestID, "lease", lease.ID)
+
+			return false, nil
 		}
 
 		l.log.Error("the lease was reclaimed while its job was starting; destroying the "+

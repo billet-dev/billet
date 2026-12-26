@@ -280,8 +280,8 @@ func TestALostLeasesRoomIsHeldUntilItsJobEnds(t *testing.T) {
 				}
 				f.l.retryCleanup(t.Context())
 
-				if len(f.results) == 0 || f.results[0] != "succeeded" {
-					t.Errorf("the finished job's compute was destroyed with results %q; want its result first", f.results)
+				if !slices.Equal(f.results, []string{"succeeded"}) {
+					t.Errorf("the finished job's compute was destroyed with results %q; want once, with its result", f.results)
 				}
 				if cleanupCount(f.l) != 0 {
 					t.Errorf("%d cleanups are left once the job ended", cleanupCount(f.l))
@@ -305,7 +305,7 @@ type hangingRegistry struct {
 	mu       sync.Mutex
 	finished string
 	out, max int
-	asked    int
+	asked    map[string]int
 }
 
 func (r *hangingRegistry) RemoveRunner(_ context.Context, _ int64, name string) error {
@@ -314,7 +314,10 @@ func (r *hangingRegistry) RemoveRunner(_ context.Context, _ int64, name string) 
 	}
 
 	r.mu.Lock()
-	r.asked++
+	if r.asked == nil {
+		r.asked = map[string]int{}
+	}
+	r.asked[name]++
 	r.out++
 	r.max = max(r.max, r.out)
 	r.mu.Unlock()
@@ -389,8 +392,13 @@ func TestManyLostLeasesDoNotHoldUpAFinishedJob(t *testing.T) {
 		if registry.max > lostConcurrency {
 			t.Errorf("%d removals were out at once, want at most %d", registry.max, lostConcurrency)
 		}
-		if registry.asked < 2*lost || registry.asked > 10*lost {
-			t.Errorf("GitHub was asked %d times about %d jobs in half an hour", registry.asked, lost)
+		if len(registry.asked) != lost {
+			t.Errorf("GitHub was asked about %d of %d jobs", len(registry.asked), lost)
+		}
+		for name, asked := range registry.asked {
+			if asked < 2 || asked > 10 {
+				t.Errorf("GitHub was asked %d times about %s in half an hour", asked, name)
+			}
 		}
 	})
 }
@@ -562,6 +570,227 @@ func TestAForceDoesNotEndALostJobGitHubStillRuns(t *testing.T) {
 		if done[7] || len(f.destroyed) != 0 || !slices.Contains(f.registry.names, f.name) {
 			t.Errorf("done %v, destroyed %v, asked of %v; want GitHub asked and the job kept",
 				done, f.destroyed, f.registry.names)
+		}
+	})
+}
+
+// hookRegistry runs a hook inside each removal, given how many came before it, and answers
+// what the hook does.
+type hookRegistry struct {
+	asked int
+	hook  func(ctx context.Context, asked int) error
+}
+
+func (r *hookRegistry) RemoveRunner(ctx context.Context, _ int64, _ string) error {
+	r.asked++
+
+	return r.hook(ctx, r.asked-1)
+}
+
+// finished is the lost job's completion as GitHub sends it.
+func (f *lostJob) finished() dispatch.Job {
+	return dispatch.Job{RequestID: 7, RunID: 70, JobID: "job-7", RunnerID: 99, RunnerName: f.name,
+		Result: "succeeded"}
+}
+
+// WHAT ELSE COULD END A LOST JOB'S MACHINE leaves it to the cleanup, which waits for the
+// result: a launch that returns after the lease went, and the recheck of a member whose
+// job never named itself.
+func TestALostJobsMachineIsLeftToItsCleanup(t *testing.T) {
+	t.Parallel()
+
+	for name, end := range map[string]func(*testing.T, *lostJob){
+		"its launch returns": func(t *testing.T, f *lostJob) {
+			t.Helper()
+			if _, err := f.l.launchSettled(t.Context(), f.lease, dispatch.Job{RequestID: 7}, nil); err != nil {
+				t.Fatalf("launchSettled: %v", err)
+			}
+		},
+		"its member is rechecked": func(t *testing.T, f *lostJob) {
+			t.Helper()
+			f.l.mu.Lock()
+			f.l.reinstated = map[string]time.Time{f.lease.ID: f.l.clock().Add(-2 * reinstatedRecheck)}
+			f.l.mu.Unlock()
+			f.l.recheckReinstated(t.Context(), []alloc.PoolRunner{{LeaseID: f.lease.ID, Tier: f.l.tier,
+				LaunchRequestID: 7, RunnerID: 99, RunnerName: f.name, Status: alloc.PoolRunnerBusy}})
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			synctest.Test(t, func(t *testing.T) {
+				f := newLostJob(t)
+				f.registry.busy[f.name] = false
+
+				end(t, f)
+				if len(f.destroyed) != 0 || cleanupCount(f.l) != 1 {
+					t.Errorf("destroyed %v with results %q, %d pending; want it left to the cleanup",
+						f.destroyed, f.results, cleanupCount(f.l))
+				}
+			})
+		})
+	}
+}
+
+// A COMPLETION IN HAND STARTS THE WAIT AGAIN. A retry that runs while it is being taken in,
+// the wait for it long over, leaves the machine to the destroy that carries the result.
+func TestALostJobsWaitRestartsWithItsCompletionInHand(t *testing.T) {
+	t.Parallel()
+
+	synctest.Test(t, func(t *testing.T) {
+		f := newLostJob(t)
+		f.l.backgroundLaunches = true
+		f.l.registry = &hookRegistry{hook: func(ctx context.Context, asked int) error {
+			// The second is the completion's own.
+			if asked == 1 {
+				f.l.attempt(ctx, dispatch.Job{RequestID: 7})
+			}
+
+			return nil
+		}}
+
+		f.l.attempt(t.Context(), dispatch.Job{RequestID: 7})
+		time.Sleep(2 * lostCompletionWait)
+		if err := f.l.handle(t.Context(), &Message{MessageID: 11, Completed: []dispatch.Job{f.finished()}}); err != nil {
+			t.Fatalf("the completion: %v", err)
+		}
+		f.l.retryCleanup(t.Context())
+		f.l.attempts.Wait()
+
+		if !slices.Equal(f.results, []string{"succeeded"}) {
+			t.Errorf("destroyed with results %q; want once, with the job's", f.results)
+		}
+	})
+}
+
+// A RESULT THAT COMES WHILE A RETRY IS OUT is acted on when the retry returns, and does not
+// take over the wait that retry earned.
+func TestALostJobsResultIsNotHeldBackByTheRetryItMet(t *testing.T) {
+	t.Parallel()
+
+	for name, answer := range map[string]error{
+		"which GitHub answered": nil, "which GitHub did not": errors.New("GitHub did not answer"),
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			synctest.Test(t, func(t *testing.T) {
+				f := newLostJob(t)
+				f.l.retryFirst, f.l.retryMax = firstRetryEvery, maxRetryEvery
+				f.l.backgroundLaunches = true
+				f.l.registry = &hookRegistry{hook: func(_ context.Context, asked int) error {
+					if asked > 0 {
+						return nil
+					}
+					f.l.mu.Lock()
+					f.l.cleanup[7].conclude(f.finished())
+					f.l.mu.Unlock()
+
+					return answer
+				}}
+
+				ctx, cancel := context.WithCancel(t.Context())
+				var loop sync.WaitGroup
+				loop.Go(func() { f.l.cleanupLoop(ctx) })
+				defer func() { cancel(); loop.Wait() }()
+
+				f.l.wakeCleanup()
+				time.Sleep(time.Millisecond)
+				synctest.Wait()
+				if !slices.Equal(f.results, []string{"succeeded"}) {
+					t.Errorf("destroyed with results %q as the retry returned; want the job's", f.results)
+				}
+			})
+		})
+	}
+}
+
+// GITHUB IS ASKED ONE THING AT A TIME, so a lost lease's question that hangs is given up,
+// and what a finished runner's removal waits for is one of them, however many there are.
+func TestALostLeasesQuestionDoesNotHoldUpAFinishedRunner(t *testing.T) {
+	t.Parallel()
+
+	synctest.Test(t, func(t *testing.T) {
+		tiers := []config.Tier{tier("billet-4vcpu-a")}
+		a := newAllocator(t, alloc.Limits{MaxVCPU: 8, MaxMemory: 64 * config.GiB}, tiers)
+
+		// The scale-set client's lock, which it takes with no regard for the caller's context.
+		client := make(chan struct{}, 1)
+		registry := removerFunc(func(ctx context.Context, name string) error {
+			client <- struct{}{}
+			defer func() { <-client }()
+
+			if name == provider.InstanceName("finished") {
+				return nil
+			}
+
+			select {
+			case <-ctx.Done():
+			case <-time.After(5 * time.Minute):
+			}
+
+			return errors.New("GitHub did not answer")
+		})
+		l := NewListener(a, tiers[0].Label, &fakeSession{}, WithRunner(&fakeRunner{}),
+			WithRunnerRegistry(registry), WithBackgroundLaunches())
+
+		l.mu.Lock()
+		l.cleanup = map[int64]*pendingCleanup{}
+		for id := int64(1); id <= 40; id++ {
+			l.cleanup[id] = &pendingCleanup{job: dispatch.Job{RequestID: id},
+				lost: &alloc.Lease{ID: fmt.Sprintf("lost%d", id)}}
+		}
+		l.running[100] = &alloc.Lease{ID: "finished"}
+		l.mu.Unlock()
+
+		ctx, cancel := context.WithCancel(t.Context())
+		l.retryCleanup(ctx)
+		defer func() { cancel(); l.attempts.Wait() }()
+		synctest.Wait()
+
+		began := time.Now()
+		if !l.parkCompletion(t.Context(), dispatch.Job{RequestID: 100, Result: "succeeded",
+			RunnerName: provider.InstanceName("finished")}) {
+			t.Fatal("the finished job was not parked, so this proves nothing")
+		}
+		if took := time.Since(began); took > lostRemovalTimeout {
+			t.Errorf("a finished runner's removal waited %s behind lost leases, want at most %s",
+				took, lostRemovalTimeout)
+		}
+	})
+}
+
+type removerFunc func(ctx context.Context, name string) error
+
+func (f removerFunc) RemoveRunner(ctx context.Context, _ int64, name string) error {
+	return f(ctx, name)
+}
+
+// A COMPLETION THAT NAMES NO RUNNER is settled by the lost lease's, which GitHub is asked to
+// remove: with nobody asked, the machine would go on a proof nobody gave.
+func TestALostJobsCompletionWithNoRunnerStillAsksGitHub(t *testing.T) {
+	t.Parallel()
+
+	synctest.Test(t, func(t *testing.T) {
+		f := newLostJob(t)
+		f.l.backgroundLaunches = true
+		completion := f.finished()
+		completion.RunnerID, completion.RunnerName = 0, ""
+
+		if err := f.l.handle(t.Context(), &Message{MessageID: 11, Completed: []dispatch.Job{completion}}); err != nil {
+			t.Fatalf("the completion: %v", err)
+		}
+		f.l.retryCleanup(t.Context())
+		f.l.attempts.Wait()
+		if len(f.destroyed) != 0 || !slices.Contains(f.registry.names, f.name) {
+			t.Fatalf("destroyed %v, asked of %q; want GitHub's refusal to keep it", f.destroyed, f.registry.names)
+		}
+
+		f.registry.busy[f.name] = false
+		f.l.retryCleanup(t.Context())
+		f.l.attempts.Wait()
+		if !slices.Equal(f.results, []string{"succeeded"}) {
+			t.Errorf("destroyed with results %q once GitHub removed it; want the job's", f.results)
 		}
 	})
 }

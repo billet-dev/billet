@@ -280,6 +280,10 @@ func (l *Listener) deregisterBeforeParking(ctx context.Context, job dispatch.Job
 	}
 
 	lease, _, _ := l.completionRelease(job.RequestID)
+	if lease == nil && job.RunnerName == "" {
+		// With neither, nobody would be asked and the removal recorded as done.
+		lease = l.lostLease(job.RequestID)
+	}
 
 	deregistered, err := l.deregisterCompleted(ctx, job, lease)
 	if err != nil {

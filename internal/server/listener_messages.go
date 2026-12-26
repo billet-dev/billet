@@ -154,6 +154,7 @@ func (l *Listener) handle(ctx context.Context, msg *Message) error {
 
 			continue
 		}
+		l.expectLostCompletion(entry.cleanup.RequestID)
 		if entry.binding != nil {
 			if err := l.restorePoolLease(ctx, *entry.binding); err != nil {
 				return err

@@ -849,6 +849,10 @@ func (l *Listener) recheckReinstated(ctx context.Context, runners []alloc.PoolRu
 		if member.Status != alloc.PoolRunnerBusy {
 			continue
 		}
+		// THE CLEANUP LOOP'S, which waits for its job's result before it destroys.
+		if entry := l.cleanup[member.LaunchRequestID]; entry != nil && entry.lost != nil {
+			continue
+		}
 		if now.Sub(since) >= reinstatedRecheck && len(due) < reinstatedPerPass {
 			due = append(due, member)
 		}

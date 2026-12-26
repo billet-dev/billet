@@ -138,6 +138,23 @@ var (
 	errCompletionArrived = errors.New("server: the job's completion arrived; its destroy is asked again with the result")
 )
 
+// lostRemovalTimeout bounds one question to GitHub about a lost lease's runner. A target's
+// requests go out one at a time (the scale-set client holds its lock across each), so one
+// that hangs also holds up a finished runner's removal.
+const lostRemovalTimeout = 30 * time.Second
+
+// expectLostCompletion starts a lost lease's wait again, its job's completion being in hand:
+// recording it and removing its runner take calls of their own, and a wait that ended
+// meanwhile would destroy the machine without the result.
+func (l *Listener) expectLostCompletion(requestID int64) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+
+	if entry := l.cleanup[requestID]; entry != nil && entry.lost != nil && !entry.gone.IsZero() {
+		entry.gone = time.Now()
+	}
+}
+
 // awaitLostCompletion says whether a lost lease's compute may be destroyed with no result,
 // its runner having been confirmed gone.
 func (l *Listener) awaitLostCompletion(requestID int64) error {
@@ -299,12 +316,17 @@ func (l *Listener) endAttempt(requestID int64, parkedAt time.Time, lost bool) {
 		l.attemptingLost--
 	}
 
+	waiting := l.attemptsWaiting
+
 	entry, pending := l.cleanup[requestID]
-	if pending && entry.due(time.Now()) {
+	switch {
+	case pending && lost && entry.job.Result != "":
+		// THE RESULT CAME WHILE THIS WAS OUT, and its own attempt was passed over for it.
+		waiting = true
+	case pending && entry.due(time.Now()):
 		entry.failed(time.Now(), l.retryFirst, l.retryMax)
 	}
 
-	waiting := l.attemptsWaiting
 	l.attemptsWaiting = false
 	l.mu.Unlock()
 

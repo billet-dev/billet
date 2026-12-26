@@ -1123,8 +1123,11 @@ func (l *Listener) complete(ctx context.Context, job dispatch.Job) {
 			if job.Result != "" {
 				entry.conclude(job)
 			}
-			// A RETRY THAT FAILED AGAIN, so it waits longer before the next one.
-			entry.failed(time.Now(), l.retryFirst, l.retryMax)
+			// A RETRY THAT FAILED AGAIN, so it waits longer before the next one. Not for a result
+			// that came while this one, which had none, was out.
+			if job.Result != "" || entry.job.Result == "" {
+				entry.failed(time.Now(), l.retryFirst, l.retryMax)
+			}
 		} else if _, promised := l.acquiring[job.RequestID]; held || promised ||
 			(l.completionStore != nil && job.Result != "") {
 			if l.cleanup == nil {
@@ -1384,7 +1387,10 @@ func (l *Listener) lostLease(requestID int64) *alloc.Lease {
 // result it has not read: only once the runner is gone from GitHub, and then only once the
 // wait for that result is over.
 func (l *Listener) destroyLost(ctx context.Context, job dispatch.Job, lost *alloc.Lease) error {
-	if _, err := l.deregisterCompleted(ctx, job, lost); err != nil {
+	asking, cancel := context.WithTimeout(ctx, lostRemovalTimeout)
+	defer cancel()
+
+	if _, err := l.deregisterCompleted(asking, job, lost); err != nil {
 		return err
 	}
 
