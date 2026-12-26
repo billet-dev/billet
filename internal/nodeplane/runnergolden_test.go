@@ -308,6 +308,9 @@ func TestARootSizeRidesOnlyOnARunnerGoldensBuild(t *testing.T) {
 func TestARunnerGoldenIsDeliveredOnlyToAProcessOnItsStore(t *testing.T) {
 	t.Parallel()
 
+	// AND ONE THAT SAYS SINCE THAT IT STARTS EVERY RUNNER COLD (#2498).
+	const replacedCold = "replaced on its store, starting runners cold"
+
 	for name, tc := range map[string]struct {
 		golden, first, replaced string
 		wire                    int
@@ -315,6 +318,7 @@ func TestARunnerGoldenIsDeliveredOnlyToAProcessOnItsStore(t *testing.T) {
 		named                   bool
 	}{
 		"replaced on its store":        {runnerStore, runnerStore, runnerStore, nodeapi.Version, 0, true},
+		replacedCold:                   {runnerStore, runnerStore, runnerStore, nodeapi.Version, 0, false},
 		"replaced on another store":    {runnerStore, runnerStore, "ceph:b/pool", nodeapi.Version, 0, false},
 		"replaced naming none":         {runnerStore, runnerStore, "", nodeapi.Version, 0, false},
 		"chosen of a host on another":  {runnerStore, "ceph:b/pool", "ceph:b/pool", nodeapi.Version, 0, false},
@@ -344,7 +348,8 @@ func TestARunnerGoldenIsDeliveredOnlyToAProcessOnItsStore(t *testing.T) {
 					MinVersion: nodeapi.MinVersion, Version: wire, Node: "n1",
 					Provider: config.ProviderFirecracker, GuestOS: []config.GuestOS{config.GuestLinux},
 					Deployment: deployment, Incarnation: incarnation, VCPU: 8, Memory: 32 * config.GiB,
-					Workspaces: &nodeapi.WorkspaceCapability{Runs: true, Store: store},
+					Workspaces: &nodeapi.WorkspaceCapability{Runs: true, Store: store,
+						ColdRunners: name == replacedCold && incarnation == "i2"},
 				}); err != nil {
 					t.Fatalf("register %s: %v", incarnation, err)
 				}

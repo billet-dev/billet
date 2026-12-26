@@ -2125,8 +2125,9 @@ func (c *Controller) fingerprints(ctx context.Context) error {
 			case workspace.GoldenBrowser:
 				restores = n.Browsers && n.Wire >= nodeapi.VersionBrowserSessions
 			case workspace.GoldenRunner:
-				restores = copies[n.Name] == workspace.CopyPresent ||
-					tier[n.Name] && n.Wire >= nodeapi.RunnerGoldenWire(g.RootDisk)
+				// NOR ONE THAT STARTS EVERY RUNNER COLD (#2498), whose copy is from before it said so.
+				restores = !n.ColdRunners && (copies[n.Name] == workspace.CopyPresent ||
+					tier[n.Name] && n.Wire >= nodeapi.RunnerGoldenWire(g.RootDisk))
 			}
 
 			if !restores || n.Store != g.StoreID || n.Provider != g.Provider || n.Wire < nodeapi.VersionWorkspaces {

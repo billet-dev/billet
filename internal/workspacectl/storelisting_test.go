@@ -39,6 +39,10 @@ type listingWire struct {
 	listingStores []string
 	// refusing are the nodes whose reclaims are refused.
 	refusing map[string]bool
+	// removals are the hosts asked to remove a copy of a golden, and the fence each command was held to.
+	removals map[string]nodeplane.WorkspaceDispatch
+	// removalOf are the providers those commands named to their nodes.
+	removalOf []config.ProviderKind
 }
 
 // reclaimAsk is one reclaim as the plane asked it.
@@ -92,6 +96,15 @@ func (w *listingWire) WorkspaceCommand(_ context.Context, node string, kind node
 		}
 
 		return nodeapi.CommandResult{OK: true, Workspace: &nodeapi.WorkspaceResult{Reclaimed: body.Builders}}, "", nil
+	case nodeapi.CommandGoldenRemove:
+		if w.removals == nil {
+			w.removals = map[string]nodeplane.WorkspaceDispatch{}
+		}
+
+		w.removals[node] = fence
+		w.removalOf = append(w.removalOf, body.Provider)
+
+		return nodeapi.CommandResult{OK: true, Workspace: &nodeapi.WorkspaceResult{}}, "", nil
 	default:
 		return nodeapi.CommandResult{OK: true, Workspace: &nodeapi.WorkspaceResult{}}, "", nil
 	}

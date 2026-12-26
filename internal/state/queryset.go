@@ -304,6 +304,7 @@ type ReadOps interface {
 	ReadNodeIncarnation(ctx context.Context, name string) (string, error)
 	ReadNodeLiveness(ctx context.Context, name string) (int64, error)
 	ReadNodeProvider(ctx context.Context, name string) (string, error)
+	ReadNodeColdRunners(ctx context.Context, name string) (int64, error)
 	ReadNodeRegistration(ctx context.Context, name string) (ledgerdb.ReadNodeRegistrationRow, error)
 	ReadNodeSize(ctx context.Context, name string) (ledgerdb.ReadNodeSizeRow, error)
 	ReadPoolRunnerByLease(ctx context.Context, leaseID string) (ledgerdb.PoolRunner, error)
@@ -988,6 +989,7 @@ type WriteOps interface {
 	SetWorkspaceState(ctx context.Context, arg ledgerdb.SetWorkspaceStateParams) (int64, error)
 	SetWorkspaceViewState(ctx context.Context, arg ledgerdb.SetWorkspaceViewStateParams) (int64, error)
 	UpsertGoldenCopy(ctx context.Context, arg ledgerdb.UpsertGoldenCopyParams) error
+	ForgetGoldenCopy(ctx context.Context, arg ledgerdb.ForgetGoldenCopyParams) (int64, error)
 	UpsertNodeFingerprint(ctx context.Context, arg ledgerdb.UpsertNodeFingerprintParams) error
 	DeleteNodeFingerprintsFor(ctx context.Context, image string) error
 

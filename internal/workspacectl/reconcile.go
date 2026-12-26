@@ -465,6 +465,9 @@ func (c *Controller) remove(ctx context.Context, g workspace.Golden) error {
 
 	left := 0
 
+	// ONE HOST'S COPY NEVER HOLDS ANOTHER'S (#2498): each is asked, and what stopped any is said together.
+	var errs []error
+
 	for node, st := range copies {
 		if st == workspace.CopyRemoved {
 			continue
@@ -472,52 +475,84 @@ func (c *Controller) remove(ctx context.Context, g workspace.Golden) error {
 
 		left++
 
-		if _, ok := c.wire.WorkspaceTargetOf(node); !ok {
+		target, inContact := c.wire.WorkspaceTargetOf(node)
+		if !inContact {
 			// A HOST AN OPERATOR DECOMMISSIONED TOOK ITS COPY WITH IT, on the operator's
 			// word, which is what a decommission is; a host merely out of contact is
 			// waited for.
 			gone, err := c.alloc.NodeDecommissioned(ctx, node)
 			if err != nil {
-				return err
+				errs = append(errs, err)
+
+				continue
 			}
 
 			if gone {
 				if err := c.alloc.MarkGoldenCopy(ctx, g.ID, node, workspace.CopyRemoved); err != nil {
-					return err
+					errs = append(errs, err)
+
+					continue
 				}
 
 				left--
+
+				continue
 			}
+		}
+
+		// A HOST MOVED TO ANOTHER PROVIDER REMOVES NO COPY, whatever it is asked: only an operator can say its
+		// copy is gone (ForgetGoldenCopy).
+		now, moved, err := c.alloc.GoldenHostMoved(ctx, g.ID, node)
+		if err != nil {
+			errs = append(errs, err)
 
 			continue
 		}
 
+		if moved {
+			errs = append(errs, fmt.Errorf("its copy on %s cannot be removed by that host, which now runs %s: delete "+
+				"the snapshot %s there, then run `billet workspaces goldens forget-copy %s --node %s --by NAME "+
+				"--reason TEXT`", node, now, g.Snapshot, g.ID, node))
+
+			continue
+		}
+
+		if !inContact {
+			continue
+		}
+
 		res, _, err := c.Ask(ctx, node, nodeapi.CommandGoldenRemove, nodeapi.WorkspaceCommand{
-			Snapshot: g.Snapshot, Golden: goldenEvidence(g),
-		}, nodeplane.WorkspaceDispatch{})
+			// ONLY A PROCESS ON THE GOLDEN'S OWN PROVIDER REMOVES IT, and the node is asked for it by name too: one
+			// on another may answer done having removed nothing.
+			Snapshot: g.Snapshot, Golden: goldenEvidence(g), Provider: g.Provider,
+		}, nodeplane.WorkspaceDispatch{Incarnation: target.Incarnation, Provider: g.Provider})
 		if err != nil {
-			return err
+			errs = append(errs, fmt.Errorf("remove the copy on %s: %w", node, err))
+
+			continue
 		}
 
 		if !res.OK && !res.Workspace.Absent {
-			return fmt.Errorf("remove the copy on %s: %s", node, res.Error)
+			errs = append(errs, fmt.Errorf("remove the copy on %s: %s", node, res.Error))
+
+			continue
 		}
 
 		if err := c.alloc.MarkGoldenCopy(ctx, g.ID, node, workspace.CopyRemoved); err != nil {
-			return err
+			errs = append(errs, err)
+
+			continue
 		}
 
 		left--
 	}
 
 	if left > 0 {
-		return nil
+		return errors.Join(errs...)
 	}
 
 	// EACH HOST OF ITS STORE IN TURN, the first proof winning: one that cannot prove its store never holds
 	// the golden's removal, and its charge, for the others.
-	var errs []error
-
 	nodes, err := c.storeNodes(ctx, g.StoreID, nodeapi.VersionWorkspaces)
 	if err != nil {
 		return err

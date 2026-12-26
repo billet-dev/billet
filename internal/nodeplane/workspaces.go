@@ -876,5 +876,8 @@ func negotiatedWorkspaces(capability *nodeapi.WorkspaceCapability, negotiated in
 		out.VolumeBytes = 0
 	}
 
+	// COLD RUNNERS ONLY AT THE WIRE THAT SAYS IT (VersionColdRunners, #2498).
+	out.ColdRunners = out.ColdRunners && negotiated >= nodeapi.VersionColdRunners
+
 	return out
 }
