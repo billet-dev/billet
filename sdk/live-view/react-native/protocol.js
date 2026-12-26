@@ -19,9 +19,9 @@ export function viewerURL(viewerUrl) {
   } catch {
     return null;
   }
-  // HTTPS, OR PLAIN HTTP ON THIS MACHINE ALONE.
+  // HTTPS, OR PLAIN HTTP ON THIS MACHINE ALONE, and a host named: React Native's URL takes text without one.
   const secure = url.protocol === "https:" || (url.protocol === "http:" && LOOPBACK.test(url.hostname));
-  if (!secure || !VIEWER.test(url.pathname) || url.search || url.hash || url.username || url.password) {
+  if (!secure || !url.hostname || !VIEWER.test(url.pathname) || url.search || url.hash || url.username || url.password) {
     return null;
   }
   return url;
@@ -35,7 +35,7 @@ export function isViewer(candidate, viewerUrl) {
   }
   try {
     const got = new URL(candidate);
-    return got.origin === want.origin && got.pathname === want.pathname && !got.search;
+    return got.origin === want.origin && got.pathname === want.pathname && !got.search && !got.hash;
   } catch {
     return false;
   }
@@ -44,9 +44,9 @@ export function isViewer(candidate, viewerUrl) {
 // fromViewer says a message's sender, as the WebView names it, is the viewer page: iOS names the
 // page's address, and Android its origin alone (react-native-webview 14.0.1 on WebView 133, measured
 // 2026-12-24; an older WebView names the address). AN ORIGIN SAYS NOT WHICH DOCUMENT OF IT SPOKE, nor
-// which frame. That origin is the edge's own and is trusted, and the viewer page may hold no frame; and
+// which frame. That origin is the edge's own and is trusted, and the viewer page may hold no frame;
 // openScript's script checks, as it hands the token over, that it runs in the top document at the
-// viewer's address.
+// viewer's address; and step takes no event a stage does not expect.
 export function fromViewer(from, viewerUrl) {
   const want = viewerURL(viewerUrl);
   return !!want && (from === want.origin || isViewer(from, viewerUrl));
@@ -54,7 +54,7 @@ export function fromViewer(from, viewerUrl) {
 
 // openScript is the script the wrapper injects once the page said it is ready: it hands
 // the page the token through the function only a top-level viewer page defines, and only
-// when the document it runs in is that viewer page, at viewerUrl's origin and path; an
+// when the document it runs in is that viewer page, at viewerUrl's own address; an
 // injection that lands in any other document gives it nothing. The token is held to its
 // own alphabet first, so it is a JSON string and nothing more.
 export function openScript(token, viewerUrl) {
@@ -63,8 +63,13 @@ export function openScript(token, viewerUrl) {
     return null;
   }
   const where = JSON.stringify(url.origin + url.pathname);
-  return `(function(){if(window.top===window&&location.origin+location.pathname===${where}&&` +
+  return `(function(){if(window.top===window&&location.origin+location.pathname===${where}&&!location.search&&!location.hash&&` +
     `typeof window.billetLiveViewOpen==="function"){window.billetLiveViewOpen(${JSON.stringify(token)});}})();true;`;
+}
+
+// messageEvent is a WebView's message as the page's event, or null for what is not the viewer's.
+export function messageEvent({ data, url: from }, viewerUrl) {
+  return fromViewer(from, viewerUrl) ? parseEvent(data) : null;
 }
 
 // parseEvent is one of the page's messages as an event: {type, ...} without the
@@ -121,10 +126,10 @@ export const READY_WAIT = 20000;
 // An input is a parsed event from the viewer's own address ({type: "message", event,
 // canInject}), the WebView starting a load ({type: "loadStart"}) or losing its page
 // ({type: "lost"}), a deadline's timer ({type: "readyTimeout"}, {type: "connectTimeout"}),
-// or the component's effect run ({type: "rearm"}). The token is held in the state alone
-// while the hand-off waits, and nowhere once it is handed or the view ended.
+// or the component's effect run ({type: "rearm"}). The state holds the token
+// while the hand-off waits, and not once it is handed or the view ended.
 export function startView(token, now) {
-  return { stage: "waiting", token, readyBy: now + READY_WAIT, connectBy: 0 };
+  return { stage: "waiting", token, loading: false, readyBy: now + READY_WAIT, connectBy: 0 };
 }
 
 export function step(state, input, now, viewerUrl) {
@@ -181,8 +186,14 @@ export function step(state, input, now, viewerUrl) {
       break;
     case "loadStart":
       // A SECOND DOCUMENT LOADING after the hand-off has lost the first and its token,
-      // whether or not it ever says ready; a view already ended loses its WebView.
-      if (next.stage === "handed" || next.stage === "open") {
+      // whether or not it ever says ready; a view already ended loses its WebView. THE FIRST IS THE
+      // PAGE'S OWN, even one told of after its ready: a second document's ready ends the view too.
+      if (!next.loading) {
+        next.loading = true;
+        if (next.stage === "ended") {
+          effects.push({ type: "over" });
+        }
+      } else if (next.stage === "handed" || next.stage === "open") {
         endHere("lost");
       } else if (next.stage === "ended") {
         effects.push({ type: "over" });
@@ -196,7 +207,7 @@ export function step(state, input, now, viewerUrl) {
   }
 
   // THE TOKEN IS HELD WHILE THE VIEW WAITS AND NOWHERE ELSE: a view that leaves waiting by any
-  // way but the hand-off (an event no viewer of billet's sends before it holds a token) keeps
+  // way but the hand-off (an ending) keeps
   // none either.
   if (next.stage !== "waiting") {
     next.token = null;
@@ -243,9 +254,14 @@ function onMessage(next, input, now, viewerUrl, effects, endHere, fail) {
     }
     return;
   }
+  // WHAT THE STAGE DOES NOT EXPECT IS NOTHING: a page connects once, after it was given the token, and
+  // says the rest once connected.
+  if (ev.type === "connected" ? next.stage !== "handed" : ev.type !== "ended" && next.stage !== "open") {
+    return;
+  }
   if (ev.type === "connected") {
     // A CONNECTION PAST ITS DEADLINE, its timer late or not, is an ending.
-    if (next.stage === "handed" && now > next.connectBy) {
+    if (now > next.connectBy) {
       endHere("unavailable");
       return;
     }

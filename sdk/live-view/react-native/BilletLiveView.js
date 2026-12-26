@@ -17,7 +17,7 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { WebView } from "react-native-webview";
 
-import { fromViewer, isViewer, parseEvent, startView, step, viewerURL } from "./protocol";
+import { isViewer, messageEvent, startView, step, viewerURL } from "./protocol";
 
 // monotonic is the clock both deadlines are kept on, which a device's clock corrected
 // backwards never stretches.
@@ -28,7 +28,7 @@ export default function BilletLiveView({ viewerUrl, token, onEvent, style }) {
   const webview = useRef(null);
   // READ ONCE, AT MOUNT: a later viewerUrl or token is ignored, not mixed with these. The
   // view's state (protocol.js's step) holds the token while the hand-off waits, and
-  // nowhere after; its deadlines count from the first render.
+  // not after; its deadlines count from the first render.
   const viewer = useRef(viewerUrl);
   const view = useRef(null);
   if (view.current === null) {
@@ -39,8 +39,8 @@ export default function BilletLiveView({ viewerUrl, token, onEvent, style }) {
   const url = useMemo(() => viewerURL(viewer.current), []);
   const readyTimer = useRef(0);
   const connectTimer = useRef(0);
-  // OVER once the view's state says its WebView goes: a view the application was told had
-  // ended is not still showing, or still holding input.
+  // OVER once the view's state says its WebView goes, on the render that follows: a view the
+  // application was told had ended does not go on showing, or holding input.
   const [over, setOver] = useState(false);
 
   // DISPATCH: one input through the state machine, then what it says to do, in order.
@@ -89,12 +89,8 @@ export default function BilletLiveView({ viewerUrl, token, onEvent, style }) {
   }, [dispatch]);
 
   const onMessage = useCallback((e) => {
-    const { data, url: from } = e.nativeEvent;
     // A MESSAGE IS THE VIEWER'S ONLY FROM THE VIEWER'S OWN ADDRESS, or its origin where that is all it says.
-    if (!from || !fromViewer(from, viewer.current)) {
-      return;
-    }
-    const ev = parseEvent(data);
+    const ev = messageEvent(e.nativeEvent, viewer.current);
     if (!ev) {
       return;
     }

@@ -325,12 +325,14 @@ test("the React Native wrapper hands the token only through the page's own funct
     window.top = top === undefined ? window : top;
     vm.runInNewContext(script, { window, location });
   };
-  const viewerAt = { origin: "https://edge.example", pathname: `/browser/sessions/${SESSION}/live` };
+  const viewerAt = { origin: "https://edge.example", pathname: `/browser/sessions/${SESSION}/live`, search: "", hash: "" };
   const got = [];
   run(viewerAt, undefined, (t) => got.push(t));
   assert.deepEqual(got, [TOKEN]);
   run({ origin: "https://evil.example", pathname: viewerAt.pathname }, undefined, (t) => got.push(t));
   run({ origin: viewerAt.origin, pathname: "/elsewhere" }, undefined, (t) => got.push(t));
+  run({ ...viewerAt, search: "?x=1" }, undefined, (t) => got.push(t));
+  run({ ...viewerAt, hash: "#x" }, undefined, (t) => got.push(t));
   run(viewerAt, {}, (t) => got.push(t));
   assert.deepEqual(got, [TOKEN], "another document, or a framed one, is given nothing");
   run(viewerAt, undefined, undefined);
@@ -352,7 +354,7 @@ test("the React Native wrapper shows the viewer page and nothing else, and reads
   assert.ok(fromViewer(VIEWER, VIEWER));
   assert.ok(fromViewer("https://edge.example", VIEWER), "an Android WebView names the origin alone");
   for (const from of ["https://edge.example/", "https://edge.example/other", "https://edge.example:8443", "http://edge.example",
-    "https://evil.example", "https://edge.example.evil.example", "null", "", undefined, `${VIEWER}?next=1`]) {
+    "https://evil.example", "https://edge.example.evil.example", "null", "", undefined, `${VIEWER}?next=1`, `${VIEWER}#next`]) {
     assert.ok(!fromViewer(from, VIEWER), String(from));
   }
   assert.ok(!fromViewer("https://edge.example", "https://edge.example/elsewhere"), "no viewer's address is no viewer");

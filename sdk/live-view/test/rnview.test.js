@@ -7,7 +7,9 @@ import { test } from "node:test";
 
 import { readFileSync } from "node:fs";
 
-import { EFFECTS, READY_WAIT, startView, step } from "../react-native/protocol.js";
+import * as protocol from "../react-native/protocol.js";
+
+const { EFFECTS, READY_WAIT, startView, step } = protocol;
 
 const VIEWER = "https://edge.example/browser/sessions/" + "a".repeat(32) + "/live";
 const TOKEN = "blv_" + "A".repeat(43);
@@ -129,7 +131,7 @@ test("a load starting after the hand-off loses the view; before it, nothing; aft
   assert.deepEqual(first.effects, []);
   assert.equal(first.state.stage, "waiting");
   assert.equal(first.state.token, TOKEN);
-  assert.deepEqual(told(run([10, ready], [15, { type: "loadStart" }]).effects),
+  assert.deepEqual(told(run([5, { type: "loadStart" }], [10, ready], [15, { type: "loadStart" }]).effects),
     [{ type: "ended", why: "lost", code: 0 }]);
 
   const ended = { type: "message", event: { type: "ended", why: "released", code: 4000 } };
@@ -169,13 +171,37 @@ test("an effect run again arms what is left of each deadline, never a fresh one"
   assert.deepEqual(late.effects.filter((e) => e.type === "armConnect").at(-1).ms, 0);
 });
 
-test("a view that leaves waiting without the hand-off holds no token", () => {
-  for (const event of [{ type: "connected" }, { type: "ended", why: "released", code: 4000 }]) {
-    const { state, effects } = run([5, { type: "message", event }]);
-    assert.notEqual(state.stage, "waiting");
-    assert.equal(state.token, null, `${event.type} before the hand-off left the token held`);
-    assert.ok(!has(effects, "inject"));
+test("an event its stage does not expect changes nothing and is told to no one", () => {
+  const input = { type: "message", event: { type: "input", held: true } };
+  const session = { type: "message", event: { type: "session", recordsHosts: true } };
+  const stages = { waiting: [[], [connected, input, session]], handed: [[[10, ready]], [input, session]],
+    open: [[[10, ready], [20, connected]], [connected]] };
+  for (const [stage, [before, events]] of Object.entries(stages)) {
+    for (const event of events) {
+      const was = run(...before);
+      const is = run(...before, [30, event]);
+      assert.equal(is.state.stage, stage);
+      assert.deepEqual(is, was, `${event.event.type} while ${stage}`);
+    }
   }
+  assert.equal(told(run([5, connected], [10, ready], [20, connected]).effects).length, 1, "the hand-off goes on after one");
+});
+
+test("the page's own load told of after its ready loses nothing; the next one does", () => {
+  for (const before of [[[10, ready]], [[10, ready], [20, connected]]]) {
+    const own = run(...before, [30, { type: "loadStart" }]);
+    assert.deepEqual(own.effects, run(...before).effects);
+    assert.deepEqual(told(run(...before, [30, { type: "loadStart" }], [40, { type: "loadStart" }]).effects).at(-1),
+      { type: "ended", why: "lost", code: 0 });
+    assert.deepEqual(told(run(...before, [40, ready]).effects).at(-1), { type: "ended", why: "lost", code: 0 });
+  }
+});
+
+test("a view that ends before the hand-off holds no token", () => {
+  const { state, effects } = run([5, { type: "message", event: { type: "ended", why: "released", code: 4000 } }]);
+  assert.equal(state.stage, "ended");
+  assert.equal(state.token, null);
+  assert.ok(!has(effects, "inject"));
 
   // A DOCUMENT GOING before or after the hand-off ends the view, given nothing more.
   const departed = { type: "message", event: { type: "ended", why: "lost", code: 0, departed: true } };
@@ -215,9 +241,77 @@ test("the page's input and session events are told while the view is open", () =
     { type: "session", recordsHosts: true }]);
 });
 
-test("the component takes messages from the viewer's origin, and navigates to its address alone", () => {
-  const component = readFileSync(new URL("../react-native/BilletLiveView.js", import.meta.url), "utf8");
-  assert.ok(component.includes("onMessage={onMessage}"));
-  assert.ok(component.includes("if (!from || !fromViewer(from, viewer.current)) {"));
-  assert.ok(component.includes("onShouldStartLoadWithRequest={(req) => isViewer(req.url, viewer.current)}"));
+// mounted is BilletLiveView.js itself, run with a React of this test's own that renders once: the props
+// it gives its WebView, what it injected and what it told the application.
+function mounted(t) {
+  const source = readFileSync(new URL("../react-native/BilletLiveView.js", import.meta.url), "utf8")
+    .replace(/^import .*$/gm, "")
+    .replace("export default function", "return function")
+    .replace(/<WebView\n([\s\S]*?)\n\s*\/>/, (_, props) => `{${props.split("\n").map((line) => {
+      const [, name, , value] = /^\s+(\w+)(=\{(.*)\})?$/.exec(line);
+      return `${name}: (${value ?? "true"})`;
+    }).join(",\n")}}`);
+  const injected = [];
+  const events = [];
+  const gone = [];
+  const refs = [];
+  const react = {
+    useRef: (current) => refs[refs.push({ current }) - 1],
+    useState: (value) => [value, (next) => gone.push(next)],
+    useMemo: (make) => make(),
+    useCallback: (fn) => fn,
+    useEffect: (fn) => t.after(fn()),
+  };
+  const view = new Function(...Object.keys(react), ...Object.keys(protocol), source)(...Object.values(react),
+    ...Object.values(protocol));
+  const props = view({ viewerUrl: VIEWER, token: TOKEN, onEvent: (e) => events.push(e) });
+  props.ref.current = { injectJavaScript: (script) => injected.push(script) };
+  const say = (url, type, more) =>
+    props.onMessage({ nativeEvent: { url, data: JSON.stringify({ ...more, type: `billet.live-view.${type}` }) } });
+  return { props, injected, events, gone, say };
+}
+
+test("the component hands the token to a page that names its origin alone, and to no other", (t) => {
+  const origin = new URL(VIEWER).origin;
+  for (const from of [VIEWER, origin]) {
+    const { props, injected, events, gone, say } = mounted(t);
+    props.onLoadStart();
+    for (const other of ["https://evil.example", "", undefined, `${VIEWER}#x`]) {
+      say(other, "ready");
+    }
+    assert.equal(injected.length, 0, "another page's ready");
+    say(from, "ready");
+    assert.equal(injected.length, 1);
+    assert.ok(injected[0].includes(TOKEN));
+    say(from, "connected");
+    say(from, "input", { held: true });
+    assert.deepEqual(events, [{ type: "connected" }, { type: "input", held: true }]);
+    assert.deepEqual(gone, []);
+    props.onLoadStart();
+    assert.deepEqual(events.at(-1), { type: "ended", why: "lost", code: 0 });
+    assert.deepEqual(gone, [true], "its WebView goes");
+    assert.equal(injected.length, 1);
+  }
+});
+
+test("the component navigates to the viewer's address alone", (t) => {
+  const { props } = mounted(t);
+  assert.ok(props.onShouldStartLoadWithRequest({ url: VIEWER }));
+  for (const url of [new URL(VIEWER).origin, `${VIEWER}?x=1`, `${VIEWER}#x`, "https://evil.example/"]) {
+    assert.ok(!props.onShouldStartLoadWithRequest({ url }), url);
+  }
+});
+
+test("an address React Native's URL reads no host in is no viewer's", (t) => {
+  const real = globalThis.URL;
+  t.after(() => { globalThis.URL = real; });
+  // React Native 0.88's URL reads each part of the text on its own, and refuses none.
+  globalThis.URL = class {
+    constructor(text) {
+      Object.assign(this, { protocol: "https:", hostname: "", origin: "", search: "", hash: "", username: "",
+        password: "", pathname: new real(VIEWER).pathname, href: text });
+    }
+  };
+  assert.equal(protocol.viewerURL("https:malformed"), null);
+  assert.ok(!protocol.fromViewer("", "https:malformed"));
 });
