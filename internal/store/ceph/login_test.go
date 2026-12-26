@@ -37,7 +37,7 @@ func TestARefusedLoginNamesItsKeyringAndNeverItsKey(t *testing.T) {
 		keyring string
 		says    string
 	}{
-		"a wrong key":              {13, connect, right, "holds a key for it now, so that key is wrong or was being replaced"},
+		"a wrong key":              {13, connect, right, "holds a key for it now: that key may be wrong, or the file was being replaced"},
 		"an empty keyring":         {13, connect, keyring("empty", ""), "holds no key for it"},
 		"a section with no key":    {13, connect, keyring("keyless", "[client.billet]\n\tkey =\n"), "holds no key for it"},
 		"only another's key":       {13, connect, keyring("other", "[client.admin]\n\tkey = "+secret+"\n"), "holds no key for it"},
@@ -46,6 +46,9 @@ func TestARefusedLoginNamesItsKeyringAndNeverItsKey(t *testing.T) {
 		"a keyring not a file":     {13, connect, dir, "billet could not read"},
 		"no keyring named":         {13, connect, "", "in the keyring Ceph finds for it"},
 		"words before the last":    {13, connect + "\n2026-12-25T00:00:00 -1 done", right, "holds a key for it now"},
+		"a quoted nothing":         {13, connect, keyring("quoted", "[client.billet]\n\tkey = \"\"\n"), "holds no key for it"},
+		"a pool named like it":     {13, "rbd: error opening pool 'x " + connect + "': (13) Permission denied", right, ""},
+		"a connected client's 5":   {5, "rbd: read failed: (5) Input/output error", right, ""},
 		"a connected client's 13":  {13, "rbd: listing images failed: (13) Permission denied", right, ""},
 		"another status":           {1, connect, right, ""},
 		"no such image, connected": {2, "rbd: error opening image x: (2) No such file or directory", right, ""},
@@ -74,6 +77,10 @@ func TestARefusedLoginNamesItsKeyringAndNeverItsKey(t *testing.T) {
 				}
 
 				said := err.Error()
+				if first, _, _ := strings.Cut(tc.stderr, "\n"); first == tc.stderr && !strings.Contains(said, tc.stderr) {
+					t.Errorf("%s: %q lost what rbd said: %q", how, said, tc.stderr)
+				}
+
 				if strings.Contains(said, secret[:9]) {
 					t.Fatalf("%s: the error quotes the key: %s", how, said)
 				}
@@ -91,5 +98,24 @@ func TestARefusedLoginNamesItsKeyringAndNeverItsKey(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// THE LOGIN IS READ WHERE BILLET PUTS IT, though an identity is spelled as an option is.
+func TestTheLoginIsReadInPairsFromTheFront(t *testing.T) {
+	t.Parallel()
+
+	for name, tc := range map[string]struct {
+		args        []string
+		id, keyring string
+	}{
+		"all of it": {[]string{"rbd", "-m", "192.0.2.1", "--id", "site", "--conf", "/c", "--keyring", "/k", "ls"}, "site", "/k"},
+		"an identity spelled as an option": {[]string{"rbd", "--id", "--keyring", "--conf", "/c", "--keyring", "/k", "ls"},
+			"--keyring", "/k"},
+		"no keyring, and a command that spells one": {[]string{"rbd", "--id", "site", "ls", "--keyring", "/other"}, "site", ""},
+	} {
+		if id, keyring := loginOf(tc.args); id != tc.id || keyring != tc.keyring {
+			t.Errorf("%s: loginOf = %q, %q, want %q, %q", name, id, keyring, tc.id, tc.keyring)
+		}
 	}
 }
