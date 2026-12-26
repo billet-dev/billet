@@ -547,7 +547,8 @@ func newCompletionPull(t *testing.T, accept string, report string, store *fakeCo
 		t.Fatal(err)
 	}
 	body := strings.Replace(string(cfg), "  firecracker:\n",
-		"  lock_dir: "+t.TempDir()+"\n  firecracker:\n    kernel_dir: "+fixture.kernelDir+"\n", 1) + "images:\n  accept: [" + accept + "]\n"
+		"  lock_dir: "+t.TempDir()+"\n  firecracker:\n    kernel_dir: "+fixture.kernelDir+
+			"\n    chroot_base: "+t.TempDir()+"\n", 1) + "images:\n  accept: [" + accept + "]\n"
 	if err := os.WriteFile(fixture.cfgPath, []byte(body), 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -1056,7 +1057,7 @@ func TestTheProbeLockIsHeldThroughoutACompletionOnARoot(t *testing.T) {
 	var points []string
 	probe := func(point string) func() {
 		return func() {
-			lock, err := takeProbeLock(cfg.Node.LockDir, deployment)
+			lock, err := takeProbeLock(cfg.Node.LockDir, cfg.Node.Firecracker.ChrootBase, deployment)
 			if err == nil {
 				if releaseErr := lock.release(); releaseErr != nil {
 					t.Error(releaseErr)
@@ -1073,7 +1074,14 @@ func TestTheProbeLockIsHeldThroughoutACompletionOnARoot(t *testing.T) {
 	}
 	store.onRemove = probe("removal")
 	run.fixture.publisher.onImport = probe("publication")
-	run.backend.onLaunch = probe("launch")
+	atLaunch := probe("launch")
+	run.backend.onLaunch = func() {
+		// THE LOCK DIRECTORY REPLACED UNDER IT lets no other in (#2421).
+		if err := os.RemoveAll(cfg.Node.LockDir); err != nil {
+			t.Error(err)
+		}
+		atLaunch()
+	}
 
 	if err := run.pull(t); err != nil {
 		t.Fatalf("images pull: %v", err)
@@ -1109,7 +1117,8 @@ func TestAPullThatLostTheProbeLockLeavesTheRootsAlone(t *testing.T) {
 			t.Fatalf("move the lock's name: %v", err)
 		}
 
-		other, err := takeProbeLock(cfg.Node.LockDir, deployment)
+		// A billet before the lock beside the microVMs, the one that still can (#2421).
+		other, err := takeNamedLock(path)
 		if err != nil {
 			t.Fatalf("the other pull could not take the lock: %v", err)
 		}
@@ -1204,7 +1213,7 @@ func TestAnIncompleteGenerationIsNotMarkedVerified(t *testing.T) {
 	accepted := []config.ImageComponent{config.ComponentGoogleChrome}
 
 	err := refuseIncomplete(t.Context(), asPublished, "billet images promote", "ubuntu-2404-x64",
-		"g20260901000000", accepted)
+		"g20260901000000", accepted, false)
 	if err == nil || !strings.Contains(err.Error(), "lacks google-chrome, which this deployment accepts") {
 		t.Fatalf("got %v, want the incomplete generation refused", err)
 	}
@@ -1215,8 +1224,20 @@ func TestAnIncompleteGenerationIsNotMarkedVerified(t *testing.T) {
 		"left nothing out": {},
 	} {
 		if err := refuseIncomplete(t.Context(), reader, "billet images promote", "ubuntu-2404-x64",
-			"g20260901000000", accepted); err != nil {
+			"g20260901000000", accepted, false); err != nil {
 			t.Errorf("%s: refused: %v", name, err)
+		}
+	}
+
+	// ONE CARRYING WHAT THE DEPLOYMENT STOPPED ACCEPTING is refused where no person asked for it (#2416), which
+	// says nothing of the image.
+	carries := fakeComponentsReader{record: ceph.GenerationComponents{LeftOut: []string{"google-chrome"},
+		Installed: map[string]string{"google-chrome": "155"}}, found: true}
+
+	for _, exact := range []bool{true, false} {
+		err := refuseIncomplete(t.Context(), carries, "billet images verify", "ubuntu-2404-x64", "g20260901000000", nil, exact)
+		if (err != nil) != exact || errors.Is(err, errImageFailed) {
+			t.Errorf("exact %t: a generation carrying what is no longer accepted answered %v", exact, err)
 		}
 	}
 }

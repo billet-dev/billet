@@ -2,7 +2,9 @@ package ceph
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -159,4 +161,199 @@ func verifiedClient(t *testing.T, f *verifiedFake) *Client {
 	}
 
 	return c
+}
+
+// WHAT A NODE OWES A VERIFICATION is its own newest import nobody verified, of this contract, still
+// there, and newer than what is verified (#2416).
+func TestWhatANodeOwesAVerification(t *testing.T) {
+	const early, late = "g20260814072427", "g20260815033431"
+
+	owes := func(gen, node string) string { return OwedKey + "." + gen + "  " + node }
+	speaks := func(gen, contract string) string { return GuestContractKey + "." + gen + "  " + contract }
+	passed := func(gen string) string { return VerifiedKey + "." + gen + "  2026-08-15T03:34:31Z" }
+
+	for name, tc := range map[string]struct {
+		meta  []string
+		snaps []string
+		want  string
+	}{
+		"its newest":              {[]string{owes(early, "n1"), owes(late, "n1"), speaks(early, "7"), speaks(late, "7")}, []string{early, late}, late},
+		"over an older verified":  {[]string{owes(late, "n1"), speaks(late, "7"), passed(early), speaks(early, "7")}, []string{early, late}, late},
+		"under a newer verified":  {[]string{owes(early, "n1"), speaks(early, "7"), passed(late), speaks(late, "7")}, []string{early, late}, ""},
+		"verified though owed":    {[]string{owes(late, "n1"), speaks(late, "7"), passed(late)}, []string{late}, ""},
+		"another node's":          {[]string{owes(late, "n2"), speaks(late, "7")}, []string{late}, ""},
+		"another contract's":      {[]string{owes(late, "n1"), speaks(late, "6")}, []string{late}, ""},
+		"one that is gone":        {[]string{owes(late, "n1"), speaks(late, "7")}, []string{early}, ""},
+		"unverified and not owed": {[]string{speaks(late, "7")}, []string{late}, ""},
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := &verifiedFake{meta: tc.meta, snapshots: tc.snaps}
+
+			got, found, err := verifiedClient(t, f).OwedVerification(t.Context(), "ubuntu-2404-x64", "7", "n1")
+			if err != nil || found != (tc.want != "") || got.Name != tc.want {
+				t.Errorf("owed %q (found %v, %v), want %q", got.Name, found, err, tc.want)
+			}
+		})
+	}
+}
+
+// AN IMPORT THAT IS TO BE VERIFIED SAYS SO BEFORE ITS SNAPSHOT EXISTS, or an interruption between the
+// two would leave a generation nothing verifies; one that cannot say so makes none.
+func TestAnImportRecordsTheVerificationItIsOwedFirst(t *testing.T) {
+	raw, device := stageRaw(t, "content")
+	f := &importFake{device: device}
+
+	gen, err := importClient(t, f).ImportCompletedGeneration(t.Context(), "ubuntu-2404-x64", raw, "x86_64",
+		"2.336.0", "", "7", nil, "n1", importAt)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	owed, made := -1, -1
+	for i, call := range f.calls {
+		if matchesCall(call, []string{"image-meta", "set", OwedKey + "." + gen, "n1"}) {
+			owed = i
+		}
+		if matchesCall(call, []string{"snap", "create", "ubuntu-2404-x64@" + gen}) {
+			made = i
+		}
+	}
+
+	if owed < 0 || made < owed {
+		t.Errorf("owed recorded at call %d and the snapshot made at %d, want it recorded first", owed, made)
+	}
+
+	refused := &importFake{device: device, failMetaSetKey: OwedKey + "." + gen}
+	if _, err := importClient(t, refused).ImportCompletedGeneration(t.Context(), "ubuntu-2404-x64", raw, "x86_64",
+		"2.336.0", "", "7", nil, "n1", importAt); err == nil || refused.ranWith("snap", "create") {
+		t.Errorf("an import that could not say what it is owed answered %v, want nothing made", err)
+	}
+}
+
+// A GENERATION TAKEN BACK IS OWED NOTHING, forgotten before its verification is withdrawn: an
+// interruption between the two leaves it verified, never one a refresh verifies again. A
+// verification that passes forgets it too.
+func TestAGenerationTakenBackOrVerifiedIsOwedNothing(t *testing.T) {
+	const exact, gen = "ubuntu-2404-x64@g20260815041709", "g20260815041709"
+
+	f := &importFake{}
+	client := importClient(t, f)
+
+	if err := client.UnmarkVerified(t.Context(), exact); err != nil {
+		t.Fatal(err)
+	}
+
+	forgot, withdrew := -1, -1
+	for i, call := range f.calls {
+		if matchesCall(call, []string{"image-meta", "remove", OwedKey + "." + gen}) {
+			forgot = i
+		}
+		if matchesCall(call, []string{"image-meta", "remove", VerifiedKey + "." + gen}) {
+			withdrew = i
+		}
+	}
+
+	if forgot < 0 || withdrew < forgot {
+		t.Errorf("forgot at call %d and withdrew at %d, want what it is owed forgotten first", forgot, withdrew)
+	}
+
+	verified := &importFake{}
+	if err := importClient(t, verified).markVerified(t.Context(), "ubuntu-2404-x64", gen, importAt); err != nil {
+		t.Fatal(err)
+	}
+
+	if !verified.ranWith("image-meta", "remove", OwedKey+"."+gen) {
+		t.Error("a generation that passed is still owed a verification")
+	}
+}
+
+// owedFake is an importFake that answers what a generation is owed, "" for nothing.
+type owedFake struct {
+	*importFake
+	owed string
+	err  error
+}
+
+func (f *owedFake) run(ctx context.Context, bin string, args []string) ([]byte, error) {
+	out, err := f.importFake.run(ctx, bin, args)
+
+	if key := args[len(args)-1]; !slices.Contains(args, "get") || !strings.HasPrefix(key, OwedKey+".") {
+		return out, err
+	}
+
+	switch {
+	case f.err != nil:
+		return nil, f.err
+	case f.owed == "":
+		return nil, errors.New("rbd: (2) No such file or directory")
+	default:
+		return []byte(f.owed + "\n"), nil
+	}
+}
+
+// A VERIFICATION RUN BECAUSE IT WAS OWED IS RECORDED ONLY WHILE IT IS (#2416), read under the publish lock: one
+// a person took back while its probe booted stays taken back. One a person asked for owes nobody.
+func TestAVerificationIsRecordedOnlyWhileItIsOwed(t *testing.T) {
+	const gen = "g20260815033431"
+
+	for name, tc := range map[string]struct {
+		asked, owed string
+		err         error
+		recorded    bool
+	}{
+		"still owed":           {asked: "n1", owed: "n1", recorded: true},
+		"taken back":           {asked: "n1"},
+		"another node's":       {asked: "n1", owed: "n2"},
+		"could not be read":    {asked: "n1", owed: "n1", err: errors.New("rbd did not answer")},
+		"asked for by someone": {recorded: true},
+	} {
+		f := &owedFake{importFake: &importFake{snapshots: []string{gen}}, owed: tc.owed, err: tc.err}
+
+		c, err := New(valid(), WithBinary("/usr/bin/rbd"), WithCephBinary("/usr/bin/ceph"), withRunner(f.run))
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		err = c.RecordVerification(t.Context(), "ubuntu-2404-x64", gen, "", "7", true, false, tc.asked, importAt)
+		if (err == nil) != tc.recorded || f.appliedMetadata[VerifiedKey+"."+gen] != tc.recorded {
+			t.Errorf("%s: answered %v and recorded %t, want recorded %t", name, err,
+				f.appliedMetadata[VerifiedKey+"."+gen], tc.recorded)
+		}
+
+		locked, read := callOf(f.calls, "lock", "add"), callOf(f.calls, "get", OwedKey+"."+gen)
+		if tc.asked != "" && (locked < 0 || read < locked) {
+			t.Errorf("%s: what is owed was read at call %d and the lock taken at %d", name, read, locked)
+		}
+
+		// THE LOCK IS HELD UNTIL IT IS RECORDED, and a refusal records nothing at all.
+		wrote, released := callOf(f.calls, "image-meta", "set", VerifiedKey+"."+gen), callOf(f.calls, "lock", "rm")
+		if tc.recorded && (wrote < read || released < wrote) {
+			t.Errorf("%s: read at call %d, recorded at %d and released at %d", name, read, wrote, released)
+		}
+
+		if !tc.recorded && callOf(f.calls, "image-meta", "set") >= 0 {
+			t.Errorf("%s: something was recorded; billet ran %v", name, f.calls)
+		}
+	}
+}
+
+// AND IT IS FORGOTTEN UNDER THE SAME LOCK, so the two never cross.
+func TestAVerificationIsForgottenUnderThePublishLock(t *testing.T) {
+	const gen = "g20260815033431"
+
+	f := &importFake{}
+	if err := importClient(t, f).ForgiveVerification(t.Context(), "ubuntu-2404-x64", gen); err != nil {
+		t.Fatal(err)
+	}
+
+	locked, forgot, released := callOf(f.calls, "lock", "add"), callOf(f.calls, "image-meta", "remove", OwedKey+"."+gen),
+		callOf(f.calls, "lock", "rm")
+	if locked < 0 || forgot < locked || released < forgot {
+		t.Errorf("locked at call %d, forgot at %d and released at %d, want them in that order", locked, forgot, released)
+	}
+}
+
+// callOf is the first of calls holding every one of want, -1 for none.
+func callOf(calls [][]string, want ...string) int {
+	return slices.IndexFunc(calls, func(call []string) bool { return matchesCall(call, want) })
 }

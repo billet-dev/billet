@@ -16,6 +16,12 @@ import (
 // every week and the fleet went on booting whatever somebody last typed.
 const VerifiedKey = "billet.verified"
 
+// OwedKey records, per generation, the node that imported it to verify it next and has not
+// said whether it passes (#2416). Written before the generation exists, and removed by a
+// verification, by the image's own failure of one, and by an operator's unpromote, so a
+// generation a person or its guest ruled out is never verified again for it.
+const OwedKey = "billet.verification_owed"
+
 // Verified is the generation reference a tier can name to mean "the newest one that
 // was proved to work with this node's guest contract".
 //
@@ -106,7 +112,90 @@ func (c *Client) markVerified(
 		return fmt.Errorf("ceph: record %s@%s as verified: %w", name, generation, err)
 	}
 
+	// BEST EFFORT: what is verified is never read as owed (OwedVerification).
+	c.removeGenerationMetadata(ctx, name, generation, OwedKey)
+
 	return nil
+}
+
+// ForgiveVerification forgets that image@generation is owed a verification, because one said
+// it does not pass. One that owed none is no error. Under the publish lock, so one that is being
+// recorded (RecordVerification) either reads it forgotten or was recorded first.
+func (c *Client) ForgiveVerification(ctx context.Context, image, generation string) (err error) {
+	// ONE CLUSTER FOR EVERY STEP (#2369).
+	ctx, pinErr := c.pinOperation(ctx)
+	if pinErr != nil {
+		return pinErr
+	}
+
+	lock, lockErr := c.TakePublishLock(ctx, time.Now())
+	if lockErr != nil {
+		return fmt.Errorf("ceph: could not forget the verification %s@%s is owed because the publish lock "+
+			"is held, so the next refresh runs it again: %w", image, generation, lockErr)
+	}
+
+	defer func() {
+		releaseCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), c.wait)
+		defer cancel()
+
+		if releaseErr := lock.Release(releaseCtx); releaseErr != nil && err == nil {
+			err = releaseErr
+		}
+	}()
+
+	return c.forgiveVerification(ctx, image, generation)
+}
+
+// forgiveVerification is ForgiveVerification while its caller holds the publish lock.
+func (c *Client) forgiveVerification(ctx context.Context, image, generation string) error {
+	if err := checkCloneName(image); err != nil {
+		return err
+	}
+
+	if _, ok := ParseGeneration(generation); !ok {
+		return fmt.Errorf("ceph: %q is not a generation billet published", generation)
+	}
+
+	if _, err := c.rbdCmd(ctx, false, "-p", c.cfg.ImagePool, "image-meta", "remove", image,
+		OwedKey+"."+generation); err != nil && !isNoSuchFile(err) {
+		return fmt.Errorf("ceph: forget the verification %s@%s is owed: %w", image, generation, err)
+	}
+
+	return nil
+}
+
+// OwedVerification is the newest live generation of image that speaks contract, that node
+// imported to verify and has not said of whether it passes, and that is newer than every
+// verified one: an older one's verification would move nothing.
+func (c *Client) OwedVerification(
+	ctx context.Context,
+	image, contract, node string,
+) (Generation, bool, error) {
+	// ONE CLUSTER FOR BOTH READS (#2369).
+	ctx, err := c.pinOperation(ctx)
+	if err != nil {
+		return Generation{}, false, err
+	}
+
+	if strings.TrimSpace(contract) == "" || node == "" {
+		return Generation{}, false, fmt.Errorf("ceph: what %s owes a verification needs a contract and a node", image)
+	}
+
+	owed, found, err := c.selectGeneration(ctx, image, contract, owedBy(node))
+	if err != nil || !found {
+		return Generation{}, false, err
+	}
+
+	verified, marked, err := c.NewestVerifiedForContract(ctx, image, contract)
+	if err != nil {
+		return Generation{}, false, err
+	}
+
+	if marked && !owed.Built.After(verified.Built) {
+		return Generation{}, false, nil
+	}
+
+	return owed, true, nil
 }
 
 // UnmarkVerified withdraws that claim, which is how a fleet is rolled back.
@@ -140,6 +229,11 @@ func (c *Client) UnmarkVerified(ctx context.Context, image string) (err error) {
 			err = releaseErr
 		}
 	}()
+
+	// WHAT IT IS OWED FIRST: a refresh would otherwise verify again what a person took back.
+	if err := c.forgiveVerification(ctx, name, generation); err != nil {
+		return err
+	}
 
 	if _, err := c.rbdCmd(ctx, false, "-p", c.cfg.ImagePool, "image-meta", "remove", name,
 		VerifiedKey+"."+generation); err != nil {
@@ -206,6 +300,24 @@ func (c *Client) newestGeneration(
 	image, contract string,
 	verifiedOnly bool,
 ) (Generation, bool, error) {
+	return c.selectGeneration(ctx, image, contract, func(verified bool, _ string) bool {
+		return verified || !verifiedOnly
+	})
+}
+
+// owedBy admits a generation node owes a verification.
+func owedBy(node string) func(bool, string) bool {
+	return func(_ bool, owed string) bool { return owed == node }
+}
+
+// selectGeneration is the newest live generation of image that admit takes, given whether it is
+// verified and the node that owes it a verification, that speaks contract where one is named,
+// and that is not another machine's.
+func (c *Client) selectGeneration(
+	ctx context.Context,
+	image, contract string,
+	admit func(verified bool, owedBy string) bool,
+) (Generation, bool, error) {
 	name, _, _ := strings.Cut(strings.TrimSpace(image), "@")
 	if name == "" {
 		return Generation{}, false, fmt.Errorf("ceph: no image to resolve")
@@ -241,6 +353,7 @@ func (c *Client) newestGeneration(
 
 	verified := map[string]bool{}
 	contracts := map[string]string{}
+	owed := map[string]string{}
 	arches := parseGenerationArches(out)
 
 	// THE TABLE IS PARSED RATHER THAN ASKED PER KEY, because the generations are not
@@ -261,6 +374,12 @@ func (c *Client) newestGeneration(
 			continue
 		}
 
+		if generation, isOwed := strings.CutPrefix(key, OwedKey+"."); isOwed {
+			owed[generation] = strings.TrimSpace(value)
+
+			continue
+		}
+
 		if generation, isContract := strings.CutPrefix(key, GuestContractKey+"."); isContract {
 			if _, isGeneration := ParseGeneration(generation); isGeneration {
 				contracts[generation] = strings.TrimSpace(value)
@@ -276,7 +395,7 @@ func (c *Client) newestGeneration(
 	for generation := range live {
 		gen, _ := ParseGeneration(generation)
 
-		if verifiedOnly && !verified[gen.Name] {
+		if !admit(verified[gen.Name], owed[gen.Name]) {
 			continue
 		}
 		if contract != "" && contracts[gen.Name] != contract {
@@ -319,10 +438,15 @@ func (c *Client) newestGeneration(
 // against whatever it happens to be configured with, which is the state this
 // function exists to prevent. The second case is refused unless the caller has
 // been told to allow it.
+//
+// owedBy names the node a verification was run for because it owed one (OwedKey), empty for one a
+// person asked for: it is recorded only while the node still owes it, or a person who took the
+// generation back while its probe booted would find it verified again.
 func (c *Client) RecordVerification(
 	ctx context.Context,
 	image, generation, kernel, guestContract string,
 	paired, allowUnpaired bool,
+	owedBy string,
 	at time.Time,
 ) (err error) {
 	// ONE CLUSTER FOR EVERY STEP (#2369): what it reads and what it changes or removes are answered by the
@@ -396,6 +520,12 @@ func (c *Client) RecordVerification(
 			"still booted because a clone outlives the snapshot it came from", image, generation)
 	}
 
+	if owedBy != "" {
+		if err := c.stillOwed(ctx, image, generation, owedBy); err != nil {
+			return err
+		}
+	}
+
 	// THE PAIRING FIRST, so a failure between the two leaves the generation
 	// unverified rather than verified-and-unpaired. Unverified is a state nothing
 	// acts on; verified-and-unpaired is one every node acts on wrongly.
@@ -414,4 +544,21 @@ func (c *Client) RecordVerification(
 	}
 
 	return c.markVerified(ctx, image, generation, at)
+}
+
+// stillOwed refuses unless node owes image@generation a verification, read while its caller holds
+// the publish lock.
+func (c *Client) stillOwed(ctx context.Context, image, generation, node string) error {
+	out, err := c.rbdCmd(ctx, false, "-p", c.cfg.ImagePool, "image-meta", "get", image, OwedKey+"."+generation)
+	if err != nil && !isNoSuchFile(err) {
+		return fmt.Errorf("ceph: read the verification %s@%s is owed: %w", image, generation, err)
+	}
+
+	if err != nil || strings.TrimSpace(string(out)) != node {
+		return fmt.Errorf("ceph: %s@%s passed, and is not marked verified: the verification %s owed it was "+
+			"settled while it ran, by an unpromote or by another verification of it; `billet images verify` "+
+			"by hand marks it", image, generation, node)
+	}
+
+	return nil
 }

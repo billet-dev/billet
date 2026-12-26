@@ -106,7 +106,7 @@ func RefreshPaths(env cli.Env, cfg *config.Config, cfgPath string) []unitpath.Ne
 			Why: "where a node with no certificate keeps its deployment identity"})
 	}
 
-	needs = append(needs, probeLockNeed(cfg))
+	needs = append(needs, probeLockNeeds(cfg)...)
 
 	// THE HOST'S GENERATION-MAP LOCK, which a pull holds while it reads a golden
 	// image's generation, as the node's cache store holds it for its own checks.
@@ -147,42 +147,51 @@ func certificateLoads(cfg *config.Config) bool {
 	return err == nil && bundle != nil
 }
 
-// probeLockNeed is the verification lock, named for the deployment the probe
-// belongs to. Reported from the identity the host already has, never minted;
-// exercised through verifyDeploymentID, so an exercise mints one where, and only
-// where, the verification itself would.
-func probeLockNeed(cfg *config.Config) unitpath.Need {
-	need := unitpath.Need{Access: unitpath.Lock,
-		Why: "the lock that keeps two verifications from being one microVM",
-		Take: func(context.Context) (func() error, error) {
-			deployment, err := verifyDeploymentID(cfg)
-			if err != nil {
-				return nil, err
-			}
-
-			lock, err := takeProbeLock(cfg.Node.LockDir, deployment)
-			if errors.Is(err, errProbeLockContended) {
-				return unitpath.NothingHeld, nil
-			}
-
-			if err != nil {
-				return nil, err
-			}
-
-			return nil, lock.release()
-		}}
-
+// probeLockNeeds are the verification's two locks, each named for the deployment the probe
+// belongs to and exercised on its own, so one another verification holds hides nothing about
+// the other. Reported from the identity the host already has, never minted; exercised through
+// verifyDeploymentID, so an exercise mints one where, and only where, the verification would.
+func probeLockNeeds(cfg *config.Config) []unitpath.Need {
 	deployment, known, err := app.PeekNodeDeploymentID(cfg)
+	unknown := ""
 
 	switch {
 	case err != nil:
-		need.Path, need.Unknown = probeLockPath(cfg.Node.LockDir, "<deployment>"), err.Error()
+		deployment, unknown = "<deployment>", err.Error()
 	case !known:
-		need.Path = probeLockPath(cfg.Node.LockDir, "<deployment>")
-		need.Unknown = "this host has no deployment identity yet, and the first verification mints one"
-	default:
-		need.Path = probeLockPath(cfg.Node.LockDir, deployment)
+		deployment = "<deployment>"
+		unknown = "this host has no deployment identity yet, and the first verification mints one"
 	}
 
-	return need
+	need := func(path, why string, take func(deployment string) (*probeLock, error)) unitpath.Need {
+		return unitpath.Need{Path: path, Access: unitpath.Lock, Why: why, Unknown: unknown,
+			Take: func(context.Context) (func() error, error) {
+				deployment, err := verifyDeploymentID(cfg)
+				if err != nil {
+					return nil, err
+				}
+
+				lock, err := take(deployment)
+				if errors.Is(err, errProbeLockContended) {
+					return unitpath.NothingHeld, nil
+				}
+
+				if err != nil {
+					return nil, err
+				}
+
+				return nil, lock.release()
+			}}
+	}
+
+	chrootBase := cfg.Node.Firecracker.ChrootBase
+
+	return []unitpath.Need{
+		need(vmsLockPath(chrootBase, deployment), "the lock beside the microVMs that keeps two verifications from being one",
+			func(deployment string) (*probeLock, error) { return takeVMsLock(chrootBase, deployment) }),
+		need(probeLockPath(cfg.Node.LockDir, deployment), "the lock that keeps out a verification of a billet before it",
+			func(deployment string) (*probeLock, error) {
+				return takeNamedLock(probeLockPath(cfg.Node.LockDir, deployment))
+			}),
+	}
 }

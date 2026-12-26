@@ -254,8 +254,9 @@ func nextCompletion(ctx context.Context, store componentsChecker, ref, image str
 			}
 
 			return fmt.Sprintf("the newer generation %s matches what this deployment accepts and "+
-				"@verified has not moved onto it, which no refresh retries while the channel is "+
-				"unchanged; `billet images verify %s@%s` proves it", newest.Name, image, newest.Name)
+				"@verified has not moved onto it; a refresh retries that only on the node whose pull "+
+				"was cut short before it could say whether it passes, and `billet images verify %s@%s` "+
+				"proves it now", newest.Name, image, newest.Name)
 		}
 	}
 

@@ -268,7 +268,7 @@ func TestReapRemovesEveryMetadataKeyOfTheGenerationsItRemoves(t *testing.T) {
 		t.Fatalf("reap: %v", err)
 	}
 
-	for _, key := range []string{VerifiedKey, RunnerVersionKey, KernelKey, GuestContractKey, ComponentsKey,
+	for _, key := range []string{VerifiedKey, OwedKey, RunnerVersionKey, KernelKey, GuestContractKey, ComponentsKey,
 		ChromeKey, ChromeRefusedKey, ArchKey} {
 		want := key + ".g20260814072427"
 

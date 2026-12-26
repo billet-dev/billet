@@ -44,7 +44,7 @@ func TestTheProbeLockRefusesAnIdentityThatWouldMoveIt(t *testing.T) {
 
 	outside := filepath.Join(filepath.Dir(dir), "taken.lock")
 
-	_, err := takeProbeLock(dir, escaping)
+	_, err := takeProbeLock(dir, besideVMs(dir), escaping)
 	if err == nil {
 		t.Fatal("the probe lock accepted an identity that puts the file it locks outside " +
 			"the directory it was configured into, silently, so nothing else aiming at " +
@@ -69,7 +69,7 @@ func TestTheProbeLockIsHeldForAMintedIdentity(t *testing.T) {
 
 	dir := t.TempDir()
 
-	lock, err := takeProbeLock(dir, nodeDeployment)
+	lock, err := takeProbeLock(dir, besideVMs(dir), nodeDeployment)
 	if err != nil {
 		t.Fatalf("takeProbeLock: %v", err)
 	}
@@ -109,7 +109,7 @@ func TestASecondVerificationOnThisMachineIsRefused(t *testing.T) {
 
 	dir := t.TempDir()
 
-	held, err := takeProbeLock(dir, nodeDeployment)
+	held, err := takeProbeLock(dir, besideVMs(dir), nodeDeployment)
 	if err != nil {
 		t.Fatalf("take the first lock: %v", err)
 	}
@@ -129,7 +129,7 @@ func TestASecondVerificationOnThisMachineIsRefused(t *testing.T) {
 		}
 	})
 
-	second, err := takeProbeLock(dir, nodeDeployment)
+	second, err := takeProbeLock(dir, besideVMs(dir), nodeDeployment)
 	if err == nil {
 		if releaseErr := second.release(); releaseErr != nil {
 			t.Errorf("release the second lock: %v", releaseErr)
@@ -155,7 +155,7 @@ func TestASecondVerificationOnThisMachineIsRefused(t *testing.T) {
 		t.Fatalf("release the first lock: %v", err)
 	}
 
-	after, err := takeProbeLock(dir, nodeDeployment)
+	after, err := takeProbeLock(dir, besideVMs(dir), nodeDeployment)
 	if err != nil {
 		t.Fatalf("the lock stayed held after it was released: %v", err)
 	}
@@ -176,7 +176,7 @@ func TestReleasingTheProbeLockReleasesItWhileADuplicateIsOpen(t *testing.T) {
 
 	dir := t.TempDir()
 
-	held, err := takeProbeLock(dir, nodeDeployment)
+	held, err := takeProbeLock(dir, besideVMs(dir), nodeDeployment)
 	if err != nil {
 		t.Fatalf("take the lock: %v", err)
 	}
@@ -196,7 +196,7 @@ func TestReleasingTheProbeLockReleasesItWhileADuplicateIsOpen(t *testing.T) {
 		t.Fatalf("release: %v", err)
 	}
 
-	after, err := takeProbeLock(dir, nodeDeployment)
+	after, err := takeProbeLock(dir, besideVMs(dir), nodeDeployment)
 	if err != nil {
 		t.Fatalf("the lock stayed held by a descriptor that shares it: %v", err)
 	}
@@ -230,7 +230,7 @@ func TestAProbeLockWhoseNameMovedIsTakenAgainUnlessAnotherHoldsIt(t *testing.T) 
 
 		dir := t.TempDir()
 
-		first, err := takeProbeLock(dir, nodeDeployment)
+		first, err := takeProbeLock(dir, besideVMs(dir), nodeDeployment)
 		if err != nil {
 			t.Fatalf("take the lock: %v", err)
 		}
@@ -259,7 +259,7 @@ func TestAProbeLockWhoseNameMovedIsTakenAgainUnlessAnotherHoldsIt(t *testing.T) 
 			t.Errorf("the descriptor the re-take replaced is still open (%v), holding a lock on a file nobody can name", err)
 		}
 
-		if second, err := takeProbeLock(dir, nodeDeployment); err == nil {
+		if second, err := takeNamedLock(probeLockPath(dir, nodeDeployment)); !errors.Is(err, errProbeLockContended) {
 			if err := second.release(); err != nil {
 				t.Errorf("release: %v", err)
 			}
@@ -273,7 +273,7 @@ func TestAProbeLockWhoseNameMovedIsTakenAgainUnlessAnotherHoldsIt(t *testing.T) 
 
 		dir := t.TempDir()
 
-		first, err := takeProbeLock(dir, nodeDeployment)
+		first, err := takeProbeLock(dir, besideVMs(dir), nodeDeployment)
 		if err != nil {
 			t.Fatalf("take the lock: %v", err)
 		}
@@ -283,7 +283,8 @@ func TestAProbeLockWhoseNameMovedIsTakenAgainUnlessAnotherHoldsIt(t *testing.T) 
 			t.Fatal(err)
 		}
 
-		second, err := takeProbeLock(dir, nodeDeployment)
+		// A BILLET BEFORE THE LOCK BESIDE THE MICROVMS, which takes this one alone.
+		second, err := takeNamedLock(probeLockPath(dir, nodeDeployment))
 		if err != nil {
 			t.Fatalf("the recreated name was not lockable, so this does not stage the race: %v", err)
 		}
@@ -322,6 +323,11 @@ func TestTakingTheProbeLockRetakesANameMovedUnderIt(t *testing.T) {
 			opened := 0
 
 			probeLockOpened = func(path string, _ *os.File) {
+				// THE LOCK DIRECTORY'S OWN: the one beside the microVMs is not a unit's to move.
+				if filepath.Dir(path) != dir {
+					return
+				}
+
 				opened++
 				if opened > tc.moves {
 					return
@@ -337,7 +343,7 @@ func TestTakingTheProbeLockRetakesANameMovedUnderIt(t *testing.T) {
 			}
 			t.Cleanup(func() { probeLockOpened = nil })
 
-			lock, err := takeProbeLock(dir, nodeDeployment)
+			lock, err := takeProbeLock(dir, besideVMs(dir), nodeDeployment)
 			if tc.refuse {
 				if err == nil {
 					if err := lock.release(); err != nil {
@@ -387,7 +393,7 @@ func TestTakingTheProbeLockRetakesANameMovedUnderIt(t *testing.T) {
 func TestARetakeWhoseNameMovesAgainIsNotAHold(t *testing.T) {
 	dir := t.TempDir()
 
-	lock, err := takeProbeLock(dir, nodeDeployment)
+	lock, err := takeProbeLock(dir, besideVMs(dir), nodeDeployment)
 	if err != nil {
 		t.Fatalf("take the lock: %v", err)
 	}
@@ -435,5 +441,103 @@ func TestARetakeWhoseNameMovesAgainIsNotAHold(t *testing.T) {
 
 	if _, err := retaken.Stat(); !errors.Is(err, os.ErrClosed) {
 		t.Errorf("the failed re-take's descriptor answers Stat with %v, want it closed", err)
+	}
+}
+
+// besideVMs is a chroot base of a test's own, apart from its lock directory.
+func besideVMs(dir string) string { return dir + ".vms" }
+
+// REPLACING THE LOCK DIRECTORY LETS NO SECOND VERIFICATION IN (#2421), however often: one paused
+// between asking whether it holds the lock and destroying the probe by its name would otherwise
+// destroy the other's. Once the first ends, the next is let in.
+func TestReplacingTheLockDirectoryLetsNoSecondVerificationIn(t *testing.T) {
+	t.Parallel()
+
+	dir := t.TempDir()
+
+	first, err := takeProbeLock(dir, besideVMs(dir), nodeDeployment)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if err := first.hold(); err != nil {
+		t.Fatal(err)
+	}
+
+	for range 2 {
+		if err := os.RemoveAll(dir); err != nil {
+			t.Fatal(err)
+		}
+
+		if err := os.Mkdir(dir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+
+		second, err := takeProbeLock(dir, besideVMs(dir), nodeDeployment)
+		if !errors.Is(err, errProbeLockContended) {
+			t.Errorf("a second verification over a replaced lock directory: %v, want it refused as contended", err)
+		}
+
+		if err := second.release(); err != nil {
+			t.Error(err)
+		}
+	}
+
+	if err := first.release(); err != nil {
+		t.Fatal(err)
+	}
+
+	next, err := takeProbeLock(dir, besideVMs(dir), nodeDeployment)
+	if err != nil {
+		t.Fatalf("the lock stayed held after its verification ended: %v", err)
+	}
+
+	if err := next.release(); err != nil {
+		t.Error(err)
+	}
+}
+
+// A CHROOT BASE REPLACED UNDER A VERIFICATION ends its hold, and one refused by the first lock
+// lets the second go.
+func TestTheLockBesideTheMicroVMsIsHeldOrLetGo(t *testing.T) {
+	t.Parallel()
+
+	dir := t.TempDir()
+
+	old, err := takeNamedLock(probeLockPath(dir, nodeDeployment))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if _, err := takeProbeLock(dir, besideVMs(dir), nodeDeployment); !errors.Is(err, errProbeLockContended) {
+		t.Errorf("beside an earlier billet's verification: %v, want contended", err)
+	}
+
+	if err := old.release(); err != nil {
+		t.Fatal(err)
+	}
+
+	lock, err := takeProbeLock(dir, besideVMs(dir), nodeDeployment)
+	if err != nil {
+		t.Fatalf("a refusal kept the lock beside the microVMs: %v", err)
+	}
+
+	if err := os.RemoveAll(besideVMs(dir)); err != nil {
+		t.Fatal(err)
+	}
+
+	// THE LOCK DIRECTORY'S IS STILL ITS OWN, so only the other can say so.
+	if err := lock.named(); err != nil {
+		t.Fatal(err)
+	}
+
+	for what, err := range map[string]error{"hold": lock.hold(), "kept": lock.kept()} {
+		if err == nil || !strings.Contains(err.Error(), "was removed while this verification held it") {
+			t.Errorf("%s() over a removed chroot base = %v, want the removal named", what, err)
+		}
+	}
+
+	if err := lock.release(); err != nil {
+		t.Error(err)
 	}
 }

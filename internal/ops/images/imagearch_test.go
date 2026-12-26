@@ -156,6 +156,10 @@ func TestARefreshWhoseChannelCarriesNoImageForThisMachineDoesNothing(t *testing.
 		return nil, fmt.Errorf("%w: lists [x86_64]", imagesource.ErrNoImageForMachine)
 	}
 
+	restoreStore := openRefreshStore
+	t.Cleanup(func() { openRefreshStore = restoreStore })
+	openRefreshStore = func(*config.Config) (refreshStore, error) { return fakeRefreshStore{}, nil }
+
 	pulled := false
 	restorePull := refreshPull
 	t.Cleanup(func() { refreshPull = restorePull })

@@ -64,6 +64,7 @@ type generationPublisher interface {
 		ctx context.Context,
 		image, rawPath, machine, runnerVersion, kernel, guestContract string,
 		components *ceph.GenerationComponents,
+		owedBy string,
 		now time.Time,
 	) (string, error)
 	ImportCompletionRoot(
@@ -708,8 +709,27 @@ func pullImage(ctx context.Context, env cli.Env, args []string, end context.Canc
 
 	fmt.Fprintf(env.Stdout, "importing %s into %s/%s\n", filepath.Base(raw), cfg.Node.Ceph.ImagePool, image)
 
+	// A VERIFICATION OWED FROM BEFORE THE GENERATION EXISTS (#2416): one that ends here without
+	// the image's own verdict is run by this node's next refresh.
+	owedBy := ""
+	if *verify {
+		// ITS NAME IS ITS CERTIFICATE'S where the configuration gives none, and one that cannot be
+		// told would import a generation nothing owes.
+		if cfg.Node.Name == "" {
+			if _, err := app.NodeBundle(cfg); err != nil {
+				return fmt.Errorf("billet images pull: nothing was imported, since which node is to verify it "+
+					"cannot be told: %w", err)
+			}
+		}
+
+		if owedBy = cfg.Node.Name; owedBy == "" {
+			return errors.New("billet images pull: nothing was imported, since this node has no name to be " +
+				"recorded as the one that is to verify it; set node.name")
+		}
+	}
+
 	generation, err := store.ImportCompletedGeneration(ctx, image, raw, manifest.Arch,
-		manifest.RunnerVersion, kernelFileName(manifest), manifest.GuestContract, components, time.Now())
+		manifest.RunnerVersion, kernelFileName(manifest), manifest.GuestContract, components, owedBy, time.Now())
 	if err != nil {
 		return err
 	}
@@ -728,7 +748,7 @@ func pullImage(ctx context.Context, env cli.Env, args []string, end context.Canc
 	if *verify {
 		fmt.Fprintf(env.Stdout, "\nboot-verifying %s before promotion\n", exact)
 
-		if err := cmdImagesVerify(ctx, env, []string{"--config", *cfgPath, exact}); err != nil {
+		if err := verifyImage(ctx, env, []string{"--config", *cfgPath, exact}, owedBy); err != nil {
 			return err
 		}
 	} else {

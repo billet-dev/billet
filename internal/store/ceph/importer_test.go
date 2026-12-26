@@ -52,7 +52,9 @@ type importFake struct {
 	// failMetaSetKey applies the image-meta set for this exact key and then
 	// returns an error. A remote command can commit before its client observes a
 	// timeout, so rollback cannot treat an error as proof the write did not land.
-	failMetaSetKey   string
+	failMetaSetKey string
+	// cancelOnCreate cancels the caller as a snapshot's create commits.
+	cancelOnCreate   bool
 	cancelMetaSetKey string
 	// failSnapCreate refuses `snap create` before it applies; failSnapCreateApplied
 	// applies it and then returns an error, and failSnapListAfterCreate also fails
@@ -335,6 +337,11 @@ func (f *importFake) run(ctx context.Context, _ string, args []string) ([]byte, 
 				return nil, errors.New("snapshot creation refused")
 			}
 			f.snapshots = append(f.snapshots, generation)
+			if f.cancelOnCreate {
+				f.cancel()
+
+				return nil, ctx.Err()
+			}
 			if f.failSnapCreateApplied {
 				// THE CREATE COMMITTED AND ITS ANSWER WAS LOST, so what follows can see
 				// a snapshot the caller was told was not made.
@@ -968,8 +975,8 @@ func TestImportGenerationReportsAnUnmapThatFailedAfterAGoodWrite(t *testing.T) {
 
 // A SNAPSHOT WITH NO RECORDED RUNNER VERSION IS WORSE THAN NO SNAPSHOT:
 // NewestGeneration finds it, so `billet images due` reports nothing needs
-// rebuilding, while every staleness check reads its version as absent.
-func TestImportGenerationWithdrawsASnapshotItCannotDescribe(t *testing.T) {
+// rebuilding, while every staleness check reads its version as absent. So none is made.
+func TestImportGenerationMakesNoSnapshotItCannotDescribe(t *testing.T) {
 	raw, device := stageRaw(t, "content")
 
 	f := &importFake{device: device, failMetaSetKey: RunnerVersionKey + ".g20260815041709"}
@@ -980,11 +987,11 @@ func TestImportGenerationWithdrawsASnapshotItCannotDescribe(t *testing.T) {
 	}
 
 	if gen != "" {
-		t.Errorf("a withdrawn generation was still returned as %q", gen)
+		t.Errorf("a generation that was not made was still returned as %q", gen)
 	}
 
-	if !f.ranWith("snap", "rm", "ubuntu-2404-x64@g20260815041709") {
-		t.Errorf("the snapshot was not withdrawn; billet ran %v", f.calls)
+	if f.ranWith("snap", "create") {
+		t.Errorf("a snapshot was made though it could not be described; billet ran %v", f.calls)
 	}
 }
 
@@ -1077,10 +1084,53 @@ func TestImportGenerationRefusesToRepublishAnExistingGenerationName(t *testing.T
 	}
 }
 
-// AND A CREATE THAT MADE NOTHING TAKES BACK WHAT WAS RECORDED FOR IT, the
-// architecture written before the snapshot, so no key describes a generation that
-// does not exist; nothing else was written.
-func TestARefusedCreateRemovesTheArchitectureRecordedBeforeIt(t *testing.T) {
+// EVERYTHING THAT DESCRIBES A GENERATION IS RECORDED BEFORE IT IS MADE (#2416), so an import
+// interrupted at any moment leaves none that says less than it should.
+func TestEverythingOfAGenerationIsRecordedBeforeItIsMade(t *testing.T) {
+	for name, components := range map[string]*GenerationComponents{
+		"with its Chrome digest": {LeftOut: []string{"google-chrome"},
+			Installed: map[string]string{"google-chrome": "1"}, Chrome: testChromeDigest},
+		"with its refusal": {LeftOut: []string{"google-chrome"},
+			Installed: map[string]string{"google-chrome": "1"}, ChromeRefused: true},
+	} {
+		raw, device := stageRaw(t, "content")
+		f := &importFake{device: device}
+
+		gen, err := importClient(t, f).ImportCompletedGeneration(t.Context(), "ubuntu-2404-x64", raw, "x86_64",
+			"2.336.0", "vmlinux-6.1.155-ea1d42638d13", "7", components, "n1", importAt)
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		made, set := -1, map[string]bool{}
+		for i, call := range f.calls {
+			switch joined := strings.Join(call, " "); {
+			case strings.Contains(joined, "snap create"):
+				made = i
+			case strings.Contains(joined, "image-meta set") && strings.Contains(joined, "."+gen+" "):
+				if made >= 0 {
+					t.Errorf("%s: %v ran after the snapshot was made", name, call)
+				}
+				set[call[len(call)-2]] = true
+			}
+		}
+
+		chrome := ChromeKey
+		if components.ChromeRefused {
+			chrome = ChromeRefusedKey
+		}
+
+		for _, key := range []string{ArchKey, OwedKey, KernelKey, RunnerVersionKey, GuestContractKey, ComponentsKey, chrome} {
+			if made < 0 || !set[key+"."+gen] {
+				t.Errorf("%s: %s was not recorded before the snapshot; billet ran %v", name, key, f.calls)
+			}
+		}
+	}
+}
+
+// AND A CREATE THAT MADE NOTHING TAKES BACK WHAT WAS RECORDED FOR IT, so no key describes a
+// generation that does not exist.
+func TestARefusedCreateRemovesWhatWasRecordedBeforeIt(t *testing.T) {
 	const generation = "g20260815041709"
 
 	raw, device := stageRaw(t, "content")
@@ -1091,20 +1141,15 @@ func TestARefusedCreateRemovesTheArchitectureRecordedBeforeIt(t *testing.T) {
 		t.Fatal("a generation whose create was refused was reported published")
 	}
 
-	if f.appliedMetadata[ArchKey+"."+generation] {
-		t.Error("the architecture recorded before a create that made nothing was left behind")
-	}
-
-	for _, key := range []string{KernelKey, RunnerVersionKey, GuestContractKey} {
-		if f.ranWith("image-meta", "set", "ubuntu-2404-x64", key+"."+generation) {
-			t.Errorf("%s was recorded for a snapshot that was never made", key)
+	for _, key := range []string{ArchKey, KernelKey, RunnerVersionKey, GuestContractKey} {
+		if !f.ranWith("image-meta", "set", key+"."+generation) || f.appliedMetadata[key+"."+generation] {
+			t.Errorf("%s, recorded before a create that made nothing, was left behind", key)
 		}
 	}
 }
 
-// AND ONE WHOSE ANSWER WAS LOST AFTER IT MADE THE SNAPSHOT WITHDRAWS IT: nothing but
-// the architecture describes it, and a generation without its runner version is
-// one `images due` counts as current.
+// AND ONE WHOSE ANSWER WAS LOST AFTER IT MADE THE SNAPSHOT WITHDRAWS IT, since its caller is told
+// there is none.
 func TestACreateThatMadeTheSnapshotThoughItFailedIsWithdrawn(t *testing.T) {
 	const generation = "g20260815041709"
 
@@ -1120,8 +1165,10 @@ func TestACreateThatMadeTheSnapshotThoughItFailedIsWithdrawn(t *testing.T) {
 		t.Errorf("the snapshot the failed create made is still there; billet ran %v", f.calls)
 	}
 
-	if f.appliedMetadata[ArchKey+"."+generation] {
-		t.Error("the withdrawn generation's architecture was left behind")
+	for _, key := range []string{ArchKey, RunnerVersionKey, GuestContractKey} {
+		if f.appliedMetadata[key+"."+generation] {
+			t.Errorf("the withdrawn generation's %s was left behind", key)
+		}
 	}
 }
 
@@ -1349,7 +1396,7 @@ func TestRecordVerificationTakesThePublishLock(t *testing.T) {
 	f := &importFake{}
 
 	err := importClient(t, f).RecordVerification(t.Context(), "ubuntu-2404-x64",
-		"g20260815033431", "vmlinux-6.1.155-ea1d42638d13", "7", false, false, importAt)
+		"g20260815033431", "vmlinux-6.1.155-ea1d42638d13", "7", false, false, "", importAt)
 
 	// The fake has no snapshots, so this fails on the existence check -- which is
 	// itself the point of the next assertion.
@@ -1465,7 +1512,7 @@ func TestRecordVerificationRefusesAGenerationThatIsGone(t *testing.T) {
 	f := &importFake{}
 
 	err := importClient(t, f).RecordVerification(t.Context(), "ubuntu-2404-x64",
-		"g20260815033431", "", "7", true, false, importAt)
+		"g20260815033431", "", "7", true, false, "", importAt)
 	if err == nil {
 		t.Fatal("recorded a verification against a generation with no snapshot")
 	}
@@ -1483,7 +1530,7 @@ func TestRecordVerificationRecordsTheContractBeforePublishingTheVerification(t *
 	f := &importFake{snapshots: []string{"g20260815033431"}}
 
 	if err := importClient(t, f).RecordVerification(t.Context(), "ubuntu-2404-x64",
-		"g20260815033431", "", "7", true, false, importAt); err != nil {
+		"g20260815033431", "", "7", true, false, "", importAt); err != nil {
 		t.Fatalf("record verification: %v", err)
 	}
 
@@ -1574,11 +1621,11 @@ func TestImportGenerationRecordsTheKernelBeforeReleasingTheLock(t *testing.T) {
 	}
 }
 
-// AN IMPORT WHOSE PAIRING CANNOT BE RECORDED WITHDRAWS THE SNAPSHOT, for the same
+// AN IMPORT WHOSE PAIRING CANNOT BE RECORDED MAKES NO SNAPSHOT, for the same
 // reason it does when the runner version cannot be: a generation nothing can
 // describe is worse than no generation, because `images due` counts it as recent
 // while every check that reads its metadata declines to judge it.
-func TestImportGenerationWithdrawsASnapshotWhoseKernelCannotBeRecorded(t *testing.T) {
+func TestImportGenerationMakesNoSnapshotWhoseKernelCannotBeRecorded(t *testing.T) {
 	raw, device := stageRaw(t, "content")
 
 	f := &importFake{device: device, failMetaSetKey: KernelKey + ".g20260815041709"}
@@ -1588,16 +1635,16 @@ func TestImportGenerationWithdrawsASnapshotWhoseKernelCannotBeRecorded(t *testin
 		t.Fatal("a generation whose kernel could not be recorded was published")
 	}
 
-	if !f.ranWith("snap", "rm") {
-		t.Errorf("the snapshot was not withdrawn; billet ran %v", f.calls)
+	if f.ranWith("snap", "create") {
+		t.Errorf("a snapshot was made without its kernel; billet ran %v", f.calls)
 	}
 }
 
-// A WITHDRAWN GENERATION WILL NEVER BE REAPED, because the snapshot name is gone.
+// A GENERATION THAT WAS NOT MADE WILL NEVER BE REAPED, because there is no snapshot.
 // Any generation-keyed metadata left behind is therefore permanent. Rollback
 // removes every field attempted through the failing operation because the remote
 // write may have committed before the client observed its error.
-func TestImportGenerationRemovesMetadataForAWithdrawnSnapshot(t *testing.T) {
+func TestImportGenerationRemovesMetadataForASnapshotItDidNotMake(t *testing.T) {
 	const generation = "g20260815041709"
 
 	for _, tc := range []struct {
@@ -1626,16 +1673,16 @@ func TestImportGenerationRemovesMetadataForAWithdrawnSnapshot(t *testing.T) {
 				raw, "x86_64", "2.336.0", "vmlinux-6.1.155-ea1d42638d13", "7", importAt); err == nil {
 				t.Fatal("an import whose generation metadata failed was reported as published")
 			}
-			if !f.ranWith("snap", "rm", "ubuntu-2404-x64@"+generation) {
-				t.Fatalf("the incomplete snapshot was not withdrawn; billet ran %v", f.calls)
+			if f.ranWith("snap", "create") {
+				t.Fatalf("an incomplete snapshot was made; billet ran %v", f.calls)
 			}
 
 			for _, key := range tc.wantRemove {
 				if !f.ranWith("image-meta", "remove", key+"."+generation) {
-					t.Errorf("the withdrawn generation retained %s; billet ran %v", key, f.calls)
+					t.Errorf("the generation retained %s; billet ran %v", key, f.calls)
 				}
 				if f.appliedMetadata[key+"."+generation] {
-					t.Errorf("the withdrawn generation still has applied %s metadata", key)
+					t.Errorf("the generation still has applied %s metadata", key)
 				}
 			}
 			for _, key := range tc.wantKeep {
@@ -1652,9 +1699,9 @@ func TestImportGenerationKeepsMetadataWhenSnapshotWithdrawalFails(t *testing.T) 
 
 	raw, device := stageRaw(t, "content")
 	f := &importFake{
-		device:         device,
-		failMetaSetKey: GuestContractKey + "." + generation,
-		failSnapRemove: true,
+		device:                device,
+		failSnapCreateApplied: true,
+		failSnapRemove:        true,
 	}
 
 	_, err := importClient(t, f).ImportGeneration(t.Context(), "ubuntu-2404-x64", raw, "x86_64",
@@ -1678,16 +1725,16 @@ func TestImportGenerationCleansMetadataWhenSnapshotRemovalResponseIsLost(t *test
 	raw, device := stageRaw(t, "content")
 	f := &importFake{
 		device:                device,
-		failMetaSetKey:        GuestContractKey + "." + generation,
+		failSnapCreateApplied: true,
 		failSnapRemoveApplied: true,
 	}
 
 	_, err := importClient(t, f).ImportGeneration(t.Context(), "ubuntu-2404-x64", raw, "x86_64",
 		"2.336.0", "vmlinux-6.1.155-ea1d42638d13", "7", importAt)
 	if err == nil {
-		t.Fatal("an import whose guest contract failed reported success")
+		t.Fatal("an import whose create failed reported success")
 	}
-	if !strings.Contains(err.Error(), "snapshot has been withdrawn") {
+	if strings.Contains(err.Error(), "could not be withdrawn") {
 		t.Fatalf("an ambiguously successful removal was reported as still present: %v", err)
 	}
 	for _, key := range []string{KernelKey, RunnerVersionKey, GuestContractKey} {
@@ -1740,7 +1787,7 @@ func TestImportGenerationConfirmsRemovalAfterCallerAndRemovalDeadlinesExpire(t *
 	raw, device := stageRaw(t, "content")
 	f := &importFake{
 		device:             device,
-		cancelMetaSetKey:   RunnerVersionKey + "." + generation,
+		cancelOnCreate:     true,
 		cancel:             cancel,
 		snapRemoveTimesOut: true,
 	}
@@ -1755,9 +1802,9 @@ func TestImportGenerationConfirmsRemovalAfterCallerAndRemovalDeadlinesExpire(t *
 	_, err := c.ImportGeneration(ctx, "ubuntu-2404-x64", raw, "x86_64",
 		"2.336.0", "vmlinux-6.1.155-ea1d42638d13", "7", importAt)
 	if !errors.Is(err, context.Canceled) {
-		t.Fatalf("metadata cancellation returned %v, want context cancellation", err)
+		t.Fatalf("a cancelled create returned %v, want context cancellation", err)
 	}
-	if !strings.Contains(err.Error(), "snapshot has been withdrawn") {
+	if strings.Contains(err.Error(), "could not be withdrawn") {
 		t.Fatalf("absence was not confirmed after both earlier contexts expired: %v", err)
 	}
 	if !f.ranWith("snap", "ls", "ubuntu-2404-x64") {
@@ -1813,7 +1860,7 @@ func TestImportGenerationConfirmsRemovalAfterCallerAndRemovalDeadlinesExpire(t *
 	}
 }
 
-func TestImportGenerationMetadataCleanupIsBestEffortAfterWithdrawal(t *testing.T) {
+func TestImportGenerationMetadataCleanupIsBestEffort(t *testing.T) {
 	const generation = "g20260815041709"
 
 	raw, device := stageRaw(t, "content")
@@ -1828,8 +1875,7 @@ func TestImportGenerationMetadataCleanupIsBestEffortAfterWithdrawal(t *testing.T
 	if err == nil {
 		t.Fatal("an import with no runner version reported success")
 	}
-	if !strings.Contains(err.Error(), "runner version could not be recorded") ||
-		!strings.Contains(err.Error(), "snapshot has been withdrawn") {
+	if !strings.Contains(err.Error(), "runner version could not be recorded") {
 		t.Errorf("best-effort cleanup replaced the publication failure: %v", err)
 	}
 	if !f.ranWith("image-meta", "remove", KernelKey+"."+generation) {
@@ -1837,7 +1883,7 @@ func TestImportGenerationMetadataCleanupIsBestEffortAfterWithdrawal(t *testing.T
 	}
 }
 
-func TestImportGenerationWithdrawsAfterMetadataCancellation(t *testing.T) {
+func TestImportGenerationMakesNoSnapshotAfterMetadataCancellation(t *testing.T) {
 	const generation = "g20260815041709"
 
 	ctx, cancel := context.WithCancel(t.Context())
@@ -1853,8 +1899,8 @@ func TestImportGenerationWithdrawsAfterMetadataCancellation(t *testing.T) {
 	if !errors.Is(err, context.Canceled) {
 		t.Fatalf("metadata cancellation returned %v, want context cancellation", err)
 	}
-	if !f.ranWith("snap", "rm", "ubuntu-2404-x64@"+generation) {
-		t.Fatalf("the cancelled import did not withdraw its snapshot; billet ran %v", f.calls)
+	if f.ranWith("snap", "create") {
+		t.Fatalf("the cancelled import made its snapshot; billet ran %v", f.calls)
 	}
 	for _, key := range []string{KernelKey, RunnerVersionKey} {
 		if f.appliedMetadata[key+"."+generation] {

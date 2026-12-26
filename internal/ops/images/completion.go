@@ -210,7 +210,7 @@ func completeImage(
 	// REMOVED AGAIN. A second pull on this node removes this node's completion roots
 	// before it publishes its own, so without it one pull removes the other's root
 	// before the other has cloned it.
-	lock, err := takeProbeLock(cfg.Node.LockDir, deployment)
+	lock, err := takeProbeLock(cfg.Node.LockDir, cfg.Node.Firecracker.ChrootBase, deployment)
 	if err != nil {
 		return completion{}, err
 	}
@@ -500,7 +500,7 @@ func runCompletion(
 			return err
 		},
 		silent: "so nothing was installed into the image and it has not been imported",
-		kept:   lock.named,
+		kept:   lock.kept,
 	}
 
 	result := runGuestProbe(ctx, env, prov, cfg.Node.Firecracker.Bridge,
@@ -553,19 +553,27 @@ func componentsGap(leftOut []string, installed map[string]string, accepted []con
 // refuseIncomplete refuses to let image@generation be verified when it lacks a
 // component this deployment accepts, which is the image as published that a
 // completion boots from, or one whose completion failed. Verified, @verified
-// would move every tier onto it.
+// would move every tier onto it. exact also refuses one that carries a component this deployment
+// stopped accepting, for a promotion no person asked for.
 func refuseIncomplete(ctx context.Context, store componentsReader, command, image, generation string,
-	accepted []config.ImageComponent,
+	accepted []config.ImageComponent, exact bool,
 ) error {
 	record, found, err := store.Components(ctx, image, generation)
 	if err != nil {
 		return err
 	}
 
-	if missing, _ := completionGap(record, found, accepted); len(missing) > 0 {
+	missing, unaccepted := completionGap(record, found, accepted)
+	if len(missing) > 0 {
 		return imageFailed(fmt.Errorf("%s: %s@%s lacks %s, which this deployment accepts, so it is not marked "+
 			"verified; `billet images pull` completes a new generation of the image",
 			command, image, generation, strings.Join(missing, ", ")))
+	}
+
+	if exact && len(unaccepted) > 0 {
+		return fmt.Errorf("%s: %s@%s carries %s, which this deployment no longer accepts, so it is not marked "+
+			"verified; the next `billet images refresh` completes a new generation of the image",
+			command, image, generation, strings.Join(unaccepted, ", "))
 	}
 
 	return nil

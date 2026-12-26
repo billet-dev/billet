@@ -778,6 +778,13 @@ func plural(n int, one, many string) string {
 
 // cmdImagesVerify boots one microVM from an image and makes the guest prove it works.
 func cmdImagesVerify(ctx context.Context, env cli.Env, args []string) error {
+	return verifyImage(ctx, env, args, "")
+}
+
+// verifyImage is cmdImagesVerify, run for the node named owedBy because it owes the generation a
+// verification (#2416), empty where a person asked: one that is owed promotes only what is still owed
+// it and carries nothing the deployment stopped accepting.
+func verifyImage(ctx context.Context, env cli.Env, args []string, owedBy string) error {
 	fs := cli.NewFlagSet("billet images verify", env.Stdout)
 	cfgPath := cli.AddConfigFlag(fs)
 	wait := fs.Duration("wait", 3*time.Minute, "how long to give the guest to report back")
@@ -910,7 +917,7 @@ func cmdImagesVerify(ctx context.Context, env cli.Env, args []string) error {
 
 		imageName, generation, _ := strings.Cut(rest, "@")
 		if err := refuseIncomplete(ctx, reader, "billet images verify", imageName, generation,
-			accepted); err != nil {
+			accepted, owedBy != ""); err != nil {
 			return err
 		}
 	}
@@ -941,7 +948,7 @@ func cmdImagesVerify(ctx context.Context, env cli.Env, args []string) error {
 	// not ours to destroy". This command cleans up its own, below and on the way out.
 	// THE PROBE'S OWN IDENTITY, which the node's sweep leaves, its root disks' discards recorded
 	// for the node's deployment, whose purge deletes them (#1518).
-	prov, err := app.NewProbeProvider(cfg, probeDeployment(deployment), deployment)
+	prov, err := newVerifyProvider(cfg, probeDeployment(deployment), deployment)
 	if err != nil {
 		return err
 	}
@@ -974,7 +981,7 @@ func cmdImagesVerify(ctx context.Context, env cli.Env, args []string) error {
 	// deployment on this machine contends here. The derived owner would satisfy that
 	// too, and it names, in the path an operator is handed when the lock is held, a
 	// hash that appears nowhere else.
-	lock, err := takeProbeLock(cfg.Node.LockDir, deployment)
+	lock, err := takeProbeLock(cfg.Node.LockDir, cfg.Node.Firecracker.ChrootBase, deployment)
 	if err != nil {
 		return err
 	}
@@ -1004,7 +1011,11 @@ func cmdImagesVerify(ctx context.Context, env cli.Env, args []string) error {
 	}
 
 	if err := verifyGuestImage(ctx, env, prov, cfg.Node.Firecracker.Bridge,
-		cfg.Node.Firecracker.ImageVerifyPort, rest, lease, disk, *wait, lock.hold, lock.named); err != nil {
+		cfg.Node.Firecracker.ImageVerifyPort, rest, lease, disk, *wait, lock.hold, lock.kept); err != nil {
+		if *record {
+			err = errors.Join(err, settleFailedVerification(ctx, cfg, rest, err))
+		}
+
 		return err
 	}
 
@@ -1059,7 +1070,7 @@ func cmdImagesVerify(ctx context.Context, env cli.Env, args []string) error {
 		}
 
 		if err := refuseIncomplete(ctx, reader, "billet images verify", imageName, generation,
-			accepted); err != nil {
+			accepted, owedBy != ""); err != nil {
 			return err
 		}
 
@@ -1086,7 +1097,7 @@ func cmdImagesVerify(ctx context.Context, env cli.Env, args []string) error {
 		// every node takes it up and each boots it against its own kernel.
 		if err := store.RecordVerification(ctx, imageName, generation, record,
 			firecracker.GuestContract,
-			existing != "", *allowUnpaired, time.Now()); err != nil {
+			existing != "", *allowUnpaired, owedBy, time.Now()); err != nil {
 			return fmt.Errorf("%s booted and ran a container, but the result could not be "+
 				"recorded, so it has NOT been marked verified: %w", rest, err)
 		}
@@ -1104,6 +1115,48 @@ func cmdImagesVerify(ctx context.Context, env cli.Env, args []string) error {
 	}
 
 	return nil
+}
+
+// newVerifyProvider builds the provider a verification boots through, a seam for a test.
+var newVerifyProvider = app.NewProbeProvider
+
+// settleWait bounds forgetting what a generation that failed was owed.
+const settleWait = 2 * time.Minute
+
+// verificationDebts is where what a generation is owed is forgotten.
+type verificationDebts interface {
+	ForgiveVerification(ctx context.Context, image, generation string) error
+}
+
+// openVerificationDebts opens it, a seam for a test.
+var openVerificationDebts = func(cfg *config.Config) (verificationDebts, error) {
+	return ceph.New(*cfg.Node.Ceph)
+}
+
+// settleFailedVerification forgets that image@generation is owed a verification (#2416) where
+// verdict is its guest's own failure, so no refresh boots it again; anything else leaves it owed, one
+// this host may be the reason for among them. A verdict that was reached stands though the command was cancelled
+// since, so it is settled past that, bounded, in the store the command is bound to.
+func settleFailedVerification(ctx context.Context, cfg *config.Config, exact string, verdict error) error {
+	if !errors.Is(verdict, errImageFailed) || errors.Is(verdict, errPerhapsHost) {
+		return nil
+	}
+
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), settleWait)
+	defer cancel()
+
+	store, err := openVerificationDebts(cfg)
+	if err != nil {
+		return err
+	}
+
+	if ctx, err = pinTo(ctx, store); err != nil {
+		return fmt.Errorf("billet images verify: %w", err)
+	}
+
+	image, generation, _ := strings.Cut(exact, "@")
+
+	return store.ForgiveVerification(ctx, image, generation)
 }
 
 // verifyDiskFallback is the probe's root disk when neither --disk nor a tier
@@ -1289,8 +1342,14 @@ func runGuestProbe(
 		// was accepted, and the backend's own unwind can itself fail. So the probe is
 		// reconciled rather than assumed away — otherwise a failed verification is
 		// also a leaked uid, device name and cloned disk.
-		verdict := probe.ownFailure(imageFailed(fmt.Errorf("%s: %s did not launch: %w", probe.command,
-			probe.image, err)))
+		//
+		// AND NOT THE IMAGE'S FAILURE where the command was cancelled as it launched, or the launch
+		// was refused for its store.
+		verdict := fmt.Errorf("%s: %s did not launch: %w", probe.command, probe.image, err)
+		if ctx.Err() == nil && !provider.IsStoreElsewhere(err) {
+			verdict = probe.ownFailure(imageFailed(fmt.Errorf("%w: %w", errPerhapsHost, verdict)))
+		}
+
 		gone, cleanup := destroy(name)
 
 		return probeResult{
@@ -1432,6 +1491,12 @@ func listenerDied(probe guestProbe, err error) error {
 // broken or never came, or it lacks what the deployment accepts. Nothing else a verification fails for, a store
 // or a lock not held, a listener, a cleanup, a record not written, says anything of the image (#2397).
 var errImageFailed = errors.New("the image did not pass")
+
+// errPerhapsHost marks an image's failure this host may be the reason for: a guest that never started, which a host
+// with no uid or memory left refuses whatever the image is, or one whose only fault was a container that needs a
+// registry. A host upgrade takes it for the image's, and answers with a replacement; it is no proof that the image
+// fails, so it settles nothing a generation is owed.
+var errPerhapsHost = errors.New("this host may be the reason")
 
 // imageFailed is err as the image's own failure, nil for none.
 func imageFailed(err error) error {
@@ -1629,7 +1694,8 @@ func checkGuestReport(env cli.Env, body, secret string, disk config.ByteSize) er
 		failures = append(failures, "the Docker Compose CLI plugin did not report a version")
 	}
 
-	if strings.Contains(body, "container=0") {
+	containerless := strings.Contains(body, "container=0")
+	if containerless {
 		failures = append(failures, "docker did not run a container (this one needs egress to a "+
 			"registry, so it can also mean the bridge has none)")
 	}
@@ -1639,8 +1705,13 @@ func checkGuestReport(env cli.Env, body, secret string, disk config.ByteSize) er
 	}
 
 	if len(failures) > 0 {
-		return fmt.Errorf("billet images verify: this image cannot run a job:\n  - %s",
+		err := fmt.Errorf("billet images verify: this image cannot run a job:\n  - %s",
 			strings.Join(failures, "\n  - "))
+		if containerless && len(failures) == 1 {
+			return fmt.Errorf("%w: %w", errPerhapsHost, err)
+		}
+
+		return err
 	}
 
 	fmt.Fprintln(env.Stdout, "this image boots, takes its registration from the metadata service, runs the")
@@ -1871,7 +1942,7 @@ func cmdImagesPromote(ctx context.Context, env cli.Env, args []string, verified 
 		}
 
 		imageName, generation, _ := strings.Cut(rest, "@")
-		if err := refuseIncomplete(ctx, reader, name, imageName, generation, accepted); err != nil {
+		if err := refuseIncomplete(ctx, reader, name, imageName, generation, accepted, false); err != nil {
 			return err
 		}
 	}
