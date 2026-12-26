@@ -291,7 +291,9 @@ func TestAFullQueueHoldsItsReaderBack(t *testing.T) {
 			return queuedInput{method: "Input.insertText", params: map[string]any{"text": fmt.Sprint(i)}}
 		}
 
-		q := newInputQueue(nil)
+		ended := make(chan struct{})
+
+		q := newInputQueue(ended)
 		for i := range maxQueued {
 			q.put(text(i))
 		}
@@ -322,15 +324,16 @@ func TestAFullQueueHoldsItsReaderBack(t *testing.T) {
 			t.Errorf("the last waiting is %+v, want the one that waited for room", last)
 		}
 
-		q.drop()
+		close(ended)
+
+		if in, ok := q.take(); ok {
+			t.Errorf("an ended queue gave %+v", in)
+		}
+
 		<-done
 
 		if !slices.Equal(took, []bool{true, false}) {
 			t.Errorf("the queue took %v, want the one it had room for alone", took)
-		}
-
-		if in, ok := q.take(); ok {
-			t.Errorf("an ended queue gave %+v", in)
 		}
 	})
 }
@@ -608,8 +611,8 @@ func TestATouchsTimesNeverGoBack(t *testing.T) {
 	})
 }
 
-// AN ENDED VIEWER'S NEXT INPUT IS NOT BEGUN, whether its queue has been dropped yet or not, but for the
-// lifts of keys that come first: the page has their presses, and one behind a press it was never sent is
+// AN ENDED VIEWER'S NEXT INPUT IS NOT BEGUN, its connection closed first or not, but for the lifts
+// of keys that come first: the page has their presses, and one behind a press it was never sent is
 // not its to have.
 func TestAnEndedViewersNextInputIsNotBegun(t *testing.T) {
 	t.Parallel()
@@ -618,8 +621,11 @@ func TestAnEndedViewersNextInputIsNotBegun(t *testing.T) {
 		return queuedInput{target: inputTarget{key, 1}, method: "Input.dispatchKeyEvent", params: map[string]any{"type": kind}}
 	}
 
-	for _, dropped := range []bool{false, true} {
-		t.Run(fmt.Sprintf("dropped %v", dropped), func(t *testing.T) {
+	for how, end := range map[string]func(q *inputQueue, ended chan struct{}){
+		"ended":                   func(_ *inputQueue, ended chan struct{}) { close(ended) },
+		"its connection's closed": func(q *inputQueue, ended chan struct{}) { q.close(); close(ended) },
+	} {
+		t.Run(how, func(t *testing.T) {
 			t.Parallel()
 
 			ended := make(chan struct{})
@@ -632,13 +638,18 @@ func TestAnEndedViewersNextInputIsNotBegun(t *testing.T) {
 
 			q.take()
 
-			if dropped {
-				q.drop()
-			} else {
-				close(ended)
-			}
+			end(q, ended)
 
 			var got []string
+
+			if in, ok := q.take(); ok {
+				got = append(got, in.target.page)
+			}
+
+			// ONE THAT COMES NOW IS REFUSED, or the lift of the press just left out would be next.
+			if q.put(key("keyUp", "b")) {
+				t.Error("the queue took a lift once its viewer had ended")
+			}
 
 			for in, ok := q.take(); ok; in, ok = q.take() {
 				got = append(got, in.target.page)
@@ -673,6 +684,10 @@ func TestATouchsClockIsTheWallsAtItsFirstFinger(t *testing.T) {
 		{"touchEnd", 0, -28 * time.Second, 9 * time.Second, 4 * time.Second},
 		{"touchStart", 1, -20 * time.Second, 17 * time.Second, -20 * time.Second},
 		{"touchMove", 1, -19 * time.Second, 18 * time.Second, -19 * time.Second},
+		{"touchEnd", 0, -18 * time.Second, 19 * time.Second, -18 * time.Second},
+		{"touchStart", 2, 40 * time.Second, 20 * time.Second, 40 * time.Second},
+		{"touchCancel", 0, 41 * time.Second, 21 * time.Second, 41 * time.Second},
+		{"touchStart", 2, 9 * time.Second, 22 * time.Second, 9 * time.Second},
 	} {
 		if got := c.at(map[string]any{"type": e.kind, "touchPoints": make([]map[string]any, e.fingers)}, wall.Add(e.wall), e.up).Sub(wall); got != e.want {
 			t.Errorf("event %d came at %v, want %v", i, got, e.want)

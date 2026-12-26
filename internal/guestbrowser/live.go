@@ -1518,7 +1518,8 @@ func readViewer(ctx context.Context, conn net.Conn, h *hub, v *viewer) {
 	}()
 
 	// WHAT CAME BEFORE THE CONNECTION'S END is still acted on, as what a person typed last before
-	// closing the view is; what an ended viewer left waiting is not.
+	// closing the view is; what an ended viewer left waiting is not, but for
+	// the lifts of keys its queue keeps.
 	defer func() {
 		queue.close()
 		<-acted
@@ -1526,7 +1527,6 @@ func readViewer(ctx context.Context, conn net.Conn, h *hub, v *viewer) {
 
 	go func() {
 		<-v.done
-		queue.drop()
 
 		// ONE END FOR WHAT IS LEFT TO WRITE, the write under way among it, so an ended
 		// viewer's room comes back within endedWriteBound.
@@ -1594,11 +1594,18 @@ type touchClock struct {
 func (c *touchClock) at(touch map[string]any, wall time.Time, up time.Duration) time.Time {
 	points, _ := touch["touchPoints"].([]map[string]any) //nolint:errcheck // none is no first finger
 
-	if c.wall.IsZero() || touch["type"] == "touchStart" && len(points) == 1 {
+	if c.wall.IsZero() {
 		c.wall, c.up = wall, up
 	}
 
-	return c.wall.Add(up - c.up)
+	at := c.wall.Add(up - c.up)
+
+	// THE LAST FINGER IS UP, and the next touch may begin with two.
+	if len(points) == 0 {
+		c.wall = time.Time{}
+	}
+
+	return at
 }
 
 // connSet is a server's accepted connections: closed with its listener when its

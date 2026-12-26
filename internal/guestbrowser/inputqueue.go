@@ -33,7 +33,7 @@ type inputQueue struct {
 	waiting []queuedInput
 	// closed takes no more, and what waits is still dispatched.
 	closed bool
-	// ended is closed as its viewer ends, which may be before drop.
+	// ended is closed as its viewer ends.
 	ended <-chan struct{}
 }
 
@@ -99,20 +99,15 @@ func (q *inputQueue) endsInMoves() bool {
 func isTouch(in queuedInput) bool { return in.method == "Input.dispatchTouchEvent" }
 
 // take is the next input, waiting for one, or false once there will be none. AN ENDED VIEWER'S NEXT IS NOT
-// BEGUN, its queue dropped yet or not; the one already begun is finished, and so are the lifts of keys right
-// after it.
+// BEGUN; the one already begun is finished, and so are the lifts of keys right after it.
 func (q *inputQueue) take() (queuedInput, bool) {
 	q.mu.Lock()
 	defer q.mu.Unlock()
 
 	for {
-		ended := false
-
 		select {
 		case <-q.ended:
-			ended = true
-
-			q.keepLifts()
+			q.drop()
 		default:
 		}
 
@@ -124,7 +119,7 @@ func (q *inputQueue) take() (queuedInput, bool) {
 			q.changed.Broadcast()
 
 			return in, true
-		case ended || q.closed:
+		case q.closed:
 			return queuedInput{}, false
 		}
 
@@ -141,19 +136,10 @@ func (q *inputQueue) close() {
 	q.changed.Broadcast()
 }
 
-// drop ends the queue with whatever waits in it but keepLifts' own.
+// drop ends the queue with whatever waits in it but the lifts of keys that come first, WHOSE PRESSES THE PAGE
+// HAS: without them a key would stay down. One behind anything else may be the lift of a press never sent.
+// CLOSED WITH IT, or a lift that comes later would be first by then. Under mu.
 func (q *inputQueue) drop() {
-	q.mu.Lock()
-	defer q.mu.Unlock()
-
-	q.closed = true
-	q.keepLifts()
-	q.changed.Broadcast()
-}
-
-// keepLifts leaves waiting only the lifts of keys that come first, WHOSE PRESSES THE PAGE HAS: without
-// them a key would stay down. One behind anything else may be the lift of a press never sent. Under mu.
-func (q *inputQueue) keepLifts() {
 	n := 0
 
 	for ; n < len(q.waiting); n++ {
@@ -162,7 +148,8 @@ func (q *inputQueue) keepLifts() {
 		}
 	}
 
-	q.waiting = q.waiting[:n]
+	q.closed, q.waiting = true, q.waiting[:n]
+	q.changed.Broadcast()
 }
 
 // joinInputs is next joined to last, the input waiting right before it, neither of them changed: turns of
