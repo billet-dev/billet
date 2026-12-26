@@ -875,7 +875,7 @@ func TestACompatibilityBootLeavesWhatWasUnpromotedUnpromoted(t *testing.T) {
 	compatible := func(ref string, floats bool) func(context.Context, cli.Env, string) error {
 		return func(ctx context.Context, env cli.Env, cfgPath string) error {
 			return checkImageCompatible(ctx, env, &fakeCompatibleStore{generation: gen, unverified: true, floats: floats},
-				cfgPath, image+"@"+ref, time.Minute)
+				image+"@"+ref, compatibilityBoot(env, cfgPath, time.Minute))
 		}
 	}
 	owed := func(ctx context.Context, env cli.Env, cfgPath string) error {

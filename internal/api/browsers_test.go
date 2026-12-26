@@ -304,12 +304,18 @@ func TestAStartIsRefusedAsItShouldBe(t *testing.T) {
 		"a null identity": {nil, `{"identity": null}`, http.StatusBadRequest, api.CodeBadRequest, ""},
 		"its application gone": {api.ErrNoApplication, `{}`, http.StatusUnauthorized,
 			api.CodeUnauthenticated, ""},
-		"no room":            {api.ErrNoBrowserRoom, `{}`, http.StatusServiceUnavailable, api.CodeUnavailable, ""},
+		"no room":            {api.ErrNoBrowserRoom, `{}`, http.StatusServiceUnavailable, api.CodeUnavailable, "5"},
+		"no golden":          {api.ErrNoBrowserGolden, `{}`, http.StatusServiceUnavailable, api.CodeUnavailable, ""},
+		"could not be read":  {errors.New("ledger"), `{}`, http.StatusServiceUnavailable, api.CodeUnavailable, ""},
 		"every golden stale": {api.ErrBrowserGoldenStale, `{}`, http.StatusConflict, api.CodeConflict, ""},
+		"a golden that takes passkeys": {&api.PasskeysNotRefused{GoldenID: "g1", Product: "Chrome/160.0.1.2"}, `{}`,
+			http.StatusConflict, api.CodeConflict, ""},
 		"a list no node enforces": {api.ErrAllowedHostsNotEnforced, `{"allowed_hosts": ["a.example"]}`,
 			http.StatusNotImplemented, api.CodeNotOffered, ""},
 		"a list whose host is starting": {api.ErrBrowserHostStarting, `{"allowed_hosts": ["a.example"]}`,
-			http.StatusServiceUnavailable, api.CodeUnavailable, ""},
+			http.StatusServiceUnavailable, api.CodeUnavailable, "5"},
+		"a deployment admitting nothing for now": {api.ErrBrowsersSealed, `{}`, http.StatusServiceUnavailable,
+			api.CodeUnavailable, "5"},
 		"two lists naming nothing in common": {api.ErrAllowedHostsConflict, `{"context_id": "c1"}`,
 			http.StatusConflict, api.CodeAllowedHostsConflict, ""},
 		"a list billet did not write": {api.ErrAllowedHostsUnreadable, `{}`, http.StatusServiceUnavailable,
@@ -340,8 +346,25 @@ func TestAStartingBrowserHostIsSaidInItsOwnWords(t *testing.T) {
 
 	code, body := send(t, browsersAPI(t, b), g, http.MethodPost, "/api/v1/browser/sessions",
 		"/api/v1/browser/sessions", `{"allowed_hosts": ["a.example"]}`)
-	if code != http.StatusServiceUnavailable || !strings.Contains(string(body), "is starting and has not yet said it can run one") {
+	if code != http.StatusServiceUnavailable || !strings.Contains(string(body), "is starting, or away, and has not yet said it can run one") {
 		t.Errorf("a start while its host is starting answered %d %s, want 503 saying the host is starting", code, body)
+	}
+}
+
+// A DEPLOYMENT THAT ADMITS NOTHING FOR NOW IS SAID IN ITS OWN WORDS (#2317), and that nothing was
+// started, never no room nor a host that is starting, whose status, code and wait it shares.
+func TestASealedDeploymentIsSaidInItsOwnWords(t *testing.T) {
+	t.Parallel()
+
+	g := keyGrant(t, wsID(7), wsID(8), webauth.ScopeBrowserSessions)
+	b := twoApplications()
+	b.err = api.ErrBrowsersSealed
+
+	code, body := send(t, browsersAPI(t, b), g, http.MethodPost, "/api/v1/browser/sessions",
+		"/api/v1/browser/sessions", `{}`)
+	if code != http.StatusServiceUnavailable || !strings.Contains(string(body), "not accepting new browser sessions") ||
+		!strings.Contains(string(body), "nothing was started") {
+		t.Errorf("a start while the deployment is sealed answered %d %s, want 503 saying so", code, body)
 	}
 }
 
@@ -389,5 +412,48 @@ func TestALongTimeoutIsTheControlPlanesToJudge(t *testing.T) {
 
 	if len(b.started) != 1 || b.started[0].Lifetime != 60*24*time.Hour {
 		t.Errorf("the controller was asked %v", b.started)
+	}
+}
+
+// A GOLDEN WHOSE CHROME DOES NOT REFUSE PASSKEYS IS NAMED WITH IT (#2452), and what mends it said; one
+// whose Chrome named no build is named alone.
+func TestAPasskeysRefusalNamesTheGoldenToRebuild(t *testing.T) {
+	t.Parallel()
+
+	g := keyGrant(t, wsID(7), wsID(8), webauth.ScopeBrowserSessions)
+
+	for product, want := range map[string]string{
+		"Chrome/160.0.1.2": "browser golden g1 runs Chrome/160.0.1.2, a Chrome that does not refuse passkeys",
+		"":                 "browser golden g1 runs a Chrome that does not refuse passkeys",
+	} {
+		b := twoApplications()
+		b.err = fmt.Errorf("x: %w", &api.PasskeysNotRefused{GoldenID: "g1", Product: product})
+
+		code, body := send(t, browsersAPI(t, b), g, http.MethodPost, "/api/v1/browser/sessions",
+			"/api/v1/browser/sessions", `{"interactive": true}`)
+		if code != http.StatusConflict || !strings.Contains(string(body), want) ||
+			!strings.Contains(string(body), "to fix it, an operator builds another browser golden") ||
+			!strings.Contains(string(body), "retires this one") ||
+			!strings.Contains(string(body), "billet workspaces goldens recheck-passkeys") {
+			t.Errorf("a start refused for %q answered %d %s, want 409 saying %q", product, code, body, want)
+		}
+	}
+}
+
+// A SESSION REFUSED BY AN ANSWER SINCE ASKED AGAIN is told to start another, never to mend a golden that may be
+// sound (#2452).
+func TestAPasskeysRefusalSinceRecheckedSaysToStartAnother(t *testing.T) {
+	t.Parallel()
+
+	got := (&api.PasskeysNotRefused{GoldenID: "g1", Product: "Chrome/160.0.1.2", Rechecked: true})
+
+	b := twoApplications()
+	b.err = fmt.Errorf("x: %w", got)
+
+	code, body := send(t, browsersAPI(t, b), keyGrant(t, wsID(7), wsID(8), webauth.ScopeBrowserSessions),
+		http.MethodPost, "/api/v1/browser/sessions", "/api/v1/browser/sessions", `{}`)
+	if code != http.StatusConflict || !strings.Contains(string(body), "start another session") ||
+		!strings.Contains(string(body), "g1") || strings.Contains(string(body), "to fix it") {
+		t.Errorf("it answered %d %s, want 409 saying to start another", code, body)
 	}
 }

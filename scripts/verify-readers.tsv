@@ -10,7 +10,7 @@
 .golangci.yml	scripts
 .goreleaser.yaml	deploy
 .goreleaser.yaml	scripts
-actions/stickydisk/cleanup.js	scripts
+actions/	scripts
 ansible_collections/billet_dev/billet/	scripts
 ansible_collections/billet_dev/billet/examples/pool-host-prelude/prelude.sh	scripts
 ansible_collections/billet_dev/billet/examples/pool-host-prelude/prelude.sh	internal/app
@@ -92,6 +92,7 @@ internal/guestassets/exec-env.sh	internal/provider/firecracker
 internal/guestassets/exec-env.sh	scripts
 internal/guestassets/job-completed-hook.sh	scripts
 internal/guestassets/runner-service.sh	scripts
+internal/imagesource/	scripts
 internal/imagesource/testdata/signed-manifest.json	scripts/verifyguestset
 internal/imagesource/testdata/signed-manifest.sigstore.json	scripts/verifyguestset
 internal/imagesource/trustedroot/LICENSE	scripts/mknotices
@@ -150,6 +151,7 @@ terraform/modules/billet/modules/homes-efs/main.tf	internal/tfpolicy
 terraform/modules/billet/modules/homes-efs/policy/	internal/tfpolicy
 terraform/modules/billet/variables.tf	internal/ops/setup
 terraform/modules/browser-deployment/iam.tf	internal/tfpolicy
+terraform/modules/browser-deployment/waker.tf	internal/tfpolicy
 terraform/modules/browser-deployment/policy/	internal/tfpolicy
 terraform/modules/browser-deployment/README.md	scripts
 terraform/modules/converge-aws-ssm/.terraform.lock.hcl	scripts

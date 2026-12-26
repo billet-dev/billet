@@ -22,14 +22,14 @@ func TestAHostWhereNoMicroVMCouldBeStoppedFailsTheCheck(t *testing.T) {
 
 	h := newHarness(t)
 
-	if err := h.p.checkStoppable(); err != nil {
-		t.Fatalf("checkStoppable on a host every launch passes = %v", err)
+	if err := h.p.RequireStoppable(); err != nil {
+		t.Fatalf("RequireStoppable on a host every launch passes = %v", err)
 	}
 
 	h.p.kernelRelease = func() (string, error) { return "5.10.0-1234-generic", nil }
 
-	if err := h.p.checkStoppable(); err == nil || !strings.Contains(err.Error(), "cgroup.kill") {
-		t.Fatalf("checkStoppable on kernel 5.10 = %v, want it refused for cgroup.kill", err)
+	if err := h.p.RequireStoppable(); err == nil || !strings.Contains(err.Error(), "cgroup.kill") {
+		t.Fatalf("RequireStoppable on kernel 5.10 = %v, want it refused for cgroup.kill", err)
 	}
 }
 

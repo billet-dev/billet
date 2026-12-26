@@ -34,13 +34,33 @@ type fakeHost struct {
 	// onFail runs as failAt fails, for a test that changes the machine at that
 	// moment (a journal that can no longer be written).
 	onFail func()
+	// onDownload runs as the images are downloaded ahead of the stop.
+	onDownload func()
+	// takes is how long an operation sleeps before it answers.
+	takes map[string]time.Duration
 
 	recordedDigest  string
 	recordedVersion string
 }
 
+// ReadLedgerAhead has no failure to give: its host answers nothing.
+func (h *fakeHost) ReadLedgerAhead(context.Context) {
+	h.did = append(h.did, "read-ledger-ahead")
+	time.Sleep(h.takes["read-ledger-ahead"])
+}
+
+// DownloadImages has none either.
+func (h *fakeHost) DownloadImages(context.Context) {
+	h.did = append(h.did, "download-images")
+	time.Sleep(h.takes["download-images"])
+	if h.onDownload != nil {
+		h.onDownload()
+	}
+}
+
 func (h *fakeHost) record(what string) error {
 	h.did = append(h.did, what)
+	time.Sleep(h.takes[what])
 
 	if h.rollingBack && what == h.failRollbackAt {
 		return errors.New("the " + what + " step failed while unwinding")
@@ -186,9 +206,14 @@ func TestAHealthyUpgradeRunsInOrder(t *testing.T) {
 		// Nothing has stopped yet: the candidate was staged and verified before
 		// this run began.
 		"preserve",
+		// A guest image is downloaded while the host still takes work (#2558).
+		"download-images",
 		// The node first, so compute drains while the control plane can still
 		// record what happened to it.
 		"stop-node",
+		// The ledger is read while the control plane still serves, and after the
+		// drain, or its reads are downtime (#2514).
+		"read-ledger-ahead",
 		"stop-server",
 		// Then the binary goes, so no operator command can enter through either
 		// version while the swap is underway.

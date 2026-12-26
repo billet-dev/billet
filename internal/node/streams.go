@@ -5,9 +5,11 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"sync"
 	"syscall"
 	"time"
 
+	"github.com/billet-dev/billet/internal/deadline"
 	"github.com/billet-dev/billet/internal/guestagentstate"
 	"github.com/billet-dev/billet/internal/guestattach"
 	"github.com/billet-dev/billet/internal/guestbrowser"
@@ -41,6 +43,8 @@ func (r *Runner) OpenStream(ctx context.Context, open nodeapi.StreamOpen) (io.Re
 		return r.openWorkspaceAgent(ctx, open, guestagentstate.AskSetup, "its setup's outcome")
 	case nodeapi.StreamWorkspaceStack:
 		return r.openWorkspaceAgent(ctx, open, guestagentstate.AskStack, "its stack's state")
+	case nodeapi.StreamWorkspaceHome:
+		return r.openWorkspaceAgent(ctx, open, guestagentstate.AskHome, "its home's state")
 	case nodeapi.StreamWorkspaceAgentStart, nodeapi.StreamWorkspaceAgentRestart, nodeapi.StreamWorkspaceAgentTask:
 		return r.openWorkspaceAgentStart(ctx, open)
 	case nodeapi.StreamWorkspacePublish:
@@ -212,9 +216,9 @@ func askGuest(ctx context.Context, stream io.ReadWriteCloser, ask func(io.Writer
 
 	// A WRITE THAT FINISHED AT OR PAST ITS DEADLINE IS NOT ONE IN TIME, whether or not the
 	// close its deadline asks for has begun: the stream is closed, and the open refused.
-	deadline, _ := ctx.Deadline()
+	by, _ := ctx.Deadline()
 
-	if stopped := stop(); !stopped || ctx.Err() != nil || !time.Now().Before(deadline) {
+	if stopped := stop(); !stopped || ctx.Err() != nil || !time.Now().Before(by) {
 		_ = stream.Close()
 
 		// THE OPEN'S OWN REASON when it ended, and the deadline's when only the clock says so.
@@ -302,6 +306,40 @@ var browserPorts = map[nodeapi.StreamKind]int{
 	nodeapi.StreamBrowserInput: guestbrowser.InputPort,
 }
 
+// holdInput tells the engine behind stream to give the input to nobody before the edge's word (#2506).
+// BEFORE THE OPEN IS ANSWERED, so no relay's delay comes between the engine and it. The bound's end closes
+// a stream the engine is not reading, and one that could not be told in time is closed.
+//
+// THE BOUND IS THE WRITE'S OWN (nodeapi.BrowserInputHoldWithin), never its dial's: a dial first waits its
+// turn behind the host's launches and teardowns, for seconds, before it reaches the engine whose own wait
+// it would be counted against. A host that stalls after the engine accepted, for longer than that wait has
+// past this bound, still tells it too late.
+func holdInput(ctx context.Context, stream io.ReadWriteCloser) error {
+	ctx, cancel := context.WithTimeout(ctx, nodeapi.BrowserInputHoldWithin)
+	defer cancel()
+
+	var once sync.Once
+
+	end := func() { once.Do(func() { _ = stream.Close() }) }
+	stop := context.AfterFunc(ctx, end)
+	_, err := stream.Write([]byte(nodeapi.BrowserInputHold))
+
+	stop()
+
+	// A BOUND THAT ENDED IT IS THE REASON, never the close it made; a write done past it was too late.
+	if passed := deadline.Passed(ctx, time.Now()); passed != nil {
+		err = passed
+	}
+
+	if err == nil {
+		return nil
+	}
+
+	end()
+
+	return fmt.Errorf("hold the browser session's input: %w", err)
+}
+
 // openBrowserStream reaches a browser session's engine on the port its kind names (#1022),
 // only for a compute the ledger charges to this node as a browser session: a workspace's
 // guest serves no engine a stream may reach, and a job's never does. The provider refuses
@@ -342,6 +380,17 @@ func (r *Runner) openBrowserStream(ctx context.Context, open nodeapi.StreamOpen)
 	}
 
 	stream, err := host.DialBrowser(ctx, instance, open.Session, port)
+	if err == nil && open.Hold && open.Kind == nodeapi.StreamBrowserInput {
+		// JUDGED APART FROM THE DIAL'S REFUSALS below, which say what the provider proved: a hold that did
+		// not go says only that this node could not tell the engine.
+		if err := holdInput(ctx, stream); err != nil {
+			r.log.Info("could not hold a browser session's input for a relay stream", "compute", open.Compute,
+				"error", err)
+
+			return nil, refuse(nodeapi.StreamUnavailable, "this node could not reach the browser session")
+		}
+	}
+
 	if err == nil {
 		return stream, nil
 	}

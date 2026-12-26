@@ -243,6 +243,7 @@ linters:
             - "!$test"
           allow:
             - $gostd
+            - github.com/billet-dev/billet/internal/httptransport$
             - golang.org/x/sys/unix$
             - github.com/billet-dev/billet/internal/api/apiwire$
             - github.com/billet-dev/billet/internal/cli$
@@ -262,7 +263,7 @@ linters:
           allow:
             - $gostd
 
-        # THE WEBSOCKET PACKAGE IS THE LIBRARY AND NOTHING ELSE, and the terminal's
+        # THE WEBSOCKET PACKAGE IS THE LIBRARY AND THE SHARED HTTP TRANSPORT, and the terminal's
         # end of a relayed session reaches only its terminal and the relay's frames.
         websocket:
           list-mode: strict
@@ -271,6 +272,7 @@ linters:
             - "!$test"
           allow:
             - $gostd
+            - github.com/billet-dev/billet/internal/httptransport$
             - github.com/coder/websocket$
         relayterm:
           list-mode: strict
@@ -729,15 +731,25 @@ linters:
             - github.com/billet-dev/billet/internal/regularfile$
             - github.com/billet-dev/billet/internal/usage$
 
+        # THE TRANSPORT BILLET'S CLIENTS SHARE IS A LEAF (#2590), so every package with a
+        # client can take it.
+        httptransport:
+          list-mode: strict
+          files:
+            - "${config-path}/internal/httptransport/**"
+          allow:
+            - $gostd
+
         # THE WALL METER IS A LEAF. The node reads it and nothing else does, and
-        # it talks to a plug on the network, so it imports nothing of billet's:
-        # the standard library only.
+        # it talks to a plug on the network, so it imports nothing of billet's
+        # but the shared HTTP transport.
         wallmeter:
           list-mode: strict
           files:
             - "${config-path}/internal/wallmeter/**"
           allow:
             - $gostd
+            - github.com/billet-dev/billet/internal/httptransport$
 
         # THE DEPLOYMENT'S IMAGE ACCEPTANCE RECORD IS A LEAF. The node writes it and
         # the image commands read it, and neither may import the other. The
@@ -1232,7 +1244,6 @@ linters:
           allow:
             - $gostd
             - github.com/elastic/go-perf$
-            - golang.org/x/net/route$
             - golang.org/x/sys/unix$
             - github.com/ti-mo/conntrack$
             - github.com/ti-mo/netfilter$
@@ -1591,6 +1602,19 @@ linters:
             - github.com/billet-dev/billet/internal/durablefile$
             - github.com/billet-dev/billet/internal/regularfile$
 
+        # WHAT A GUEST SAYS OF ITS OWNER'S HOME IS SAID BY THE GUEST AND READ BY THE CONTROL
+        # PLANE (#1158), so it carries nothing of either: the standard library, x/sys/unix for
+        # the guest's clock, and kmsg for its kernel's log.
+        guesthome:
+          list-mode: strict
+          files:
+            - "${config-path}/internal/guesthome/**"
+            - "!$test"
+          allow:
+            - $gostd
+            - golang.org/x/sys/unix$
+            - github.com/billet-dev/billet/internal/kmsg$
+
         # A NEW WORKSPACE'S CLONE IS RUN BY THE GUEST AND ASKED ABOUT BY THE NODE'S PROVIDER
         # (#1150), and its grammar of a ref is held by the plane, the controller and the API
         # too, so it carries nothing of any of them: the standard library, and x/sys/unix for
@@ -1683,7 +1707,8 @@ linters:
 
         # A NODE REACHES A MICROVM'S ENGINE OVER ONE BRIDGE (ADR-057, #1031), whose guest's
         # half and node's half are one package so they cannot disagree: the standard
-        # library, the one WebSocket implementation and the relay's multiplexer.
+        # library, the one WebSocket implementation, the relay's multiplexer and the shared
+        # HTTP transport.
         microvmbridge:
           list-mode: strict
           files:
@@ -1691,6 +1716,7 @@ linters:
             - "!$test"
           allow:
             - $gostd
+            - github.com/billet-dev/billet/internal/httptransport$
             - github.com/billet-dev/billet/internal/websocket$
             - github.com/billet-dev/billet/internal/relay/mux$
 
@@ -2207,6 +2233,17 @@ linters:
       # tree, linted the same way the same day, reported nothing, so a directive would
       # be reported unused on most runs. Excluded here, by file and rule.
       - path: (^|/)internal/state/inspect\.go$
+        linters:
+          - gosec
+        text: G703
+
+      # THE PULL'S SWEEP TAKES ITS NAMES FROM ITS OWN DIRECTORY'S LISTING: a lock or a mark
+      # billet's prefix and suffix name, joined to the staging or kernel directory the
+      # operator gave, opened following no link. G703 began reporting it on 2026-12-24 when
+      # a change to imagespull.go (#2550, none in this file) changed gosec's walk; main's
+      # tree, linted the same way the same day, reported nothing, so a directive would be
+      # reported unused on most runs. Excluded here, by file and rule.
+      - path: (^|/)internal/ops/images/pullstaging\.go$
         linters:
           - gosec
         text: G703

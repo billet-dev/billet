@@ -40,8 +40,8 @@ func TestASweepLeavesAQuarantinedLeaseHeldElsewhere(t *testing.T) {
 		t.Fatalf("the host lists %d instances (%v), want the job's", len(instances), err)
 	}
 
-	if err := current.adoptQuarantined(t.Context(), lease.ID, instances[0]); err != nil {
-		t.Fatalf("adoptQuarantined = %v, want a lease held elsewhere left alone", err)
+	if err := current.takeUp(t.Context(), lease.ID, instances[0], true); err != nil {
+		t.Fatalf("takeUp = %v, want a lease held elsewhere left alone", err)
 	}
 
 	if err := current.Sweep(t.Context()); err != nil {

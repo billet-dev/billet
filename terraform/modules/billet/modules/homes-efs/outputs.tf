@@ -3,6 +3,11 @@ output "file_system_id" {
   value       = aws_efs_file_system.homes.id
 }
 
+output "deployment_id" {
+  description = "The deployment the file system is claimed for by its billet:deployment tag; empty when it is claimed for none."
+  value       = lookup(aws_efs_file_system.homes.tags, "billet:deployment", "")
+}
+
 output "region" {
   description = "The homes file system's region, server.workspaces.homes.efs.region."
   value       = data.aws_region.this.region

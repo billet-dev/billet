@@ -232,7 +232,15 @@ func edge(t *testing.T, h http.Handler, people grants) *httptest.Server {
 func stand(t *testing.T, h http.Handler, people grants, bind bool) *httptest.Server {
 	t.Helper()
 
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	srv := httptest.NewServer(authenticated(h, people, bind))
+	t.Cleanup(srv.Close)
+
+	return srv
+}
+
+// authenticated is h behind the stand-in's authentication.
+func authenticated(h http.Handler, people grants, bind bool) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		g, ok := people[r.Header.Get("X-Person")]
 		if !ok {
 			http.Error(w, "unauthenticated", http.StatusUnauthorized)
@@ -246,10 +254,20 @@ func stand(t *testing.T, h http.Handler, people grants, bind bool) *httptest.Ser
 			defer cancel()
 		}
 		h.ServeHTTP(w, r.WithContext(webauth.WithGrant(ctx, g)))
-	}))
-	t.Cleanup(srv.Close)
+	})
+}
 
-	return srv
+// inProcess answers each request from its handler, on the goroutine that asked and over no
+// socket, which a synctest bubble's clock would wait on for ever.
+type inProcess struct{ h http.Handler }
+
+func (p inProcess) RoundTrip(r *http.Request) (*http.Response, error) {
+	w := httptest.NewRecorder()
+	p.h.ServeHTTP(w, r)
+	resp := w.Result()
+	resp.Request = r
+
+	return resp, nil
 }
 
 func token(t *testing.T, id string) *webauth.Grant {
@@ -268,6 +286,8 @@ type headers struct {
 	set  map[string]string
 	host string
 	seen *sync.Map
+	// over carries the requests, ownTransport where nil.
+	over http.RoundTripper
 }
 
 func (h headers) RoundTrip(r *http.Request) (*http.Response, error) {
@@ -278,7 +298,11 @@ func (h headers) RoundTrip(r *http.Request) (*http.Response, error) {
 	if h.host != "" {
 		r.Host = h.host
 	}
-	resp, err := ownTransport.RoundTrip(r)
+	over := h.over
+	if over == nil {
+		over = ownTransport
+	}
+	resp, err := over.RoundTrip(r)
 	if err == nil && h.seen != nil && resp.Header.Get("Mcp-Session-Id") != "" {
 		h.seen.Store("session", resp.Header.Get("Mcp-Session-Id"))
 	}
@@ -290,12 +314,18 @@ func (h headers) RoundTrip(r *http.Request) (*http.Response, error) {
 func session(t *testing.T, srv *httptest.Server, person, host string, seen *sync.Map) *sdk.ClientSession {
 	t.Helper()
 
+	return connect(t, srv.URL, headers{set: map[string]string{"X-Person": person}, host: host, seen: seen})
+}
+
+// connect is an MCP client of the endpoint at url, whose requests h carries.
+func connect(t *testing.T, url string, h headers) *sdk.ClientSession {
+	t.Helper()
+
 	c := sdk.NewClient(&sdk.Implementation{Name: "test", Version: "1"}, nil)
-	cs, err := c.Connect(t.Context(), &sdk.StreamableClientTransport{Endpoint: srv.URL + "/mcp", MaxRetries: -1,
-		DisableStandaloneSSE: true, HTTPClient: &http.Client{Transport: headers{set: map[string]string{"X-Person": person},
-			host: host, seen: seen}}}, nil)
+	cs, err := c.Connect(t.Context(), &sdk.StreamableClientTransport{Endpoint: url + "/mcp", MaxRetries: -1,
+		DisableStandaloneSSE: true, HTTPClient: &http.Client{Transport: h}}, nil)
 	if err != nil {
-		t.Fatalf("connect as %s: %v", person, err)
+		t.Fatalf("connect as %s: %v", h.set["X-Person"], err)
 	}
 	t.Cleanup(func() { _ = cs.Close() })
 

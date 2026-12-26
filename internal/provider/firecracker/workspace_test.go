@@ -408,6 +408,9 @@ type fakeNS struct {
 	// it was asked for, and services those ListenService made, with the port asked for.
 	homes    []fakeHomeListen
 	services []fakeServiceListen
+	// of, when set, is the namespace this is one more handle on: it has that one's identity,
+	// and what listens for a home in either is bound in both.
+	of *fakeNS
 }
 
 // fakeServiceListen is one listener a fake namespace made for a runner's fork's forwarder.
@@ -457,13 +460,30 @@ type fakeHomeListen struct {
 func (n *fakeNS) Path() string { return n.path }
 
 // ListenHome listens on loopback for the home, recording the device and gateway it was
-// asked for: the namespace it would be made in is the fake's.
+// asked for: the namespace it would be made in is the fake's. A second listener on a
+// gateway one still holds is refused, as the kernel refuses a second bind of port 2049.
 func (n *fakeNS) ListenHome(ctx context.Context, device string, gateway netip.Addr) (net.Listener, error) {
+	if n.of != nil {
+		return n.of.ListenHome(ctx, device, gateway)
+	}
+
 	n.mu.Lock()
 	defer n.mu.Unlock()
 
 	if n.listenErr != nil {
 		return nil, n.listenErr
+	}
+
+	for _, held := range n.homes {
+		tcp, ok := held.ln.(*net.TCPListener)
+		if !ok {
+			return nil, fmt.Errorf("the fake holds a %T for a home, not a TCP listener", held.ln)
+		}
+
+		// A CLOSED LISTENER REFUSES A DEADLINE, and an open one takes it.
+		if held.device == device && held.gateway == gateway && tcp.SetDeadline(time.Time{}) == nil {
+			return nil, errors.New("address already in use")
+		}
 	}
 
 	var lc net.ListenConfig
@@ -480,6 +500,10 @@ func (n *fakeNS) ListenHome(ctx context.Context, device string, gateway netip.Ad
 
 // Inode is the namespace's identity: id, or one of its own derived from its path.
 func (n *fakeNS) Inode() (uint64, error) {
+	if n.of != nil {
+		return n.of.Inode()
+	}
+
 	if n.idErr != nil {
 		return 0, n.idErr
 	}
@@ -1325,6 +1349,26 @@ func TestARecoveryOpensAReleasedForksNamespaceWhateverItsDHCP(t *testing.T) {
 
 	if !wayOut(last) {
 		t.Error("a recovery whose DHCP failed left a released fork's namespace held")
+	}
+}
+
+// ONE WITH NO JAIL MAY BE A WORKSPACE THAT STILL RUNS (#2574), so a sweep puts the host's rules back for it
+// as it does for one that has its jail, and for nothing at all it puts none.
+func TestKeepWorkspacesPutsTheRulesBackForOneWithNoJail(t *testing.T) {
+	t.Parallel()
+
+	h, w, _ := workspaceHarness(t)
+
+	h.p.KeepWorkspaces(t.Context(), nil)
+
+	if w.at("host rules") >= 0 {
+		t.Fatal("a sweep of nothing wrote the host's rules, so what follows proves nothing")
+	}
+
+	h.p.KeepWorkspaces(t.Context(), []*provider.Instance{{Name: theInstance, Running: true}})
+
+	if w.at("host rules") < 0 {
+		t.Error("a sweep left the host's rules off for a microVM with no jail")
 	}
 }
 

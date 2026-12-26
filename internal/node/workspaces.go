@@ -1318,7 +1318,7 @@ func workspaceSpec(name string, cmd nodeapi.WorkspaceCommand, deliveries provide
 	if home.Guest.Kind != "" {
 		guest := home.Guest
 		deliveries.Home = &guest
-		deliveries.HomeTunnel = home.Tunnel
+		deliveries.HomeTunnel, deliveries.HomeServed = home.Tunnel, home.Commit
 
 		// AN NFS HOME IS REACHED ON THE GUEST'S OWN GATEWAY, which its namespace admits, and
 		// its egress is given no storage network.
@@ -1634,6 +1634,15 @@ func (r *Runner) workspaceResume(ctx context.Context, cmd nodeapi.WorkspaceComma
 	// them, or the resume says it could not tell, rather than acknowledge what the guest
 	// never got.
 	if started {
+		// ITS EFS HOME TOO (#1275): a node restarted since the resume holds no tunnel for the
+		// guest's mount, which would otherwise wait for the next renewal. A CephFS home needs
+		// nothing here, its guest reaching the cluster itself.
+		if home != nil && home.EFS != nil {
+			if err := r.renewHome(ctx, cmd.Compute, name, cmd.Workspace, *home); err != nil {
+				return err
+			}
+		}
+
 		if deliveries.RepositoryToken == nil && deliveries.Secrets == nil {
 			return nil
 		}
@@ -1842,10 +1851,10 @@ func wireHolders(h workspace.Holders) *nodeapi.WorkspaceHolders {
 	return out
 }
 
-// hadHome is whether cmd's compute was given a home: the command names one, or this node
-// recorded giving one, or cannot tell, which is answered as one given.
+// hadHome is whether cmd's compute was given a home: the command names one or says the ledger
+// holds it to one, or this node recorded giving one, or cannot tell, which is answered as one given.
 func (r *Runner) hadHome(cmd nodeapi.WorkspaceCommand) bool {
-	if homeHint(cmd) != nil {
+	if homeHint(cmd) != nil || cmd.KeepHome != nil && cmd.KeepHome.Owed {
 		return true
 	}
 
@@ -1916,6 +1925,9 @@ func (r *Runner) workspaceDestroy(ctx context.Context, cmd nodeapi.WorkspaceComm
 	if err != nil {
 		return err
 	}
+
+	// A REMOVAL THAT WAITED FOR ITS HOME is over once its owner discards.
+	r.homeAsks.done(cmd.Compute)
 
 	inst, found, err := r.provider.Find(ctx, name)
 	if err != nil {
@@ -1997,10 +2009,8 @@ func (r *Runner) settleHome(ctx context.Context, cmd nodeapi.WorkspaceCommand, i
 ) time.Time {
 	// A COMMAND NAMING NO HOME IS SETTLED STILL when this node recorded one for the compute,
 	// or cannot tell: the plane sends no name when it could not read it.
-	if homeHint(cmd) == nil {
-		if _, found, err := r.readHomeRecord(cmd.Compute); err == nil && !found {
-			return time.Time{}
-		}
+	if !r.hadHome(cmd) {
+		return time.Time{}
 	}
 
 	settler, ok := r.provider.(provider.HomeSettler)
@@ -2034,15 +2044,20 @@ func (r *Runner) settleHome(ctx context.Context, cmd nodeapi.WorkspaceCommand, i
 	return asked
 }
 
+// settleHeld is how long a settle holds, from before it was asked.
+func (r *Runner) settleHeld() time.Duration {
+	if r.settleHolds == 0 {
+		return provider.SettleHolds
+	}
+
+	return r.settleHolds
+}
+
 // settleOutlived answers a settle asked at asked as could-not-tell once the stop it came
 // before is proved later than its hold (#1316): the guest's hold on its agent may have lapsed
 // first, and a start queued at its boot run and written to the home before the kill.
 func (r *Runner) settleOutlived(asked time.Time, out *nodeapi.WorkspaceResult) {
-	holds := r.settleHolds
-	if holds == 0 {
-		holds = provider.SettleHolds
-	}
-
+	holds := r.settleHeld()
 	if out.HomeSettled && !asked.IsZero() && time.Since(asked) >= holds {
 		r.log.Warn("a workspace's VMM was stopped after its settle's hold; what its home holds of its last writes "+
 			"is could-not-tell", "held", holds, "since", time.Since(asked))

@@ -552,7 +552,12 @@ func (a *Allocator) placeFromGolden(ctx context.Context, tx *sql.Tx, q state.Wri
 				(golden.Shared || present[n.name]) && (!fork || c.forks)
 		}
 
-		if a.goldenStale(ctx, tx, golden, other, could, fitsAs(minWire, func(string) bool { return true })) {
+		stale, err := a.goldenStale(ctx, tx, golden, other, could, fitsAs(minWire, func(string) bool { return true }))
+		if err != nil {
+			return "", "", placementCost{}, err
+		}
+
+		if stale {
 			return "", "", placementCost{}, fmt.Errorf("%w (%w) for a workspace of golden %s: %s", ErrNoCapacity, ErrGoldenStale,
 				golden.ID, staleGoldenWords(golden))
 		}
@@ -617,10 +622,13 @@ func staleGoldenWords(golden workspace.Golden) string {
 // was asked its fingerprint under its current registration and answered another, and one of them
 // would place it (places, which holds it to its wire and its address too). A host of the golden's own
 // fingerprint, or one not asked yet, is one waiting may yet place it on, whatever its wire or address
-// say now, so it is not stale; nor is it when the probe fails.
+// say now, so it is not stale; nor is one that takes no work now, out of contact (as every host is to a
+// control plane that has just started), draining or cordoned, unless it last answered another under its
+// registration (#2531). A probe that fails is its error, never an answer: a recovery gives up what it holds
+// on no room (#2336).
 func (a *Allocator) goldenStale(ctx context.Context, tx querier, golden workspace.Golden,
 	other map[string]bool, could, places func(n nodeRow, c workspaceCaps) bool,
-) bool {
+) (bool, error) {
 	waiting := false
 
 	if _, _, _, placed, err := a.placeWorkspaceCompute(ctx, tx, golden.VCPU, golden.Memory,
@@ -636,11 +644,21 @@ func (a *Allocator) goldenStale(ctx context.Context, tx querier, golden workspac
 			}
 
 			return places(n, c)
-		}); err == nil {
-		return placed && !waiting
+		}); err != nil || !placed || waiting {
+		return false, err
 	}
 
-	return false
+	away, err := a.guestHostsNotPlaceable(ctx, tx)
+	if err != nil {
+		return false, err
+	}
+
+	return !slices.ContainsFunc(away, func(n ledgerdb.ListGuestHostsNotPlaceableRow) bool {
+		return !other[n.Name] && a.allowsGuestOS(n.Name, config.GuestLinux) && could(
+			nodeRow{name: n.Name, provider: config.ProviderKind(n.Provider), site: n.Site, wire: int(n.WireVersion)},
+			workspaceCaps{runs: n.RunsWorkspaces == 1, browsers: n.RunsBrowsers == 1, forks: n.ForksWorkspaces == 1,
+				store: n.GoldenStore, wire: n.WireVersion})
+	}), nil
 }
 
 // ForkWorkspace records a fork of a running workspace: a new workspace of the same
@@ -952,7 +970,12 @@ func (a *Allocator) requestWorkspace(ctx context.Context, id, onCompute string, 
 				ErrWorkspaceRefused, ws.ID, ws.Request)
 		}
 
-		// A REQUEST IS SOMEONE USING IT.
+		// A REQUEST IS SOMEONE USING IT, and a schedule asking for its ended run is nobody: read as
+		// use, its own ask would end its asking (#1182).
+		if strings.HasPrefix(by, "schedule:") {
+			return nil
+		}
+
 		return recordActivityTx(ctx, q, ws.ID, ts(a.now()))
 	})
 }
@@ -2433,7 +2456,12 @@ func (a *Allocator) FinishStart(ctx context.Context, id string, epoch int64, com
 		}
 
 		// A START IS ACTIVITY: a workspace just started or resumed is not idle, whatever
-		// its age.
+		// its age. A SCHEDULE'S OWN FIRST START IS NOBODY'S USE: one finishing after its run ended
+		// would read as its owner taking the workspace over (#1182).
+		if strings.HasPrefix(ws.CreatedBy, "schedule:") && ws.State == workspace.StateCreating && !ws.Recovering() {
+			return nil
+		}
+
 		return recordActivityTx(ctx, q, ws.ID, ts(a.now()))
 	})
 }

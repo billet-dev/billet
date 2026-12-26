@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"io"
 	iofs "io/fs" // aliased: `fs` in this package is the flag set every command builds
+	"net/http"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -92,6 +93,18 @@ var openGenerationPublisher = func(cfg *config.Config) (generationPublisher, err
 // what cmdImagesPull does NEXT when one happens.
 var kernelInstaller = durablefile.Installer{}
 
+// importJudgement is whether a pull may import its image: the components this node
+// accepts, or why it installs the kernel alone.
+type importJudgement struct {
+	accepted []config.ImageComponent
+	refused  error
+}
+
+// kernelAlone says the pull imports no generation.
+func (j importJudgement) kernelAlone() bool {
+	return j.refused != nil
+}
+
 // cmdImagesPull fetches a published guest image and publishes it as a generation.
 //
 // THE STAGES ARE SEPARATE ON PURPOSE: fetch, verify, unpack, import. The obvious
@@ -113,6 +126,26 @@ func cmdImagesPull(ctx context.Context, env cli.Env, args []string) error {
 	}
 
 	return err
+}
+
+// refuseBesideDownloadOnly refuses the flags that say what to do with an image a
+// --download-only pull never imports, or whose files are on this disk already.
+func refuseBesideDownloadOnly(fs *flag.FlagSet) error {
+	var named []string
+
+	fs.Visit(func(f *flag.Flag) {
+		if slices.Contains([]string{"from", "verify", "result-file", "keep-staging",
+			"allow-stale", "completion-wait"}, f.Name) {
+			named = append(named, "--"+f.Name)
+		}
+	})
+
+	if len(named) == 0 {
+		return nil
+	}
+
+	return fmt.Errorf("billet images pull: --download-only imports nothing, so it goes with none of %s",
+		strings.Join(named, ", "))
 }
 
 // pullImage is cmdImagesPull, ended by end with errPullBudget once its budget runs out.
@@ -144,12 +177,20 @@ func pullImage(ctx context.Context, env cli.Env, args []string, end context.Canc
 		"import without proving who published the manifest; for a source trusted by other means")
 	completionWait := fs.Duration("completion-wait", defaultCompletionWait,
 		"how long to give the microVM that installs the image's accepted components")
+	downloadOnly := fs.Bool("download-only", false,
+		"fetch and verify what the next pull of this image needs, keep it in the staging directory, and import nothing")
 	budget := fs.Duration("budget", 0,
 		"how long the whole pull may run; 0 sizes it from what the image publishes, a negative value sets none")
 
 	rest, err := cli.ParseWithName(fs, args)
 	if err != nil {
 		return err
+	}
+
+	if *downloadOnly {
+		if err := refuseBesideDownloadOnly(fs); err != nil {
+			return err
+		}
 	}
 
 	if *resultFile != "" {
@@ -168,6 +209,11 @@ func pullImage(ctx context.Context, env cli.Env, args []string, end context.Canc
 	// before the Ceph requirement below — a tart node has no cluster, so without
 	// this it was told to configure storage it must not have.
 	if cfg.Node != nil && cfg.Node.Provider == config.ProviderTart {
+		if *downloadOnly {
+			return errors.New("billet images pull: --download-only is for a firecracker node; a tart node's pull " +
+				"imports nothing beside what it downloads")
+		}
+
 		budgetSet := false
 		fs.Visit(func(f *flag.Flag) { budgetSet = budgetSet || f.Name == "budget" })
 		if budgetSet {
@@ -350,6 +396,34 @@ func pullImage(ctx context.Context, env cli.Env, args []string, end context.Canc
 			"install the kernel it needs to start, and any import judges again\n", err)
 	}
 
+	// REFUSED ONLY FOR A REASON THE KERNEL SURVIVES: a store the pull could not bind to,
+	// whatever the schema (#2397); and for an image that leaves components out, an
+	// acceptance this node has not recorded, or architectures it could not learn, even
+	// though it accepts every component.
+	unbound := importJudgement{refused: bindErr}
+	judge := func(m *imagesource.Manifest) (importJudgement, error) {
+		if unbound.kernelAlone() {
+			return unbound, nil
+		}
+
+		if m.Schema != imagesource.SchemaV3 {
+			return importJudgement{}, nil
+		}
+
+		accepted, err := acceptedComponents(cfg)
+
+		switch {
+		case errors.Is(err, errAcceptanceUnknown):
+			return importJudgement{refused: err}, nil
+		case err != nil:
+			return importJudgement{}, fmt.Errorf("billet images pull: %w", err)
+		}
+
+		return importJudgement{accepted: accepted, refused: unlearned}, nil
+	}
+
+	var judged importJudgement
+
 	manifest, dir, cleanup, forget, err := stageImage(ctx, env, cfg, stageOptions{
 		from:     *from,
 		source:   *source,
@@ -357,6 +431,24 @@ func pullImage(ctx context.Context, env cli.Env, args []string, end context.Canc
 		identity: *signingIdentity,
 		issuer:   *signingIssuer,
 		skipSig:  *skipSignature,
+		keepOnly: *downloadOnly,
+		// JUDGED BEFORE THE DOWNLOAD, since the kernel is some fifty megabytes of an
+		// image of many gigabytes, which a pull that imports nothing would fetch and
+		// throw away.
+		wanted: func(m *imagesource.Manifest) ([]imagesource.Asset, error) {
+			var err error
+			if judged, err = judge(m); err != nil {
+				return nil, err
+			}
+
+			if judged.kernelAlone() {
+				fmt.Fprintln(env.Stdout, "this pull imports no generation, so it fetches the image's kernel alone")
+
+				return []imagesource.Asset{m.Kernel}, nil
+			}
+
+			return m.Downloads(), nil
+		},
 		onManifest: func(m *imagesource.Manifest) {
 			if budgetTimer != nil {
 				budgetTimer.Stop()
@@ -365,8 +457,15 @@ func pullImage(ctx context.Context, env cli.Env, args []string, end context.Canc
 			switch {
 			case *budget < 0:
 			case *budget == 0:
-				b := pullBudget(m, *completionWait)
-				fmt.Fprintf(env.Stdout, "this pull may run %s, for what the image publishes\n", b.Round(time.Minute))
+				completion := *completionWait
+				if *downloadOnly {
+					completion = 0
+				}
+				b, what := pullBudget(m, completion), "what the image publishes"
+				if judged.kernelAlone() {
+					b, what = pullBudgetBase, "the kernel alone"
+				}
+				fmt.Fprintf(env.Stdout, "this pull may run %s, for %s\n", b.Round(time.Minute), what)
 				budgetTimer = time.AfterFunc(b, func() { end(errPullBudget) })
 			default:
 				// WHAT IS LEFT OF IT, which may be nothing.
@@ -376,6 +475,15 @@ func pullImage(ctx context.Context, env cli.Env, args []string, end context.Canc
 	})
 	if err != nil {
 		return err
+	}
+
+	// EVERY PART IS IN THE STORE BY NOW, and this pull's own staging goes: the next pull
+	// takes them from there, each only once its bytes hash to its digest again.
+	if *downloadOnly {
+		cleanup()
+		fmt.Fprintf(env.Stdout, "%s: what its next pull needs is downloaded and verified; nothing was imported\n", image)
+
+		return nil
 	}
 
 	// KEPT AFTER A COMPLETION WHOSE MICROVM WAS NOT PROVED GONE, because the file
@@ -419,26 +527,6 @@ func pullImage(ctx context.Context, env cli.Env, args []string, end context.Canc
 			"published\n\n", int(manifest.Age(time.Now()).Hours()/24))
 	}
 
-	raw, err := unpackRootfs(ctx, env, manifest, dir, forget)
-	if err != nil {
-		return err
-	}
-
-	// WHAT THE IMAGE LEAVES OUT IS INSTALLED BEFORE IT IS PUBLISHED, and only what
-	// this deployment accepts (#584), so no tier is ever moved onto an image without
-	// what its deployment accepted. A completion that fails imports nothing, and the
-	// generation every tier boots is unchanged.
-	//
-	// OUTSIDE THE KERNEL LOCK, because a completion runs for as long as its
-	// downloads take, and every reap and pull on this host would wait that long. A
-	// node with no verified generation to boot the completion from imports the
-	// image as published first, as a completion root, which names the kernel, so
-	// that is the one part done under the lock.
-	var (
-		components *ceph.GenerationComponents
-		plan       completionPlan
-	)
-
 	// A NODE THAT HAS NOT REGISTERED INSTALLS THE KERNEL AND IMPORTS NOTHING, for why.
 	// Its first pull is what puts the kernel its configuration names on the
 	// host, and the node cannot start, so cannot register, without one; a
@@ -471,28 +559,43 @@ func pullImage(ctx context.Context, env cli.Env, args []string, end context.Canc
 			"updates on, its daily refresh timer does too)", kernel, why, image)}
 	}
 
-	// NO GENERATION IMPORTED UNBOUND, of any schema (#2397): a store the pull could not bind to, which only a node
-	// that has not registered goes on past, gets the kernel alone.
-	if bindErr != nil {
-		return kernelOnly(bindErr)
+	// NOTHING ELSE WAS STAGED, so this is decided by what was judged then, not asked again.
+	if judged.kernelAlone() {
+		return kernelOnly(judged.refused)
 	}
 
+	raw, err := unpackRootfs(ctx, env, manifest, dir, forget)
+	if err != nil {
+		return err
+	}
+
+	// WHAT THE IMAGE LEAVES OUT IS INSTALLED BEFORE IT IS PUBLISHED, and only what
+	// this deployment accepts (#584), so no tier is ever moved onto an image without
+	// what its deployment accepted. A completion that fails imports nothing, and the
+	// generation every tier boots is unchanged.
+	//
+	// OUTSIDE THE KERNEL LOCK, because a completion runs for as long as its
+	// downloads take, and every reap and pull on this host would wait that long. A
+	// node with no verified generation to boot the completion from imports the
+	// image as published first, as a completion root, which names the kernel, so
+	// that is the one part done under the lock.
+	var (
+		components *ceph.GenerationComponents
+		plan       completionPlan
+	)
+
 	if manifest.Schema == imagesource.SchemaV3 {
-		accepted, err := acceptedComponents(cfg)
-		if err != nil && !errors.Is(err, errAcceptanceUnknown) {
-			return fmt.Errorf("billet images pull: %w", err)
-		}
-		// THE KERNEL ALONE, TOO, where this unregistered node could not learn the
-		// image's architectures, even though it already accepts every component.
-		if err == nil && unlearned != nil {
-			err = unlearned
-		}
-
+		// ASKED AGAIN after the download, during which a record may have gone.
+		again, err := judge(manifest)
 		if err != nil {
-			return kernelOnly(err)
+			return err
 		}
 
-		plan = planCompletion(manifest, accepted)
+		if again.kernelAlone() {
+			return kernelOnly(again.refused)
+		}
+
+		plan = planCompletion(manifest, again.accepted)
 
 		asPublished := func(ctx context.Context) (string, error) {
 			lock, err := takeKernelDirLock(ctx, env, *kernelDir,
@@ -961,9 +1064,24 @@ type stageOptions struct {
 	identity string
 	issuer   string
 	skipSig  bool
+	// keepOnly refuses a pull that could not keep the parts it is only run to keep.
+	keepOnly bool
+	// wanted is which of the manifest's assets to stage, asked as soon as it is judged
+	// usable; an error refuses the pull before anything is downloaded or copied. Nil
+	// stages every one.
+	wanted func(*imagesource.Manifest) ([]imagesource.Asset, error)
 	// onManifest is told the manifest, of a network pull or a sideload, as soon as it is
 	// read and judged usable, before anything is downloaded or copied.
 	onManifest func(*imagesource.Manifest)
+}
+
+// assets is what of m to stage.
+func (o stageOptions) assets(m *imagesource.Manifest) ([]imagesource.Asset, error) {
+	if o.wanted == nil {
+		return m.Downloads(), nil
+	}
+
+	return o.wanted(m)
 }
 
 func stageImage(
@@ -1036,6 +1154,11 @@ func stageImage(
 			return nil, "", nil, nil, err
 		}
 
+		assets, err := opts.assets(manifest)
+		if err != nil {
+			return nil, "", nil, nil, err
+		}
+
 		if opts.onManifest != nil {
 			opts.onManifest(manifest)
 		}
@@ -1052,7 +1175,7 @@ func stageImage(
 		//
 		// The copy is what makes the digest binding, so it is not an optimisation to
 		// remove later.
-		staged, cleanup, err := copyStagedAssets(from, staging, manifest)
+		staged, cleanup, err := copyStagedAssets(from, staging, assets)
 		if err != nil {
 			return nil, "", nil, nil, err
 		}
@@ -1072,6 +1195,11 @@ func stageImage(
 		return nil, "", nil, nil, err
 	}
 
+	assets, err := opts.assets(manifest)
+	if err != nil {
+		return nil, "", nil, nil, err
+	}
+
 	if opts.onManifest != nil {
 		opts.onManifest(manifest)
 	}
@@ -1088,6 +1216,13 @@ func stageImage(
 	// THE PARTS AN EARLIER PULL VERIFIED (#1866), so a pull that gave up resumes at the first it had
 	// not; one that cannot be held is only no resume.
 	parts, err := openPartStore(staging)
+	if err != nil && opts.keepOnly {
+		_ = os.RemoveAll(dir)
+		release()
+
+		return nil, "", nil, nil, fmt.Errorf("billet images pull: nothing it downloads could be kept: %w", err)
+	}
+
 	if err != nil && !errors.Is(err, errPartsHeld) {
 		fmt.Fprintf(env.Stderr, "warning: %v; every part is downloaded\n", err)
 	}
@@ -1107,13 +1242,35 @@ func stageImage(
 		}
 	}
 
-	// EVERY ASSET THE MANIFEST NAMES, whichever schema published it. A schema 2
+	// OF THE WHOLE IMAGE, whatever this pull stages of it: one that takes the kernel alone
+	// keeps the parts an earlier pull verified, for the pull that imports.
+	if parts != nil {
+		parts.prune(manifest.Downloads())
+	}
+
+	// EVERY ASSET ASKED FOR, whichever schema published it. A schema 2
 	// image arrives as several parts and is joined by unpackRootfs, which is the
 	// only thing that produces a usable root filesystem path -- and which checks
 	// the digest of the assembled file, not merely of the pieces.
-	if err := downloadInto(ctx, env, parts, manifest.Downloads(), dir, func(ctx context.Context,
+	if opts.keepOnly {
+		if err := parts.roomFor(assets); err != nil {
+			cleanup()
+
+			return nil, "", nil, nil, err
+		}
+	}
+
+	if err := downloadInto(ctx, env, parts, assets, dir, func(ctx context.Context,
 		asset imagesource.Asset,
 	) error {
+		// ASKED AGAIN FOR EACH, since the host goes on writing while one downloads, and a
+		// kept part that no longer verifies was counted as needing nothing.
+		if opts.keepOnly {
+			if err := parts.roomFor([]imagesource.Asset{asset}); err != nil {
+				return err
+			}
+		}
+
 		_, err := client.Download(ctx, asset, dir)
 
 		return err
@@ -1121,6 +1278,16 @@ func stageImage(
 		cleanup()
 
 		return nil, "", nil, nil, err
+	}
+
+	// KEEPING A PART MAY FAIL QUIETLY, as it costs an ordinary pull nothing; here it is
+	// all the pull is for.
+	if opts.keepOnly {
+		if err := parts.holds(assets); err != nil {
+			cleanup()
+
+			return nil, "", nil, nil, fmt.Errorf("billet images pull: not everything it downloaded was kept: %w", err)
+		}
 	}
 
 	return manifest, dir, cleanup, forget, nil
@@ -1132,10 +1299,6 @@ func stageImage(
 func downloadInto(ctx context.Context, env cli.Env, parts *partStore, downloads []imagesource.Asset, dir string,
 	download func(context.Context, imagesource.Asset) error,
 ) error {
-	if parts != nil {
-		parts.prune(downloads)
-	}
-
 	kept := 0
 
 	for _, asset := range downloads {
@@ -1226,10 +1389,14 @@ func resolveImageManifest(
 	return manifest, client, nil
 }
 
+// imageHTTP is what a pull fetches through, a variable so a test can serve it; nil is
+// imagesource's own bounded client.
+var imageHTTP *http.Client
+
 // imageClient is the client a pull fetches src's image through: the image named
 // for this host's machine (ADR-022).
 func imageClient(src imagesource.Source) *imagesource.Client {
-	return &imagesource.Client{Source: src, Machine: hostArch()}
+	return &imagesource.Client{HTTP: imageHTTP, Source: src, Machine: hostArch()}
 }
 
 // sideloadPolicy decides what a directory on disk must prove.
@@ -1567,7 +1734,7 @@ func kernelFileName(manifest *imagesource.Manifest) string {
 // nothing else can reach it.
 func copyStagedAssets(
 	from, staging string,
-	manifest *imagesource.Manifest,
+	assets []imagesource.Asset,
 ) (string, func(), error) {
 	dir, err := os.MkdirTemp(staging, "sideload-*")
 	if err != nil {
@@ -1579,7 +1746,7 @@ func copyStagedAssets(
 	// THE SAME ASSET SET THE NETWORK PATH FETCHES. A sideloaded schema 2 image is
 	// several parts in the operator's directory, and taking only a "rootfs" here
 	// would copy nothing and leave the assembly to fail on missing files.
-	for _, asset := range manifest.Downloads() {
+	for _, asset := range assets {
 		if err := copyVerified(filepath.Join(from, asset.Name),
 			filepath.Join(dir, asset.Name), asset); err != nil {
 			cleanup()

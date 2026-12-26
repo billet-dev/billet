@@ -13,6 +13,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/billet-dev/billet/internal/deadline"
 	"github.com/billet-dev/billet/internal/nodeapi"
 	"github.com/billet-dev/billet/internal/relay/mux"
 	"github.com/billet-dev/billet/internal/wirecert"
@@ -690,6 +691,10 @@ func (p *Plane) OpenNodeStream(ctx context.Context, nodeName string, open nodeap
 		return nil, fmt.Errorf("nodeplane: a %s stream names no new conversation", open.Kind)
 	}
 
+	if open.Hold && open.Kind != nodeapi.StreamBrowserInput {
+		return nil, fmt.Errorf("nodeplane: a %s stream holds no input", open.Kind)
+	}
+
 	payload, err := json.Marshal(open)
 	if err != nil {
 		return nil, fmt.Errorf("nodeplane: encode a stream's open: %w", err)
@@ -715,8 +720,12 @@ func (p *Plane) OpenNodeStream(ctx context.Context, nodeName string, open nodeap
 	// A WORKSPACE'S STREAM ONLY TO A PROCESS THAT PROVES ITS FORKS (VersionRestoreBarrier),
 	// asked of the process whose channel was chosen, which may have registered since the
 	// version above was read: an older one reaches a fork whether or not it was proved.
+	nodeHolds := false
+
 	if workspaceStream(open.Kind) {
 		incarnation, now, known := p.registeredFor(nodeName)
+		nodeHolds = now >= nodeapi.VersionBrowserInputHold
+
 		switch {
 		case !known || incarnation != c.incarnation:
 			// COULD-NOT-TELL, never a no: the process registered again since its channel
@@ -726,6 +735,18 @@ func (p *Plane) OpenNodeStream(ctx context.Context, nodeName string, open nodeap
 		case now < minOpenWire(open):
 			return nil, fmt.Errorf("node %s: %w: a %s stream goes only to a process at wire %d", nodeName,
 				ErrChannelTooOld, open.Kind, minOpenWire(open))
+		}
+	}
+
+	// THE HOLD IS WRITTEN BY ONE SIDE ALONE, the node from VersionBrowserInputHold and the plane for one
+	// below it, whose open does not ask: the engine takes whatever follows the first as its view's
+	// admission.
+	planeHolds := open.Hold && !nodeHolds
+	if planeHolds {
+		open.Hold = false
+
+		if payload, err = json.Marshal(open); err != nil {
+			return nil, fmt.Errorf("nodeplane: encode a stream's open: %w", err)
 		}
 	}
 
@@ -746,7 +767,47 @@ func (p *Plane) OpenNodeStream(ctx context.Context, nodeName string, open nodeap
 		return nil, fmt.Errorf("node %s: %w", nodeName, err)
 	}
 
+	if planeHolds {
+		if err := holdInput(ctx, stream); err != nil {
+			// A CHANNEL THAT ENDED IS NO CHANNEL, as at the open; anything else is could-not-tell.
+			kind := ErrStreamUnavailable
+			if errors.Is(err, mux.ErrClosed) || errors.Is(err, mux.ErrDead) || errors.Is(err, mux.ErrProtocol) {
+				kind = ErrNoChannel
+			}
+
+			return nil, fmt.Errorf("node %s: %w: hold its input: %w", nodeName, kind, err)
+		}
+	}
+
 	return stream, nil
+}
+
+// holdInput writes the hold of an input stream whose node does not, within the bound a node's own has
+// (nodeapi.BrowserInputHoldWithin). The bound's end resets the stream, which ends a write waiting for the
+// connection; a stream it could not write to is reset. What the relay takes to carry it is not bounded here.
+func holdInput(ctx context.Context, stream *mux.Stream) error {
+	ctx, cancel := context.WithTimeout(ctx, nodeapi.BrowserInputHoldWithin)
+	defer cancel()
+
+	var once sync.Once
+
+	// ONCE, AND WAITED FOR: the bound's reset and this one's would each send the peer a frame.
+	end := func() { once.Do(func() { stream.Reset(mux.ResetLost) }) }
+	stop := context.AfterFunc(ctx, end)
+	_, err := stream.Write([]byte(nodeapi.BrowserInputHold))
+
+	stop()
+
+	// A BOUND THAT ENDED IT IS THE REASON, never the reset it made; a write done past it was too late.
+	if passed := deadline.Passed(ctx, time.Now()); passed != nil {
+		err = passed
+	}
+
+	if err != nil {
+		end()
+	}
+
+	return err
 }
 
 // workspaceStream says kind reaches a restored fork's guest, a workspace's or a browser
@@ -755,7 +816,8 @@ func (p *Plane) OpenNodeStream(ctx context.Context, nodeName string, open nodeap
 func workspaceStream(kind nodeapi.StreamKind) bool {
 	return kind == nodeapi.StreamWorkspaceTerminal || kind == nodeapi.StreamWorkspacePort ||
 		kind == nodeapi.StreamWorkspaceCheckout || kind == nodeapi.StreamWorkspaceAgent ||
-		kind == nodeapi.StreamWorkspaceSetup || kind == nodeapi.StreamWorkspaceStack || agentStartStream(kind) ||
+		kind == nodeapi.StreamWorkspaceSetup || kind == nodeapi.StreamWorkspaceStack ||
+		kind == nodeapi.StreamWorkspaceHome || agentStartStream(kind) ||
 		kind == nodeapi.StreamWorkspaceAgentTask ||
 		kind == nodeapi.StreamWorkspacePublish || nodeapi.BrowserStream(kind) || kind == nodeapi.StreamBrowserProfile
 }
@@ -784,7 +846,8 @@ func minOpenWire(open nodeapi.StreamOpen) int {
 // only on one that reads it (VersionWorkspaceCheckout, #1039), its agent's state only on one
 // that asks it (VersionAgentState, #1324), its setup's outcome only on one that asks it
 // (VersionWorkspaceSetup, #1588), its stack's state only on one that asks it
-// (VersionWorkspaceStack, #518), its owner's start of its agent only on one that asks it
+// (VersionWorkspaceStack, #518), what it says of its owner's home only on one that asks it
+// (VersionWorkspaceHome, #1158), its owner's start of its agent only on one that asks it
 // (VersionAgentStart, #1462), its owner's task only on one that takes it (VersionAgentTask,
 // #1623), a run's publish only on one that asks it (VersionPublish,
 // #1321), a browser context's profile
@@ -801,6 +864,8 @@ func minStreamWire(kind nodeapi.StreamKind) int {
 		return nodeapi.VersionWorkspaceSetup
 	case kind == nodeapi.StreamWorkspaceStack:
 		return nodeapi.VersionWorkspaceStack
+	case kind == nodeapi.StreamWorkspaceHome:
+		return nodeapi.VersionWorkspaceHome
 	case agentStartStream(kind):
 		return nodeapi.VersionAgentStart
 	case kind == nodeapi.StreamWorkspaceAgentTask:

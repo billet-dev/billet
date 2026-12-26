@@ -88,6 +88,8 @@ func cmdImagesCompatible(ctx context.Context, env cli.Env, args []string) error 
 	fs := cli.NewFlagSet("billet images compatible", env.Stdout)
 	cfgPath := cli.AddConfigFlag(fs)
 	wait := fs.Duration("wait", 3*time.Minute, "how long to give an unrecorded guest to prove itself")
+	noBoot := fs.Bool("no-boot", false,
+		"boot nothing: an image only a compatibility boot can judge is could-not-tell")
 	resultFile := fs.String("result-file", "",
 		"write the bare names of floating images that need replacement here")
 
@@ -140,7 +142,12 @@ func cmdImagesCompatible(ctx context.Context, env cli.Env, args []string) error 
 		return errors.New("billet images compatible: no image given and no firecracker tier names one")
 	}
 
-	refresh, err := checkImagesCompatible(ctx, env, cfg, *cfgPath, images, *wait)
+	boot := compatibilityBoot(env, *cfgPath, *wait)
+	if *noBoot {
+		boot = func(context.Context, string, unpromotedProbe) error { return errNoBoot }
+	}
+
+	refresh, err := checkImagesCompatible(ctx, env, cfg, images, boot)
 	if err != nil {
 		return err
 	}
@@ -157,13 +164,27 @@ func cmdImagesCompatible(ctx context.Context, env cli.Env, args []string) error 
 	return &cli.ExitError{Code: 2, Msg: fmt.Sprintf("%d configured guest image(s) need a compatible generation", len(refresh))}
 }
 
+// errNoBoot is what --no-boot answers in place of a compatibility boot.
+var errNoBoot = errors.New("it takes a boot, and --no-boot was given")
+
+// guestBoot boots an exact generation and records what it proved, doing what unpromoted says with one a person
+// took back.
+type guestBoot func(ctx context.Context, exact string, unpromoted unpromotedProbe) error
+
+// compatibilityBoot is the boot a check makes: a verification of the exact generation.
+func compatibilityBoot(env cli.Env, cfgPath string, wait time.Duration) guestBoot {
+	return func(ctx context.Context, exact string, unpromoted unpromotedProbe) error {
+		return verifyImage(ctx, env, []string{"--config", cfgPath, "--wait", wait.String(), exact}, unpromoted, "")
+	}
+}
+
 // checkImagesCompatible answers the bare names of images that need a compatible generation.
 //
 // ONE CLUSTER FOR EVERY IMAGE (#2397), through one client bound before the first is looked up: a configuration
 // that moves between two images is never answered by two clusters, neither of which holds what every tier boots,
 // and a verification a check runs holds to the same binding, so it boots and records the generation the check read.
 func checkImagesCompatible(
-	ctx context.Context, env cli.Env, cfg *config.Config, cfgPath string, images []string, wait time.Duration,
+	ctx context.Context, env cli.Env, cfg *config.Config, images []string, boot guestBoot,
 ) ([]string, error) {
 	store, err := openCompatibleStore(cfg)
 	if err != nil {
@@ -177,7 +198,7 @@ func checkImagesCompatible(
 	refresh := make([]string, 0, len(images))
 
 	for _, image := range images {
-		err := checkImageCompatible(ctx, env, store, cfgPath, image, wait)
+		err := checkImageCompatible(ctx, env, store, image, boot)
 		if err == nil {
 			continue
 		}
@@ -233,8 +254,8 @@ func refuseForeignPin(ctx context.Context, store compatibleStore, exact string) 
 func checkImageCompatible(
 	ctx context.Context, env cli.Env,
 	store compatibleStore,
-	cfgPath, image string,
-	wait time.Duration,
+	image string,
+	boot guestBoot,
 ) error {
 	name, generation, found := strings.Cut(image, "@")
 	if !found || name == "" || generation == "" {
@@ -333,11 +354,7 @@ func checkImageCompatible(
 		unpromoted = refuseUnpromoted
 	}
 
-	if err := verifyImage(ctx, env, []string{
-		"--config", cfgPath,
-		"--wait", wait.String(),
-		exact,
-	}, unpromoted, ""); err != nil {
+	if err := boot(ctx, exact, unpromoted); err != nil {
 		return compatibilityBootFailure(exact, floating, err)
 	}
 

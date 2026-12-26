@@ -283,6 +283,12 @@ func (p *Plane) WorkspaceCommand(
 		if body.EndHolders {
 			pend.minWire = max(pend.minWire, nodeapi.VersionSuspendHolders)
 		}
+	case nodeapi.CommandWorkspaceDestroySaved:
+		// A REMOVAL THAT KEEPS ITS HOME ONLY TO A PROCESS THAT DOES (VersionHomeKept, #1182): an
+		// older one would drop the asking unread and stop the VMM.
+		if body.KeepHome != nil {
+			pend.minWire = max(pend.minWire, nodeapi.VersionHomeKept)
+		}
 	case nodeapi.CommandWorkspaceFork, nodeapi.CommandWorkspaceView, nodeapi.CommandWorkspaceReleaseView:
 		pend.minWire = max(pend.minWire, nodeapi.VersionWorkspaceSuspends)
 	case nodeapi.CommandLostRootDiscard:
@@ -360,6 +366,13 @@ func (p *Plane) WorkspaceCommand(
 	// nothing in silence, and refuses the read by its kind.
 	if kind == nodeapi.CommandBrowserHosts || (body.Browser != nil && body.Browser.RecordHosts) {
 		pend.minWire = max(pend.minWire, nodeapi.VersionBrowserRecordHosts)
+	}
+
+	// A START ASKED OF ITS PASSKEYS ONLY TO A PROCESS THAT ASKS ITS ENGINE (VersionBrowserPasskeys,
+	// #2452): an older one would drop the question unread, and its silence is a newer one's
+	// could-not-tell.
+	if body.Browser != nil && body.Browser.Passkeys {
+		pend.minWire = max(pend.minWire, nodeapi.VersionBrowserPasskeys)
 	}
 
 	// A CLONE, AND THE QUESTION OF WHAT BECAME OF ONE, ONLY TO A PROCESS THAT KNOWS THEM
@@ -459,7 +472,7 @@ func checkBrowserStart(kind nodeapi.CommandKind, body nodeapi.WorkspaceCommand) 
 			return fmt.Errorf("nodeplane: a %s names its session and its compute by their ids", kind)
 		case b.Probe == nil:
 			return fmt.Errorf("nodeplane: a %s names the probe it runs, and this one names none", kind)
-		case b.Identity != "" || b.Learn || b.Open || b.Profile != nil || b.SaveWithin != 0 || b.RecordHosts:
+		case b.Identity != "" || b.Learn || b.Open || b.Profile != nil || b.SaveWithin != 0 || b.RecordHosts || b.Passkeys:
 			return fmt.Errorf("nodeplane: a %s names its session, its launch and its probe alone", kind)
 		case body.Network != nil && len(body.Network.Hosts) > 0:
 			// A LIST OF ALLOWED HOSTS IS A BROWSER LAUNCH'S (#1031), which a probe never carries.
@@ -489,7 +502,8 @@ func checkBrowserStart(kind nodeapi.CommandKind, body nodeapi.WorkspaceCommand) 
 			return fmt.Errorf("nodeplane: a %s names its session and its compute by their ids", kind)
 		case b.SaveWithin < 0:
 			return fmt.Errorf("nodeplane: a %s's bound is no time left", kind)
-		case b.Identity != "" || b.Learn || b.Open || b.Profile != nil || b.RecordHosts || body.Network != nil:
+		case b.Identity != "" || b.Learn || b.Open || b.Profile != nil || b.RecordHosts || b.Passkeys ||
+			body.Network != nil:
 			return fmt.Errorf("nodeplane: a %s names its session and its launch alone", kind)
 		}
 
@@ -503,7 +517,7 @@ func checkBrowserStart(kind nodeapi.CommandKind, body nodeapi.WorkspaceCommand) 
 		case b == nil || workspace.CheckID(b.Session) != nil || workspace.CheckID(body.Compute) != nil:
 			return fmt.Errorf("nodeplane: a %s names its session and its compute by their ids", kind)
 		case b.Identity != "" || b.Learn || b.Open || b.Profile != nil || b.SaveWithin != 0 || b.RecordHosts ||
-			body.Network != nil:
+			b.Passkeys || body.Network != nil:
 			return fmt.Errorf("nodeplane: a %s names its session and its launch alone", kind)
 		}
 
@@ -610,6 +624,10 @@ func refusedHomeFields(kind nodeapi.CommandKind, body nodeapi.WorkspaceCommand) 
 	if (body.GenerationKey != nil || body.GenerationKeyID != "") && kind != nodeapi.CommandWorkspaceSuspend &&
 		kind != nodeapi.CommandWorkspaceResume {
 		return "carries a workspace's generation key, and only a suspend or a resume does"
+	}
+
+	if body.KeepHome != nil && kind != nodeapi.CommandWorkspaceDestroySaved {
+		return "keeps its home, and only a removal without discard does"
 	}
 
 	switch {

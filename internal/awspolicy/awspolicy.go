@@ -480,6 +480,9 @@ type Inputs struct {
 	// workspace owners' homes on EFS and mint each one's credential (#1176, #1177): only a
 	// controller holds them, and a node holds only the credential it is handed.
 	Homes *Homes
+	// IdleStop, when non-nil, adds what the CONTROL PLANE of a browser deployment that stops its idle
+	// host needs (#2256): stopping that one host, and writing the schedule that wakes it.
+	IdleStop *IdleStop
 	// Identity, when non-nil, adds the statements a CONTROL PLANE needs to read
 	// and publish this deployment's identity material. Only a controller ever gets
 	// these: a node holds no App key and no certificate authority.
@@ -766,12 +769,12 @@ func (in Inputs) Build() (Policy, error) {
 	}
 
 	if in.LambdaMicroVMBuildRole != nil {
-		stmt, err := lambdaMicroVMBuildRoleStatement(partition, in.Region, *in.LambdaMicroVMBuildRole)
+		stmts, err := lambdaMicroVMBuildRoleStatements(partition, in.Region, in.Owner, *in.LambdaMicroVMBuildRole)
 		if err != nil {
 			return Policy{}, err
 		}
 
-		p.Statement = append(p.Statement, stmt)
+		p.Statement = append(p.Statement, stmts...)
 	}
 
 	if in.Identity != nil {
@@ -812,6 +815,15 @@ func (in Inputs) Build() (Policy, error) {
 
 	if in.BrowserContexts != nil {
 		stmts, err := browserContextStatements(partition, suffix, in.Region, in.Owner, *in.BrowserContexts)
+		if err != nil {
+			return Policy{}, err
+		}
+
+		p.Statement = append(p.Statement, stmts...)
+	}
+
+	if in.IdleStop != nil {
+		stmts, err := idleStopStatements(partition, suffix, in.Region, *in.IdleStop)
 		if err != nil {
 			return Policy{}, err
 		}

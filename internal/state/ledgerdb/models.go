@@ -166,43 +166,46 @@ type BrowserKeepaliveSchedule struct {
 	CreatedAt      string
 	CreatedBy      string
 	UpdatedAt      string
+	RefusedSlot    string
+	RefusedAt      string
 }
 
 type BrowserSession struct {
-	ID               string
-	ApplicationID    string
-	KeyID            string
-	ContextID        string
-	Interactive      int64
-	GoldenID         string
-	State            string
-	Epoch            int64
-	ComputeID        string
-	Asked            string
-	Learn            int64
-	Identity         string
-	Launch           string
-	Product          string
-	IdleTimeoutS     int64
-	Deadline         string
-	StartBy          string
-	LastActivityAt   string
-	Request          string
-	ReleaseReason    string
-	RequestedBy      string
-	RequestedAt      string
-	RestoreMs        int64
-	StartMs          int64
-	CreatedAt        string
-	StartedAt        string
-	EndedAt          string
-	Detail           string
-	Persist          int64
-	FromVersion      string
-	KeepAliveRun     string
-	AllowedHosts     string
-	EgressPreference string
-	StrictEgress     int64
+	ID                 string
+	ApplicationID      string
+	KeyID              string
+	ContextID          string
+	Interactive        int64
+	GoldenID           string
+	State              string
+	Epoch              int64
+	ComputeID          string
+	Asked              string
+	Learn              int64
+	Identity           string
+	Launch             string
+	Product            string
+	IdleTimeoutS       int64
+	Deadline           string
+	StartBy            string
+	LastActivityAt     string
+	Request            string
+	ReleaseReason      string
+	RequestedBy        string
+	RequestedAt        string
+	RestoreMs          int64
+	StartMs            int64
+	CreatedAt          string
+	StartedAt          string
+	EndedAt            string
+	Detail             string
+	Persist            int64
+	FromVersion        string
+	KeepAliveRun       string
+	AllowedHosts       string
+	EgressPreference   string
+	StrictEgress       int64
+	PasskeysNotRefused int64
 }
 
 type BrowserSessionEgress struct {
@@ -335,6 +338,9 @@ type Golden struct {
 	RootHeld          int64
 	RefusedRootBytes  int64
 	RefusedReason     string
+	Passkeys          string
+	PasskeysProduct   string
+	PasskeysRound     int64
 }
 
 type GoldenCopy struct {
@@ -416,6 +422,15 @@ type HomeRemovalEvent struct {
 	ActorID   int64
 	Actor     string
 	Detail    string
+}
+
+type IdleMissed struct {
+	Kind      string
+	Ref       string
+	Missed    int64
+	DueAt     string
+	ErrorCode string
+	FoundAt   string
 }
 
 type IssuedCert struct {
@@ -734,6 +749,7 @@ type WorkspaceComputeHome struct {
 	State       string
 	RecordedAt  string
 	RevokedAt   string
+	RevokedBy   string
 }
 
 type WorkspaceGeneration struct {

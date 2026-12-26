@@ -465,6 +465,16 @@ SELECT name, provider, site, total_vcpu, total_memory, wire_version, architectur
  WHERE live = 1 AND drained = 0
  ORDER BY name;
 
+-- name: ListGuestHostsNotPlaceable :many
+-- Every host not decommissioned that takes no guest now, with what it last said of itself, one that
+-- said it runs none among them, which may have run them a moment ago (#2556): a control plane that has just started has heard from
+-- no host yet, so each it knows is here until it registers again (#2256, #2531).
+SELECT name, provider, site, wire_version, golden_store, runs_workspaces, runs_browsers,
+       forks_workspaces
+  FROM nodes
+ WHERE decommissioned_at = '' AND (live = 0 OR drained = 1)
+ ORDER BY name;
+
 -- name: ListGoldenHolderHosts :many
 -- Every host not decommissioned that said it runs workspaces, in contact or not, draining,
 -- cordoned or neither, with its provider and golden store: the hosts whose word decides whether

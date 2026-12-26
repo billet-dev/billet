@@ -247,6 +247,20 @@ func TestAListedSessionWaitsOnItsGoldensHostAsItStarts(t *testing.T) {
 	next := again(true)
 	waits("its host running sessions again, its fingerprint not yet asked")
 
+	// AWAY, it is waited for (#2256), but not for a session its backend would never let live so long.
+	execRawNodes(t, a, `UPDATE nodes SET live = 0 WHERE name = '`+wsHost+`'`)
+	waits("its host away")
+
+	long := listed
+	long.Lifetime = LambdaMicroVMSessionLife
+
+	if _, _, err := a.CreateBrowserSession(ctx, long); !errors.Is(err, ErrPastBackendLife) ||
+		errors.Is(err, ErrBrowserHostStarting) {
+		t.Errorf("a session past its away host's life: %v, want ErrPastBackendLife", err)
+	}
+
+	execRawNodes(t, a, `UPDATE nodes SET live = 1 WHERE name = '`+wsHost+`'`)
+
 	if err := a.RecordNodeFingerprint(ctx, wsHost, next, g.FingerprintKey(), g.Evidence.Fingerprint); err != nil {
 		t.Fatalf("RecordNodeFingerprint: %v", err)
 	}

@@ -99,8 +99,8 @@ func GitHubAppCreate(ctx context.Context, env cli.Env, args []string) error {
 			"offering; it includes read, and GitHub's grant also covers dispatching workflows and "+
 			"deleting logs, artifacts and caches, none of which billet does")
 	pullRequestsRead := fs.Bool("pull-requests-read", false,
-		"request `pull_requests: read`, which a tier with cache.publish: ref-scoped needs to retire a pull "+
-			"request's caches once GitHub lists it closed; it lets the App read every pull request, each "+
+		"request `pull_requests: read`, which a tier with cache.publish: default-branch or ref-scoped "+
+			"needs to retire a pull request's caches once GitHub lists it closed; it lets the App read every pull request, each "+
 			"changed file's patch included, though billet reads only the closed list")
 	shareFrom := fs.String("app", "",
 		"serve this repository with the App the named target holds, adding it to that App's installation "+

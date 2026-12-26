@@ -291,11 +291,13 @@ func TestADiscardRecordGoesOnceItsImageIsGone(t *testing.T) {
 
 // EVERY MOVE TO THE TRASH IS RECORDED FIRST (#1518): each function of the store that asks rbd for a
 // `trash mv` calls recordDiscard before it, but for the two that move an id whose record its first
-// move wrote (a claim's return, an interrupted move's finish).
+// move wrote (a claim's return, an interrupted move's finish), and a generation's, which any
+// deployment's purge may finish: whoever judged it done deleted it there and then before #2583,
+// and a record is two more commands under the lock every clone waits on.
 func TestEveryMoveToTheTrashIsRecordedFirst(t *testing.T) {
 	t.Parallel()
 
-	keeps := map[string]bool{"moveClaimBack": true, "finishTrashMove": true}
+	keeps := map[string]bool{"moveClaimBack": true, "finishTrashMove": true, "removeCacheImage": true}
 
 	files, err := filepath.Glob("*.go")
 	if err != nil || len(files) == 0 {
@@ -355,8 +357,8 @@ func TestEveryMoveToTheTrashIsRecordedFirst(t *testing.T) {
 		}
 	}
 
-	if moves < 9 {
-		t.Fatalf("found %d functions that move an image to the trash, want every one of the store's nine", moves)
+	if moves < 10 {
+		t.Fatalf("found %d functions that move an image to the trash, want every one of the store's ten", moves)
 	}
 }
 

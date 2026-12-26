@@ -8,9 +8,9 @@ import (
 	"time"
 )
 
-// A REPOSITORY'S CLOSED PULL REQUESTS, FOR ITS NODES (#1733). A node asks which of a ref-scoped
-// tier's repository's pull requests closed, and retires the caches their merge refs published;
-// the plane answers from GitHub's list, read at most once a repository every closedPullsFresh,
+// A REPOSITORY'S CLOSED PULL REQUESTS, FOR ITS NODES (#1733). A node asks which of a
+// repository's pull requests closed, where a tier caches for it by proof, and retires the
+// caches their merge refs published; the plane answers from GitHub's list, read at most once a repository every closedPullsFresh,
 // one read at a time, a page at a time only while the installation's budget is above its
 // reserve, and back off an installation that refused it.
 const (
@@ -21,9 +21,11 @@ const (
 	ClosedPullsWindow = 8 * 24 * time.Hour
 	// closedPullsFresh is how long a repository's list answers before it is read again.
 	closedPullsFresh = 15 * time.Minute
-	// closedPullsPages bounds one read's pages: a list cut there still names closed pull
-	// requests, and the next read starts from the newest again.
-	closedPullsPages = 4
+	// closedPullsPages bounds one read's pages, 360 pull requests: a list cut there still names
+	// closed pull requests, and the next read starts from the newest again, so one that never
+	// reaches the window leaves the older ones' caches to their age. A busy repository closed
+	// 257 in the window (2026-12-24).
+	closedPullsPages = 12
 	// closedPullsRefusedWait is how long a repository GitHub refused the list waits: an App
 	// without pull_requests: read stays without it until an operator grants it.
 	closedPullsRefusedWait = time.Hour
@@ -93,7 +95,7 @@ func NewClosedPulls(now func() time.Time) *ClosedPulls {
 // Closed answers a repository's pull requests closed within ClosedPullsWindow, from memory while
 // it is fresh, or read through evidence, whose installation's budget headroom tells, a read at a
 // time a repository. A read that stopped at the reserve names what it read, not whole; one that
-// read nothing is ErrPullRequestsReserved, and remembered for nothing.
+// read nothing is ErrPullRequestsReserved, remembered for closedPullsFailedWait.
 //
 // THE READ IS NO ONE ASKER'S: it runs on a bounded context of its own, so a node that stops
 // waiting ends nothing another waits on, and every asker waiting when it ends is answered it.
@@ -157,7 +159,8 @@ func (c *ClosedPulls) readInto(ctx context.Context, e *closedPullsEntry, evidenc
 		defer c.mu.Unlock()
 
 		e.read, e.readErr = answer, err
-		e.answer, e.err, e.until = answer, err, now.Add(wait)
+		// FROM THE READ'S END, or one that took two minutes to fail is forgotten as it is written.
+		e.answer, e.err, e.until = answer, err, c.now().Add(wait)
 		close(e.reading)
 		e.reading = nil
 	}()

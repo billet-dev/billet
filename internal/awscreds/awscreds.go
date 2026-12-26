@@ -30,6 +30,7 @@ import (
 	"time"
 
 	"github.com/billet-dev/billet/internal/awssig"
+	"github.com/billet-dev/billet/internal/httptransport"
 )
 
 // errNoCredentials is what every source reports when it has nothing, so a caller
@@ -449,7 +450,7 @@ func InstanceIdentity(ctx context.Context, endpoint string) ([]byte, string, err
 		endpoint = defaultIMDSEndpoint
 	}
 
-	client := &http.Client{Timeout: imdsTimeout}
+	client := &http.Client{Transport: httptransport.Shared(), Timeout: imdsTimeout}
 
 	token, err := imdsToken(ctx, client, endpoint)
 	if err != nil {
@@ -467,6 +468,30 @@ func InstanceIdentity(ctx context.Context, endpoint string) ([]byte, string, err
 	}
 
 	return []byte(doc), strings.TrimSpace(sig), nil
+}
+
+// InstanceStarted reads which instance this is and when EC2 last started it, from its identity
+// document: a stop and a start move that time on (measured 2026-12-23), a reboot does not. A document
+// missing either answers an error.
+func InstanceStarted(ctx context.Context, endpoint string) (string, time.Time, error) {
+	doc, _, err := InstanceIdentity(ctx, endpoint)
+	if err != nil {
+		return "", time.Time{}, err
+	}
+
+	var id struct {
+		InstanceID  string    `json:"instanceId"`
+		PendingTime time.Time `json:"pendingTime"`
+	}
+	if err := json.Unmarshal(doc, &id); err != nil {
+		return "", time.Time{}, fmt.Errorf("awscreds: read the instance identity document: %w", err)
+	}
+
+	if id.InstanceID == "" || id.PendingTime.IsZero() {
+		return "", time.Time{}, errors.New("awscreds: the instance identity document names no instance or no start")
+	}
+
+	return id.InstanceID, id.PendingTime, nil
 }
 
 // Credentials satisfies Source, caching until shortly before expiry.
@@ -501,7 +526,7 @@ func (i *IMDS) fetch(ctx context.Context) (awssig.Credentials, time.Time, error)
 
 	client := i.HTTP
 	if client == nil {
-		client = &http.Client{Timeout: imdsTimeout}
+		client = &http.Client{Transport: httptransport.Shared(), Timeout: imdsTimeout}
 	}
 
 	token, err := imdsToken(ctx, client, endpoint)
@@ -749,7 +774,7 @@ func InstancePublicIPv4(ctx context.Context, endpoint string) (netip.Addr, bool,
 		endpoint = defaultIMDSEndpoint
 	}
 
-	client := &http.Client{Timeout: imdsTimeout}
+	client := &http.Client{Transport: httptransport.Shared(), Timeout: imdsTimeout}
 
 	token, err := imdsToken(ctx, client, endpoint)
 	if err != nil {

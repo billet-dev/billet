@@ -32,6 +32,14 @@ const (
 	// valid one, holding neither the account's nor the region's placeholder, so the module replaces it
 	// after both and a real identity is never rewritten by them.
 	browserOwnerPlaceholder = "decafbaddecafbaddecafbaddecafbad"
+
+	// The idle stop's (#2256), which waker.tf replaces: the host, its schedules' group and prefix, the
+	// wake's role and its dead-letter queue.
+	browserHostPlaceholder       = "arn:aws:ec2:us-west-2:000000000000:instance/TFHOST"
+	browserWakeGroupPlaceholder  = "TFWAKEGROUP"
+	browserWakePrefixPlaceholder = "TFWAKEPREFIX"
+	browserWakeRolePlaceholder   = "arn:aws:iam::000000000000:role/TFWAKEROLE"
+	browserWakeQueuePlaceholder  = "arn:aws:sqs:us-west-2:000000000000:TFWAKEQUEUE"
 )
 
 // browserDeploymentPolicyCases are the module's four principals' grants, each what `billet init iam`
@@ -57,8 +65,10 @@ func browserDeploymentPolicyCases() map[string]awspolicy.Inputs {
 			LambdaMicroVMImageBuilder: &awspolicy.LambdaMicroVMImageBuilder{BuildRole: browserBuildRolePlaceholder},
 		},
 		"build-role-policy.json": {
-			Partition: "aws", Region: browserRegionPlaceholder, NoCompute: true,
-			LambdaMicroVMBuildRole: &awspolicy.LambdaMicroVMBuildRole{Bucket: browserArtifactsPlaceholder},
+			Partition: "aws", Region: browserRegionPlaceholder, NoCompute: true, Owner: browserOwnerPlaceholder,
+			LambdaMicroVMBuildRole: &awspolicy.LambdaMicroVMBuildRole{
+				Account: browserAccountPlaceholder, Bucket: browserArtifactsPlaceholder,
+			},
 		},
 		"controller-policy.json": {
 			Partition: "aws", DNSSuffix: "amazonaws.com", Region: browserRegionPlaceholder, NoCompute: true,
@@ -66,6 +76,14 @@ func browserDeploymentPolicyCases() map[string]awspolicy.Inputs {
 			Sealing:         &awspolicy.Sealing{KMSKeyARNs: []string{browserSealingPlaceholder}},
 			Backup: &awspolicy.Backup{
 				Bucket: browserBackupsPlaceholder, Prefix: "backups", KMSKeyARN: browserBackupKeyPlaceholder,
+			},
+		},
+		"idle-stop-policy.json": {
+			Partition: "aws", DNSSuffix: "amazonaws.com", Region: browserRegionPlaceholder, NoCompute: true,
+			IdleStop: &awspolicy.IdleStop{
+				InstanceARN: browserHostPlaceholder, Account: browserAccountPlaceholder,
+				Group: browserWakeGroupPlaceholder, Prefix: browserWakePrefixPlaceholder,
+				RoleARN: browserWakeRolePlaceholder, DeadLetterARN: browserWakeQueuePlaceholder,
 			},
 		},
 	}
@@ -127,6 +145,18 @@ func TestTheBrowserDeploymentModuleReplacesEveryPlaceholder(t *testing.T) {
 		`"` + browserBackupsPlaceholder + `"`, `"` + browserOwnerPlaceholder + `"`} {
 		if !strings.Contains(string(main), p) {
 			t.Errorf("iam.tf does not replace %s", p)
+		}
+	}
+
+	waker, err := os.ReadFile("../../terraform/modules/browser-deployment/waker.tf")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	for _, p := range []string{`"` + browserAccountPlaceholder + `"`, `"` + browserRegionPlaceholder + `"`,
+		`":instance/TFHOST"`, `":schedule/TFWAKEGROUP/TFWAKEPREFIX-"`, `":role/TFWAKEROLE"`, `":TFWAKEQUEUE"`} {
+		if !strings.Contains(string(waker), p) {
+			t.Errorf("waker.tf does not replace %s", p)
 		}
 	}
 

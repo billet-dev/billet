@@ -1288,7 +1288,7 @@ export interface components {
              * @description ReleaseReason is why its release was asked, once it was.
              * @enum {string}
              */
-            release_reason?: "explicit" | "idle_timeout" | "absolute_timeout" | "application_removed" | "failed_start" | "operator" | "context_deleted" | "context_unavailable" | "site_not_offered" | "keep_alive" | "egress_mismatch" | "egress_unmeasured";
+            release_reason?: "explicit" | "idle_timeout" | "absolute_timeout" | "application_removed" | "failed_start" | "operator" | "context_deleted" | "context_unavailable" | "site_not_offered" | "keep_alive" | "egress_mismatch" | "egress_unmeasured" | "passkeys_not_refused";
             /** @description SessionID is the session the run was. */
             session_id: string;
             /**
@@ -1360,10 +1360,10 @@ export interface components {
             /** @description RecordsHosts says the session records the hostnames its requests name, and nothing else of them, for its application's operator (#1587): decided when it was made, while its operator's window was open, and never changed. Never a path, query, header or body. */
             records_hosts: boolean;
             /**
-             * @description ReleaseReason is why its release was asked: explicit, idle_timeout, absolute_timeout, application_removed, failed_start, operator, context_deleted (its context was deleted before its start restored it), context_unavailable (its context's version is kept where this control plane cannot read it), site_not_offered (its start was not yet recorded when its site left server.browsers.sites), keep_alive (a keep-alive's session whose probe answered, or could not), egress_mismatch (a strict context's session seen at its start from an address that is not its context's pin) or egress_unmeasured (a strict context's session whose address could not be measured).
+             * @description ReleaseReason is why its release was asked: explicit, idle_timeout, absolute_timeout, application_removed, failed_start, operator, context_deleted (its context was deleted before its start restored it), context_unavailable (its context's version is kept where this control plane cannot read it), site_not_offered (its start was not yet recorded when its site left server.browsers.sites), keep_alive (a keep-alive's session whose probe answered, or could not), egress_mismatch (a strict context's session seen at its start from an address that is not its context's pin) or egress_unmeasured (a strict context's session whose address could not be measured), or passkeys_not_refused (an interactive session whose golden's Chrome does not refuse passkeys).
              * @enum {string}
              */
-            release_reason?: "explicit" | "idle_timeout" | "absolute_timeout" | "application_removed" | "failed_start" | "operator" | "context_deleted" | "context_unavailable" | "site_not_offered" | "keep_alive" | "egress_mismatch" | "egress_unmeasured";
+            release_reason?: "explicit" | "idle_timeout" | "absolute_timeout" | "application_removed" | "failed_start" | "operator" | "context_deleted" | "context_unavailable" | "site_not_offered" | "keep_alive" | "egress_mismatch" | "egress_unmeasured" | "passkeys_not_refused";
             /**
              * Format: int64
              * @description RestoreMillis and StartMillis are its start's measured times.
@@ -2558,6 +2558,18 @@ export interface components {
         "apiwire.HomeRemovalResponse": {
             removal?: components["schemas"]["apiwire.HomeRemoval"] | null;
         };
+        /** @description HomeStorageState is whether a workspace's owner's home answers, as its guest reports it (#1158): State is answering; not_answering, its storage gone since about At, so work that needs the home waits and goes on when it is back; or reconnected, back At after an outage it did not ride out, so the last seconds of work before the outage may be missing and a file its agent held open may fail, said until the agent is started again, the home is mounted afresh or a day has passed. At is by the guest's clock. Only a read the guest answered says any of them. */
+        "apiwire.HomeStorageState": {
+            at?: string;
+            /** @enum {string} */
+            read: "read" | "unknown";
+            /** @enum {string} */
+            reported_by: "guest";
+            /** @enum {string} */
+            state?: "answering" | "not_answering" | "reconnected";
+            /** @enum {string} */
+            why?: "not_offered" | "node_too_old" | "no_service" | "starting" | "unreachable" | "unreadable" | "busy";
+        };
         /** @description HostChoice is one host a create may name. */
         "apiwire.HostChoice": {
             free_memory_bytes?: number | null;
@@ -2659,7 +2671,7 @@ export interface components {
              */
             removal?: "requested" | "removed" | "refused" | "unread" | "kept";
             /** @enum {string} */
-            removal_detail?: "unsaved" | "unread" | "not_running" | "unsaved_agent_restarted" | "unread_agent_restarted" | "unsaved_agent_stopped" | "unread_agent_stopped";
+            removal_detail?: "unsaved" | "unread" | "not_running" | "unsaved_agent_restarted" | "unread_agent_restarted" | "unsaved_agent_stopped" | "unread_agent_stopped" | "home_unreachable" | "home_unsettled" | "home_unreachable_agent_restarted" | "home_unsettled_agent_restarted" | "home_unreachable_agent_stopped" | "home_unsettled_agent_stopped";
             remove_after?: string;
             renamed?: boolean;
             schedule_id: string;
@@ -2753,6 +2765,8 @@ export interface components {
             golden?: string;
             /** @description GoldenNote is said beside a schedule whose next run's golden is recorded too old for a scheduled run (#1321): its runs end golden_too_old until the golden is built again. Said only on a recorded revision, never on could-not-tell. */
             golden_note?: string;
+            /** @description HeldNote is said beside a schedule whose runs hold its cap of workspaces (max_suspended), each suspended or kept because its owner's home could not be written back, naming them: its next run is refused suspended_held until its owner resumes or removes one. */
+            held_note?: string;
             id: string;
             /** Format: int64 */
             keep_hours?: number;
@@ -2944,6 +2958,8 @@ export interface components {
             golden_request?: components["schemas"]["apiwire.RepositoryGoldenRequest"] | null;
             /** @description HomePersistRefusal says why its home persists none of the directories the deployment's homes keep (server.workspaces.homes.persist), so a tool's sign-in in it stays in it: its node, or its golden, naming the golden to rebuild, predates them (#1339). Empty is no refusal recorded: its start named them to a guest that reads them, none are kept, or its start's answer was lost and asked again. It is never evidence that each was linked, which is its guest's word, in its own log. */
             home_persist_refusal: string;
+            /** @description HomeStorage is whether its owner's home answers, AS ITS GUEST REPORTS IT (#1158), read when one workspace is shown to its owner and it runs; absent otherwise, and for one with no CephFS home mounted. */
+            home_storage?: components["schemas"]["apiwire.HomeStorageState"] | null;
             /** @description HomeUnsettled is why its last stop did not write its owner's home back, in words, empty when it did or nothing was asked (#1316): the home may lack its guest's latest writes, its agent's conversation among them, and a resume of that conversation says so. */
             home_unsettled: string;
             id: string;
@@ -2965,7 +2981,7 @@ export interface components {
             ref: string;
             /** @description RemovalGuarded says the removal Request names is carried out only once its guest, its checkout's writes held, reports nothing unsaved, and is refused otherwise (#1039). False for a removal asked with discard, or of a workspace with nothing to lose. */
             removal_guarded: boolean;
-            /** @description RemovalRefusal says why the last removal asked without discard was refused when it was carried out: its checkout held work that is nowhere else, or could not be read with its writes held, or it was not running (#1039). The workspace runs on. Empty when none was refused, or a removal was asked since. */
+            /** @description RemovalRefusal says why the last removal asked without discard was refused when it was carried out: its checkout held work that is nowhere else, or could not be read with its writes held, or it was not running (#1039), or what it last wrote to its owner's home could not be written back (#1182). The workspace runs on. Empty when none was refused, or a removal was asked since. */
             removal_refusal: string;
             /** @description Repository is owner/name, and Organisation its owner. */
             repository: string;
@@ -5314,6 +5330,8 @@ export interface operations {
             /** @description who the caller is, what they may see, or what they asked for could not be read just now */
             503: {
                 headers: {
+                    /** @description How many whole seconds to wait before asking again, rounded up; sent only where the refusal can tell. */
+                    "Retry-After"?: number;
                     [name: string]: unknown;
                 };
                 content: {

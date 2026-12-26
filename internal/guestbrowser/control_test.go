@@ -56,6 +56,20 @@ type fakeBrowsers struct {
 	// passkeys is what a passkeys request is answered (#2452), and passkeysErr its refusal.
 	passkeys    PasskeyAnswer
 	passkeysErr error
+	// steps is what a steps request is answered, and stepsErr its refusal.
+	steps    StartSteps
+	stepsErr error
+}
+
+func (f *fakeBrowsers) Steps(launch string) (StartSteps, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+
+	if launch != testLaunch {
+		return StartSteps{}, ErrNotRunning
+	}
+
+	return f.steps, f.stepsErr
 }
 
 func (f *fakeBrowsers) Passkeys(_ context.Context, launch string) (PasskeyAnswer, error) {

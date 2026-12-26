@@ -23,6 +23,7 @@ import (
 	"github.com/billet-dev/billet/internal/dispatch"
 	"github.com/billet-dev/billet/internal/nodeapi"
 	"github.com/billet-dev/billet/internal/provider"
+	"github.com/billet-dev/billet/internal/usage"
 	"github.com/billet-dev/billet/internal/workspace"
 )
 
@@ -148,6 +149,8 @@ type Runner struct {
 	// savedStops are the computes whose VMM this process stopped on a saved checkout
 	// (#1039), so a removal asked again after its answer was lost is answered by that stop.
 	savedStops savedStops
+	// homeAsks are the removals asked once for their homes to be written back (#1182).
+	homeAsks homeAsks
 	// failedBuilds are the golden builds whose launch this process read as failed (#2402), so one asked
 	// again is answered by that failure rather than launched again.
 	failedBuilds failedBuilds
@@ -159,6 +162,9 @@ type Runner struct {
 	// that compute is refused while the process lives, whether or not its record could be
 	// written so.
 	givenElsewhere sync.Map
+	// imageStarts is when this node last started each browser image (WithBrowserImageStarts), nil
+	// where it keeps none.
+	imageStarts *imageStarts
 	// profiles is where browser contexts' profiles are spooled (#1023, WithBrowserProfiles),
 	// empty for a node that keeps none.
 	profiles string
@@ -175,6 +181,10 @@ type Runner struct {
 	purging atomic.Bool
 	// recovered is set by the first Recover that succeeds; see Idle.
 	recovered atomic.Bool
+	// unlisted is what the ledger charges this node that its backend does not list (#2574), and
+	// unlistedAskBound how long one of them is asked about, where a test shortens it.
+	unlisted         unlistedComputes
+	unlistedAskBound time.Duration
 	// spawn runs the purge in the background; a seam so a test controls when it
 	// runs instead of racing a goroutine. Nil is `go`.
 	spawn func(func())
@@ -192,6 +202,9 @@ type Runner struct {
 	registryMirrorsCA func() (string, error)
 	// monitor measures each running job from the host; nil measures nothing.
 	monitor JobMonitor
+	// counters reads what an adopted guest holds of the host's memory (AdoptedMemory);
+	// a test gives it a root of its own.
+	counters usage.Reader
 	// checkpoints is where a handover keeps what the sampler knew of each job,
 	// for the next process; empty keeps nothing.
 	checkpoints string
@@ -493,6 +506,7 @@ func New(
 		provider: p,
 		alloc:    a,
 		node:     node,
+		counters: usage.Reader{Root: "/"},
 		custody:  make(map[string]*custody),
 		now:      time.Now,
 		ttl:      a.LeaseTTL,
@@ -1151,6 +1165,11 @@ func (r *Runner) destroy(ctx context.Context, requestID int64) error {
 		// here is could-not-tell (#1172). See unknownBeforeRecovery.
 		if !r.recovered.Load() {
 			return r.unknownBeforeRecovery(ctx, requestID)
+		}
+
+		// ITS COMPUTE MAY RUN HERE UNLISTED (#2574), which is not nothing.
+		if err := r.unlistedRequest(ctx, requestID); err != nil {
+			return err
 		}
 
 		// Idempotent: a request nothing was started for is success, because this
@@ -1881,7 +1900,7 @@ func (r *Runner) recoverLeftovers(ctx context.Context) error {
 	// THE MARK BEFORE THE LIST, so the list is known to be taken after it (#1163).
 	mark := r.alloc.InventoryMark()
 
-	instances, err := r.provider.List(ctx)
+	instances, unproved, err := r.list(ctx)
 	if err != nil {
 		return fmt.Errorf("node: list what is already running: %w", err)
 	}
@@ -1898,14 +1917,17 @@ func (r *Runner) recoverLeftovers(ctx context.Context) error {
 	// as soon as the list is taken, since the plane reads what it omits as absence. An
 	// empty one too: a recovery that succeeds is the plane's acceptance of what this
 	// host lists under its name, which is what its loop's Recovered records.
-	reported := r.reportInventory(ctx, instances, mark)
+	here, reported := r.reportHere(ctx, instances, unproved, mark)
 
+	// WHAT THE LIST LEAVES OUT AND MAY STILL RUN KEEPS WHAT IT HOLDS (#2574), so what is closed below is
+	// what neither the list nor the ledger's charges name, and nothing is while those cannot be read:
+	// this recovery fails then, and the next one closes it.
 	// NOT A REASON TO REFUSE WORK. What this closes is storage whose compute the
 	// list just proved absent, and the compute accounting below does not depend
 	// on it; a node that refused work over it stopped the host for as long as its
 	// storage cluster refused `rbd rm`.
-	if r.cache != nil {
-		if err := r.cache.ReconcileInventory(ctx, instances); err != nil {
+	if r.cache != nil && here.read {
+		if err := r.cache.ReconcileInventory(ctx, here.instances); err != nil {
 			r.log.Warn("could not close the cache sessions of compute that is gone; their "+
 				"volumes are discarded once they close", "error", err)
 		}
@@ -1913,12 +1935,14 @@ func (r *Runner) recoverLeftovers(ctx context.Context) error {
 
 	// A HANDOVER'S CHECKPOINTS ARE FOR WHAT THE LIST STILL SHOWS; the rest
 	// describe compute that is gone, which no adoption will read.
-	r.pruneCheckpoints(instances)
+	if here.read {
+		r.pruneCheckpoints(here.instances)
+	}
 
 	// AND SO ARE THE NETWORK RULES OF COMPUTE THE LIST NO LONGER SHOWS, while the
 	// ones it does show get a resolver again, and a workspace its DHCP.
-	r.reconcileEgress(ctx, instances)
-	r.keepWorkspaces(ctx, instances)
+	r.reconcileEgress(ctx, here.instances)
+	r.keepWorkspaces(ctx, slices.Concat(instances, here.unseen))
 
 	if len(instances) == 0 {
 		if reported != nil {
@@ -2245,9 +2269,12 @@ func (r *Runner) completeAdoption(ctx context.Context, a adoption, lease *alloc.
 	if a.forced != nil {
 		return r.settleForceReleased(ctx, a.forced)
 	}
-	if a.measure {
-		r.resumeMonitoring(ctx, lease, inst)
+	// ASKED ONCE: measuring the job finds where its memory is read too.
+	if a.measure && r.resumeMonitoring(ctx, lease, inst) {
+		return nil
 	}
+
+	r.locateMemory(ctx, lease.ID, inst)
 
 	return nil
 }
@@ -2374,7 +2401,7 @@ func (r *Runner) Sweep(ctx context.Context) error {
 	// THE MARK BEFORE THE LIST, so the list is known to be taken after it (#1163).
 	mark := r.alloc.InventoryMark()
 
-	instances, err := r.provider.List(ctx)
+	instances, unproved, err := r.list(ctx)
 	if err != nil {
 		return fmt.Errorf("node: list running instances: %w", err)
 	}
@@ -2398,20 +2425,20 @@ func (r *Runner) Sweep(ctx context.Context) error {
 	// ran under another name lists, so an orphan here is destroyed only once the plane
 	// accepted this very list. Refused or unanswered, every orphan is held and asked
 	// about again at the next sweep.
-	reported := r.reportInventory(ctx, instances, mark)
+	here, reported := r.reportHere(ctx, instances, unproved, mark)
 	if reported != nil {
 		r.log.Warn("could not tell the control plane what this host is running; capacity for "+
 			"compute it cannot account for stays held, and no orphan is destroyed, until this succeeds",
-			"error", reported)
+			"sweeps", r.InventoryState().Unreported, "error", reported)
 	}
 
 	// A HEALTHY NODE MAY NOT REGISTER AGAIN FOR THE LENGTH OF A JOB, and something that
 	// took a list's rules away has left that job open until something looks. A
 	// workspace whose DHCP stopped is served again on the same look.
-	r.reconcileEgress(ctx, instances)
-	r.keepWorkspaces(ctx, instances)
+	r.reconcileEgress(ctx, here.instances)
+	r.keepWorkspaces(ctx, slices.Concat(instances, here.unseen))
 	r.reportWorkspaceEgress(ctx)
-	r.releaseUnchargedHomes(ctx, instances)
+	r.releaseUnchargedHomes(ctx, here.instances)
 
 	// A SPOOL A REMOVAL FAILED ON IS TRIED AGAIN HERE, not only at a registration a healthy
 	// node may not make for days: it may be an end user's profile, in plaintext. ONLY ONCE THE
@@ -2471,13 +2498,17 @@ func (r *Runner) Sweep(ctx context.Context) error {
 			continue
 		}
 
-		if _, ws := workspaces[leaseID]; ws || open[leaseID] || held[leaseID] {
+		// A JOB NO LIST SHOWED THAT IS IN THIS ONE IS HELD BY NOBODY HERE (#2574), its lease open or not, for a
+		// recovery adopts only what its own list showed.
+		back := r.unheld(leaseID)
+
+		if _, ws := workspaces[leaseID]; ws || open[leaseID] && !back || held[leaseID] {
 			continue
 		}
 
-		if quarantined[leaseID] {
-			if err := r.adoptQuarantined(ctx, leaseID, inst); err != nil {
-				r.log.Error("could not take custody of compute whose lease is quarantined; "+
+		if back || quarantined[leaseID] {
+			if err := r.takeUp(ctx, leaseID, inst, quarantined[leaseID]); err != nil {
+				r.log.Error("could not take custody of compute that nothing here holds; "+
 					"its capacity stays charged until this succeeds",
 					"name", inst.Name, "lease", leaseID, "error", err)
 			}
@@ -2558,15 +2589,7 @@ func (r *Runner) Sweep(ctx context.Context) error {
 // reportInventory tells the control plane which leases this host is running, a list begun
 // after mark (#1163).
 func (r *Runner) reportInventory(ctx context.Context, instances []*provider.Instance, mark time.Time) error {
-	ids := make([]string, 0, len(instances))
-
-	for _, inst := range instances {
-		if leaseID, ours := provider.LeaseOf(inst.Name); ours {
-			ids = append(ids, leaseID)
-		}
-	}
-
-	_, err := r.alloc.Reconcile(ctx, r.node, ids, mark)
+	_, err := r.alloc.Reconcile(ctx, r.node, leaseIDsOf(instances), mark)
 
 	return err
 }
@@ -2576,23 +2599,20 @@ func (r *Runner) reportInventory(ctx context.Context, instances []*provider.Inst
 // FROM THE PROVIDER, never from the ledger: the point of sending it is to tell
 // the control plane something it cannot see for itself.
 func (r *Runner) Instances(ctx context.Context) ([]string, error) {
-	instances, err := r.provider.List(ctx)
+	instances, unproved, err := r.list(ctx)
 	if err != nil {
 		return nil, fmt.Errorf("node: list what is running here: %w", err)
 	}
 
-	ids := make([]string, 0, len(instances))
-
-	for _, inst := range instances {
-		if leaseID, ours := provider.LeaseOf(inst.Name); ours {
-			ids = append(ids, leaseID)
-		}
+	// WITH WHAT THE LIST COULD NOT PROVE ENDED (#2574), so a host renamed is refused for it too.
+	for name := range unproved {
+		instances = append(instances, stillHere(name))
 	}
 
-	return ids, nil
+	return leaseIDsOf(instances), nil
 }
 
-// adoptQuarantined puts a quarantined lease's compute into custody.
+// takeUp puts a quarantined lease's compute into custody, and an open one's that came back into the list.
 //
 // CUSTODY IS ALREADY THE RIGHT MACHINERY, and this is the same situation it was
 // built for: compute nobody is managing, whose capacity must stay charged until
@@ -2600,31 +2620,48 @@ func (r *Runner) Instances(ctx context.Context) ([]string, error) {
 // what has exited, releases afterwards, and RETRIES a release that fails —
 // which a destroy-then-release here could not, because destroying the instance
 // removes the only thing that would bring the sweep back to it.
-func (r *Runner) adoptQuarantined(ctx context.Context, leaseID string, inst *provider.Instance) error {
+func (r *Runner) takeUp(ctx context.Context, leaseID string, inst *provider.Instance, quarantined bool) error {
 	lease, err := r.alloc.Lease(ctx, leaseID)
 	if err != nil {
 		if errors.Is(err, alloc.ErrLeaseNotFound) {
 			// Terminalized between the two reads, so its capacity is already back.
+			r.forgetUntold(leaseID)
+
 			return nil
 		}
 
-		return fmt.Errorf("node: read quarantined lease %s: %w", leaseID, err)
+		return fmt.Errorf("node: read the lease %s to adopt it: %w", leaseID, err)
 	}
 
-	a, err := r.takeQuarantinedCustody(ctx, lease, inst)
+	take := func() (adoption, error) {
+		if quarantined || lease.Phase == alloc.PhaseQuarantine {
+			return r.takeQuarantinedCustody(ctx, lease, inst)
+		}
+
+		return r.takeCustody(ctx, lease, inst, true)
+	}
+
+	a, err := take()
 
 	// ITS CLAIMANT ENDED (#2347): taken again once this process holds the lease on the proof.
 	if errors.Is(err, dispatch.ErrHeldElsewhere) {
 		// AN UNREAD ANSWER LEAVES IT for the next sweep to ask again.
 		if moved, claimErr := r.claimFromEndedHolder(ctx, leaseID); moved && claimErr == nil {
-			a, err = r.takeQuarantinedCustody(ctx, lease, inst)
+			a, err = take()
 		}
 	}
 
 	// ANOTHER PROCESS OF THIS NODE HOLDS IT ON A PROVED CLAIM (#2340): not this process's to adopt,
 	// and nothing to fail on every sweep; the instance stays, its capacity charged.
 	if errors.Is(err, dispatch.ErrHeldElsewhere) {
+		r.forgetUntold(leaseID)
+
 		return nil
+	}
+
+	// HELD HERE NOW, a failed renewal's too, so its end is custody's to say.
+	if r.holds(leaseID) {
+		r.forgetUntold(leaseID)
 	}
 
 	return errors.Join(err, r.completeAdoption(ctx, a, lease, inst))
@@ -2785,11 +2822,12 @@ func (r *Runner) privatePoolMintable(label string) error {
 	}
 }
 
-// RunningLeases are the leases whose guests this process has running: an entry is
-// recorded only once the provider has returned the guest, and a recovery records what
-// it adopts, and one a sweep has ever seen stopped is left out until its entry goes. A guarded node's memory reading names them, snapshotted before
-// MemAvailable, as the only charges it includes (#754); custody, a launch in progress
-// and anything else is counted against the reading.
+// RunningLeases are the leases whose guests this process launched and has running: an
+// entry is recorded only once the provider has returned the guest, and one a sweep has
+// ever seen stopped is left out until its entry goes. A guarded node's memory reading
+// names them, snapshotted before MemAvailable, as the charges it includes whole (#754);
+// what custody holds is counted by what its guest holds (AdoptedMemory), and a launch in
+// progress and anything else is counted against the reading.
 func (r *Runner) RunningLeases() []string {
 	r.mu.Lock()
 	defer r.mu.Unlock()

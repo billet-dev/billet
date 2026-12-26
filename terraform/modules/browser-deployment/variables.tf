@@ -331,3 +331,56 @@ variable "converge_name" {
   default     = ""
 }
 
+
+variable "scale_to_zero" {
+  description = "Stop the host when the deployment is idle and start it again for its due work or a client's call to the waker (#2256). For a development deployment only: a session asked of a stopped host waits for it to boot. Refused with gateway_instance, whose gateway would run on alone, and with ledger, whose database would."
+  type        = bool
+  default     = false
+
+  validation {
+    condition     = !var.scale_to_zero || !var.gateway_instance
+    error_message = "scale_to_zero stops one host that is the whole deployment; a gateway on an instance of its own would run on, and billet refuses to stop beside one."
+  }
+
+  validation {
+    condition     = !var.scale_to_zero || var.ledger == null
+    error_message = "scale_to_zero needs the ledger on the host's own volume; billet stops no host whose ledger is in PostgreSQL."
+  }
+}
+
+variable "scale_to_zero_after" {
+  description = "How long nothing must have happened (no request, no session, no build) before the host stops, as billet writes a duration: 5m to 24h. A host stays up at least 15 minutes once it has started."
+  type        = string
+  default     = "15m"
+
+  validation {
+    # billet.yaml's own bounds, asked here so that no apply makes a deployment whose billet refuses to start.
+    condition = can(regex("^([1-9][0-9]*h)?([1-9][0-9]*m)?$", var.scale_to_zero_after)) && try(
+      tonumber(try(regex("^([0-9]+)h", var.scale_to_zero_after)[0], "0")) * 60 + tonumber(try(regex("([0-9]+)m$", var.scale_to_zero_after)[0], "0")) >= 5 &&
+      tonumber(try(regex("^([0-9]+)h", var.scale_to_zero_after)[0], "0")) * 60 + tonumber(try(regex("([0-9]+)m$", var.scale_to_zero_after)[0], "0")) <= 1440,
+    false)
+    error_message = "scale_to_zero_after is a duration in hours and minutes from 5m to 24h, such as 15m or 1h30m."
+  }
+}
+
+variable "waker_token_sha256s" {
+  description = "The SHA-256 of each waker token a client may call the waker with, as `billet init waker-token` prints it: one, or two while a token is being replaced. Never a token: this is kept in the state. Empty, the waker takes AWS_IAM callers only."
+  type        = list(string)
+  default     = []
+
+  validation {
+    condition     = length(var.waker_token_sha256s) <= 2 && alltrue([for h in var.waker_token_sha256s : can(regex("^[0-9a-f]{64}$", h))])
+    error_message = "waker_token_sha256s is at most two SHA-256 digests, each 64 lower-case hex characters, as `billet init waker-token` prints them."
+  }
+}
+
+variable "edge_url" {
+  description = "The deployment's edge (server.edge's public URL), which the waker names beside the host's state so a client is told where to connect. Empty names none."
+  type        = string
+  default     = ""
+
+  validation {
+    condition     = var.edge_url == "" || can(regex("^https://[a-z0-9.-]+(:[0-9]+)?$", var.edge_url))
+    error_message = "edge_url is an https origin, such as https://browsers.example.com, with no path."
+  }
+}

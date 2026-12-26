@@ -252,6 +252,40 @@
     - billet_binary_upgrade | default(false)
     - not ansible_check_mode
 
+# WHILE THE HOST STILL SERVES (#2558): a guest image is gigabytes, and the transaction pulls
+# it with the node stopped. This downloads and verifies it into the parts that pull takes
+# from, and imports nothing. Nothing depends on it: a candidate from before the flag, or a
+# source that does not answer, leaves the download to the transaction's own pull. After every
+# refusal and before the claim. THE FIRST IMAGE ALONE: a release publishes one image a
+# machine, whatever name a tier gives it, and the first pull to import it removes the parts.
+- name: Download the compatible guest needed while the host still serves
+  ansible.builtin.command:
+    argv:
+      - "{{ billet_upgrade_recovery_dir }}/billet.candidate"
+      - images
+      - pull
+      - --download-only
+      - --config
+      - "{{ billet_upgrade_recovery_dir }}/billet.yaml.candidate"
+      - "{{ item }}"
+  loop: "{{ (billet_guest_refresh_images | default([]))[:1] }}"
+  loop_control:
+    label: "{{ item }}"
+  register: billet_guest_downloads
+  changed_when: false
+  failed_when: false
+  when:
+    - billet_binary_upgrade | default(false)
+    - not ansible_check_mode
+  become: true
+
+- name: Say which guest images the transaction downloads with the node stopped
+  ansible.builtin.debug:
+    msg: "{{ item.item }}: {{ item.stderr | default('') }}"
+  loop: "{{ billet_guest_downloads.results | default([]) | selectattr('rc', 'defined') | rejectattr('rc', 'equalto', 0) | list }}"
+  loop_control:
+    label: "{{ item.item }}"
+
 - name: Stage this transaction's atomic host-upgrade claim
   ansible.builtin.copy:
     content: "{{ billet_upgrade_recovery_dir }}\n"

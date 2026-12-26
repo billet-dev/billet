@@ -21,6 +21,7 @@ import (
 	"github.com/billet-dev/billet/internal/awss3"
 	"github.com/billet-dev/billet/internal/awssig"
 	"github.com/billet-dev/billet/internal/config"
+	"github.com/billet-dev/billet/internal/httptransport"
 )
 
 const (
@@ -73,6 +74,7 @@ func New(cfg config.EBSS3Config, owner string, credentials CredentialSource) (*S
 	}
 
 	httpClient := &http.Client{
+		Transport:     httptransport.Shared(),
 		Timeout:       30 * time.Second,
 		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
 	}

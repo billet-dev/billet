@@ -878,6 +878,9 @@ func (c *Controller) Schedule(
 	// out, and a dry run starts none.
 	var browsers *browserctl.Controller
 	if !opts.DryRun {
+		// BEFORE THE FIRST KEEP-ALIVE FIRES: what is overdue now, no control plane was there to fire.
+		began := time.Now()
+
 		browsers, err = newBrowserController(cp.cfg, cp.allocator, wire.nodes, cp.deployment, cp.steering.Browsers)
 		if err != nil {
 			return nil, err
@@ -897,7 +900,8 @@ func (c *Controller) Schedule(
 		host, dir := newIdleStopHost(), cp.cfg.Server.IdentityDir
 		stopper := &idleStopper{
 			ledger: cp.allocator, wake: host, ec2: host, instance: host.Instance, bootID: thisBootID,
-			now: time.Now, started: time.Now(), sleep: sleepCtx, log: slog.Default().With("loop", "idle stop"),
+			instanceStarted: func(ctx context.Context) (string, time.Time, error) { return awscreds.InstanceStarted(ctx, "") },
+			now:             time.Now, started: time.Now(), sleep: sleepCtx, log: slog.Default().With("loop", "idle stop"),
 			marks: marksFor(dir),
 			exclusion: func(ctx context.Context) (func() error, *wirecert.AuthorityLock, error) {
 				return cp.host.IdleStopAccess(ctx, dir)
@@ -911,8 +915,8 @@ func (c *Controller) Schedule(
 			}
 
 			stopper.judge = &idleJudge{ledger: cp.allocator, plane: wire.nodes, edge: cp.edgeActivity, after: after,
-				now: time.Now, started: stopper.started, log: stopper.log,
-				keepAlives: cp.cfg.Server.Browsers.Contexts != nil && cp.cfg.Server.Browsers.Contexts.KeepAlive != nil}
+				now: time.Now, started: stopper.started, log: stopper.log}
+			stopper.judge.keepAlives, stopper.judge.window, stopper.judge.perWindow = keepAliveCap(cp.cfg)
 
 			// THE STOP ONLY WITH A WAKE AND A BUCKET TO BACK UP TO, and only where this host's
 			// authority can be taken: without them the judge says what it finds and stops nothing.
@@ -929,6 +933,17 @@ func (c *Controller) Schedule(
 		}
 
 		c.loops.Background("idle stop", stopper.run)
+
+		// AND WHAT A STOPPED HOST MISSED, wherever a wake is configured: whether this host may stop
+		// itself now decides nothing of what an earlier stop left.
+		if idle := cp.cfg.Server.IdleStop; idle != nil && idle.Wake != nil {
+			missed, err := newIdleMissed(cp.cfg, cp.allocator, began, stopper.log)
+			if err != nil {
+				return nil, err
+			}
+
+			c.loops.Background("missed wakes", missed.run)
+		}
 	}
 
 	// AND THE SCHEDULES (#1321), on a loop of their own: only the controller fires a slot

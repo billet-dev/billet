@@ -161,7 +161,12 @@
 # credential being nothing a binary change replaces. So the variable the desired
 # configuration names must be in billet_server_environment with a value, said by its name
 # alone: the value is read by a task that logs nothing, and the refusal reads only its
-# answer.
+# answer. A configuration that names a parameter instead (`dsn_ssm_parameter`, #2382) is
+# asked nothing here: only the host can read it, with its own role, and
+# ledger-parameter.yml asks the staged candidate to, before the stop. A candidate that
+# cannot be asked is found out when the upgraded server is probed, and the transaction
+# rolls back to the binary and configuration it replaced, which is why the variable that
+# configuration reads must still be supplied (below).
 - name: Note whether a single controller's DSN is supplied
   vars:
     billet_preparation_dsn_env: >-
@@ -174,20 +179,65 @@
   when:
     - billet_preparation_single_controller | bool
     - billet_binary_upgrade | default(false) | bool
+    - (billet_config.server.state.postgres | default({}, true)).dsn_ssm_parameter | default(none, true) is none
 
+# THE NAME ALONE, AND ONLY WHERE IT IS ONE: a connection string written in its place
+# carries a password, and this message reaches Ansible's log.
 - name: Refuse a single controller's binary change whose DSN is not supplied
+  vars:
+    billet_preparation_dsn_name: >-
+      {{ ((billet_config.server.state.postgres | default({})).dsn_env | default('(no dsn_env)')) | string }}
   ansible.builtin.assert:
     that:
       - billet_preparation_dsn_supplied | bool
     fail_msg: >-
       This host's ledger is PostgreSQL and its configuration reads the DSN from
-      {{ ((billet_config.server.state.postgres | default({})).dsn_env | default('(no dsn_env)')) | to_json }},
+      {{ billet_preparation_dsn_name | to_json
+         if billet_preparation_dsn_name is match('^([A-Za-z_][A-Za-z0-9_]*|\(no dsn_env\))$')
+         else 'a dsn_env that is not a variable name' }},
       which billet_server_environment does not supply with a value. The role renders that
       environment for the server unit; set it there before changing the binary, since the
       transaction stops the server before the candidate can say what it lacks.
   when:
     - billet_preparation_single_controller | bool
     - billet_binary_upgrade | default(false) | bool
+    - (billet_config.server.state.postgres | default({}, true)).dsn_ssm_parameter | default(none, true) is none
+
+# AND A MOVE TO A PARAMETER KEEPS THE OLD VARIABLE FOR ONE CONVERGE (#2382): a rollback
+# puts back the configuration that reads it, and never the file it was in. The values are
+# read by a task that logs nothing, and the refusal reads only its answer, as above.
+- name: Note whether the DSN a rollback would read is still supplied
+  vars:
+    billet_preparation_installed_dsn_env: >-
+      {{ (((billet_preparation_installed_config_file.content | b64decode | from_yaml).server.state.postgres
+           | default({}, true)).dsn_env | default('', true)) | string }}
+  ansible.builtin.set_fact:
+    billet_preparation_rollback_dsn_supplied: >-
+      {{ billet_preparation_installed_dsn_env | length == 0
+         or (billet_preparation_installed_dsn_env in (billet_server_environment | default({}))
+             and (billet_server_environment[billet_preparation_installed_dsn_env] | default('') | string | length > 0)) }}
+  no_log: true
+  when:
+    - billet_preparation_single_controller | bool
+    - billet_binary_upgrade | default(false) | bool
+    - billet_preparation_installed_ledger == 'postgres-single'
+    - (billet_config.server.state.postgres | default({}, true)).dsn_ssm_parameter | default(none, true) is not none
+
+- name: Refuse to drop the DSN a rollback to the installed configuration would read
+  ansible.builtin.assert:
+    that:
+      - billet_preparation_rollback_dsn_supplied | bool
+    quiet: true
+    fail_msg: >-
+      The new configuration reads the ledger's DSN from a parameter, and the one it
+      replaces still reads it from a variable that billet_server_environment no longer
+      supplies. If the new one fails, this converge goes back to the old one, which could
+      not start without it. Keep the variable for this converge and remove it in the next.
+  when:
+    - billet_preparation_single_controller | bool
+    - billet_binary_upgrade | default(false) | bool
+    - billet_preparation_installed_ledger == 'postgres-single'
+    - (billet_config.server.state.postgres | default({}, true)).dsn_ssm_parameter | default(none, true) is not none
 
 # A PRE-R MANAGED BINARY ON A POSTGRESQL CONTROLLER is a controller the role
 # cannot move and cannot hold: refused, naming the same route.

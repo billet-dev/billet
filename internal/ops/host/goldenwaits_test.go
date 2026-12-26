@@ -94,6 +94,14 @@ func TestCheckReportsTheWaitingGoldensOfItsLedger(t *testing.T) {
 			return err
 		}
 
+		// AND A PUBLISHED ONE NOBODY ASKED OF ITS PASSKEYS (#2452).
+		if _, err := tx.ExecContext(t.Context(), `INSERT INTO goldens
+			(id, scope, snapshot, image, node, provider, store_id, builder_compute, vcpu, memory, state, kind, requested_by, created_at)
+			VALUES ('g2', 'browser', 'snap2', 'img', 'n', 'firecracker', 's', 'c2', 1, 1, 'published', 'browser', 'me', 't')`,
+		); err != nil {
+			return err
+		}
+
 		_, err := tx.ExecContext(t.Context(), `INSERT INTO workspace_computes
 			(id, kind, golden_id, node, provider, store_id, vcpu, memory, phase, created_at)
 			VALUES ('c1', 'golden_build', 'g1', 'n', 'firecracker', 's', 1, 1, 'launching', 't')`)
@@ -115,5 +123,9 @@ func TestCheckReportsTheWaitingGoldensOfItsLedger(t *testing.T) {
 
 	if !strings.Contains(out, "golden g1 has been trying to start") || !strings.Contains(out, "how to end it") {
 		t.Errorf("check says:\n%s\nwant the waiting golden it holds", out)
+	}
+
+	if !strings.Contains(out, "whether browser golden g2 refuses passkeys is not known yet") {
+		t.Errorf("check says:\n%s\nwant the browser golden nobody asked of its passkeys", out)
 	}
 }

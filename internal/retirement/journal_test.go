@@ -298,3 +298,25 @@ func TestTheCompletionAndTheAnswerAreStrictAndBoundToTheJournal(t *testing.T) {
 		t.Errorf("an answer naming nobody: %v, want ErrDocument", err)
 	}
 }
+
+// A LOCATOR'S PARAMETER SURVIVES THE JOURNAL (#2382), since nothing else says where the ledger
+// is once the configuration is archived; and a variable's journal says nothing of one, so an
+// older billet, which refuses a member it does not know, still reads it.
+func TestTheJournalKeepsItsLocatorsParameter(t *testing.T) {
+	useRoot(t)
+
+	j := sampleJournal()
+	if body := mustJSON(t, j); strings.Contains(body, "dsn_ssm_parameter") {
+		t.Errorf("a variable's journal names a parameter: %s", body)
+	}
+
+	j.Locator.DSNEnv, j.Locator.DSNParameter = "", LocatorParameter{Region: "us-west-2", Name: "/b/dsn"}
+	if err := j.Write(time.Date(2026, 9, 11, 8, 1, 0, 0, time.UTC)); err != nil {
+		t.Fatal(err)
+	}
+
+	read, presence, err := ReadJournal()
+	if err != nil || presence != JournalPresent || read.Locator != j.Locator {
+		t.Errorf("read back %+v (%d, %v), want %+v", read.Locator, presence, err, j.Locator)
+	}
+}

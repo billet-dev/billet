@@ -99,6 +99,27 @@ export function agentCrash(agent: AgentState | null | undefined): "restarted" | 
   return agent.session === "restarting" || (agent.restarts ?? 0) > 0 ? "restarted" : "";
 }
 
+export type HomeStorageState = components["schemas"]["apiwire.HomeStorageState"];
+
+// homeStorageNote is what an owner is told of their home's storage, as its guest reports it, its time
+// written by when; empty for a home that answers and one whose guest could not say.
+export function homeStorageNote(home: HomeStorageState | null | undefined, when: (rfc3339: string) => string): string {
+  if (!home || home.read !== "read") {
+    return "";
+  }
+  if (home.state === "not_answering") {
+    return "Your home storage isn't answering. Work that needs it is paused and will go on when it's back.";
+  }
+  if (home.state === "reconnected") {
+    return (
+      `Your home storage reconnected at ${when(home.at ?? "")}. The last few seconds of work may be missing. ` +
+      "If the agent reports file errors, restart it. If it asks you to sign in, do that."
+    );
+  }
+
+  return "";
+}
+
 // startSettled says what became of an agent start its owner asked, request by its id and before
 // the start the workspace showed when it was asked, once it is no longer under way: the
 // outcome, that a later start replaced it, or empty while it is starting or its guest has not

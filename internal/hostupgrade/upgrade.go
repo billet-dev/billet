@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"time"
 )
 
 // Host is everything this package does to a machine.
@@ -24,6 +25,16 @@ type Host interface {
 	// the work already running for as long as it runs, and no elapsed time here
 	// may end a job.
 	StopNode(ctx context.Context) error
+
+	// DownloadImages fetches and verifies what PrepareImages will need, while the host
+	// still serves, so its download is not downtime (#2558). It imports nothing and
+	// answers nothing, because PrepareImages downloads whatever is not here.
+	DownloadImages(ctx context.Context)
+
+	// ReadLedgerAhead reads the ledger into this host's memory while its control plane
+	// still serves, so what the stopped steps read of it is not waited for on the disk
+	// (#2514). It answers nothing, because nothing depends on it.
+	ReadLedgerAhead(ctx context.Context)
 
 	// StopServer stops the control plane, after custody has settled.
 	StopServer(ctx context.Context) error
@@ -121,6 +132,9 @@ var ErrRolledBack = errors.New("hostupgrade: the upgrade failed and the previous
 // compute may or may not exist. The only safe act is to leave it alone with its
 // recovery journal intact and tell a person.
 var ErrCordoned = errors.New("hostupgrade: the upgrade failed and the rollback could not be proved")
+
+// errEndedAhead is a transaction ended while it downloaded ahead of the stop.
+var errEndedAhead = errors.New("hostupgrade: ended before anything was stopped")
 
 // ErrUnsafeToRestore is what a step wraps when it failed in a way that leaves the
 // candidate possibly still running, so that restoring the previous release and
@@ -246,6 +260,9 @@ func Run(ctx context.Context, req Request) error {
 		log.Error("the upgrade failed; restoring the previous release",
 			"from", j.FromVersion, "to", j.ToVersion, "step", j.Step, "error", err)
 
+		// RECORDED WITH THE FAILURE, so a resume unwinds as little as this run does.
+		j.Untouched = errors.Is(err, errEndedAhead)
+
 		return beginRollback(ctx, req, log, err)
 	}
 
@@ -281,6 +298,10 @@ func advance(ctx context.Context, req Request, log *slog.Logger) error {
 		skipped[StepMigrated] = true
 	}
 
+	// stopping is when the control plane's stop was asked for, which its step is timed
+	// from: what comes before it in that step is not downtime.
+	var stopping time.Time
+
 	steps := []struct {
 		step Step
 		do   func(context.Context) error
@@ -296,12 +317,41 @@ func advance(ctx context.Context, req Request, log *slog.Logger) error {
 				return err
 			}
 
+			// BEFORE THE DRAIN, while the host still takes work: a guest image is
+			// gigabytes. Not on a resume, whose node may be stopped already.
+			began := time.Now()
+			if !j.Resumed {
+				host.DownloadImages(ctx)
+				j.took(PartDownloaded, began)
+
+				// ENDED WHILE IT DOWNLOADED, with nothing stopped yet: the node is not
+				// asked to drain under a context that cannot wait for it.
+				if err := ctx.Err(); err != nil {
+					return fmt.Errorf("%w: %w", errEndedAhead, err)
+				}
+			}
+
+			began = time.Now()
+
 			// THE NODE FIRST, so compute drains while the control plane is still
 			// there to record what happened to it. Stopping the server first would
 			// leave the node holding leases nothing is reading.
 			if err := host.StopNode(ctx); err != nil {
 				return err
 			}
+
+			j.took(PartDrained, began)
+
+			// LAST BEFORE THE STOP, after a drain that may have taken hours, or what it
+			// read would be gone from memory. Not on a resume, which may find the control
+			// plane already stopped: read then, it would only add to the downtime.
+			if !j.Resumed {
+				began = time.Now()
+				host.ReadLedgerAhead(ctx)
+				j.took(PartReadAhead, began)
+			}
+
+			stopping = time.Now()
 
 			if err := host.StopServer(ctx); err != nil {
 				return err
@@ -342,6 +392,8 @@ func advance(ctx context.Context, req Request, log *slog.Logger) error {
 			continue
 		}
 
+		began := time.Now()
+
 		if skipped[s.step] {
 			log.Info("upgrade step has nothing to do on an external ledger", "step", s.step)
 		} else {
@@ -351,6 +403,13 @@ func advance(ctx context.Context, req Request, log *slog.Logger) error {
 				return fmt.Errorf("%s: %w", s.what, err)
 			}
 		}
+
+		if s.step == StepStopped {
+			began = stopping
+		}
+
+		log.Info("upgrade step done", "step", s.step,
+			"took", j.took(Part(s.step), began).Round(time.Millisecond))
 
 		if err := j.Advance(s.step); err != nil {
 			return fmt.Errorf("recording that %s completed: %w", s.what, err)
@@ -368,6 +427,7 @@ func advance(ctx context.Context, req Request, log *slog.Logger) error {
 // rollback, which is precisely what Run's committed branch does.
 func finish(ctx context.Context, req Request, log *slog.Logger) error {
 	j, host := req.Journal, req.Host
+	began := time.Now()
 
 	// THE CANDIDATE IS THE INSTALLED BINARY ON EVERY WAY OUT OF HERE, whether or
 	// not the services come up, so the gateway and then the shaper are moved onto
@@ -411,9 +471,25 @@ func finish(ctx context.Context, req Request, log *slog.Logger) error {
 			"start: %w", err)
 	}
 
+	j.took(PartStarted, began)
+
+	// A TIME THAT COULD NOT BE KEPT IS A LOST NOTE, and the journal on the disk still
+	// says committed.
+	if err := j.Write(); err != nil {
+		log.Warn("this upgrade's times could not be kept, so the next one here cannot say how "+
+			"long it may take; the upgrade itself is committed and unaffected", "error", err)
+	}
+
 	if err := host.ProveStable(ctx); err != nil {
 		return fmt.Errorf("hostupgrade: the upgrade committed but the services did not "+
 			"stay up: %w", err)
+	}
+
+	if took, ok := j.StopToStart(); ok {
+		log.Info("upgraded", "from", j.FromVersion, "to", j.ToVersion,
+			"stop_to_start", took.Round(time.Second))
+
+		return nil
 	}
 
 	log.Info("upgraded", "from", j.FromVersion, "to", j.ToVersion)
@@ -563,6 +639,14 @@ func rollBack(ctx context.Context, req Request, log *slog.Logger, cause error) e
 // proving one that is already stable all cost nothing.
 func finishRollback(ctx context.Context, req Request, log *slog.Logger) error {
 	j, host := req.Journal, req.Host
+
+	// NOTHING WAS STOPPED OR REPLACED, so nothing is started: launchd refuses to load an
+	// agent it runs already, which would cordon a host this upgrade never touched.
+	if j.Untouched {
+		log.Info("the upgrade ended before it stopped anything, so this host is as it was", "version", j.FromVersion)
+
+		return nil
+	}
 
 	// THE PRESERVED BINARY WAS PUT BACK as a new file, and the shaper may by then
 	// run the candidate, so it is moved onto the restored file last on every way

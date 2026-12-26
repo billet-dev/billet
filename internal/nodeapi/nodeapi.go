@@ -188,7 +188,7 @@ const (
 	MinVersion = 12
 
 	// Version is the newest wire this build speaks, and the one it prefers.
-	Version = 140
+	Version = 145
 
 	// VersionNodeRelease is the version from which a registration names the
 	// node's release.
@@ -1488,7 +1488,7 @@ const (
 	VersionRunnerGolden = 114
 
 	// VersionClosedPullRequests is the version from which a node may ask its plane which of a
-	// ref-scoped tier's repository's pull requests closed (#1733, GET closed-pull-requests), and
+	// repository's pull requests closed (#1733, GET closed-pull-requests), and
 	// retire the caches their merge refs published.
 	//
 	// NEVER ASKED BELOW IT: an older plane has no such route, and a node keeps those caches to
@@ -1773,6 +1773,49 @@ const (
 	// registration field's, so the server is upgraded first; a node that declares none registers as before. MinVersion
 	// does not move.
 	VersionDeclaredStore = 140
+
+	// VersionWorkspaceHome is the version from which a node opens a relay stream to what a workspace's
+	// guest says of its owner's home and the cluster that holds it (StreamWorkspaceHome, #1158).
+	//
+	// REPORTED, NEVER REFUSED: below it the plane opens none and says the node is too old to ask, never that
+	// the home answers. MinVersion does not move.
+	VersionWorkspaceHome = 141
+
+	// VersionHomeKept is the version from which a removal without discard may ask its node to stop the
+	// VMM only once its owner's home was written back (WorkspaceCommand.KeepHome, #1182), and its node
+	// answers a home that was not with WorkspaceResult.HomeKept, the VMM running on.
+	//
+	// REPORTED, NEVER REFUSED: below it the plane asks for nothing of the kind, and a removal goes ahead
+	// on its saved checkout as before, what became of the home recorded on the workspace. MinVersion does
+	// not move.
+	VersionHomeKept = 142
+
+	// VersionBrowserPasskeys is the version from which a browser session's start may ask whether its
+	// Chrome refuses passkeys (BrowserStart.Passkeys, #2452), and its answer says
+	// (BrowserStarted.Passkeys).
+	//
+	// REPORTED, NEVER REFUSED: a node below it is asked nothing, and its golden stays could-not-tell,
+	// which refuses no session. MinVersion does not move.
+	VersionBrowserPasskeys = 143
+
+	// VersionBrowserInputHold is the version from which a node writes the hold an input stream's open
+	// asks for (StreamOpen.Hold, #2506) to its session's engine, before it answers the open.
+	//
+	// NEITHER REFUSED NOR REPORTED: for a node below it, which ignores the field, the plane writes the hold
+	// itself once the stream is open, as its edge did, and a relay more than the engine's five seconds
+	// late leaves that engine to give the input unadmitted. MinVersion does not move.
+	VersionBrowserInputHold = 144
+
+	// VersionAdoptedMemory is the version from which a guarded node's memory report says
+	// what each guest it adopted holds of the host's memory
+	// (MemoryReportRequest.AdoptedMemory, #2564), so the plane counts against the reading
+	// only what such a guest was charged and has not taken.
+	//
+	// REPORTED, GATED BY THE NODE, which drops it below this version because an older
+	// plane's strict decoder would refuse the whole reading. Its absence means what it
+	// always did: every adopted guest's whole charge counts, which sells less and never
+	// more. MinVersion does not move.
+	VersionAdoptedMemory = 145
 )
 
 // FormatListedAfter is an inventory's marker (VersionInventoryDated): the issuing plane's own id
@@ -2698,7 +2741,7 @@ type ClosedPullRequestsResponse struct {
 }
 
 // ClosedPullRequestsOwnerParam and ClosedPullRequestsRepositoryParam are the closed pull
-// requests request's query parameters: the repository a ref-scoped tier caches for.
+// requests request's query parameters: the repository a tier caches for by proof.
 const (
 	ClosedPullRequestsOwnerParam      = "owner"
 	ClosedPullRequestsRepositoryParam = "repository"
@@ -2824,12 +2867,18 @@ type MemoryGuard struct {
 type MemoryReportRequest struct {
 	AvailableBytes int64   `json:"available_bytes"`
 	FullPressure   float64 `json:"full_pressure"`
-	// RunningLeases are the leases whose guests the node had running when it
-	// measured, snapshotted before MemAvailable: the only open charges the reading
-	// includes. Every other charge on the host counts against it.
+	// RunningLeases are the leases whose guests the node launched and had running when
+	// it measured, snapshotted before MemAvailable: the open charges the reading
+	// includes whole. Every other charge on the host counts against it.
 	RunningLeases []string `json:"running_leases,omitempty"`
+	// AdoptedMemory is, by lease, the bytes each guest the node adopted and proved
+	// running held throughout (VersionAdoptedMemory): THE LESSER OF WHAT IT HELD JUST
+	// BEFORE AND JUST AFTER MemAvailable was read, since either alone credits what a guest
+	// gave back or took in between. So much of the lease's charge the reading includes,
+	// and the rest counts against it.
+	AdoptedMemory map[string]int64 `json:"adopted_memory,omitempty"`
 }
 
-// MaxRunningLeases bounds a memory report's running leases: far past what one host
-// runs at once.
+// MaxRunningLeases bounds a memory report's running leases, and its adopted ones: far
+// past what one host runs at once.
 const MaxRunningLeases = 4096

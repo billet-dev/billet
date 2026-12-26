@@ -180,7 +180,7 @@ func writeRequest(ctx context.Context, stream io.ReadWriteCloser, instance, requ
 //
 // A teardown that does not reach the guard (no jail, or one this deployment may not end)
 // is unread, never a stop: no checkout was read.
-func (p *Provider) DestroySaved(ctx context.Context, instance string) (provider.Teardown, error) {
+func (p *Provider) DestroySaved(ctx context.Context, instance string, by time.Time) (provider.Teardown, error) {
 	var held io.Closer
 
 	var stopped bool
@@ -231,12 +231,27 @@ func (p *Provider) DestroySaved(ctx context.Context, instance string) (provider.
 			return func() { stopped = true }, nil
 		}
 
+		// UNDER THE LOCK, whose wait is unbounded: the pause is proved within StopWithin of the ask.
+		lapsed := func(asked time.Time) bool {
+			return !by.IsZero() && asked.Add(guestcheckout.StopWithin).After(by)
+		}
+
+		if lapsed(time.Now()) {
+			return nil, fmt.Errorf("firecracker: %s: %w", j.id, provider.ErrSettleLapsed)
+		}
+
 		stream, asked, err := p.askFrozen(ctx, j)
 		if err != nil {
 			return nil, err
 		}
 
 		sent, held = asked, stream
+
+		// AND BY WHEN IT WAS ASKED, which reaching the guest came before: that instant is what the
+		// pause is bounded from.
+		if lapsed(asked) {
+			return nil, fmt.Errorf("firecracker: %s: %w", j.id, provider.ErrSettleLapsed)
+		}
 
 		if err := p.pauseHeld(ctx, j, stream, sent); err != nil {
 			return nil, err
@@ -269,6 +284,29 @@ func (p *Provider) DestroySaved(ctx context.Context, instance string) (provider.
 	}
 
 	return provider.TeardownRequested, err
+}
+
+// SettleSaved settles what an earlier removal of instance left (settleEarlierRemoval), under the
+// lease's lock. No jail, or one of another deployment's, is nothing of this one's to settle.
+func (p *Provider) SettleSaved(ctx context.Context, instance string) (bool, error) {
+	unlock, err := p.lockLease(ctx, instance)
+	if err != nil {
+		return false, err
+	}
+	defer unlock()
+
+	j, found, err := p.findJail(instance)
+	if err != nil || !found {
+		return false, err
+	}
+
+	if owner, err := ownerOf(j); err != nil {
+		return false, fmt.Errorf("firecracker: read which deployment owns %s: %w", j.dir(), err)
+	} else if owner != p.owner {
+		return false, nil
+	}
+
+	return p.settleEarlierRemoval(ctx, j)
 }
 
 // FinishSaved finishes the teardown of instance, which the caller stopped on a saved

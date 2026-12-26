@@ -1,6 +1,7 @@
 package host
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"path/filepath"
@@ -14,6 +15,7 @@ import (
 	"github.com/billet-dev/billet/internal/hostupgrade"
 	"github.com/billet-dev/billet/internal/lifeops"
 	"github.com/billet-dev/billet/internal/provenance"
+	"github.com/billet-dev/billet/internal/state/ledgertest"
 )
 
 // fakeAgents records what the launchd host asked of launchd, in order.
@@ -123,6 +125,40 @@ func TestTheLaunchdHostStopsAndStartsTheAgentsInOrder(t *testing.T) {
 	}
 }
 
+// THE LEDGER A HOST HOLDS IS READ AHEAD, and none it does not hold. Its place, before the stop, is the transaction's
+// (hostupgrade's TestAHealthyUpgradeRunsInOrder).
+func TestAHostReadsOnlyItsOwnLedgerAhead(t *testing.T) {
+	t.Parallel()
+
+	dir := t.TempDir()
+	ledgertest.Seed(t, dir)
+
+	for name, tc := range map[string]struct {
+		server *config.ServerConfig
+		read   bool
+	}{
+		"a ledger on this host": {server: &config.ServerConfig{IdentityDir: dir}, read: true},
+		"no control plane":      {},
+		"a PostgreSQL ledger": {server: &config.ServerConfig{IdentityDir: dir,
+			State: &config.StateConfig{Backend: config.StatePostgres}}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			h, _ := macHost(t, &config.Config{Server: tc.server})
+			var said bytes.Buffer
+			h.env.Stdout = &said
+
+			h.ReadLedgerAhead(t.Context())
+
+			if strings.Contains(said.String(), "the ledger, before the control plane stops") != tc.read ||
+				strings.Contains(said.String(), "could not be read") {
+				t.Errorf("said %q, want read=%v of the configuration's own directory", said.String(), tc.read)
+			}
+		})
+	}
+}
+
 // A STOP THAT IS NOT PROVED IS NOT A STOP. A bootout returns while the process is
 // still draining; installing over a node whose guests may still be running is
 // the failure the transaction exists to refuse.
@@ -174,11 +210,26 @@ func TestTheLaunchdHostRefreshesImagesOnlyForTart(t *testing.T) {
 		t.Errorf("a tart node did not reach the pull: %v", err)
 	}
 
+	// AND BEFORE THE STOP, where a failure is only said (#2558).
+	var out strings.Builder
+	h.env.Stdout = &out
+	h.DownloadImages(t.Context())
+	if !strings.Contains(out.String(), "tart was reached") {
+		t.Errorf("before the stop a tart node said %q, want the pull reached", out.String())
+	}
+
 	docker := &config.Config{Node: &config.NodeConfig{Provider: config.ProviderDocker}}
 
 	h, _ = macHost(t, docker)
 	if err := h.PrepareImages(t.Context()); err != nil {
 		t.Errorf("a docker node reached the tart pull: %v", err)
+	}
+
+	out.Reset()
+	h.env.Stdout = &out
+	h.DownloadImages(t.Context())
+	if out.Len() != 0 {
+		t.Errorf("a docker node said %q before the stop, want no pull", out.String())
 	}
 }
 
