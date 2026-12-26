@@ -1,0 +1,291 @@
+---
+# NO GUEST BOOTS, AND NONE IS PROMOTED, WHILE THE NODE STILL SERVES (#2637). The host role's
+# own tasks, cut from services.yml, run from the first question about guest images to the
+# last pull, over a host of the test's own: its systemctl and its three billets are
+# guest-images-transaction-fake.py, which logs every question, pull, stop and start in order.
+#
+# THE TRANSACTION'S RESCUE IS THE ROLE'S, whole: a candidate that refuses its images once the
+# node is stopped is rolled back by upgrade-recover.yml, upgrade-rollback.yml and
+# upgrade-finalize.yml as they are, and the host must be serving as it was.
+#
+# WHAT IS CHANGED IN THE CUT TASKS is the host's paths, each a path of the test's own, and the
+# cordon, which asks a controller and has a scenario of its own (node-cordon-case.yml).
+- name: Prove the host role's questions about guest images
+  hosts: localhost
+  connection: local
+  gather_facts: false
+  vars:
+    billet_images_role: "{{ playbook_dir }}/../roles/host/tasks"
+    billet_images_services: "{{ lookup('ansible.builtin.file', billet_images_role + '/services.yml') | from_yaml }}"
+    billet_images_top: "{{ billet_images_services | map(attribute='name') | list }}"
+    billet_images_transaction: >-
+      {{ billet_images_services | selectattr('name', 'equalto', 'Upgrade billet as one recoverable host transaction') | first }}
+    billet_images_steps: "{{ billet_images_transaction.block | map(attribute='name') | list }}"
+    # ONE PATH FOR EVERY CASE'S HOST, laid out afresh, since the cut tasks name it as they name the real one.
+    billet_images_host: "{{ billet_images_work.path }}/host"
+    billet_images_last: Say which images wait for the node's first registration
+  tasks:
+    - name: Make the scenario's own workspace
+      ansible.builtin.tempfile:
+        state: directory
+        suffix: guest-images
+      register: billet_images_work
+
+    - name: Prove each case, its workspace removed whatever it finds
+      block:
+        - name: Make the directory the role's tasks are written in
+          ansible.builtin.file:
+            path: "{{ billet_images_work.path }}/tasks"
+            state: directory
+            mode: "0700"
+
+        - name: Write the role's tasks as they are in the role, over the test's own paths
+          ansible.builtin.copy:
+            content: >-
+              {{ item.tasks | to_nice_yaml(indent=2, sort_keys=false, width=100000)
+                 | replace('/usr/bin/billet', billet_images_host ~ '/installed')
+                 | replace('/run/systemd/system', billet_images_host ~ '/run-units')
+                 | replace('/etc/systemd/system', billet_images_host ~ '/units')
+                 | replace('/var/run/billet-node-drain', billet_images_host ~ '/drain-request')
+                 | replace('/etc/billet/', billet_images_host ~ '/etc/') }}
+            dest: "{{ billet_images_work.path }}/tasks/{{ item.file }}"
+            mode: "0600"
+          loop: >-
+            {{ [{'file': 'images.yml',
+                 'tasks': billet_images_services[billet_images_top.index('Ask which guest images the candidate needs, booting none while the host serves'):
+                                                 billet_images_top.index('Record every input needed to recover the host transaction')]
+                          + billet_images_services[billet_images_top.index('Download the compatible guest needed while the host still serves'):
+                                                   billet_images_top.index("Stage this transaction's atomic host-upgrade claim")]
+                          + [billet_images_transaction
+                             | combine({'block': billet_images_transaction.block[:billet_images_steps.index(billet_images_last) + 1]})]}]
+               + billet_images_included }}
+          loop_control:
+            label: "{{ item.file }}"
+          vars:
+            billet_images_names: [upgrade-recover, upgrade-rollback, upgrade-finalize, node-ending, ending-answer,
+                                  request-node-drain, release-node-drain, node-drain-owed, restore-provenance,
+                                  ledger-tool, ledger-processes]
+            billet_images_included: >-
+              {%- set files = [] -%}
+              {%- for name in billet_images_names -%}
+              {%- set _ = files.append({'file': name ~ '.yml',
+                    'tasks': lookup('ansible.builtin.file', billet_images_role ~ '/' ~ name ~ '.yml') | from_yaml}) -%}
+              {%- endfor -%}
+              {{ files }}
+
+        - name: Leave the controller's cordon out of the drain
+          ansible.builtin.copy:
+            content: |
+              ---
+              - name: Ask no controller for a cordon
+                ansible.builtin.debug:
+                  msg: node-cordon.yml has a scenario of its own
+            dest: "{{ billet_images_work.path }}/tasks/{{ item }}"
+            mode: "0600"
+          loop: [node-cordon.yml, node-resume.yml]
+
+        - name: Require the cut tasks to name nothing of this host's
+          ansible.builtin.assert:
+            that:
+              - >-
+                lookup('ansible.builtin.file', item)
+                is not search("(?m)(argv:.*|path: |dest: |src: |- )['\"]?(/usr/bin/billet|/etc/billet/|/etc/systemd|/run/|/var/)")
+            fail_msg: "{{ item }} still names a path of this host's"
+          loop: "{{ query('ansible.builtin.fileglob', billet_images_work.path + '/tasks/*.yml') }}"
+          loop_control:
+            label: "{{ item | basename }}"
+
+        # EVERY IMAGE COMMAND THE ROLE'S TRANSACTION HAS IS AMONG THE TASKS RUN, so one added outside the cut
+        # is not passed over.
+        - name: Require the cut to hold every image command services.yml has
+          vars:
+            billet_images_command: '"images"'
+          ansible.builtin.assert:
+            that:
+              - (lookup('ansible.builtin.file', billet_images_role + '/services.yml') | from_yaml | to_json) is search(billet_images_command)
+              - >-
+                (lookup('ansible.builtin.file', billet_images_role + '/services.yml') | from_yaml | to_json
+                 | regex_findall(billet_images_command) | length)
+                == (lookup('ansible.builtin.file', billet_images_work.path + '/tasks/images.yml') | from_yaml | to_json
+                 | regex_findall(billet_images_command) | length)
+
+        - name: Prove each case
+          ansible.builtin.include_tasks: guest-images-transaction-case.yml
+          loop:
+            - name: nothing needed
+              no_boot: {rc: 0}
+              boot: {rc: 1, says: "a question nobody should have asked\n"}
+              log:
+                - ask without a boot while the node serves
+                - stop billet-node.service
+                - prove the node stopped
+            - name: nothing needed, on a node that hands over
+              no_boot: {rc: 0}
+              boot: {rc: 1, says: "a question nobody should have asked\n"}
+              handoff: true
+              log:
+                - ask without a boot while the node serves
+                - stop billet-node.service
+                - prove the node stopped
+            - name: only a boot can tell, and it passes
+              no_boot: {rc: 1, says: "it takes a boot, and --no-boot was given\n"}
+              boot: {rc: 0}
+              log:
+                - ask without a boot while the node serves
+                - stop billet-node.service
+                - prove the node drained
+                - ask with a boot with the node stopped
+            - name: only a boot can tell, on a node that hands over
+              no_boot: {rc: 1, says: "it takes a boot, and --no-boot was given\n"}
+              boot: {rc: 0}
+              handoff: true
+              log:
+                - ask without a boot while the node serves
+                - stop billet-node.service
+                - prove the node drained
+                - ask with a boot with the node stopped
+            - name: only a boot can tell, and it needs another image
+              no_boot: {rc: 1, says: "it takes a boot, and --no-boot was given\n"}
+              boot: {rc: 2, names: [ubuntu-2404-x64]}
+              log:
+                - ask without a boot while the node serves
+                - stop billet-node.service
+                - prove the node drained
+                - ask with a boot with the node stopped
+                - pull --verify ubuntu-2404-x64 with the node stopped
+            - name: two images needed, the first downloaded while the host serves
+              no_boot: {rc: 2, names: [ubuntu-2404-x64, ubuntu-small]}
+              boot: {rc: 2, names: [ubuntu-2404-x64, ubuntu-small]}
+              log:
+                - ask without a boot while the node serves
+                - pull --download-only ubuntu-2404-x64 while the node serves
+                - stop billet-node.service
+                - prove the node drained
+                - ask with a boot with the node stopped
+                - pull --verify ubuntu-2404-x64 with the node stopped
+                - pull --verify ubuntu-small with the node stopped
+            - name: "a download that fails is the pull's"
+              no_boot: {rc: 2, names: [ubuntu-2404-x64]}
+              boot: {rc: 2, names: [ubuntu-2404-x64]}
+              download_rc: 1
+              log:
+                - ask without a boot while the node serves
+                - pull --download-only ubuntu-2404-x64 while the node serves
+                - stop billet-node.service
+                - prove the node drained
+                - ask with a boot with the node stopped
+                - pull --verify ubuntu-2404-x64 with the node stopped
+            - name: an image promoted since the first question is not pulled
+              no_boot: {rc: 2, names: [ubuntu-2404-x64]}
+              boot: {rc: 0}
+              log:
+                - ask without a boot while the node serves
+                - pull --download-only ubuntu-2404-x64 while the node serves
+                - stop billet-node.service
+                - prove the node drained
+                - ask with a boot with the node stopped
+            - name: a name that reads as a variable is passed as it is
+              no_boot: {rc: 2, names: ['ci-$HOME']}
+              boot: {rc: 2, names: ['ci-$HOME']}
+              log:
+                - ask without a boot while the node serves
+                - pull --download-only ci-$HOME while the node serves
+                - stop billet-node.service
+                - prove the node drained
+                - ask with a boot with the node stopped
+                - pull --verify ci-$HOME with the node stopped
+            - name: a candidate from before --no-boot
+              no_boot: {rc: 1, died: true, says: "flag provided but not defined: -no-boot\n"}
+              boot: {rc: 2, names: [ubuntu-2404-x64]}
+              log:
+                - ask without a boot while the node serves
+                - stop billet-node.service
+                - prove the node drained
+                - ask with a boot with the node stopped
+                - pull --verify ubuntu-2404-x64 with the node stopped
+            - name: a first answer that names nothing is no answer
+              no_boot: {rc: 2}
+              boot: {rc: 0}
+              log:
+                - ask without a boot while the node serves
+                - stop billet-node.service
+                - prove the node drained
+                - ask with a boot with the node stopped
+            - name: a refusal once the node is stopped is rolled back
+              no_boot: {rc: 1, says: "it takes a boot, and --no-boot was given\n"}
+              boot: {rc: 1, says: "the guest did not answer\n"}
+              rolled_back: true
+              log:
+                - ask without a boot while the node serves
+                - stop billet-node.service
+                - prove the node drained
+                - ask with a boot with the node stopped
+                - prove the node drained
+                - stop billet-server.service
+                - start billet-server.service
+                - prove the node drained
+                - start billet-node.service
+            - name: a refusal on a node that hands over is rolled back
+              no_boot: {rc: 1, says: "it takes a boot, and --no-boot was given\n"}
+              boot: {rc: 1, says: "the guest did not answer\n"}
+              handoff: true
+              rolled_back: true
+              log:
+                - ask without a boot while the node serves
+                - stop billet-node.service
+                - prove the node drained
+                - ask with a boot with the node stopped
+                - prove the node drained
+                - stop billet-server.service
+                - start billet-server.service
+                - prove the node drained
+                - start billet-node.service
+            - name: an answer with no list once the node is stopped is rolled back
+              no_boot: {rc: 2, names: [ubuntu-2404-x64]}
+              boot: {rc: 2, died: true}
+              rolled_back: true
+              log:
+                - ask without a boot while the node serves
+                - pull --download-only ubuntu-2404-x64 while the node serves
+                - stop billet-node.service
+                - prove the node drained
+                - ask with a boot with the node stopped
+                - prove the node drained
+                - stop billet-server.service
+                - start billet-server.service
+                - prove the node drained
+                - start billet-node.service
+            - name: an answer with a blank list once the node is stopped is rolled back
+              no_boot: {rc: 2, names: [ubuntu-2404-x64]}
+              boot: {rc: 2, names: ['', ' ']}
+              rolled_back: true
+              log:
+                - ask without a boot while the node serves
+                - pull --download-only ubuntu-2404-x64 while the node serves
+                - stop billet-node.service
+                - prove the node drained
+                - ask with a boot with the node stopped
+                - prove the node drained
+                - stop billet-server.service
+                - start billet-server.service
+                - prove the node drained
+                - start billet-node.service
+            - name: a stop its ending does not prove asks nothing more
+              no_boot: {rc: 0}
+              boot: {rc: 0}
+              killed: true
+              held: true
+              log:
+                - ask without a boot while the node serves
+                - stop billet-node.service
+                - prove the node stopped
+                - prove the node drained
+          loop_control:
+            loop_var: billet_images_case
+            label: "{{ billet_images_case.name }}"
+      always:
+        - name: Remove the scenario's workspace
+          ansible.builtin.file:
+            path: "{{ billet_images_work.path }}"
+            state: absent
+          become: true
