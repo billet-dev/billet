@@ -121,7 +121,7 @@ func TestRealRefreshVerifiesWhatAnInterruptedOneLeft(t *testing.T) {
 	})
 
 	// THE IMAGE AS AN INTERRUPTED REFRESH LEFT IT: everything the source records of the generation, and the debt.
-	must("clone", "--rbd-default-clone-format", "2", cephCfg.ImagePool+"/"+source, spec)
+	must("clone", cephCfg.ImagePool+"/"+source, spec)
 
 	var recorded map[string]string
 	if err := json.Unmarshal(must("--format", "json", "image-meta", "list", cephCfg.ImagePool+"/"+from),
