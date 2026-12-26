@@ -166,6 +166,23 @@
     - not ansible_check_mode
   become: true
 
+# GUEST NETWORKING CHANGED BEFORE THIS TRANSACTION BEGAN, and its drain stopped the node
+# (network.yml), so the manifest rightly says the node was not running and a rollback leaves it
+# stopped (#2645). Why is kept beside the manifest, whose members older releases read exactly,
+# for a rollback a later converge finishes too.
+- name: Record that this converge stopped the billet node to change guest networking
+  ansible.builtin.copy:
+    content: "guest networking changed\n"
+    dest: "{{ billet_upgrade_recovery_dir }}/node-stopped-for-network"
+    owner: root
+    group: root
+    mode: "0600"
+  when:
+    - billet_binary_upgrade | default(false)
+    - not ansible_check_mode
+    - billet_network_node_before.stdout_lines | default([]) | select('match', '^MainPID=[1-9]') | list | length > 0
+  become: true
+
 - name: Durably commit host-upgrade recovery inputs before publishing the pointer
   ansible.builtin.command:
     argv:
@@ -1113,7 +1130,8 @@
             'after its durable commit; committed state was finalized without rollback'
             if billet_upgrade_commit_state.stat.exists
             else 'before its durable commit; the previous binary, configuration, units, ledger, enablement, and active service state were restored'
-          }}. The recovery copy remains at {{ billet_upgrade_recovery_dir }}.
+          }}. {{ billet_rollback_node_left_stopped | default('') }}{{ ' ' if billet_rollback_node_left_stopped | default('') else ''
+          }}The recovery copy remains at {{ billet_upgrade_recovery_dir }}.
 
 # IN THE SERVER UNIT'S OWN ENVIRONMENT FILE, READ BY SYSTEMD (#2359).
 #
