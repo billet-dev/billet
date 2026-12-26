@@ -95,6 +95,9 @@ type plane struct {
 	exists           bool
 	registeredRunner string
 
+	// runnerLookups counts the requests that look a runner up by its name.
+	runnerLookups int
+
 	// tier is the label this service's one scale set carries, so a second
 	// fake can stand in for a second target with a tier of its own.
 	tier string
@@ -197,6 +200,7 @@ func (p *plane) route(w http.ResponseWriter, r *http.Request) {
 	case r.Method == http.MethodGet && strings.Contains(path, "/agents"):
 		p.mu.Lock()
 		name := p.registeredRunner
+		p.runnerLookups++
 		p.mu.Unlock()
 		if name == "" || r.URL.Query().Get("agentName") != name {
 			fakeactions.WriteJSON(p.t, w, map[string]any{"count": 0, "value": []any{}})
@@ -378,6 +382,15 @@ func (p *plane) ackedIDs() []int64 {
 	defer p.mu.Unlock()
 
 	return append([]int64(nil), p.deleted...)
+}
+
+// runnersLookedUp is how many times a runner was looked up by its name, which a retirement
+// does at every attempt, its registration already gone or not.
+func (p *plane) runnersLookedUp() int {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+
+	return p.runnerLookups
 }
 
 func (p *plane) acquiredIDs() []int64 {

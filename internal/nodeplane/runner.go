@@ -358,7 +358,17 @@ func (p *Plane) wasWithdrawn(pend *pending) bool {
 // The result is the FIRST failure, if any: a destroy that only partly succeeded
 // has left compute running somewhere and must not report success.
 func (r *Runner) Destroy(ctx context.Context, requestID int64) error {
-	return r.destroy(ctx, requestID, "", nil)
+	return r.destroy(ctx, requestID, "", "", nil)
+}
+
+// DestroyOn asks the one host the ledger records for a request's lease, and no other
+// (#2624). A lease is bound to a host once (alloc.Allocator.Bind), so another host's
+// "nothing here" proves nothing about it, and waiting for one that does not answer
+// held up a tier it had no part in.
+//
+// A HOST THAT IS NOT REGISTERED IS COULD-NOT-TELL: ErrCustody, with nobody else asked.
+func (r *Runner) DestroyOn(ctx context.Context, requestID int64, host string) error {
+	return r.destroy(ctx, requestID, host, "", nil)
 }
 
 // DestroyCompleted sends GitHub's authoritative result, and what the job's
@@ -366,7 +376,7 @@ func (r *Runner) Destroy(ctx context.Context, requestID int64) error {
 func (r *Runner) DestroyCompleted(ctx context.Context, requestID int64, result string,
 	authority dispatch.CacheAuthority,
 ) error {
-	return r.destroy(ctx, requestID, result, WireCacheAuthority(authority))
+	return r.destroy(ctx, requestID, "", result, WireCacheAuthority(authority))
 }
 
 // DestroyCompletedBound reconciles a restored completion with its durable host
@@ -421,7 +431,9 @@ func (r *Runner) DestroyCompletedBound(
 	return nil
 }
 
-func (r *Runner) destroy(ctx context.Context, requestID int64, result string,
+// destroy asks host alone when it is named, and otherwise the request's known owner or,
+// with none known, every live node.
+func (r *Runner) destroy(ctx context.Context, requestID int64, host, result string,
 	authority *nodeapi.CacheAuthority,
 ) error {
 	// WHO HOLDS THIS? The node name is not enough: a superseded process and its
@@ -442,7 +454,16 @@ func (r *Runner) destroy(ctx context.Context, requestID int64, result string,
 	// been handed back.
 	targets := r.liveNodes()
 
-	if known {
+	switch {
+	case host != "":
+		only := r.plane.liveNode(host)
+		if only == nil {
+			return fmt.Errorf("%w: request %d was launched on %s, which is not registered, so nothing "+
+				"can say its compute is gone", dispatch.ErrCustody, requestID, host)
+		}
+
+		targets = []*node{only}
+	case known:
 		if only := r.plane.liveNode(owner.Node); only != nil {
 			targets = []*node{only}
 		}
@@ -1142,6 +1163,9 @@ var _ dispatch.Runner = (*Runner)(nil)
 
 // And that it can take back a launch no node has taken.
 var _ dispatch.LaunchWithdrawer = (*Runner)(nil)
+
+// And that it can ask one host alone, or a retirement waits for every host (#2624).
+var _ dispatch.HostDestroyer = (*Runner)(nil)
 
 var _ = errors.Is
 
