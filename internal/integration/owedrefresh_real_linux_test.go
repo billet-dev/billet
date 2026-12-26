@@ -168,7 +168,9 @@ func TestRealRefreshVerifiesWhatAnInterruptedOneLeft(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if err := os.WriteFile(filepath.Join(dir, "kernels", kernelName), bytes, 0o600); err != nil {
+	// READABLE BY ANYONE, as a pull installs it: a jail's kernel is a link to this file, which its VMM opens as the
+	// jail's own uid.
+	if err := os.WriteFile(filepath.Join(dir, "kernels", kernelName), bytes, 0o644); err != nil {
 		t.Fatal(err)
 	}
 
