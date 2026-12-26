@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"net/http"
 	"os"
 	"path/filepath"
 	"strings"
@@ -332,13 +333,25 @@ func TestASideloadsSignatureIsTheOneBesideTheManifestRead(t *testing.T) {
 	}
 }
 
+// refusing answers every request 401, which a fetch does not ask again.
+type refusing struct{}
+
+func (refusing) RoundTrip(req *http.Request) (*http.Response, error) {
+	return &http.Response{StatusCode: http.StatusUnauthorized, Status: "401 Unauthorized", Body: http.NoBody, Request: req}, nil
+}
+
 // THE PULL'S OWN MANIFEST FETCH ASKS FOR THIS MACHINE'S MANIFEST.
 func TestThePullsManifestFetchAsksForThisMachinesManifest(t *testing.T) {
 	standOn(t, "aarch64")
 	cfg := archConfig(t)
 
+	was := imageHTTP
+	imageHTTP = &http.Client{Transport: refusing{}}
+
+	t.Cleanup(func() { imageHTTP = was })
+
 	_, _, err := resolveImageManifest(t.Context(), cli.Env{Stdout: &strings.Builder{}, Stderr: &strings.Builder{}},
-		cfg, stageOptions{source: "https://127.0.0.1:1/images", skipSig: true})
+		cfg, stageOptions{source: "https://mirror.test/images", skipSig: true})
 	if err == nil || !strings.Contains(err.Error(), "/images/manifest-aarch64.json") {
 		t.Fatalf("resolveImageManifest = %v, want the fetch of this machine's manifest", err)
 	}

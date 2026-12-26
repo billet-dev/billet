@@ -88,6 +88,14 @@ type Client struct {
 
 	verifyChannel func([]byte, []byte, Policy) error
 
+	// backoff is the wait before a small document's second try, doubling after it; zero is getBackoff.
+	backoff time.Duration
+	// attempt bounds one try at a small document, its body included; zero is getBound.
+	attempt time.Duration
+	// waiting, when set, is told a failed fetch has begun its wait to try again, so a test can cancel it
+	// there.
+	waiting func()
+
 	// channelArchitectures is what the resolved channel pointer said its release
 	// carries, and channelSaid whether it said: a pointer published before the
 	// member existed says nothing, which is not the same as an empty list.
@@ -437,30 +445,88 @@ func (c *Client) Manifest(ctx context.Context, p Policy) (*Manifest, error) {
 	return ParseManifest(body)
 }
 
-// get retrieves a small document whole, bounded.
+// getAttempts is how many times a small document is asked for, and getBackoff the wait before the second
+// try, doubling after it: releasesource's rule (#817). The guest-image channel answered one 503 on
+// 2026-12-25, and a host's refresh gave up until its timer's next run a day later (#2622).
+const (
+	getAttempts = 3
+	getBackoff  = time.Second
+)
+
+// getBound is how long one try may take, its body included: a check asks under a context with no deadline,
+// and a body that stops arriving would hold it for good.
+const getBound = 2 * time.Minute
+
+// get retrieves a small document whole, bounded, trying again after a transport failure, a body that
+// breaks off, a 5xx or a 429 while ctx allows. A 404, a 403 and any other answer are final.
 func (c *Client) get(ctx context.Context, url string, limit int64) ([]byte, error) {
+	wait := c.backoff
+	if wait == 0 {
+		wait = getBackoff
+	}
+
+	for attempt := 1; ; attempt++ {
+		body, retry, err := c.getOnce(ctx, url, limit)
+		if err == nil || !retry || attempt == getAttempts {
+			return body, err
+		}
+
+		timer := time.NewTimer(wait)
+		if c.waiting != nil {
+			c.waiting()
+		}
+
+		select {
+		case <-ctx.Done():
+			timer.Stop()
+
+			return nil, err
+		case <-timer.C:
+		}
+
+		// BOTH MAY BE READY, and a try under an ended context would lose what failed.
+		if ctx.Err() != nil {
+			return nil, err
+		}
+
+		wait *= 2
+	}
+}
+
+// getOnce is one fetch, and whether its failure is worth another.
+func (c *Client) getOnce(asked context.Context, url string, limit int64) ([]byte, bool, error) {
+	bound := c.attempt
+	if bound == 0 {
+		bound = getBound
+	}
+
+	ctx, cancel := context.WithTimeout(asked, bound)
+	defer cancel()
+
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, http.NoBody)
 	if err != nil {
-		return nil, fmt.Errorf("imagesource: could not build a request for %s: %w", url, err)
+		return nil, false, fmt.Errorf("imagesource: could not build a request for %s: %w", url, err)
 	}
 
 	resp, err := c.httpClient().Do(req)
 	if err != nil {
-		return nil, fmt.Errorf("imagesource: could not reach %s: %w", url, WithoutSignedQuery(err))
+		// A REDIRECT THE CLIENT REFUSED comes with the answer that named it, and is refused as well again.
+		return nil, asked.Err() == nil && resp == nil, fmt.Errorf("imagesource: could not reach %s: %w", url, WithoutSignedQuery(err))
 	}
 
 	defer func() { _ = resp.Body.Close() }()
 
 	if resp.StatusCode == http.StatusNotFound {
-		return nil, fmt.Errorf("%w: %s", ErrNotFound, url)
+		return nil, false, fmt.Errorf("%w: %s", ErrNotFound, url)
 	}
 
 	if resp.StatusCode == http.StatusForbidden {
-		return nil, fmt.Errorf("%w: %s answered %s", errForbidden, url, resp.Status)
+		return nil, false, fmt.Errorf("%w: %s answered %s", errForbidden, url, resp.Status)
 	}
 
 	if resp.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("imagesource: %s answered %s", url, resp.Status)
+		return nil, resp.StatusCode >= http.StatusInternalServerError || resp.StatusCode == http.StatusTooManyRequests,
+			fmt.Errorf("imagesource: %s answered %s", url, resp.Status)
 	}
 
 	// LIMIT+1 SO THAT "EXACTLY AT THE LIMIT" AND "OVER IT" ARE DISTINGUISHABLE.
@@ -468,15 +534,15 @@ func (c *Client) get(ctx context.Context, url string, limit int64) ([]byte, erro
 	// that was truncated, and silently truncating a manifest produces a parse
 	// error that blames the publisher for something the reader did.
 	body, err := io.ReadAll(io.LimitReader(resp.Body, limit+1))
-	if err != nil {
-		return nil, fmt.Errorf("imagesource: could not read %s: %w", url, err)
-	}
-
 	if int64(len(body)) > limit {
-		return nil, fmt.Errorf("imagesource: %s returned more than %d bytes", url, limit)
+		return nil, false, fmt.Errorf("imagesource: %s returned more than %d bytes", url, limit)
 	}
 
-	return body, nil
+	if err != nil {
+		return nil, asked.Err() == nil, fmt.Errorf("imagesource: could not read %s: %w", url, err)
+	}
+
+	return body, false, nil
 }
 
 // Download retrieves one asset into dir and returns the path it landed at.
