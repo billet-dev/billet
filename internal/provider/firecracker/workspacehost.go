@@ -638,7 +638,7 @@ func (p *Provider) attachCheckout(ctx context.Context, name, volume, workspaceID
 			return nil
 		}
 
-		home, err := p.serveHomeLocked(ctx, j, res, workspaceID, *deliveries.Home, deliveries.HomeTunnel)
+		home, err := p.serveStartHomeLocked(ctx, j, res, workspaceID, *deliveries.Home, deliveries)
 		if err != nil {
 			return err
 		}

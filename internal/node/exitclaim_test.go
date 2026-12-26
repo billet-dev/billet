@@ -314,8 +314,8 @@ func TestASweepTakesAQuarantinedLeaseWhoseClaimantEnded(t *testing.T) {
 		t.Fatalf("the host lists %d instances (%v), want the job's", len(instances), err)
 	}
 
-	if err := current.adoptQuarantined(t.Context(), lease.ID, instances[0]); err != nil {
-		t.Fatalf("adoptQuarantined = %v, want the lease taken on the exit claim", err)
+	if err := current.takeUp(t.Context(), lease.ID, instances[0], true); err != nil {
+		t.Fatalf("takeUp = %v, want the lease taken on the exit claim", err)
 	}
 
 	if got := ledger.claims(); !slices.EqualFunc(got, [][]string{{lease.ID}}, slices.Equal) {

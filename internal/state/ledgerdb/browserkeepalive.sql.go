@@ -61,6 +61,25 @@ func (q *Queries) DeleteBrowserKeepAlivesOfApplication(ctx context.Context, appl
 	return err
 }
 
+const earliestBrowserKeepAliveAfter = `-- name: EarliestBrowserKeepAliveAfter :one
+SELECT CAST(COUNT(*) AS BIGINT) AS slots, CAST(COALESCE(MIN(next_at), '') AS TEXT) AS next_at
+  FROM browser_keepalive_schedules
+ WHERE paused_reason = '' AND next_at > $1
+`
+
+type EarliestBrowserKeepAliveAfterRow struct {
+	Slots  int64
+	NextAt string
+}
+
+// The earliest slot due after @after of any keep-alive not paused, and how many there are.
+func (q *Queries) EarliestBrowserKeepAliveAfter(ctx context.Context, after string) (EarliestBrowserKeepAliveAfterRow, error) {
+	row := q.db.QueryRowContext(ctx, earliestBrowserKeepAliveAfter, after)
+	var i EarliestBrowserKeepAliveAfterRow
+	err := row.Scan(&i.Slots, &i.NextAt)
+	return i, err
+}
+
 const endBrowserKeepAliveRun = `-- name: EndBrowserKeepAliveRun :execrows
 UPDATE browser_keepalive_runs
    SET ended_at = $1,
@@ -171,7 +190,7 @@ func (q *Queries) LatestBrowserKeepAliveSessionRun(ctx context.Context, contextI
 const listDueBrowserKeepAlives = `-- name: ListDueBrowserKeepAlives :many
 SELECT context_id, application_id, every_s, probe_url, probe_signed_in, probe_signed_out, next_at,
        attempts, paused_reason, sign_in, probed_at, sign_out_version, needs_sign_in_at, epoch,
-       settings, created_at, created_by, updated_at
+       settings, created_at, created_by, updated_at, refused_slot, refused_at
   FROM browser_keepalive_schedules
  WHERE paused_reason = '' AND next_at <= $1
  ORDER BY next_at, context_id
@@ -213,6 +232,8 @@ func (q *Queries) ListDueBrowserKeepAlives(ctx context.Context, arg ListDueBrows
 			&i.CreatedAt,
 			&i.CreatedBy,
 			&i.UpdatedAt,
+			&i.RefusedSlot,
+			&i.RefusedAt,
 		); err != nil {
 			return nil, err
 		}
@@ -225,6 +246,28 @@ func (q *Queries) ListDueBrowserKeepAlives(ctx context.Context, arg ListDueBrows
 		return nil, err
 	}
 	return items, nil
+}
+
+const nthNewestBrowserKeepAliveStartSince = `-- name: NthNewestBrowserKeepAliveStartSince :one
+SELECT created_at FROM browser_keepalive_runs
+ WHERE session_id <> '' AND created_at > $1
+ ORDER BY created_at DESC
+ LIMIT 1 OFFSET CAST($2 AS BIGINT)
+`
+
+type NthNewestBrowserKeepAliveStartSinceParams struct {
+	Since string
+	Newer int64
+}
+
+// When the keep-alive session with @newer newer ones was started, of those started after @since:
+// with one fewer than the window's cap, the one whose leaving the window lets the next start.
+// sql.ErrNoRows is a window with room.
+func (q *Queries) NthNewestBrowserKeepAliveStartSince(ctx context.Context, arg NthNewestBrowserKeepAliveStartSinceParams) (string, error) {
+	row := q.db.QueryRowContext(ctx, nthNewestBrowserKeepAliveStartSince, arg.Since, arg.Newer)
+	var created_at string
+	err := row.Scan(&created_at)
+	return created_at, err
 }
 
 const pruneBrowserKeepAliveRuns = `-- name: PruneBrowserKeepAliveRuns :exec
@@ -242,7 +285,7 @@ func (q *Queries) PruneBrowserKeepAliveRuns(ctx context.Context, before string) 
 const readBrowserKeepAlive = `-- name: ReadBrowserKeepAlive :one
 SELECT context_id, application_id, every_s, probe_url, probe_signed_in, probe_signed_out, next_at,
        attempts, paused_reason, sign_in, probed_at, sign_out_version, needs_sign_in_at, epoch,
-       settings, created_at, created_by, updated_at
+       settings, created_at, created_by, updated_at, refused_slot, refused_at
   FROM browser_keepalive_schedules WHERE context_id = $1
 `
 
@@ -268,6 +311,8 @@ func (q *Queries) ReadBrowserKeepAlive(ctx context.Context, contextID string) (B
 		&i.CreatedAt,
 		&i.CreatedBy,
 		&i.UpdatedAt,
+		&i.RefusedSlot,
+		&i.RefusedAt,
 	)
 	return i, err
 }
@@ -308,13 +353,31 @@ type ReadEarliestBrowserKeepAliveRow struct {
 
 // The earliest slot of any keep-alive not paused, and how many there are (#2256): when the
 // idle stop's host must be awake again. A slot past due and held back by the deployment's cap
-// is among them, and reads as owed now. The count tells none apart from a slot written empty,
+// is among them; when the cap has room is NthNewestBrowserKeepAliveStartSince's to say. The count tells none apart from a slot written empty,
 // which sorts first and is no time at all.
 func (q *Queries) ReadEarliestBrowserKeepAlive(ctx context.Context) (ReadEarliestBrowserKeepAliveRow, error) {
 	row := q.db.QueryRowContext(ctx, readEarliestBrowserKeepAlive)
 	var i ReadEarliestBrowserKeepAliveRow
 	err := row.Scan(&i.Slots, &i.NextAt)
 	return i, err
+}
+
+const refuseBrowserKeepAliveSlot = `-- name: RefuseBrowserKeepAliveSlot :exec
+UPDATE browser_keepalive_schedules SET refused_slot = $1, refused_at = $2
+ WHERE context_id = $3 AND next_at = $1 AND refused_slot <> $1
+`
+
+type RefuseBrowserKeepAliveSlotParams struct {
+	Slot      string
+	At        string
+	ContextID string
+}
+
+// A due slot room or a quota refused at @at, written once a slot and only while it is still the
+// schedule's next. Its epoch stays, since nothing of the keep-alive changed.
+func (q *Queries) RefuseBrowserKeepAliveSlot(ctx context.Context, arg RefuseBrowserKeepAliveSlotParams) error {
+	_, err := q.db.ExecContext(ctx, refuseBrowserKeepAliveSlot, arg.Slot, arg.At, arg.ContextID)
+	return err
 }
 
 const setBrowserKeepAliveRunAnswer = `-- name: SetBrowserKeepAliveRunAnswer :execrows
@@ -341,8 +404,9 @@ const setBrowserKeepAliveState = `-- name: SetBrowserKeepAliveState :execrows
 UPDATE browser_keepalive_schedules
    SET next_at = $1, attempts = $2, paused_reason = $3, sign_in = $4,
        probed_at = $5, sign_out_version = $6,
-       needs_sign_in_at = $7, updated_at = $8, epoch = epoch + 1
- WHERE context_id = $9 AND epoch = $10
+       needs_sign_in_at = $7, updated_at = $8, epoch = epoch + 1,
+       refused_slot = $9, refused_at = $10
+ WHERE context_id = $11 AND epoch = $12
 `
 
 type SetBrowserKeepAliveStateParams struct {
@@ -354,6 +418,8 @@ type SetBrowserKeepAliveStateParams struct {
 	SignOutVersion string
 	NeedsSignInAt  string
 	UpdatedAt      string
+	RefusedSlot    string
+	RefusedAt      string
 	ContextID      string
 	Epoch          int64
 }
@@ -369,6 +435,8 @@ func (q *Queries) SetBrowserKeepAliveState(ctx context.Context, arg SetBrowserKe
 		arg.SignOutVersion,
 		arg.NeedsSignInAt,
 		arg.UpdatedAt,
+		arg.RefusedSlot,
+		arg.RefusedAt,
 		arg.ContextID,
 		arg.Epoch,
 	)

@@ -678,8 +678,8 @@ type ListNodeOpenComputesRow struct {
 }
 
 // Every workspace compute still charged to one host, by kind (a workspace's VMM, a golden's
-// build, a browser session): what a drain of the host names rather than waits on, since
-// only an explicit request ends one (#1673).
+// build, a browser session): what a drain of the host names, waiting on none but the
+// browser sessions already asked to release, since only an explicit request ends one (#1673).
 func (q *Queries) ListNodeOpenComputes(ctx context.Context, node string) ([]ListNodeOpenComputesRow, error) {
 	rows, err := q.db.QueryContext(ctx, listNodeOpenComputes, node)
 	if err != nil {
@@ -1144,6 +1144,29 @@ func (q *Queries) PoolHostReleased(ctx context.Context, name string) (bool, erro
 	return exists, err
 }
 
+const readComputeNodeContact = `-- name: ReadComputeNodeContact :one
+SELECT n.live, n.last_seen_at
+  FROM workspace_computes c JOIN nodes n ON n.name = c.node
+ WHERE c.id = $1
+`
+
+type ReadComputeNodeContactRow struct {
+	Live       int64
+	LastSeenAt string
+}
+
+// Whether the deployment can currently reach the host a workspace compute was placed on, and
+// when that host last registered, which only a registration writes.
+//
+// A host registers again after contact was lost (its process or its control plane restarted, or
+// it was given up as silent), and when it can do more than it had said. sql.ErrNoRows means no such compute, or no such host.
+func (q *Queries) ReadComputeNodeContact(ctx context.Context, computeID string) (ReadComputeNodeContactRow, error) {
+	row := q.db.QueryRowContext(ctx, readComputeNodeContact, computeID)
+	var i ReadComputeNodeContactRow
+	err := row.Scan(&i.Live, &i.LastSeenAt)
+	return i, err
+}
+
 const readLeaseTargetSize = `-- name: ReadLeaseTargetSize :one
 SELECT l.target_node, l.vcpu, l.memory, n.live
   FROM leases l LEFT JOIN nodes n ON n.name = l.target_node
@@ -1331,7 +1354,8 @@ func (q *Queries) ReadNodeProvider(ctx context.Context, name string) (string, er
 
 const readNodeRegistration = `-- name: ReadNodeRegistration :one
 SELECT provider, site, ec2_shapes, codebuild_fleet, architectures,
-       incarnation, guest_images, guest_images_known, guest_disks
+       incarnation, guest_images, guest_images_known, guest_disks, runs_browsers, golden_store,
+       decommissioned_at
   FROM nodes WHERE name = $1
 `
 
@@ -1345,10 +1369,14 @@ type ReadNodeRegistrationRow struct {
 	GuestImages      string
 	GuestImagesKnown int64
 	GuestDisks       string
+	RunsBrowsers     int64
+	GoldenStore      string
+	DecommissionedAt string
 }
 
 // The facts a re-registration has to be checked against, and what the process it last
-// recorded said of its guest images (#1544) and of its guest-disks rules (#1761).
+// recorded said of its guest images (#1544), of its guest-disks rules (#1761) and of running
+// browser sessions, and from which store (#2556).
 func (q *Queries) ReadNodeRegistration(ctx context.Context, name string) (ReadNodeRegistrationRow, error) {
 	row := q.db.QueryRowContext(ctx, readNodeRegistration, name)
 	var i ReadNodeRegistrationRow
@@ -1362,6 +1390,9 @@ func (q *Queries) ReadNodeRegistration(ctx context.Context, name string) (ReadNo
 		&i.GuestImages,
 		&i.GuestImagesKnown,
 		&i.GuestDisks,
+		&i.RunsBrowsers,
+		&i.GoldenStore,
+		&i.DecommissionedAt,
 	)
 	return i, err
 }

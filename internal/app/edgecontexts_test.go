@@ -235,11 +235,11 @@ func TestAContextsStartRefusalIsTheAPIsWord(t *testing.T) {
 	}
 
 	saving := errors.Join(alloc.ErrNoCapacity,
-		fmt.Errorf("browserctl: %w", &alloc.ContextNotReady{RetryAfter: 3 * time.Second}))
+		fmt.Errorf("browserctl: %w", &alloc.ContextNotReady{RetryAfter: 3 * time.Second, HostAway: true}))
 
 	notReady, ok := errors.AsType[*api.ContextNotReady](startRefusal(saving))
-	if !ok || notReady.RetryAfter != 3*time.Second {
-		t.Errorf("a start mid-save = %+v, want api.ContextNotReady waiting 3s", notReady)
+	if !ok || notReady.RetryAfter != 3*time.Second || !notReady.HostAway {
+		t.Errorf("a start mid-save = %+v, want api.ContextNotReady waiting 3s for its host", notReady)
 	}
 }
 

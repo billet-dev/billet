@@ -9,6 +9,7 @@ import (
 
 	"github.com/billet-dev/billet/internal/awscreds"
 	"github.com/billet-dev/billet/internal/config"
+	"github.com/billet-dev/billet/internal/httptransport"
 )
 
 // InstanceTypeInfo is what one EC2 shape holds, as DescribeInstanceTypes reports
@@ -42,7 +43,7 @@ func discoveryClient(region, endpoint string, creds awscreds.Source) *client {
 		endpoint = defaultEndpointFor(region)
 	}
 
-	httpClient := &http.Client{Timeout: apiTimeout}
+	httpClient := &http.Client{Transport: httptransport.Shared(), Timeout: apiTimeout}
 	httpClient.CheckRedirect = func(req *http.Request, _ []*http.Request) error {
 		return fmt.Errorf("%w to host %q", errRedirected, req.URL.Hostname())
 	}

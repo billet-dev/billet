@@ -98,7 +98,7 @@ is_replay_input() {
 		internal/deadline/* | internal/deploymentid/* | internal/dispatch/* | internal/durablefile/* | \
 		internal/endpoint/* | internal/fakeactions/* | internal/flightrecorder/* | internal/github/* | internal/guestassets/* | \
 		internal/browser/* | internal/browserctl/* | internal/idlestop/* | internal/idlestopmark/* | internal/awsscheduler/* | internal/awssqs/* | internal/awslogs/* | internal/awsinstance/* | internal/browsergateway/* | internal/egressprobe/* | internal/microvmegress/* | internal/awsmicrovm/* | internal/guestmicrovm/* | internal/microvmbridge/* | internal/microvmimage/* | internal/schedule/* | internal/schedulectl/* | internal/guestattach/* | internal/guestbrowser/* | internal/guestcgroup/* | internal/guesthold/* | internal/guestreport/* | internal/joblog/* | internal/peercred/* | internal/relay/* | \
-		internal/awsidentity/* | internal/containerimage/* | internal/egress/* | internal/hostauthority/* | internal/hostsource/* | internal/hosttype/* | internal/imageaccept/* | internal/jobtrace/* | internal/lifeops/* | \
+		internal/awsidentity/* | internal/containerimage/* | internal/egress/* | internal/hostauthority/* | internal/hostsource/* | internal/hosttype/* | internal/httptransport/* | internal/imageaccept/* | internal/jobtrace/* | internal/lifeops/* | \
 		internal/importcheck/* | internal/jailuid/* | internal/lease/* | internal/macoslimit/* | internal/metrics/* | internal/notices/* | \
 		internal/node/* | internal/nodeapi/* | internal/nodeclient/* | internal/nodeending/* | internal/nodeplane/* | \
 		internal/pool/* | internal/joinconsole/* | internal/releaseproof/* | internal/power/* | internal/psi/* | internal/drivewear/* | internal/imagesource/* | internal/provenance/* | internal/regularfile/* | internal/releasesource/* | \
@@ -232,7 +232,7 @@ classify() {
 	# and release-config reads the module sources.
 	actions/* | scripts/*_test.go | scripts/testdata/* | scripts/install.sh | \
 		.claude/settings.json | .claude/hooks/* | \
-		scripts/check-guest-image.sh | scripts/boot-guest-image.sh | scripts/check-module-sources.sh | \
+		scripts/check-guest-image.sh | scripts/boot-guest-image.sh | scripts/check-module-sources.sh | scripts/scheduled-failure.sh | \
 		scripts/release-ref.sh | scripts/release-contents.sh | scripts/plan-release.sh | scripts/publish-actions-tag.sh | \
 		scripts/run-runner-images.sh | scripts/runner-images/* | \
 		scripts/known-answer-job.sh | scripts/power-log.sh | scripts/power-summary.sh | scripts/verify-changed.sh | scripts/verify-heavy.tsv | scripts/verify-readers.tsv | \

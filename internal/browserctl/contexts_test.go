@@ -2,6 +2,7 @@ package browserctl
 
 import (
 	"context"
+	"database/sql"
 	"errors"
 	"fmt"
 	"slices"
@@ -11,6 +12,7 @@ import (
 	"time"
 
 	"github.com/billet-dev/billet/internal/alloc"
+	"github.com/billet-dev/billet/internal/appevent"
 	"github.com/billet-dev/billet/internal/application"
 	"github.com/billet-dev/billet/internal/browser"
 	"github.com/billet-dev/billet/internal/config"
@@ -221,6 +223,23 @@ func newContextHarnessOn(t *testing.T, provider config.ProviderKind) *contextHar
 	return &contextHarness{harness: h, profiles: profiles, context: ctx}
 }
 
+// newController replaces the harness's controller with one keeping contexts that saw nothing yet.
+func (h *contextHarness) newController(t *testing.T) {
+	t.Helper()
+
+	if err := h.c.Wait(); err != nil {
+		t.Fatalf("Wait: %v", err)
+	}
+
+	c, err := New(h.a, h.wire, h.c.cfg, nil, WithClock(h.clock), WithAbsence(time.Minute, 2*time.Minute),
+		WithProfiles(h.profiles), WithDeny(harnessDeny))
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+
+	h.c = c
+}
+
 func (h *contextHarness) view(t *testing.T) alloc.BrowserContextView {
 	t.Helper()
 
@@ -410,6 +429,347 @@ func TestASaveThatNeverSettlesReleasesWithoutIt(t *testing.T) {
 	if v.Status != browser.StatusFailed || v.Context.ReadyVersion != "" || v.Newest == nil ||
 		!strings.Contains(v.Newest.Reason, "save_timeout") {
 		t.Errorf("the context reads %s with %+v", v.Status, v.Newest)
+	}
+}
+
+// aways are the ways a node leaves the plane's contact while its VMs run on.
+var aways = map[string]func(context.Context, *harness, int64) error{
+	"its node stopped": func(ctx context.Context, h *harness, epoch int64) error {
+		return h.a.NodeWithdrawn(ctx, host, epoch, "first")
+	},
+	"its node went silent": func(ctx context.Context, h *harness, epoch int64) error {
+		return h.a.NodeGone(ctx, host, epoch)
+	},
+	"its control plane restarted": func(ctx context.Context, h *harness, _ int64) error {
+		return h.a.ForgetEveryNode(ctx)
+	},
+}
+
+// A SLOW UPGRADE LOSES NO SIGN-IN (#2557): a save begun, or only asked for, as its node goes away is
+// neither asked nor failed while it is away, past its timeout and through a second restart, whoever
+// judges it; and the node back, it has its whole timeout again and is kept. Meanwhile another
+// persisting start is told whose return it waits for.
+func TestASaveOutlivesItsNodesAbsence(t *testing.T) {
+	t.Parallel()
+
+	for name, away := range aways {
+		for _, begun := range []bool{true, false} {
+			t.Run(fmt.Sprintf("%s, its save begun %t", name, begun), func(t *testing.T) {
+				t.Parallel()
+
+				h := newContextHarness(t)
+				s, err := h.c.Start(t.Context(), StartRequest{ApplicationID: h.app.ID, ContextID: h.context.ID, Persist: true})
+				if err != nil {
+					t.Fatalf("Start: %v", err)
+				}
+
+				h.pass(t)
+
+				epoch := h.registerAgain(t)
+
+				if err := h.c.Release(t.Context(), s.ID, browser.ReleaseExplicit, "application"); err != nil {
+					t.Fatalf("Release: %v", err)
+				}
+
+				if begun {
+					h.profiles.pullErr = errors.New("the store did not answer")
+
+					if err := h.passed(t); err == nil {
+						t.Fatal("a pass whose save could not be kept met nothing")
+					}
+				}
+
+				asked := h.wire.count(nodeapi.CommandBrowserSave)
+
+				for _, restart := range []string{"the first restart", "a second"} {
+					if err := away(t.Context(), h.harness, epoch); err != nil {
+						t.Fatalf("away: %v", err)
+					}
+
+					h.advance(15 * time.Minute)
+					h.pass(t)
+
+					got := h.session(t, s.ID)
+					if v := h.view(t); v.Status != browser.StatusSaving || got.SaveLost() {
+						t.Fatalf("away in %s, the context reads %s and its session %q", restart, v.Status, got.Detail)
+					}
+
+					if n := h.wire.count(nodeapi.CommandBrowserSave); n != asked {
+						t.Fatalf("away in %s, its node was asked to save %d times", restart, n-asked)
+					}
+
+					if n := h.wire.count(nodeapi.CommandWorkspaceDestroy); n != 0 {
+						t.Fatalf("away in %s, the VMM was destroyed %d times", restart, n)
+					}
+
+					_, err := h.c.Start(t.Context(), StartRequest{ApplicationID: h.app.ID, ContextID: h.context.ID, Persist: true})
+					if notReady, ok := errors.AsType[*alloc.ContextNotReady](err); !ok || !notReady.HostAway {
+						t.Fatalf("away in %s, another persisting start = %v, want one waiting for the host", restart, err)
+					}
+
+					if v := h.view(t); (v.Newest != nil) != begun {
+						t.Fatalf("away in %s, its save begun %t, the newest version is %+v", restart, begun, v.Newest)
+					}
+
+					h.advance(5 * time.Minute)
+
+					epoch = h.registerAgain(t)
+					h.newController(t)
+				}
+
+				// JUST BACK, before any pass, the wait told is the save's whole timeout's.
+				_, err = h.c.Start(t.Context(), StartRequest{ApplicationID: h.app.ID, ContextID: h.context.ID, Persist: true})
+				if notReady, ok := errors.AsType[*alloc.ContextNotReady](err); !ok || notReady.HostAway ||
+					notReady.RetryAfter != 30*time.Second {
+					t.Fatalf("its node back, another persisting start = %v, want one mid-save told to wait 30s", err)
+				}
+
+				h.profiles.pullErr = nil
+
+				// A SECOND SHORT OF ITS TIMEOUT FROM THE RETURN IT IS STILL KEPT.
+				h.advance(2*time.Minute - time.Second)
+				h.pass(t)
+
+				v := h.view(t)
+				if v.Status != browser.StatusReady || v.Newest == nil || v.Newest.SessionID != s.ID {
+					t.Fatalf("its node back, the context reads %s with %+v", v.Status, v.Newest)
+				}
+
+				if got := h.session(t, s.ID); got.State != browser.StateReleased || got.SaveLost() {
+					t.Errorf("the session reads %s (%q), want released with its save", got.State, got.Detail)
+				}
+			})
+		}
+	}
+}
+
+// A SIGN-IN ITS STORE ALREADY HOLDS NEEDS NO NODE (#2557): its version is made READY while the node is
+// away, past the bound it began with, and is asked of the store no more than every half minute.
+func TestASaveItsStoreHoldsIsKeptWhileItsNodeIsAway(t *testing.T) {
+	t.Parallel()
+
+	h := newContextHarness(t)
+
+	s, err := h.c.Start(t.Context(), StartRequest{ApplicationID: h.app.ID, ContextID: h.context.ID, Persist: true})
+	if err != nil {
+		t.Fatalf("Start: %v", err)
+	}
+
+	h.pass(t)
+
+	epoch := h.registerAgain(t)
+	h.profiles.pullErr = errors.New("the store did not answer")
+
+	if err := h.c.Release(t.Context(), s.ID, browser.ReleaseExplicit, "application"); err != nil {
+		t.Fatalf("Release: %v", err)
+	}
+
+	if err := h.passed(t); err == nil {
+		t.Fatal("a pass whose save could not be read back met nothing")
+	}
+
+	if err := h.a.NodeWithdrawn(t.Context(), host, epoch, "first"); err != nil {
+		t.Fatalf("NodeWithdrawn: %v", err)
+	}
+
+	pulls := func() int {
+		h.profiles.mu.Lock()
+		defer h.profiles.mu.Unlock()
+
+		return len(h.profiles.pullBy)
+	}
+
+	h.advance(5 * time.Minute)
+
+	before := pulls()
+
+	h.pass(t)
+	h.pass(t)
+
+	if n := pulls() - before; n != 1 {
+		t.Fatalf("two passes in one moment asked the store %d times, want once", n)
+	}
+
+	// ITS BOUND MOVED BY ITS TIMEOUT FROM NOW, never past what its node's return would give it.
+	if v := h.view(t); v.Newest == nil || !v.Newest.SaveBy.Equal(h.clock().Add(2*time.Minute)) {
+		t.Fatalf("looked for in its store, its node away, the save reads %+v, want its bound two minutes from %s",
+			v.Newest, h.clock())
+	}
+
+	h.profiles.pullErr = nil
+
+	h.advance(storeAskedEvery)
+
+	h.pass(t)
+
+	if v := h.view(t); v.Ready == nil || v.Ready.SessionID != s.ID {
+		t.Fatalf("a save its store holds, its node away, leaves the context %s", v.Status)
+	}
+}
+
+// A CONTROLLER THAT KEEPS NO CONTEXTS HOLDS NO SAVE (#2557), its node away or not: nothing it waits for
+// could save it.
+func TestAControllerWithoutContextsHoldsNoSaveForAnAbsentNode(t *testing.T) {
+	t.Parallel()
+
+	for _, begun := range []bool{true, false} {
+		h := newContextHarness(t)
+
+		s, err := h.c.Start(t.Context(), StartRequest{ApplicationID: h.app.ID, ContextID: h.context.ID, Persist: true})
+		if err != nil {
+			t.Fatalf("Start: %v", err)
+		}
+
+		h.pass(t)
+
+		h.profiles.pullErr = errors.New("the store did not answer")
+
+		if err := h.c.Release(t.Context(), s.ID, browser.ReleaseExplicit, "application"); err != nil {
+			t.Fatalf("Release: %v", err)
+		}
+
+		if begun {
+			if err := h.passed(t); err == nil {
+				t.Fatal("a pass whose save could not be kept met nothing")
+			}
+		}
+
+		if err := h.a.ForgetEveryNode(t.Context()); err != nil {
+			t.Fatalf("ForgetEveryNode: %v", err)
+		}
+
+		h.c.profiles = nil
+		h.pass(t)
+
+		if got := h.session(t, s.ID); !got.SaveLost() || !strings.Contains(got.Detail, "keeps no browser contexts") {
+			t.Errorf("its save begun %t, the session reads %s (%q), want its save lost at once", begun, got.State, got.Detail)
+		}
+	}
+}
+
+// A CONTACT THAT CANNOT BE READ LOSES NO SAVE EARLY AND HOLDS NONE FOR EVER (#2557): the last bound
+// judges it.
+func TestAnUnreadableContactLeavesTheLastBound(t *testing.T) {
+	t.Parallel()
+
+	h := newContextHarness(t)
+
+	s, err := h.c.Start(t.Context(), StartRequest{ApplicationID: h.app.ID, ContextID: h.context.ID, Persist: true})
+	if err != nil {
+		t.Fatalf("Start: %v", err)
+	}
+
+	h.pass(t)
+
+	if err := h.c.Release(t.Context(), s.ID, browser.ReleaseExplicit, "application"); err != nil {
+		t.Fatalf("Release: %v", err)
+	}
+
+	if err := h.db.Tx(t.Context(), func(tx *sql.Tx) error {
+		_, err := tx.ExecContext(t.Context(), `UPDATE nodes SET last_seen_at = 'unreadable' WHERE name = $1`, host)
+
+		return err
+	}); err != nil {
+		t.Fatalf("make the contact unreadable: %v", err)
+	}
+
+	h.advance(browser.MaxSaveHold - time.Second)
+	h.pass(t)
+
+	if got := h.session(t, s.ID); got.SaveLost() {
+		t.Fatalf("a second short of the last bound the save was given up: %q", got.Detail)
+	}
+
+	h.advance(time.Second)
+	h.pass(t)
+
+	if got := h.session(t, s.ID); !got.SaveLost() {
+		t.Fatalf("past the last bound the session reads %s (%q), want its save lost", got.State, got.Detail)
+	}
+}
+
+// A SAVE IS NOT HELD FOR EVER (#2557): its node away an hour from the release, or back and unable to
+// keep it for its timeout, it is lost, and its application is told so.
+func TestASaveWhoseNodeStaysAwayIsLostAndTold(t *testing.T) {
+	t.Parallel()
+
+	for name, tc := range map[string]struct {
+		begun, back bool
+		why         string
+	}{
+		"away for good, before its save began": {why: "its host was away"},
+		"away for good, its save begun":        {begun: true, why: "its host was away"},
+		"back, and its store never answers":    {begun: true, back: true, why: "save_timeout"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			h := newContextHarness(t)
+			s, err := h.c.Start(t.Context(), StartRequest{ApplicationID: h.app.ID, ContextID: h.context.ID, Persist: true})
+			if err != nil {
+				t.Fatalf("Start: %v", err)
+			}
+
+			h.pass(t)
+
+			epoch := h.registerAgain(t)
+			h.profiles.pullErr = errors.New("the store did not answer")
+
+			if err := h.c.Release(t.Context(), s.ID, browser.ReleaseExplicit, "application"); err != nil {
+				t.Fatalf("Release: %v", err)
+			}
+
+			if tc.begun {
+				if err := h.passed(t); err == nil {
+					t.Fatal("a pass whose save could not be kept met nothing")
+				}
+			}
+
+			if err := h.a.NodeWithdrawn(t.Context(), host, epoch, "first"); err != nil {
+				t.Fatalf("NodeWithdrawn: %v", err)
+			}
+
+			if tc.back {
+				h.advance(20 * time.Minute)
+				h.registerAgain(t)
+				h.advance(2*time.Minute - time.Second)
+
+				err := h.passed(t)
+				if got := h.session(t, s.ID); err == nil || got.SaveLost() {
+					t.Fatalf("short of its timeout from its node's return, a pass met %v", err)
+				}
+			} else {
+				h.advance(browser.MaxSaveHold - time.Second)
+				h.pass(t)
+
+				if got := h.session(t, s.ID); got.SaveLost() {
+					t.Fatal("a second short of the last bound the save was given up")
+				}
+			}
+
+			h.advance(time.Second)
+			h.pass(t)
+
+			if got := h.session(t, s.ID); !got.SaveLost() || !strings.Contains(got.Detail, tc.why) {
+				t.Fatalf("the session reads %s (%q), want its save lost: %s", got.State, got.Detail, tc.why)
+			}
+
+			events, err := h.a.ApplicationEventsAfter(t.Context(), h.app.ID, 0, 50)
+			if err != nil {
+				t.Fatalf("ApplicationEventsAfter: %v", err)
+			}
+
+			told := 0
+			for _, e := range events {
+				if e.Type == appevent.ContextSaveFailed {
+					told++
+				}
+			}
+
+			if told != 1 {
+				t.Errorf("its application was told of the lost save %d times, want once", told)
+			}
+		})
 	}
 }
 

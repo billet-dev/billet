@@ -245,18 +245,18 @@ func probeOutcome(reason string) string {
 // every process, so a record written by one is let go of by the next.
 func (e *efsHomes) Where(context.Context) (string, error) { return e.cfg.EFSHomesWhere(), nil }
 
-// Attach makes compute's tunnel to the owner's access point, or renews the credential of
+// Attach makes compute's tunnel to the owner's access point, or stages the credential of
 // the one it has, and answers the home its guest mounts: kind nfs, on the gateway the
 // provider fills in, with no credential.
 func (e *efsHomes) Attach(_ context.Context, compute string, req agentauth.HomeRequest) (node.HomeAttachment, error) {
-	return e.attach(compute, req, false)
+	return e.attach(compute, req)
 }
 
 // Renew stages the credential and mount targets compute's tunnel makes its next connection
 // under, for the node to commit once its backend served the home; or makes the tunnel
 // again when this process holds none: one restarted under a running guest.
 func (e *efsHomes) Renew(_ context.Context, compute string, req agentauth.HomeRequest) (node.HomeAttachment, error) {
-	return e.attach(compute, req, true)
+	return e.attach(compute, req)
 }
 
 // Detach closes compute's tunnel, which ends every connection it carries: nil once it is
@@ -275,7 +275,7 @@ func (e *efsHomes) Detach(_ context.Context, compute string, _ agentauth.HomeReq
 	return t.tunnel.Close()
 }
 
-func (e *efsHomes) attach(compute string, req agentauth.HomeRequest, staged bool) (node.HomeAttachment, error) {
+func (e *efsHomes) attach(compute string, req agentauth.HomeRequest) (node.HomeAttachment, error) {
 	if req.Backend != config.HomesEFS {
 		return node.HomeAttachment{}, fmt.Errorf("an EFS attacher was asked a home on %s", req.Backend)
 	}
@@ -332,8 +332,9 @@ func (e *efsHomes) attach(compute string, req agentauth.HomeRequest, staged bool
 	case t != nil:
 		// THE CREDENTIAL FIRST, which refuses a renewal the tunnel could not carry before
 		// anything of it is taken; then the mount targets as the control plane names them
-		// now, which EFSHome.Validate held to IPv4 already. A renewal's, staged for the node
-		// to commit once its backend served the home.
+		// now, which EFSHome.Validate held to IPv4 already. STAGED, for a start asked again as
+		// for a renewal: committed once the backend served the home, so one it refuses leaves
+		// a running guest's tunnel as it was.
 		tunnel, targets, expires := t.tunnel, slices.Clone(h.MountTargets), h.ExpiresAt
 		commit = func() error {
 			// STILL ACCEPTED WHEN IT IS GIVEN, after however long the backend took.
@@ -347,14 +348,6 @@ func (e *efsHomes) attach(compute string, req agentauth.HomeRequest, staged bool
 
 			return tunnel.Retarget(targets)
 		}
-
-		if !staged {
-			if err := commit(); err != nil {
-				return node.HomeAttachment{}, err
-			}
-
-			commit = nil
-		}
 	default:
 		tunnel, err := efstunnel.New(id, append([]netip.Addr(nil), h.MountTargets...))
 		if err != nil {
@@ -364,17 +357,15 @@ func (e *efsHomes) attach(compute string, req agentauth.HomeRequest, staged bool
 		t = &efsTunnel{tunnel: tunnel, accessPoint: h.AccessPoint, uid: h.UID}
 		e.tunnels[compute] = t
 
-		// A RENEWAL'S NEW TUNNEL IS STILL ACCEPTED WHEN THE BACKEND HAS SERVED IT: the node
-		// lets go of one this commit refuses.
-		if staged {
-			expires := h.ExpiresAt
-			commit = func() error {
-				if !e.now().Before(expires) {
-					return errors.New("the home's credential expired before it was given")
-				}
-
-				return nil
+		// A NEW TUNNEL'S CREDENTIAL IS STILL ACCEPTED WHEN THE BACKEND HAS SERVED IT: the node
+		// lets go of a renewal's this commit refuses, and a start's is asked again.
+		expires := h.ExpiresAt
+		commit = func() error {
+			if !e.now().Before(expires) {
+				return errors.New("the home's credential expired before it was given")
 			}
+
+			return nil
 		}
 	}
 

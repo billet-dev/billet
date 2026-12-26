@@ -1575,6 +1575,13 @@ func (p *Provider) KeepWorkspaces(ctx context.Context, running []*provider.Insta
 
 		if p.keepWorkspace(ctx, inst.Name) {
 			anyWorkspace = true
+
+			continue
+		}
+
+		// ONE WITH NO JAIL MAY BE A WORKSPACE THAT STILL RUNS (#2574), which only its jail would say.
+		if _, found, err := p.findJail(inst.Name); err == nil && !found {
+			anyWorkspace = true
 		}
 	}
 

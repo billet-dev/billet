@@ -48,13 +48,13 @@ ON CONFLICT (context_id) DO UPDATE
 -- name: ReadBrowserKeepAlive :one
 SELECT context_id, application_id, every_s, probe_url, probe_signed_in, probe_signed_out, next_at,
        attempts, paused_reason, sign_in, probed_at, sign_out_version, needs_sign_in_at, epoch,
-       settings, created_at, created_by, updated_at
+       settings, created_at, created_by, updated_at, refused_slot, refused_at
   FROM browser_keepalive_schedules WHERE context_id = @context_id;
 
 -- name: ReadEarliestBrowserKeepAlive :one
 -- The earliest slot of any keep-alive not paused, and how many there are (#2256): when the
 -- idle stop's host must be awake again. A slot past due and held back by the deployment's cap
--- is among them, and reads as owed now. The count tells none apart from a slot written empty,
+-- is among them; when the cap has room is NthNewestBrowserKeepAliveStartSince's to say. The count tells none apart from a slot written empty,
 -- which sorts first and is no time at all.
 SELECT CAST(COUNT(*) AS BIGINT) AS slots, CAST(COALESCE(MIN(next_at), '') AS TEXT) AS next_at
   FROM browser_keepalive_schedules
@@ -65,7 +65,7 @@ SELECT CAST(COUNT(*) AS BIGINT) AS slots, CAST(COALESCE(MIN(next_at), '') AS TEX
 -- fires.
 SELECT context_id, application_id, every_s, probe_url, probe_signed_in, probe_signed_out, next_at,
        attempts, paused_reason, sign_in, probed_at, sign_out_version, needs_sign_in_at, epoch,
-       settings, created_at, created_by, updated_at
+       settings, created_at, created_by, updated_at, refused_slot, refused_at
   FROM browser_keepalive_schedules
  WHERE paused_reason = '' AND next_at <= @now
  ORDER BY next_at, context_id
@@ -76,8 +76,21 @@ SELECT context_id, application_id, every_s, probe_url, probe_signed_in, probe_si
 UPDATE browser_keepalive_schedules
    SET next_at = @next_at, attempts = @attempts, paused_reason = @paused_reason, sign_in = @sign_in,
        probed_at = @probed_at, sign_out_version = @sign_out_version,
-       needs_sign_in_at = @needs_sign_in_at, updated_at = @updated_at, epoch = epoch + 1
+       needs_sign_in_at = @needs_sign_in_at, updated_at = @updated_at, epoch = epoch + 1,
+       refused_slot = @refused_slot, refused_at = @refused_at
  WHERE context_id = @context_id AND epoch = @epoch;
+
+-- name: RefuseBrowserKeepAliveSlot :exec
+-- A due slot room or a quota refused at @at, written once a slot and only while it is still the
+-- schedule's next. Its epoch stays, since nothing of the keep-alive changed.
+UPDATE browser_keepalive_schedules SET refused_slot = @slot, refused_at = @at
+ WHERE context_id = @context_id AND next_at = @slot AND refused_slot <> @slot;
+
+-- name: EarliestBrowserKeepAliveAfter :one
+-- The earliest slot due after @after of any keep-alive not paused, and how many there are.
+SELECT CAST(COUNT(*) AS BIGINT) AS slots, CAST(COALESCE(MIN(next_at), '') AS TEXT) AS next_at
+  FROM browser_keepalive_schedules
+ WHERE paused_reason = '' AND next_at > @after;
 
 -- name: DeleteBrowserKeepAlive :execrows
 DELETE FROM browser_keepalive_schedules WHERE context_id = @context_id;
@@ -132,6 +145,15 @@ UPDATE browser_keepalive_runs
 -- window's cap counts.
 SELECT CAST(COUNT(*) AS BIGINT) FROM browser_keepalive_runs
  WHERE session_id <> '' AND created_at > @since;
+
+-- name: NthNewestBrowserKeepAliveStartSince :one
+-- When the keep-alive session with @newer newer ones was started, of those started after @since:
+-- with one fewer than the window's cap, the one whose leaving the window lets the next start.
+-- sql.ErrNoRows is a window with room.
+SELECT created_at FROM browser_keepalive_runs
+ WHERE session_id <> '' AND created_at > @since
+ ORDER BY created_at DESC
+ LIMIT 1 OFFSET CAST(@newer AS BIGINT);
 
 -- name: PruneBrowserKeepAliveRuns :exec
 -- Every ended run from before before, any context's, a deleted one's included: nothing

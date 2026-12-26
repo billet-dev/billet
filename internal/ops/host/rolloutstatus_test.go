@@ -680,7 +680,7 @@ func TestRolloutStatusIsAnInspection(t *testing.T) {
 	})
 
 	t.Run("beside a control plane", func(t *testing.T) {
-		stateDir := t.TempDir()
+		stateDir := ledgertest.Dir(t)
 		cfgPath := writeCAConfig(t, stateDir)
 
 		plane, err := state.Open(t.Context(), stateDir)

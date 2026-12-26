@@ -122,7 +122,7 @@ func cmdRolloutRegistration(ctx context.Context, env cli.Env, args []string) err
 		return nil
 	}
 
-	dsn, err := ledgerDSNFrom(cfg, *environmentFile)
+	dsn, err := ledgerDSNFrom(ctx, cfg, *environmentFile)
 	if err != nil {
 		return err
 	}

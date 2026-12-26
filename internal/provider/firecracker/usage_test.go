@@ -52,6 +52,26 @@ func TestAMicroVMsCountersAreWhereTheJailerPutThem(t *testing.T) {
 		t.Errorf("target = %+v, want pid %d on tap %s seen from the host", target, pid, res.Tap)
 	}
 
+	// STARTED BY AN EARLIER FIRECRACKER, as a guest adopted after its upgrade was: its jail
+	// and its cgroup are under that binary's directory.
+	old := jail{base: j.base, execName: "firecracker-v1.15.0", id: j.id}
+	if err := os.MkdirAll(filepath.Dir(old.dir()), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Rename(j.dir(), old.dir()); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(old.pidFile(), raw, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	earlier, err := h.p.UsageTarget(t.Context(), inst.ID)
+	if err != nil {
+		t.Fatalf("UsageTarget of an earlier Firecracker's guest: %v", err)
+	}
+	if want := filepath.Join(root, old.execName, inst.ID); earlier.CgroupDir != want || earlier.PID != pid {
+		t.Errorf("an earlier Firecracker's guest is measured at %+v, want pid %d in %s", earlier, pid, want)
+	}
+
 	// A PID THE KERNEL HAS GIVEN TO SOMETHING ELSE IS NOT THE GUEST'S, and
 	// reading its threads would charge another process's CPU to this job.
 	h.p.pidOwner = func(int, string) (bool, error) { return false, nil }

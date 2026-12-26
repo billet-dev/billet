@@ -1,0 +1,65 @@
+# A scheduled workflow that fails opens an issue, and one that passes again closes it.
+#
+# NOBODY WATCHES A SCHEDULED RUN. A pull request's failure is in front of its author; a
+# scheduled run's is on a page nobody opens. The weekly AWS acceptance run failed from
+# 2026-11-30 to 2026-12-21, three of its four failures before it had tested anything, and
+# nothing said so (#2550).
+#
+# APART FROM THE WORKFLOWS IT WATCHES, so that none of them, one of which holds an AWS role
+# and two App keys, needs a token that can write issues, and so that a job killed before
+# its last step is reported like any other.
+#
+# EVERY WORKFLOW WITH A SCHEDULE IS NAMED BELOW, by its `name:`, which
+# TestEveryScheduledWorkflowIsWatched holds.
+name: Scheduled failure
+
+on:
+  workflow_run:
+    workflows:
+      - aws-acceptance
+      - Fuzz
+      - Guest image
+      - Local lifecycle
+      - Runner release
+      - Upstream toolsets
+    types: [completed]
+
+permissions: {}
+
+jobs:
+  report:
+    # THE RUNS NOBODY IS WATCHING: a schedule's, and a push's to main. One a person
+    # dispatched may cover a part of the workflow, so it neither opens an issue nor
+    # closes one.
+    if: >-
+      (github.event.workflow_run.event == 'schedule' || github.event.workflow_run.event == 'push')
+      && github.event.workflow_run.head_branch == 'main'
+      && github.event.workflow_run.head_repository.full_name == github.repository
+    # ONE AT A TIME FOR A WORKFLOW: two runs that both found no issue would both open one.
+    # The job's and not the workflow's, since GitHub keeps one run waiting and a run this
+    # job skips would otherwise take that place from one it reports.
+    concurrency:
+      group: scheduled-failure-${{ github.event.workflow_run.workflow_id }}
+      cancel-in-progress: false
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      actions: read
+      contents: read
+      issues: write
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - name: Open, update or close the workflow's issue
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPOSITORY: ${{ github.repository }}
+          WORKFLOW: ${{ github.event.workflow_run.name }}
+          WORKFLOW_ID: ${{ github.event.workflow_run.workflow_id }}
+          CONCLUSION: ${{ github.event.workflow_run.conclusion }}
+          RUN_ID: ${{ github.event.workflow_run.id }}
+          RUN_ATTEMPT: ${{ github.event.workflow_run.run_attempt }}
+          RUN_URL: ${{ github.event.workflow_run.html_url }}
+          HEAD_SHA: ${{ github.event.workflow_run.head_sha }}
+        run: scripts/scheduled-failure.sh

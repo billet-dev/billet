@@ -104,13 +104,10 @@ func StartingView(life context.Context, recordsHosts bool) *ViewStream {
 // not know it drops it.
 const kindSession byte = 'n'
 
-// The two frames the edge itself sends an engine, on a view of input (#2500): HoldInput first, as its
-// stream opens and before the view is admitted, and one of kindJoin once it was. The engine gives
-// nobody the input between them. An engine from before them reads each and drops it.
-const (
-	HoldInput      = "h\x00\x00\x00\x00"
-	kindJoin  byte = 'j'
-)
+// kindJoin is the frame the edge itself sends an engine on a view of input, once the view is admitted
+// (#2500). The engine was told to give nobody the input before it as the stream opened
+// (nodeapi.BrowserInputHold). An engine from before it reads it and drops it.
+const kindJoin byte = 'j'
 
 // sessionFrame is the edge's session frame, in the engine's encoding: its kind, its payload's
 // length as four big-endian bytes, and its JSON.

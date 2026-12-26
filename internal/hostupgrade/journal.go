@@ -181,6 +181,9 @@ type Journal struct {
 	// Failure is why this upgrade stopped, when it did.
 	Failure string `json:"failure,omitempty"`
 
+	// Untouched says the upgrade that failed had stopped and replaced nothing.
+	Untouched bool `json:"untouched,omitempty"`
+
 	// ControlPlane says this host runs one, active or standing by.
 	ControlPlane bool `json:"control_plane,omitempty"`
 
@@ -196,11 +199,14 @@ type Journal struct {
 	Took []PartTime `json:"took,omitempty"`
 }
 
-// Part is one timed part of an upgrade: a Step, or one of the three below, which a
+// Part is one timed part of an upgrade: a Step, or one of the four below, which a
 // step's time would hide.
 type Part string
 
 const (
+	// PartDownloaded is fetching the guest images the candidate needs, with the host
+	// serving.
+	PartDownloaded Part = "downloaded"
 	// PartDrained is the wait for the node's work, with the control plane serving.
 	PartDrained Part = "drained"
 	// PartReadAhead is reading the ledger into memory, with the control plane serving.

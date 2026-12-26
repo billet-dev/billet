@@ -93,7 +93,8 @@ func TestTheFirecrackerCheckSaysItsProvidersScratch(t *testing.T) {
 		return true
 	})
 
-	for _, want := range []string{"scratchSummary(ScratchReady)", "heldSummary(HeldDrift)"} {
+	for _, want := range []string{"scratchSummary(ScratchReady)", "heldSummary(HeldDrift)",
+		"withoutJailSummary(VMMsWithoutJail)"} {
 		if !said[want] {
 			t.Errorf("checkFirecrackerHost does not say %s of its provider", want)
 		}

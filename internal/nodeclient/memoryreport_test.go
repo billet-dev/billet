@@ -93,6 +93,31 @@ func TestAMemoryReadingGoesOnlyToAPlaneWithTheRoute(t *testing.T) {
 	}
 }
 
+// WHAT ADOPTED GUESTS HOLD GOES ONLY TO A PLANE THAT KNOWS THE FIELD (#2564): an older
+// one refuses a body it does not know, and would lose the whole reading.
+func TestAdoptedMemoryGoesOnlyToAPlaneThatKnowsIt(t *testing.T) {
+	t.Parallel()
+
+	for version, want := range map[int]int{nodeapi.VersionAdoptedMemory - 1: 0, nodeapi.VersionAdoptedMemory: 1} {
+		c, plane := memoryClient(t, version)
+		if err := c.Register(t.Context(), Registration{}); err != nil {
+			t.Fatalf("register: %v", err)
+		}
+		reading := nodeapi.MemoryReportRequest{
+			AvailableBytes: 1 << 30, FullPressure: 0.5, RunningLeases: []string{"l1"},
+			AdoptedMemory: map[string]int64{"l2": 7 << 30},
+		}
+		if err := c.ReportMemory(t.Context(), reading); err != nil {
+			t.Fatalf("v%d: ReportMemory: %v", version, err)
+		}
+		got := plane.sent()
+		if len(got) != 1 || got[0].AvailableBytes != 1<<30 || len(got[0].RunningLeases) != 1 ||
+			len(got[0].AdoptedMemory) != want || (want == 1 && got[0].AdoptedMemory["l2"] != 7<<30) {
+			t.Fatalf("v%d: the plane heard %+v, want %d adopted guests in it", version, got, want)
+		}
+	}
+}
+
 // recordedReports is a plane that records each reading, in memory.
 type recordedReports struct {
 	mu      sync.Mutex

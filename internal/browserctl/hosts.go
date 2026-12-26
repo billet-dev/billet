@@ -171,11 +171,11 @@ func (c *Controller) away(node string) bool {
 
 // readBy is when s's read, owed for a node that was away, is settled unread rather than asked:
 // hostsAwaitNode from its release's request, or for a persisting session half its save's bound
-// if that is sooner.
+// from its release if that is sooner.
 func (c *Controller) readBy(s browser.Session) time.Time {
 	until := s.RequestedAt.Add(hostsAwaitNode)
 	if s.Persist {
-		if half := c.saveBound(s).Add(-c.saveTimeout() / 2); half.Before(until) {
+		if half := saveFrom(s).Add(c.saveTimeout() / 2); half.Before(until) {
 			until = half
 		}
 	}

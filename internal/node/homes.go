@@ -173,9 +173,9 @@ type HomeAttachment struct {
 	// Made says the attach made Tunnel, where the attacher held none for the compute: one
 	// a renewal made and its backend then refused to serve carries nothing, and is let go.
 	Made bool
-	// Commit, when a renewal stages one, gives the tunnel the renewal's credential and mount
-	// targets: called only once the backend served the home, so a renewal it refused changes
-	// nothing the guest's home runs through.
+	// Commit, when set, gives the tunnel this attach's credential and mount targets: called
+	// only once the backend served the home, so a start asked again or a renewal that it
+	// refused changes nothing the guest's home runs through.
 	Commit func() error
 	// Release, with Made, lets go of the tunnel this attach made and no other: a renewal
 	// that fails after making one calls it, never a Detach that would close whatever the

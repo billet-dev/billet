@@ -166,6 +166,9 @@ server:
   #       # it in the service's environment, the way the App private key is kept
   #       # out of here.
   #       dsn_env: BILLET_STATE_DSN
+  #       # Or, in its place, the AWS SSM SecureString parameter holding it, which
+  #       # billet reads with this host's own role:
+  #       # dsn_ssm_parameter: {region: us-west-2, name: /billet/prod/ledger-dsn}
   #       # The most connections one process of this deployment holds: the writer,
   #       # the controller claim's session and its readers. At least 3; absent, 6.
   #       # Worth setting when many deployments share one server's max_connections.

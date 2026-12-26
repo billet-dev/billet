@@ -648,9 +648,9 @@ func (a *Allocator) goldenStale(ctx context.Context, tx querier, golden workspac
 		return false, err
 	}
 
-	away, err := state.ReadQueries(tx).ListGuestHostsNotPlaceable(ctx)
+	away, err := a.guestHostsNotPlaceable(ctx, tx)
 	if err != nil {
-		return false, fmt.Errorf("alloc: list the hosts that run guests and take none now: %w", err)
+		return false, err
 	}
 
 	return !slices.ContainsFunc(away, func(n ledgerdb.ListGuestHostsNotPlaceableRow) bool {

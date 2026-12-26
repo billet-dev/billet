@@ -93,6 +93,9 @@ const (
 	// start (#1565): seen from an address that is not its context's pin, or not measured at all.
 	ReleaseEgressMismatch   ReleaseReason = "egress_mismatch"
 	ReleaseEgressUnmeasured ReleaseReason = "egress_unmeasured"
+	// ReleasePasskeysNotRefused is an interactive session whose start found that its golden's Chrome
+	// does not refuse passkeys (#2452), whose dialog no live view shows.
+	ReleasePasskeysNotRefused ReleaseReason = "passkeys_not_refused"
 )
 
 // Valid reports whether r is one of the closed vocabulary.
@@ -100,7 +103,8 @@ func (r ReleaseReason) Valid() bool {
 	switch r {
 	case ReleaseExplicit, ReleaseIdleTimeout, ReleaseAbsoluteTimeout, ReleaseApplicationRemoved,
 		ReleaseFailedStart, ReleaseOperator, ReleaseContextDeleted, ReleaseContextUnavailable,
-		ReleaseSiteNotOffered, ReleaseKeepAlive, ReleaseEgressMismatch, ReleaseEgressUnmeasured:
+		ReleaseSiteNotOffered, ReleaseKeepAlive, ReleaseEgressMismatch, ReleaseEgressUnmeasured,
+		ReleasePasskeysNotRefused:
 		return true
 	default:
 		return false
@@ -124,6 +128,9 @@ type Session struct {
 	// last measured at its context's pin, and its start is refused unless its probe is answered
 	// recorded and matching.
 	Strict bool
+	// PasskeysNotRefused says its golden was recorded not to refuse passkeys when it began running
+	// (#2452), so it is given no live view.
+	PasskeysNotRefused bool
 	// KeepAliveRun is the keep-alive run a session was started for (#1032): billet's own,
 	// which its application may read and not drive, and which saves only on a proved
 	// sign-in. Empty for an application's session.
@@ -189,10 +196,56 @@ func (s *Session) IdleSince() time.Time {
 	return s.LastActivity
 }
 
+// NodeContact is what the ledger holds of whether a session's node can be reached. The zero
+// value is a node out of contact.
+type NodeContact struct {
+	// Live is whether the control plane holds the node in contact: not from when the node says it
+	// stops, nor from the control plane's own start, but after a silence only from when the plane
+	// gives the node up, minutes later.
+	Live bool
+	// Since is when the node last registered: each time contact was lost (its own restart, its
+	// control plane's, a silence it was given up for), and when it can do more than it had said.
+	Since time.Time
+}
+
+// MaxSaveHold is how long after its release a persisting session's save may still be waited
+// for, whatever its node does, unless save_timeout is itself longer.
+const MaxSaveHold = time.Hour
+
+// SaveBy is when a save must be kept by: timeout from its release, or from its node's return
+// since, so that a save its node was not there to make is not lost to the clock (#2557), and
+// never past MaxSaveHold from the release. A NODE OUT OF CONTACT HOLDS IT TO THAT LAST BOUND.
+func SaveBy(requested time.Time, timeout time.Duration, node NodeContact) time.Time {
+	latest := requested.Add(max(timeout, MaxSaveHold))
+	if !node.Live {
+		return latest
+	}
+
+	from := requested
+	if node.Since.After(from) {
+		from = node.Since
+	}
+
+	if by := from.Add(timeout); by.Before(latest) {
+		return by
+	}
+
+	return latest
+}
+
 // Due says which timeout, if any, asks for its release at now: its start not proved by
 // StartBy, its deadline passed, or no activity for its idle timeout. A session already
 // asked to release, or ended, is due none.
-func (s *Session) Due(now time.Time) (ReleaseReason, bool) {
+//
+// NO SESSION IS IDLE WHILE ITS NODE IS AWAY (#2318), since nobody can use it, and its idle
+// timeout runs whole from its node's return. Its deadline runs on whatever its node does,
+// and so bounds both.
+func (s *Session) Due(now time.Time, node NodeContact) (ReleaseReason, bool) {
+	idleFrom := s.IdleSince()
+	if node.Since.After(idleFrom) {
+		idleFrom = node.Since
+	}
+
 	switch {
 	case s.Request == RequestRelease || s.State.Terminal() || s.State == StateReleasing:
 		return "", false
@@ -200,7 +253,7 @@ func (s *Session) Due(now time.Time) (ReleaseReason, bool) {
 		return ReleaseFailedStart, true
 	case !s.Deadline.IsZero() && !now.Before(s.Deadline):
 		return ReleaseAbsoluteTimeout, true
-	case s.State == StateRunning && s.IdleTimeout > 0 && !now.Before(s.IdleSince().Add(s.IdleTimeout)):
+	case s.State == StateRunning && s.IdleTimeout > 0 && node.Live && !now.Before(idleFrom.Add(s.IdleTimeout)):
 		return ReleaseIdleTimeout, true
 	}
 

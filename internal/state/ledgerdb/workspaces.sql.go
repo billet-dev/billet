@@ -589,8 +589,7 @@ const listGuestHostsNotPlaceable = `-- name: ListGuestHostsNotPlaceable :many
 SELECT name, provider, site, wire_version, golden_store, runs_workspaces, runs_browsers,
        forks_workspaces
   FROM nodes
- WHERE decommissioned_at = '' AND (runs_workspaces = 1 OR runs_browsers = 1)
-   AND (live = 0 OR drained = 1)
+ WHERE decommissioned_at = '' AND (live = 0 OR drained = 1)
  ORDER BY name
 `
 
@@ -605,8 +604,8 @@ type ListGuestHostsNotPlaceableRow struct {
 	ForksWorkspaces int64
 }
 
-// Every host not decommissioned that last said it runs workspaces or browser sessions and takes
-// none now, with what it last said of itself: a control plane that has just started has heard from
+// Every host not decommissioned that takes no guest now, with what it last said of itself, one that
+// said it runs none among them, which may have run them a moment ago (#2556): a control plane that has just started has heard from
 // no host yet, so each it knows is here until it registers again (#2256, #2531).
 func (q *Queries) ListGuestHostsNotPlaceable(ctx context.Context) ([]ListGuestHostsNotPlaceableRow, error) {
 	rows, err := q.db.QueryContext(ctx, listGuestHostsNotPlaceable)

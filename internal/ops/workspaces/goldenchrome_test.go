@@ -40,3 +40,28 @@ func TestAGoldenShowsWhatItsBuilderSaidOfChrome(t *testing.T) {
 		}
 	}
 }
+
+// A BROWSER GOLDEN'S SHOW SAYS WHETHER ITS CHROME REFUSES PASSKEYS (#2452), each answer in its own words.
+func TestAGoldenShowsWhetherItsChromeRefusesPasskeys(t *testing.T) {
+	t.Parallel()
+
+	for _, c := range []struct {
+		passkeys workspace.GoldenPasskeys
+		product  string
+		want     string
+	}{
+		{workspace.GoldenPasskeysRefused, "Chrome/160.0.1.2", "passkeys:     refused by Chrome/160.0.1.2"},
+		{workspace.GoldenPasskeysNotRefused, "", "passkeys:     NOT refused by its Chrome"},
+		{workspace.GoldenPasskeysTooOld, "", "passkeys:     its engine is too old to be asked"},
+		{"", "", "passkeys:     not known yet"},
+	} {
+		var out strings.Builder
+
+		printGolden(&out, workspace.Golden{ID: "g", Kind: workspace.GoldenBrowser, Passkeys: c.passkeys,
+			PasskeysProduct: c.product})
+
+		if !strings.Contains(out.String(), c.want) {
+			t.Errorf("%q is shown as:\n%s\nwant %q", c.passkeys, out.String(), c.want)
+		}
+	}
+}

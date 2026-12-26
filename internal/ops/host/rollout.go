@@ -344,7 +344,7 @@ func cmdRolloutStatus(ctx context.Context, env cli.Env, args []string) error {
 		return err
 	}
 
-	dsn, err := ledgerDSNFrom(cfg, *environmentFile)
+	dsn, err := ledgerDSNFrom(ctx, cfg, *environmentFile)
 	if err != nil {
 		return err
 	}

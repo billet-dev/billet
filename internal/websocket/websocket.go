@@ -16,6 +16,8 @@ import (
 	"net/http"
 
 	ws "github.com/coder/websocket"
+
+	"github.com/billet-dev/billet/internal/httptransport"
 )
 
 // The close codes the edge's relay endpoints end a stream with, beyond the
@@ -50,6 +52,11 @@ type Stream struct {
 // upgrade answers its response, whose body the caller reads and closes.
 func Dial(ctx context.Context, url, subprotocol string, header http.Header, client *http.Client,
 ) (*Stream, *http.Response, error) {
+	if client == nil {
+		// THE LIBRARY'S OWN CHOICE IS http.DefaultClient.
+		client = &http.Client{Transport: httptransport.Shared()}
+	}
+
 	return dial(ctx, url, []string{subprotocol}, subprotocol, header, client, false)
 }
 
@@ -61,7 +68,7 @@ func Dial(ctx context.Context, url, subprotocol string, header http.Header, clie
 func DialOffering(ctx context.Context, url string, offered []string, subprotocol string, header http.Header,
 	client *http.Client,
 ) (*Stream, *http.Response, error) {
-	held := &http.Client{}
+	held := &http.Client{Transport: httptransport.Shared()}
 	if client != nil {
 		copied := *client
 		held = &copied

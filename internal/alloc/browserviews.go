@@ -111,6 +111,24 @@ func (a *Allocator) MintBrowserLiveView(ctx context.Context, n NewBrowserLiveVie
 			return fmt.Errorf("alloc: session %s reads a state billet does not know, %q", n.SessionID, s.State)
 		}
 
+		// ANY SESSION MAY BE GIVEN A VIEW, marked interactive or not (#2452): one still starting is
+		// judged by its golden as it is, and one that runs by what its golden recorded when it began.
+		if s.State == browser.StateStarting || s.PasskeysNotRefused {
+			golden, err := readGoldenTx(ctx, q, s.GoldenID)
+			if err != nil {
+				return err
+			}
+
+			if refusal := goldenTakesPeople(golden); refusal != nil {
+				return refusal
+			}
+
+			if s.PasskeysNotRefused {
+				// ITS GOLDEN ASKED AGAIN SINCE: the session still runs the Chrome that was found so.
+				return &PasskeysNotRefused{GoldenID: golden.ID, Product: s.Product, Rechecked: true}
+			}
+		}
+
 		if _, err := q.DeleteRevokedBrowserLiveViewsOfSession(ctx,
 			ledgerdb.DeleteRevokedBrowserLiveViewsOfSessionParams{
 				SessionID: n.SessionID, Before: ts(now.Add(-liveViewsKept)),
@@ -425,7 +443,8 @@ func viewAdmissionTx(ctx context.Context, q state.ReadOps, id string) (BrowserVi
 			r.RevokedAt, r.RevokedBy),
 		Session: browser.Session{ID: r.SessionID, ApplicationID: r.SessionApplicationID,
 			State: browser.State(r.SessionState), ComputeID: r.SessionComputeID,
-			Request: browser.Request(r.SessionRequest)},
+			Request:            browser.Request(r.SessionRequest),
+			PasskeysNotRefused: r.SessionPasskeysNotRefused == 1},
 		Key: ApplicationKey{ID: r.KeyID, ApplicationID: r.KeyApplicationID, CreatedAt: parseStamp(r.KeyCreatedAt),
 			ExpiresAt: expiryStamp(r.KeyExpiresAt), RevokedAt: endedStamp(r.KeyRevokedAt),
 			ApplicationRemovedAt: endedStamp(r.ApplicationRemovedAt)},
@@ -445,7 +464,8 @@ var ErrBrowserViewNotRunning = errors.New("alloc: the live view's session is not
 // event names a view the edge refused (#1028).
 //
 // ErrBrowserLiveViewNotFound is every refusal of the token or its key, alike;
-// ErrBrowserViewNotRunning a session that is not running on computeID.
+// ErrBrowserViewNotRunning a session that is not running on computeID; ErrPasskeysNotRefused one
+// that began running on a golden found not to refuse passkeys.
 func (a *Allocator) AdmitBrowserView(ctx context.Context, applicationID, id, sessionID, computeID string,
 ) (browser.Session, error) {
 	if !edgeSessionID.MatchString(id) || !edgeSessionID.MatchString(applicationID) {
@@ -469,6 +489,9 @@ func (a *Allocator) AdmitBrowserView(ctx context.Context, applicationID, id, ses
 			return ErrBrowserLiveViewNotFound
 		case s.State != browser.StateRunning || s.ComputeID != computeID:
 			return fmt.Errorf("%w: session %s is %s", ErrBrowserViewNotRunning, s.ID, s.State)
+		case s.PasskeysNotRefused:
+			// FOUND SINCE THE TOKEN WAS MINTED (#2452): a view of a session still starting then.
+			return fmt.Errorf("%w: session %s", ErrPasskeysNotRefused, s.ID)
 		}
 
 		out = adm.Session

@@ -325,7 +325,12 @@ func TestRealDockerContainerNetworkIsMeasured(t *testing.T) {
 	}
 
 	before := inside()
-	target, err := p.UsageTarget(t.Context(), inst.ID)
+	// AS AN ADOPTION ASKS IT, by the id a listing gives.
+	found, ok, err := p.Find(t.Context(), inst.Name)
+	if err != nil || !ok {
+		t.Fatalf("Find = %v, %v", ok, err)
+	}
+	target, err := p.UsageTarget(t.Context(), found.ID)
 	if err != nil {
 		t.Fatalf("UsageTarget: %v", err)
 	}

@@ -143,8 +143,8 @@ const (
 	sharedSlotsAPass = 512
 )
 
-// turnWait is how long a slot due on a shared wake waits in its place for room or a quota, before
-// it is skipped and tried again after its back-off as any crowded slot is.
+// turnWait is how long a slot due on a shared wake waits in its place for room or a quota, from when
+// either first refused it, before it is skipped and tried again after its back-off as any crowded slot is.
 const turnWait = time.Hour
 
 // waitsItsTurn says a due slot nothing could run now stays due, where contexts share a wake
@@ -159,12 +159,12 @@ func (c *Controller) waitsItsTurn(k browser.KeepAlive, reason browser.RunReason,
 		return false
 	}
 
-	since := k.NextAt
-	if since.Before(c.began) {
-		since = c.began
-	}
+	// FROM ITS FIRST REFUSAL, which is recorded: a control plane begun since, or the same keep-alive set
+	// again, starts no other hour, and one the deployment's cap or a stopped host held first loses none.
+	// ONE THE CLOCK HAS SINCE BEEN SET BACK FROM has had it, rather than wait for the clock to catch up.
+	waited := c.now().Sub(k.RefusedAt)
 
-	return c.now().Before(since.Add(turnWait))
+	return k.RefusedAt.IsZero() || (waited >= 0 && waited < turnWait)
 }
 
 // fireKeepAlives fires the keep-alives that are due, at most a pass's bound of them, and
@@ -262,7 +262,11 @@ func (c *Controller) fire(ctx context.Context, k browser.KeepAlive, set config.K
 	if c.waitsItsTurn(k, reason, err) {
 		c.log.Debug("a browser context's keep-alive waits its turn", "context", k.ContextID, "reason", reason)
 
-		return nil
+		if !k.RefusedAt.IsZero() {
+			return nil
+		}
+
+		return c.alloc.RefuseKeepAliveSlot(ctx, k.ContextID, k.NextAt)
 	}
 
 	switch reason {

@@ -140,6 +140,8 @@ func TestALiveViewMintIsRefusedAsItShouldBe(t *testing.T) {
 		"an ending session": {g, api.ErrBrowserSessionEnding, `{"mode": "view"}`, http.StatusConflict, api.CodeConflict, true},
 		"too many":          {g, api.ErrTooManyLiveViews, `{"mode": "view"}`, http.StatusConflict, api.CodeConflict, true},
 		"too many kept":     {g, api.ErrLiveViewsHeld, `{"mode": "view"}`, http.StatusConflict, api.CodeConflict, true},
+		"a golden that takes passkeys": {g, &api.PasskeysNotRefused{GoldenID: "g1"}, `{"mode": "view"}`,
+			http.StatusConflict, api.CodeConflict, true},
 		"its key gone": {g, api.ErrNoApplication, `{"mode": "view"}`, http.StatusUnauthorized,
 			api.CodeUnauthenticated, true},
 		"could not tell": {g, errors.New("the ledger"), `{"mode": "view"}`, http.StatusServiceUnavailable,

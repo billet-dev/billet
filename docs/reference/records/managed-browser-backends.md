@@ -326,6 +326,18 @@ One throwaway deployment from `terraform/modules/browser-deployment` with `scale
 | the waker | 969ccccac | 17.8 s | 36.8 s |
 | the waker | 969ccccac | 21.3 s | 37.9 s |
 
+**A session's own start, accepted to running, in the same deployment.** The five the probe timed at a boot, each with how long before it the last one had been accepted:
+
+| Accepted (UTC) | Since the one before | Accepted → running |
+|---|---|---|
+| 23:02:33 | minutes, not kept | 9.6 s |
+| 23:21:31 | 19 min | 20.0 s |
+| 00:09:18 | 48 min | 19.0 s |
+| 00:26:59 | 18 min | 21.6 s |
+| 00:44:33 | 18 min | 16.6 s |
+
+That run did not keep how each split between the restore and Chrome. An image left unused for a while would explain them, its snapshot's pages being fetched again as Chrome touches them, but the five fresh instances above took as long minutes apart, so it is not shown to be the cause.
+
 **What the first row found.** f165f744b is the change before its fix, and 969ccccac after it. A host that boots with a stop recorded held its own cordon for the three minutes a stop may take to land, so it refused every session while it was plainly up. billet now records when EC2 last started the host as a stop begins, and settles that stop at once where EC2 names a later start.
 
 **EC2's own start time tells a stop from a reboot.** The instance identity document's `pendingTime` was 21:47:40 at the launch and 22:53:11 after a stop and a start, and still 22:53:11 after a reboot at 23:01:46 (a new boot id). `LaunchTime` read the same.

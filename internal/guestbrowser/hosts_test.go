@@ -65,13 +65,13 @@ func TestALaunchsListIsItsBrowsersPolicy(t *testing.T) {
 		t.Errorf("URLBlocklist is %q, want every URL", got)
 	}
 
-	want := []string{VerifyPageOrigin, ".www.amazon.com", ".amazon.com"}
+	want := []string{VerifyPageOrigin, PasskeyPageOrigin, ".www.amazon.com", ".amazon.com"}
 	for _, scheme := range appSchemes {
 		want = append(want, scheme+":*")
 	}
 
 	if got := list("URLAllowlist"); !slices.Equal(got, want) {
-		t.Errorf("URLAllowlist is %q, want the verification page, each host exactly and the apps' schemes", got)
+		t.Errorf("URLAllowlist is %q, want the engine's pages, each host exactly and the apps' schemes", got)
 	}
 
 	if policy["QuicAllowed"] != false || policy["WebRtcIPHandling"] != "disable_non_proxied_udp" {

@@ -159,6 +159,11 @@ type WorkspaceDeliveries struct {
 	// listens on the guest's gateway inside its namespace and hands it the listener before
 	// the home is pushed. Required for an nfs home and refused for any other.
 	HomeTunnel HomeTunnel
+	// HomeServed, when set, gives HomeTunnel this start's credential: called once the backend
+	// served the tunnel for the workspace it holds, and before the home is pushed, so a start
+	// asked again and refused changes nothing a running guest's home is carried by, and the
+	// mount the push asks for is made under it. Its error is a home not answered.
+	HomeServed func() error
 }
 
 // HomeTunnel carries one workspace's NFS home from a listener on its guest's gateway to
@@ -172,6 +177,9 @@ type HomeTunnel interface {
 	// Carrying says ln is the listener the tunnel carries now: one closed under it, or
 	// replaced, is not, and the backend makes another.
 	Carrying(ln net.Listener) bool
+	// Drop closes ln and ends every connection it admitted before it returns, the tunnel
+	// left open for the next Carry; one that took ln's place is untouched.
+	Drop(ln net.Listener)
 }
 
 // WorkspaceHomeServer is a WorkspaceHost that serves a running workspace's nfs home on a
@@ -242,7 +250,7 @@ func (d WorkspaceDeliveries) Withheld() WorkspaceDeliveries {
 		d.Home = &agentauth.GuestHome{Kind: d.Home.Kind}
 	}
 
-	d.HomeTunnel = nil
+	d.HomeTunnel, d.HomeServed = nil, nil
 
 	return d
 }
@@ -870,7 +878,8 @@ func UnsettledWhy(err error) string {
 
 // WorkspaceKeeper is a backend that serves what a running workspace's namespace
 // needs from the node process (its guest's DHCP), and is given what List found after
-// a restart so it can serve again what an earlier process did.
+// a restart so it can serve again what an earlier process did, with what List does not show and
+// may still run, of which only a name is known.
 //
 // AN OPTIONAL CAPABILITY THAT CARRIES NO SAFETY INVARIANT: what it serves is the
 // guest's address, which a guest goes on holding for its lease's time without it,

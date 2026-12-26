@@ -73,31 +73,52 @@ name=billet-systemd-lifecycle
 storage=$(mktemp -d)
 
 cleanup() {
-    docker rm -f "${name}" >/dev/null 2>&1 || true
+    docker rm -f -v "${name}" >/dev/null 2>&1 || true
+    # The container's own docker wrote these as root, so an unprivileged account removes
+    # them through a container. A bind that must exist, so that none is made here as root.
+    docker run --rm --pull never --mount "type=bind,src=${storage},dst=/storage" ubuntu:24.04 \
+        rm -rf /storage/docker /storage/containerd >/dev/null 2>&1 || true
     rm -rf "${storage}" || true
 }
-trap cleanup EXIT INT TERM
+trap cleanup EXIT
+# A SIGNAL ENDS IT: a trap that only cleaned up would let the script go on without its
+# container.
+trap 'exit 130' INT
+trap 'exit 143' TERM
 
 mkdir -p "${storage}/docker" "${storage}/containerd"
 
+# NO MIRROR HAS THE WHOLE OF A FETCH WHILE ANOTHER WAITS (apt-fetch.sh, #2520): one
+# that crawls is stopped and put behind the others, the packages it sent whole kept. So
+# the packages are downloaded first, and installed from what was downloaded alone.
 docker run -d --name "${name}" --privileged --cgroupns=host \
     -v /sys/fs/cgroup:/sys/fs/cgroup:rw \
     -v "${storage}/docker:/var/lib/docker" \
     -v "${storage}/containerd:/var/lib/containerd" \
     -v /etc/ssl/certs/ca-certificates.crt:/usr/local/share/billet-host-ca.crt:ro \
     -v "$(pwd)/scripts/apt-mirrors.sh:/usr/local/lib/billet-apt-mirrors.sh:ro" \
+    -v "$(pwd)/scripts/apt-fetch.sh:/usr/local/lib/billet-apt-fetch.sh:ro" \
     -e DEBIAN_FRONTEND=noninteractive \
-    ubuntu:24.04 sh -c \
-    'sh /usr/local/lib/billet-apt-mirrors.sh / noble $(dpkg --print-architecture) && timeout -v -k 10 300 apt-get -o Acquire::Retries=3 -o Acquire::http::Timeout=30 -o Acquire::https::CAInfo=/usr/local/share/billet-host-ca.crt update -qq && ls /var/lib/apt/lists/*InRelease >/dev/null && timeout -v -k 10 300 apt-get -o Acquire::Retries=3 -o Acquire::http::Timeout=30 -o Acquire::https::CAInfo=/usr/local/share/billet-host-ca.crt install -y -qq systemd systemd-sysv dbus docker.io >/dev/null && exec /lib/systemd/systemd' \
-    >/dev/null
+    ubuntu:24.04 sh -euc '
+APT_FETCH="sh /usr/local/lib/billet-apt-fetch.sh"
+APT_OPTS="-o Acquire::Retries=3 -o Acquire::http::Timeout=30 -o Acquire::https::CAInfo=/usr/local/share/billet-host-ca.crt"
+packages="systemd systemd-sysv dbus docker.io"
+sh /usr/local/lib/billet-apt-mirrors.sh / noble "$(dpkg --print-architecture)"
+${APT_FETCH} 120 300 ${APT_OPTS} update -qq
+ls /var/lib/apt/lists/*InRelease >/dev/null
+${APT_FETCH} 150 600 ${APT_OPTS} install --yes -qq --download-only ${packages} >/dev/null
+timeout -v -k 10 300 apt-get install --yes -qq --no-download ${packages} >/dev/null
+exec /lib/systemd/systemd
+' >/dev/null
 
-# LONGER THAN THE BOOTSTRAP IT WAITS FOR: the entrypoint may spend up to 300s in
-# each of two bounded apt calls before systemd starts, so 240 x 3s = 720s, and a
-# container that has exited ends the wait as a verdict rather than being polled.
+# LONGER THAN THE BOOTSTRAP IT WAITS FOR: 300s of an update, 600s of a download and
+# 300s of an install, and the 10s each of their turns (two, four and one at most) may
+# take to be killed, are 1270s before systemd starts, so 450 x 3s = 1350s. A container
+# that has exited ends the wait as a verdict rather than being polled.
 printf 'waiting for systemd in the container'
 state=
 i=0
-while [ "${i}" -lt 240 ]; do
+while [ "${i}" -lt 450 ]; do
     state=$(docker exec "${name}" systemctl is-system-running 2>/dev/null || true)
     case "${state}" in running | degraded) break ;; esac
     if [ "$(docker inspect -f '{{.State.Running}}' "${name}" 2>/dev/null)" = "false" ]; then
@@ -125,12 +146,17 @@ docker cp "${BILLET_SYSTEMD_LIFECYCLE_CONFIG}" "${name}":/tmp/billet.yaml
 docker cp "$(pwd)/scripts/systemd-lifecycle.sh" "${name}":/tmp/systemd-lifecycle.sh
 docker exec "${name}" chmod +x /tmp/systemd-lifecycle.sh
 
-docker exec "${name}" /tmp/systemd-lifecycle.sh
-result=$?
+# ITS STATUS IS KEPT, so the journal is printed for a run that failed, the one that needs it.
+result=0
+# BOUNDED, since a unit's own stop may take a day: its drains may take 29 minutes, and a run
+# of all of it took 20 (2026-12-24).
+docker exec "${name}" timeout -v -k 10 2700 /tmp/systemd-lifecycle.sh || result=$?
+lines=30
+[ "${result}" -eq 0 ] || lines=400
 
 echo
 echo "=== the container's journal for billet's units ==="
 docker exec "${name}" journalctl -u billet-server -u billet-node \
-    -n 30 --no-pager -o cat 2>&1 | tail -30 || true
+    -n "${lines}" --no-pager -o cat 2>&1 || true
 
 exit "${result}"

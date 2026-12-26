@@ -319,7 +319,7 @@ func (s *idleStopper) settle(ctx context.Context) (bool, bool) {
 
 		landing = false
 	case !marked:
-		m := idlestopmark.New(st.BootID, st.Instance, beganAt(st, s.now()))
+		m := idlestopmark.New(s.rebuiltBoot(st), st.Instance, beganAt(st, s.now()))
 		s.owedMark = &m
 
 		switch err := s.marks.Write(m); {
@@ -470,6 +470,7 @@ func (s *idleStopper) stop(ctx context.Context, v idlestop.Verdict) bool {
 
 	st, err := s.ledger.BeginIdleStop(ctx, alloc.IdleStopPlan{
 		Node: node, Schedule: name, Group: s.cfg.Group, Instance: instance, BootID: boot, WakeAt: wake,
+		HeldRoom: s.judge.heldRoom,
 	})
 	if err != nil {
 		s.log.Info("the idle stop could not begin; the host stays up", "error", err)
@@ -932,6 +933,23 @@ func (s *idleStopper) startedSince(ctx context.Context, st alloc.IdleStop, mark 
 	}
 
 	return mark.StartedSince(instance, started)
+}
+
+// rebuiltBoot is the boot a record rebuilt for st names: THIS ONE, whichever the ledger names. The
+// ledger may be recovered from before a later stop, asked for on this boot, whose record is lost, and
+// the converge guard takes an earlier boot's record for spent once its host has been up a landing, which
+// a controller's restart does not begin again (#2536). Where this boot cannot be read, the ledger's
+// is named, which keeps a converge out only until this host has been up a landing.
+func (s *idleStopper) rebuiltBoot(st alloc.IdleStop) string {
+	boot, err := s.bootID()
+	if err != nil {
+		s.log.Warn("this boot's id could not be read; the host's record of an idle stop names the ledger's, which "+
+			"a converge waits for only until this host has been up "+idlestopmark.LandWithin.String(), "error", err)
+
+		return st.BootID
+	}
+
+	return boot
 }
 
 // beganAt is when the ledger says st began, or else now: the time a rebuilt record names.

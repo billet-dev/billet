@@ -1,0 +1,2 @@
+HomeEmptiedAnswer.outcome string
+HomeEmptiedAnswer.removed int64

@@ -1,6 +1,7 @@
 package guestbrowser
 
 import (
+	"bufio"
 	"encoding/json"
 	"errors"
 	"net"
@@ -15,7 +16,7 @@ func TestAnEngineSaysWhetherItRefusesPasskeys(t *testing.T) {
 	t.Parallel()
 
 	for _, want := range []PasskeyAnswer{PasskeysRefused, PasskeysNotRefused} {
-		got, err := PasskeysOn(t.Context(), answering(t, &fakeBrowsers{passkeys: want}), testLaunch)
+		got, err := PasskeysOn(t.Context(), answering(t, &fakeBrowsers{passkeys: want}), testLaunch, false)
 		if err != nil || got != want {
 			t.Errorf("an engine that found %s answered %q, %v", want, got, err)
 		}
@@ -31,12 +32,12 @@ func TestAnEngineSaysWhetherItRefusesPasskeys(t *testing.T) {
 		"another operation":         {&fakeBrowsers{passkeysErr: ErrBusy}, testLaunch, ErrBusy},
 		"another launch":            {&fakeBrowsers{passkeys: PasskeysRefused}, strings.Repeat("a", 32), ErrNotRunning},
 	} {
-		if got, err := PasskeysOn(t.Context(), answering(t, c.b), c.launch); got != "" || !errors.Is(err, c.want) {
+		if got, err := PasskeysOn(t.Context(), answering(t, c.b), c.launch, false); got != "" || !errors.Is(err, c.want) {
 			t.Errorf("%s: answered %q, %v; want %v", name, got, err, c.want)
 		}
 	}
 
-	if _, err := PasskeysOn(t.Context(), replyFrom(t, `{"ok":false,"error":"request_invalid"}`+"\n"), testLaunch); !errors.Is(
+	if _, err := PasskeysOn(t.Context(), replyFrom(t, `{"ok":false,"error":"request_invalid"}`+"\n"), testLaunch, false); !errors.Is(
 		err, ErrEngineTooOld) {
 		t.Errorf("an engine that cannot read the request answered %v; want ErrEngineTooOld", err)
 	}
@@ -50,7 +51,7 @@ func TestAnEngineSaysWhetherItRefusesPasskeys(t *testing.T) {
 		"a mode besides":   running + `,"passkeys":"refused","launches":"cgroup"}`,
 		"something behind": running + `,"passkeys":"refused"}` + "\n{}",
 	} {
-		got, err := PasskeysOn(t.Context(), replyFrom(t, line+"\n"), testLaunch)
+		got, err := PasskeysOn(t.Context(), replyFrom(t, line+"\n"), testLaunch, false)
 		if got != "" || !errors.Is(err, ErrUnknown) || strings.Contains(err.Error(), "hello") {
 			t.Errorf("%s: answered %q, %v; want ErrUnknown quoting nothing", name, got, err)
 		}
@@ -64,11 +65,11 @@ func TestPasskeysOnAnEngineItCannotAsk(t *testing.T) {
 	node, guest := net.Pipe()
 	_ = guest.Close()
 
-	if got, err := PasskeysOn(t.Context(), node, "no launch"); got != "" || !errors.Is(err, ErrRequestInvalid) {
+	if got, err := PasskeysOn(t.Context(), node, "no launch", false); got != "" || !errors.Is(err, ErrRequestInvalid) {
 		t.Errorf("a launch that is none answered %q, %v", got, err)
 	}
 
-	if got, err := PasskeysOn(t.Context(), node, testLaunch); got != "" || err == nil ||
+	if got, err := PasskeysOn(t.Context(), node, testLaunch, false); got != "" || err == nil ||
 		errors.Is(err, ErrEngineTooOld) || errors.Is(err, ErrRequestInvalid) {
 		t.Errorf("an engine that is gone answered %q, %v", got, err)
 	}
@@ -115,5 +116,53 @@ func TestOnlyBothRequestsRefusedIsRefused(t *testing.T) {
 		if got, err := judgePasskeys(told); got != "" || err == nil {
 			t.Errorf("told %q is %q, %v; want could not tell", told, got, err)
 		}
+	}
+}
+
+// A LISTED LAUNCH IS ASKED WITH THE FIELD THAT AN OLDER ENGINE REFUSES (#2452), whose policy blocks
+// the check's page, and no other request may carry it.
+func TestAListedLaunchIsAskedAsOne(t *testing.T) {
+	t.Parallel()
+
+	for _, listed := range []bool{true, false} {
+		node, guest := net.Pipe()
+		line := make(chan string, 1)
+
+		go func() {
+			defer guest.Close()
+
+			read, err := bufio.NewReader(guest).ReadString('\n')
+			if err != nil {
+				read = err.Error()
+			}
+
+			line <- read
+		}()
+
+		// THE PEER ANSWERS NOTHING: what it was asked is what is judged.
+		if got, err := PasskeysOn(t.Context(), node, testLaunch, listed); err == nil {
+			t.Errorf("a peer that answered nothing answered %q", got)
+		}
+
+		if asked := <-line; !strings.Contains(asked, `"op":"passkeys"`) ||
+			strings.Contains(asked, `"listed":true`) != listed {
+			t.Errorf("a launch listed %t was asked with %s", listed, asked)
+		}
+
+		_ = node.Close()
+	}
+
+	if got, err := PasskeysOn(t.Context(), answering(t, &fakeBrowsers{passkeys: PasskeysRefused}), testLaunch, true); err != nil || got != PasskeysRefused {
+		t.Errorf("a listed launch's engine answered %q, %v", got, err)
+	}
+
+	conn := answering(t, &fakeBrowsers{})
+	if err := sendRequest(conn, controlRequest{Op: opStatus, Listed: true}); err != nil {
+		t.Fatal(err)
+	}
+
+	if reply, err := bufio.NewReader(conn).ReadString('\n'); err != nil ||
+		!strings.Contains(reply, string(CodeRequestInvalid)) {
+		t.Errorf("a status naming a list was answered %q, %v; want it refused", reply, err)
 	}
 }

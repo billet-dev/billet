@@ -31,7 +31,7 @@ func TestAnAbandonedCandidateIsAgedByItsNameAndTheClustersClock(t *testing.T) {
 			t.Fatalf("EvictSuperseded: %v", err)
 		}
 
-		if !f.images[named] || f.ranWith("rm", named) {
+		if !f.images[named] || generationRemoved(f, named) {
 			t.Error("the sweep removed a candidate named within the hour")
 		}
 	})
@@ -51,7 +51,7 @@ func TestAnAbandonedCandidateIsAgedByItsNameAndTheClustersClock(t *testing.T) {
 			t.Errorf("EvictSuperseded = %v, want the candidate's age said unproved", err)
 		}
 
-		if !f.images[candidate] || f.ranWith("rm", candidate) {
+		if !f.images[candidate] || generationRemoved(f, candidate) {
 			t.Error("the sweep removed a candidate whose age only this node's clock vouches for")
 		}
 	})
@@ -81,11 +81,11 @@ func TestTheFullPassJudgesAnUnjudgedCandidateByItsRetention(t *testing.T) {
 		t.Errorf("Evict = %v, want the unreadable sessions said", err)
 	}
 
-	if f.images[expired] || !f.ranWith("rm", expired) {
+	if f.images[expired] || !generationRemoved(f, expired) {
 		t.Error("the full pass kept an unrecorded candidate past its retention")
 	}
 
-	if !f.images[recent] || f.ranWith("rm", recent) {
+	if !f.images[recent] || generationRemoved(f, recent) {
 		t.Error("the full pass removed an unrecorded candidate within its retention it could not judge")
 	}
 }
@@ -146,7 +146,7 @@ func TestACandidateAnUndecodableRecordNamesIsKept(t *testing.T) {
 		t.Fatalf("EvictSuperseded: %v", err)
 	}
 
-	if !f.images[candidate] || f.ranWith("rm", candidate) {
+	if !f.images[candidate] || generationRemoved(f, candidate) {
 		t.Error("the sweep removed a candidate a record it could not decode names")
 	}
 }

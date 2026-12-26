@@ -1755,6 +1755,17 @@ jobs:
             grep -q -- "^--- PASS: $t " "$RUNNER_TEMP/guest.out" || { echo "$t did not pass"; exit 1; }
           done
 
+      # A VMM whose jail was removed under it (#1212) is no VMM gone: its cgroup answers, on
+      # the runner's own cgroup v2 hierarchy, as root.
+      - name: Prove a jail removed under a running process is no VMM gone
+        if: matrix.group == 'policy'
+        run: |
+          go test -c -o "$RUNNER_TEMP/firecracker.test" ./internal/provider/firecracker
+          cd internal/provider/firecracker
+          sudo env "PATH=/usr/bin:/bin:$PATH" "$RUNNER_TEMP/firecracker.test" -test.count=1 -test.v -test.run '^(TestAJailRemovedUnderARunningProcessIsNoVMMGone)$' > "$RUNNER_TEMP/firecracker.out" 2>&1 || { cat "$RUNNER_TEMP/firecracker.out"; exit 1; }
+          cat "$RUNNER_TEMP/firecracker.out"
+          grep -q -- "^--- PASS: TestAJailRemovedUnderARunningProcessIsNoVMMGone " "$RUNNER_TEMP/firecracker.out" || { echo "TestAJailRemovedUnderARunningProcessIsNoVMMGone did not pass"; exit 1; }
+
       # A workspace's home listener (#1178, #2206): made in its workspace's own network
       # namespace, bound to its guest's device and gateway, and carried by the EFS tunnel,
       # which takes only a reserved source port. The tests make namespaces, so they run as
@@ -1773,9 +1784,11 @@ jobs:
           cd ../..
           go test -c -o "$RUNNER_TEMP/efstunnel.test" ./internal/efstunnel
           cd internal/efstunnel
-          sudo env "PATH=/usr/bin:/bin:/usr/sbin:/sbin:$PATH" "$RUNNER_TEMP/efstunnel.test" -test.count=1 -test.v -test.run '^(TestATunnelsListenerTakesOnlyItsOwnWorkspacesGuest)$' > "$RUNNER_TEMP/efstunnel.out" 2>&1 || { cat "$RUNNER_TEMP/efstunnel.out"; exit 1; }
+          sudo env "PATH=/usr/bin:/bin:/usr/sbin:/sbin:$PATH" "$RUNNER_TEMP/efstunnel.test" -test.count=1 -test.v -test.run '^(TestATunnelsListenerTakesOnlyItsOwnWorkspacesGuest|TestAHelpersMountEndsWithIt)$' > "$RUNNER_TEMP/efstunnel.out" 2>&1 || { cat "$RUNNER_TEMP/efstunnel.out"; exit 1; }
           cat "$RUNNER_TEMP/efstunnel.out"
-          grep -q -- "^--- PASS: TestATunnelsListenerTakesOnlyItsOwnWorkspacesGuest " "$RUNNER_TEMP/efstunnel.out" || { echo "TestATunnelsListenerTakesOnlyItsOwnWorkspacesGuest did not pass"; exit 1; }
+          for t in TestATunnelsListenerTakesOnlyItsOwnWorkspacesGuest TestAHelpersMountEndsWithIt; do
+            grep -q -- "^--- PASS: $t " "$RUNNER_TEMP/efstunnel.out" || { echo "$t did not pass"; exit 1; }
+          done
 
       - name: Prove a node holds the browser gateway's socket and its peer apart
         if: matrix.group == 'policy'

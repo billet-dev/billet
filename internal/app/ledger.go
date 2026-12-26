@@ -5,7 +5,12 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"strings"
+	"time"
 
+	"github.com/billet-dev/billet/internal/awscreds"
+	"github.com/billet-dev/billet/internal/awsjson"
+	"github.com/billet-dev/billet/internal/awsssm"
 	"github.com/billet-dev/billet/internal/config"
 	"github.com/billet-dev/billet/internal/hostauthority"
 	"github.com/billet-dev/billet/internal/state"
@@ -56,7 +61,7 @@ func OpenLedger(ctx context.Context, cfg *config.Config, mode LedgerMode) (*stat
 	case LedgerDecision:
 		return openDecisionLedger(ctx, cfg)
 	case LedgerInspect:
-		dsn, err := LedgerDSN(cfg)
+		dsn, err := LedgerDSN(ctx, cfg)
 		if err != nil {
 			return nil, err
 		}
@@ -83,7 +88,7 @@ func OpenLedgerWith(ctx context.Context, cfg *config.Config, mode LedgerMode, ds
 // openControlPlaneLedger opens the ledger as the CONTROL PLANE, taking the exclusive
 // directory lock and migrating.
 func openControlPlaneLedger(ctx context.Context, cfg *config.Config) (*state.DB, error) {
-	dsn, err := LedgerDSN(cfg)
+	dsn, err := LedgerDSN(ctx, cfg)
 	if err != nil {
 		return nil, err
 	}
@@ -105,7 +110,7 @@ func openControlPlaneLedger(ctx context.Context, cfg *config.Config) (*state.DB,
 // over. This is the shape of that refusal one layer down — there is no SQLite
 // branch to fall through to.
 func openStandbyLedger(ctx context.Context, cfg *config.Config) (*state.DB, error) {
-	dsn, err := LedgerDSN(cfg)
+	dsn, err := LedgerDSN(ctx, cfg)
 	if err != nil {
 		return nil, err
 	}
@@ -131,7 +136,7 @@ func openMaintenanceLedger(ctx context.Context, cfg *config.Config) (*state.DB, 
 		// the candidate proves is that it could serve what it inherits, which is
 		// the standby's question. The handle it gets can write nothing and claim
 		// nothing, and the migration waits for the candidate's own claim.
-		dsn, err := LedgerDSN(cfg)
+		dsn, err := LedgerDSN(ctx, cfg)
 		if err != nil {
 			return nil, err
 		}
@@ -167,7 +172,7 @@ func openRecoveryLedger(ctx context.Context, cfg *config.Config) (*state.DB, err
 		return db, nil
 	}
 
-	dsn, err := LedgerDSN(cfg)
+	dsn, err := LedgerDSN(ctx, cfg)
 	if err != nil {
 		return nil, err
 	}
@@ -186,19 +191,24 @@ func openRecoveryLedger(ctx context.Context, cfg *config.Config) (*state.DB, err
 	return db, nil
 }
 
-// LedgerDSN reads the connection string out of the environment.
+// LedgerDSN reads the connection string from where the config says it is: the
+// environment, or the Parameter Store parameter it names (#2382).
 //
-// FROM THE ENVIRONMENT, NEVER FROM THE FILE, and the config only names the
-// variable — a DSN carries a password, and a secret written into YAML ends up in
-// a backup, a paste buffer and eventually a support thread. The same rule the
-// GitHub App private key follows.
+// NEVER FROM THE FILE, and the config only names the variable or the parameter — a DSN
+// carries a password, and a secret written into YAML ends up in a backup, a paste
+// buffer and eventually a support thread. The same rule the GitHub App private key
+// follows.
 //
 // AN EMPTY VALUE IS REFUSED HERE rather than passed on, so the diagnostic names
 // the variable an operator has to set instead of arriving several layers down as
 // a connection failure.
-func LedgerDSN(cfg *config.Config) (state.DSN, error) {
+func LedgerDSN(ctx context.Context, cfg *config.Config) (state.DSN, error) {
 	if cfg.Server == nil || cfg.Server.LedgerBackend() != config.StatePostgres {
 		return "", nil
+	}
+
+	if p := cfg.Server.LedgerDSNParameter(); p != nil {
+		return DSNFromParameter(ctx, p.Region, p.Name)
 	}
 
 	name := cfg.Server.LedgerDSNEnv()
@@ -213,6 +223,48 @@ func LedgerDSN(cfg *config.Config) (state.DSN, error) {
 	}
 
 	return dsn, nil
+}
+
+// dsnReadBound is how long one read of the parameter may take, its credentials included.
+const dsnReadBound = 30 * time.Second
+
+// readDSNParameter is a variable so a test can answer for Parameter Store.
+var readDSNParameter = func(ctx context.Context, region, name string) (awsssm.Parameter, error) {
+	return awsssm.New(region, awscreds.Default()).Get(ctx, name)
+}
+
+// DSNFromParameter reads the connection string a Parameter Store parameter holds, with this
+// host's own credentials.
+//
+// EVERY FAILURE NAMES THE PARAMETER AND NEVER WHAT IT HOLDS, and none is an empty string: a
+// read this host could not make is could-not-tell, on which nothing opens a ledger. A value
+// that is not a SecureString is refused, since anybody who may list the account's parameters
+// reads it with no key.
+func DSNFromParameter(ctx context.Context, region, name string) (state.DSN, error) {
+	ctx, cancel := context.WithTimeout(ctx, dsnReadBound)
+	defer cancel()
+
+	param, err := readDSNParameter(ctx, region, name)
+
+	switch {
+	case errors.Is(err, awsssm.ErrNotFound):
+		return "", fmt.Errorf("server.state.postgres.dsn_ssm_parameter names %s and %s holds no parameter of "+
+			"that name, so billet has no connection string", name, region)
+	case errors.Is(err, awsjson.ErrUnreadAnswer), errors.Is(err, awsjson.ErrUndecodable):
+		// THE CAUSE CAN QUOTE THE ANSWER, and this answer holds the password.
+		return "", fmt.Errorf("the answer to a read of the parameter %s in %s, which holds the ledger's "+
+			"connection string, could not be read", name, region)
+	case err != nil:
+		return "", fmt.Errorf("could not read the ledger's connection string from the parameter %s in %s: %w",
+			name, region, err)
+	case param.Type != secureString:
+		return "", fmt.Errorf("the parameter %s in %s is a %s and holds the ledger's connection string, which "+
+			"carries a password; write it as a %s", name, region, param.Type, secureString)
+	case strings.TrimSpace(param.Value) == "":
+		return "", fmt.Errorf("the parameter %s in %s is empty, so billet has no connection string", name, region)
+	}
+
+	return state.DSN(param.Value), nil
 }
 
 // ErrNoLedgerYet means the state directory holds no ledger to read a decision
@@ -239,7 +291,7 @@ var ErrNoLedgerYet = errors.New("no ledger here yet")
 // open, is migrate an unheld ledger that is behind this binary; that is the
 // same act `billet rollout status` performs on such a host.
 func openDecisionLedger(ctx context.Context, cfg *config.Config) (*state.DB, error) {
-	dsn, err := LedgerDSN(cfg)
+	dsn, err := LedgerDSN(ctx, cfg)
 	if err != nil {
 		return nil, err
 	}
@@ -290,7 +342,7 @@ func openDecisionLedger(ctx context.Context, cfg *config.Config) (*state.DB, err
 // holds it, and then verifies the schema rather than migrating it. See
 // state.OpenAdmin.
 func openOperatorLedger(ctx context.Context, cfg *config.Config) (*state.DB, error) {
-	dsn, err := LedgerDSN(cfg)
+	dsn, err := LedgerDSN(ctx, cfg)
 	if err != nil {
 		return nil, err
 	}

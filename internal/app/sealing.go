@@ -213,7 +213,7 @@ func PeekSealingKeys(ctx context.Context, cfg *config.Config) ([]alloc.SealingKe
 	)
 
 	if cfg.Server.LedgerBackend() == config.StatePostgres {
-		dsn, err := LedgerDSN(cfg)
+		dsn, err := LedgerDSN(ctx, cfg)
 		if err != nil {
 			return nil, nil, false, err
 		}

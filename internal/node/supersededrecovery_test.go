@@ -109,8 +109,9 @@ func TestASupersededRecoveryKeepsTheVerdictAndAdoptsWhatItMayMaintain(t *testing
 		{name: "every set superseded", inventory: superseded, launched: superseded, quarantined: superseded},
 		{name: "every set superseded, the other lease unread", inventory: superseded, launched: superseded,
 			quarantined: superseded, unread: true},
-		{name: "the inventory superseded, the launched set unread", inventory: superseded,
-			launched: errUnanswered, quarantined: errUnanswered},
+		{name: "the quarantined set superseded, the launched set unread", inventory: superseded,
+			launched: errUnanswered, quarantined: superseded},
+		{name: "superseded between those reads and its report", inventory: superseded},
 		{name: "the inventory accepted, the launched set superseded", launched: superseded, quarantined: superseded},
 	} {
 		unread := tc.unread

@@ -132,27 +132,52 @@ func CacheKeyIsRef(namespace, key string) bool {
 	return len(parts) == 6 && (parts[4] == string(stickyRefKind) || parts[4] == string(goRefKind))
 }
 
-// CacheKeyPullRequest is the scope a pull request's ref-scoped key under namespace is in (the
-// prefix RefQuotaScope makes) and the digest of the ref it was published under, which
-// PullRequestDigest makes of a pull request's number (#1733); false for any other key.
-func CacheKeyPullRequest(namespace, key string) (string, string, bool) {
-	if !CacheKeyIsRef(namespace, key) {
+// CacheKeyRef is the scope a key under namespace that names the ref it was published under is
+// in (the prefix RefQuotaScope makes) and that ref's digest (#1733): a ref-scoped sticky
+// disk's or Go build cache's, or an Actions cache entry's of a tier that publishes by proof;
+// false for any other key.
+//
+// AN ACTIONS CACHE ENTRY'S REF IS ANY REF, the default branch's among them, so the digest alone
+// says nothing of a pull request: only its being PullRequestDigest of a number does.
+func CacheKeyRef(namespace, key string) (string, string, bool) {
+	if _, scoped := CacheKeyRepository(namespace, key); !scoped {
 		return "", "", false
 	}
 
 	// TRUST, OWNER, REPOSITORY, ARCHITECTURE, KIND, AND THE DIGEST FIRST IN WHAT FOLLOWS.
 	parts := strings.SplitN(strings.TrimPrefix(key, namespace+scopedNamespaceSuffix+"/"), "/", 6)
-	digest, _, _ := strings.Cut(parts[5], "/")
+	if len(parts) != 6 {
+		return "", "", false
+	}
 
-	if len(digest) != sha256.Size*2 || strings.Trim(digest, "0123456789abcdef") != "" {
+	digest, rest, _ := strings.Cut(parts[5], "/")
+
+	switch parts[4] {
+	case string(stickyRefKind), string(goRefKind):
+	case string(config.CacheActions):
+		// ITS VERSION'S DIGEST AND ITS OWN KEY FOLLOW, as actionsKeysForCall writes them.
+		version, name, _ := strings.Cut(rest, "/")
+		if !isKeyDigest(version) || name == "" {
+			return "", "", false
+		}
+	default:
+		return "", "", false
+	}
+
+	if !isKeyDigest(digest) {
 		return "", "", false
 	}
 
 	return RefQuotaScope(namespace, parts[0], parts[1], parts[2]), digest, true
 }
 
-// PullRequestDigest is the digest a pull request's ref-scoped keys carry: its merge ref's, the
-// one ref such a cache publishes under (#1720).
+// isKeyDigest says s is a digest as a key spells one.
+func isKeyDigest(s string) bool {
+	return len(s) == sha256.Size*2 && strings.Trim(s, "0123456789abcdef") == ""
+}
+
+// PullRequestDigest is the digest a pull request's keys carry: its merge ref's, the one ref its
+// jobs publish under (#1720).
 func PullRequestDigest(number int64) string {
 	digest := sha256.Sum256([]byte("refs/pull/" + strconv.FormatInt(number, 10) + "/merge"))
 

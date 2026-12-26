@@ -897,9 +897,20 @@ func judgeRetireRequest(ctx context.Context, m retireMode, in *retireInput, obs 
 	return plan, nil
 }
 
+// retireLocator is how a later phase finds this host's ledger once its config is archived.
+func retireLocator(cfg *config.Config, environmentFile, archive string) retirement.JournalLocator {
+	loc := retirement.JournalLocator{Backend: string(config.StatePostgres), DSNEnv: cfg.Server.LedgerDSNEnv(),
+		EnvironmentFile: environmentFile, IdentityDir: cfg.Server.IdentityDir, Archive: archive}
+	if p := cfg.Server.LedgerDSNParameter(); p != nil {
+		loc.DSNParameter = retirement.LocatorParameter{Region: p.Region, Name: p.Name}
+	}
+
+	return loc
+}
+
 // retireOpenReportLedger observes the request without taking an operator hold.
 func retireOpenReportLedger(ctx context.Context, cfg *config.Config, environmentFile string) (*state.DB, *retireRefusal) {
-	dsn, err := ledgerDSNFrom(cfg, environmentFile)
+	dsn, err := ledgerDSNFrom(ctx, cfg, environmentFile)
 	if err != nil {
 		return nil, retireUnknown(retireReasonLedger, err.Error(), "")
 	}
@@ -1851,8 +1862,7 @@ func applyRetireIntent(ctx context.Context, m retireMode, root *txLock, dir *os.
 		IdentityDir: plan.cfg.Server.IdentityDir, Archive: plan.archive,
 		InstalledSHA256: plan.installed, Config: "absent",
 		Nodes: plan.nodes, EndpointFailoverVerified: plan.failover,
-		Locator: retirement.JournalLocator{Backend: string(config.StatePostgres), DSNEnv: plan.cfg.Server.LedgerDSNEnv(),
-			EnvironmentFile: m.environmentFile, IdentityDir: plan.cfg.Server.IdentityDir, Archive: plan.archive},
+		Locator: retireLocator(plan.cfg, m.environmentFile, plan.archive),
 		Provenance: retirement.Provenance{ReservingHolder: plan.row.Run, TransitionID: plan.row.TransitionID,
 			Reservation: plan.row.ReservedAt, Deployment: plan.identity, Retiring: m.retiringHost, Survivor: plan.survivor.Host},
 		Ownership: retirement.Ownership{Owner: m.run},

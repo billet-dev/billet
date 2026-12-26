@@ -521,6 +521,7 @@ func TestCIScopeMapsEachPathToItsFamilies(t *testing.T) {
 		// The release scripts: test runs them against fixtures and release-config
 		// runs the resolver through scripts/check-module-sources.sh; cut-release.yml is not CI.
 		{"scripts/release-ref.sh", "none"},
+		{"scripts/scheduled-failure.sh", "none"},
 		{"scripts/release-contents.sh", "none"},
 		{"scripts/plan-release.sh", "none"},
 		{"scripts/publish-actions-tag.sh", "none"},

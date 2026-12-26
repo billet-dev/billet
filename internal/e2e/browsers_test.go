@@ -228,7 +228,12 @@ func (e *sessionEngine) Probe(context.Context, string, guestbrowser.Probe) (gues
 // LaunchMode answers the sweep's (#2156), which the node logs and nothing decides from.
 func (e *sessionEngine) LaunchMode() guestbrowser.LaunchMode { return guestbrowser.LaunchesSwept }
 
-// Passkeys is asked by an image's validation alone (#2452), never of a session's engine.
+// Steps could not tell, which the node logs.
+func (e *sessionEngine) Steps(string) (guestbrowser.StartSteps, error) {
+	return guestbrowser.StartSteps{}, guestbrowser.ErrNotRunning
+}
+
+// Passkeys could not tell (#2452), which refuses no session.
 func (e *sessionEngine) Passkeys(context.Context, string) (guestbrowser.PasskeyAnswer, error) {
 	return "", guestbrowser.ErrNotRunning
 }

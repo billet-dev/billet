@@ -99,6 +99,8 @@ type Node struct {
 	egressObserved *metrics.EgressObserver
 	// cacheService is what the store breaker's gauge reads, once there is one.
 	cacheService atomic.Pointer[node.CacheService]
+	// runner is what the inventory's gauges read (#2574), once there is one.
+	runner atomic.Pointer[node.Runner]
 	// powered is what the idle power policy reports to, set by PowerMetrics'
 	// source when the node serves metrics and nil, which reports nowhere, when
 	// not.
@@ -304,6 +306,10 @@ func (n *Node) open(ctx context.Context, bundle *wirecert.Bundle) error {
 		return err
 	}
 
+	if err := requireStoppable(ctx, p); err != nil {
+		return err
+	}
+
 	if err := requirePageReporting(ctx, p); err != nil {
 		return err
 	}
@@ -473,7 +479,8 @@ func (n *Node) Run(ctx context.Context, host NodeHost) error {
 	// the seam the network went through.
 	runnerOpts := []node.Option{node.WithMaxCustody(maxCustody),
 		node.WithUsageCheckpoints(filepath.Join(cfg.Node.StateDir, usageCheckpointDir)),
-		node.WithBrowserProfiles(filepath.Join(cfg.Node.StateDir, browserProfilesDir))}
+		node.WithBrowserProfiles(filepath.Join(cfg.Node.StateDir, browserProfilesDir)),
+		node.WithBrowserImageStarts(filepath.Join(cfg.Node.StateDir, browserImageStartsFile))}
 	if cacheService != nil {
 		runnerOpts = append(runnerOpts, node.WithCacheService(cacheService))
 	}
@@ -544,6 +551,7 @@ func (n *Node) Run(ctx context.Context, host NodeHost) error {
 	}
 
 	runner := NewNodeRunner(n.client, cfg.Node.Name, p, slog.Default(), runnerOpts...)
+	n.runner.Store(runner)
 
 	// RESTORED ON EVERY RETURN FROM HERE, a drain, a handoff and a failure alike.
 	if powerCtl != nil {

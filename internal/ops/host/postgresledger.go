@@ -1,6 +1,8 @@
 package host
 
 import (
+	"context"
+
 	"github.com/billet-dev/billet/internal/app"
 	"github.com/billet-dev/billet/internal/config"
 	"github.com/billet-dev/billet/internal/deployarchive"
@@ -9,8 +11,8 @@ import (
 
 // postgresClient renders this host's ledger connection for the PostgreSQL
 // client programs.
-func postgresClient(cfg *config.Config) (*pgdump.Client, error) {
-	dsn, err := app.LedgerDSN(cfg)
+func postgresClient(ctx context.Context, cfg *config.Config) (*pgdump.Client, error) {
+	dsn, err := app.LedgerDSN(ctx, cfg)
 	if err != nil {
 		return nil, err
 	}
@@ -31,8 +33,8 @@ func reachesArchiveLedger(cfg *config.Config, a *deployarchive.Archive) bool {
 // put into. forward is a restore or a recovery, which writes through several
 // connections; an abandon writes at most one put-back, which pgdump.Restore
 // guards itself, and may write nothing at all.
-func archiveTargetLedger(cfg *config.Config, forward bool) (deployarchive.PostgresLedger, error) {
-	client, err := postgresClient(cfg)
+func archiveTargetLedger(ctx context.Context, cfg *config.Config, forward bool) (deployarchive.PostgresLedger, error) {
+	client, err := postgresClient(ctx, cfg)
 	if err != nil {
 		return nil, err
 	}
