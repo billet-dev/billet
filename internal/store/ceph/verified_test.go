@@ -125,6 +125,19 @@ func TestNewestForContractFindsAnUnverifiedImportedGeneration(t *testing.T) {
 	if !found || got.Name != "g20260815033431" {
 		t.Fatalf("matching imported generation = %q, found %v", got.Name, found)
 	}
+
+	// NEVER ONE A PERSON TOOK BACK (#2497), unless it was verified since.
+	f.meta = append(f.meta, WithdrawnKey+".g20260815033431  a")
+	if got, found, err = verifiedClient(t, f).NewestForContract(t.Context(), "ubuntu-2404-x64", "7"); err != nil ||
+		!found || got.Name != "g20260814072427" {
+		t.Fatalf("beside one taken back = %q, found %v (%v), want the one before it", got.Name, found, err)
+	}
+
+	f.meta = append(f.meta, VerifiedKey+".g20260815033431  x")
+	if got, found, err = verifiedClient(t, f).NewestForContract(t.Context(), "ubuntu-2404-x64", "7"); err != nil ||
+		!found || got.Name != "g20260815033431" {
+		t.Fatalf("once verified again = %q, found %v (%v), want it", got.Name, found, err)
+	}
 }
 
 // verifiedFake answers the two questions NewestVerified asks: which keys the image
@@ -185,6 +198,7 @@ func TestWhatANodeOwesAVerification(t *testing.T) {
 		"another contract's":      {[]string{owes(late, "n1"), speaks(late, "6")}, []string{late}, ""},
 		"one that is gone":        {[]string{owes(late, "n1"), speaks(late, "7")}, []string{early}, ""},
 		"unverified and not owed": {[]string{speaks(late, "7")}, []string{late}, ""},
+		"taken back, not settled": {[]string{owes(late, "n1"), speaks(late, "7"), WithdrawnKey + "." + late + "  a"}, []string{late}, ""},
 	} {
 		t.Run(name, func(t *testing.T) {
 			f := &verifiedFake{meta: tc.meta, snapshots: tc.snaps}
@@ -314,7 +328,8 @@ func TestAVerificationIsRecordedOnlyWhileItIsOwed(t *testing.T) {
 			t.Fatal(err)
 		}
 
-		err = c.RecordVerification(t.Context(), "ubuntu-2404-x64", gen, "", "7", true, false, tc.asked, importAt)
+		err = c.RecordVerification(t.Context(), Probed{Image: "ubuntu-2404-x64", Generation: gen, Snapshot: 1}, "", "7", true, false,
+			tc.asked, importAt)
 		if (err == nil) != tc.recorded || f.appliedMetadata[VerifiedKey+"."+gen] != tc.recorded {
 			t.Errorf("%s: answered %v and recorded %t, want recorded %t", name, err,
 				f.appliedMetadata[VerifiedKey+"."+gen], tc.recorded)
@@ -341,8 +356,9 @@ func TestAVerificationIsRecordedOnlyWhileItIsOwed(t *testing.T) {
 func TestAVerificationIsForgottenUnderThePublishLock(t *testing.T) {
 	const gen = "g20260815033431"
 
-	f := &importFake{}
-	if err := importClient(t, f).ForgiveVerification(t.Context(), "ubuntu-2404-x64", gen); err != nil {
+	f := &importFake{snapshots: []string{gen}}
+	if err := importClient(t, f).ForgiveVerification(t.Context(),
+		Probed{Image: "ubuntu-2404-x64", Generation: gen, Snapshot: 1}); err != nil {
 		t.Fatal(err)
 	}
 
@@ -350,6 +366,146 @@ func TestAVerificationIsForgottenUnderThePublishLock(t *testing.T) {
 		callOf(f.calls, "lock", "rm")
 	if locked < 0 || forgot < locked || released < forgot {
 		t.Errorf("locked at call %d, forgot at %d and released at %d, want them in that order", locked, forgot, released)
+	}
+}
+
+// A VERDICT IS OF THE GENERATION THAT WAS PROBED, AS IT WAS (#2497): one whose name another snapshot took since, or
+// that a person took back while its probe ran, is not marked verified, and nothing of it is written. One verified by
+// another meanwhile, or taken back before the probe began, is.
+func TestAVerdictIsOfTheGenerationThatWasProbed(t *testing.T) {
+	const image, gen = "ubuntu-2404-x64", "g20260815033431"
+
+	mark := func(key, value string) string { return key + "." + gen + "  " + value + "\n" }
+
+	for name, tc := range map[string]struct {
+		before, after string
+		id            int
+		owedBy        string
+		refused       string
+	}{
+		"nothing changed":                      {id: 7},
+		"its name used again":                  {id: 8, refused: "another generation"},
+		"taken back, never verified":           {id: 7, after: mark(WithdrawnKey, "a"), refused: "unpromoted while"},
+		"taken back again":                     {id: 7, before: mark(WithdrawnKey, "a"), after: mark(WithdrawnKey, "b"), refused: "unpromoted while"},
+		"taken back by an older billet":        {id: 7, before: mark(VerifiedKey, "x"), refused: "unpromoted while"},
+		"taken back before it was probed":      {id: 7, before: mark(WithdrawnKey, "a"), after: mark(WithdrawnKey, "a")},
+		"taken back before, and only owed":     {id: 7, owedBy: "n1", before: mark(WithdrawnKey, "a"), after: mark(WithdrawnKey, "a"), refused: "it was unpromoted;"},
+		"verified by another since":            {id: 7, after: mark(VerifiedKey, "x")},
+		"taken back, then verified by another": {id: 7, before: mark(WithdrawnKey, "a"), after: mark(VerifiedKey, "x")},
+	} {
+		f := &importFake{snapshots: []string{"g20260814033431", gen}, snapIDs: map[string]int{gen: 7}, metadata: tc.before}
+		c := importClient(t, f)
+
+		probed, err := c.Probing(t.Context(), image, gen)
+		if err != nil {
+			t.Fatalf("%s: %v", name, err)
+		}
+
+		f.metadata, f.snapIDs[gen], f.calls = tc.after, tc.id, nil
+
+		err = c.RecordVerification(t.Context(), probed, "", "7", true, false, tc.owedBy, importAt)
+		if tc.refused == "" && (err != nil || !f.appliedMetadata[VerifiedKey+"."+gen]) {
+			t.Errorf("%s: answered %v, want it recorded", name, err)
+		}
+
+		if tc.refused != "" && (err == nil || !strings.Contains(err.Error(), tc.refused) || f.ranWith("image-meta", "set")) {
+			t.Errorf("%s: answered %v, want %q and nothing written; billet ran %v", name, err, tc.refused, f.calls)
+		}
+
+		if locked, read := callOf(f.calls, "lock", "add"), callOf(f.calls, "snap", "ls"); locked < 0 || read < locked {
+			t.Errorf("%s: read at call %d and locked at %d, want it read under the lock", name, read, locked)
+		}
+	}
+}
+
+// NOR DOES A FAILED VERDICT SETTLE WHAT ANOTHER SNAPSHOT OF THE NAME OWES (#2497), and one of a generation that is
+// gone has nothing to settle.
+func TestAFailedVerdictSettlesNothingOfAnotherSnapshot(t *testing.T) {
+	const image, gen = "ubuntu-2404-x64", "g20260815033431"
+
+	for name, tc := range map[string]struct {
+		id     uint64
+		gone   bool
+		forgot bool
+	}{"the one probed": {id: 1, forgot: true}, "its name used again": {id: 2}, "gone": {id: 1, gone: true}} {
+		f := &importFake{snapshots: []string{gen}}
+		if tc.gone {
+			f.snapshots = nil
+		}
+
+		err := importClient(t, f).ForgiveVerification(t.Context(), Probed{Image: image, Generation: gen, Snapshot: tc.id})
+		if err != nil || f.ranWith("image-meta", "remove", OwedKey+"."+gen) != tc.forgot {
+			t.Errorf("%s: answered %v, billet ran %v; want forgotten %t", name, err, f.calls, tc.forgot)
+		}
+	}
+}
+
+// AN UNPROMOTE SAYS SO BEFORE IT TAKES ANYTHING BACK, differently each time, and changes nothing where it cannot
+// (#2497). Of a generation that is gone there is nothing to say.
+func TestAnUnpromoteIsRecordedBeforeAnythingIsTakenBack(t *testing.T) {
+	const exact, gen = "ubuntu-2404-x64@g20260815033431", "g20260815033431"
+
+	said := map[string]bool{}
+
+	for range 2 {
+		f := &importFake{snapshots: []string{gen}}
+		if err := importClient(t, f).UnmarkVerified(t.Context(), exact); err != nil {
+			t.Fatal(err)
+		}
+
+		wrote := callOf(f.calls, "image-meta", "set", WithdrawnKey+"."+gen)
+		if took := callOf(f.calls, "image-meta", "remove"); wrote < 0 || took < wrote {
+			t.Fatalf("said at call %d and took back at %d, want it said first", wrote, took)
+		}
+
+		said[f.calls[wrote][len(f.calls[wrote])-1]] = true
+	}
+
+	if len(said) != 2 {
+		t.Errorf("two unpromotes said %v, want each its own", said)
+	}
+
+	unsaid := &importFake{snapshots: []string{gen}, failMetaSetKey: WithdrawnKey + "." + gen}
+	if err := importClient(t, unsaid).UnmarkVerified(t.Context(), exact); err == nil ||
+		unsaid.ranWith("image-meta", "remove", OwedKey+"."+gen) || unsaid.ranWith("image-meta", "remove", VerifiedKey+"."+gen) {
+		t.Errorf("an unpromote that could not be said answered %v and ran %v", err, unsaid.calls)
+	}
+
+	gone := &importFake{}
+	if err := importClient(t, gone).UnmarkVerified(t.Context(), exact); err != nil || gone.ranWith("image-meta", "set") {
+		t.Errorf("an unpromote of what is gone answered %v and ran %v", err, gone.calls)
+	}
+
+	// A COMPLETION ROOT IS NO GENERATION, and nothing would ever remove what was said of one.
+	root := &importFake{snapshots: []string{"c20260815033431"}}
+	if err := importClient(t, root).UnmarkVerified(t.Context(), "ubuntu-2404-x64@c20260815033431"); err == nil ||
+		root.ranWith("image-meta") {
+		t.Errorf("an unpromote of a completion root answered %v and ran %v", err, root.calls)
+	}
+}
+
+// WHAT RBD CANNOT SAY OF A GENERATION IS NEVER READ AS NOTHING SAID (#2497): a listing it answers ENOENT to, though the
+// snapshot was just read, and a snapshot it gives no id.
+func TestAVerdictIsNotRecordedOverWhatCannotBeRead(t *testing.T) {
+	const image, gen = "ubuntu-2404-x64", "g20260815033431"
+
+	f := &importFake{snapshots: []string{gen}, snapIDs: map[string]int{gen: 7}}
+	c := importClient(t, f)
+
+	probed, err := c.Probing(t.Context(), image, gen)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	f.metadataErr = errors.New("rbd: error opening image: (2) No such file or directory")
+	if err := c.RecordVerification(t.Context(), probed, "", "7", true, false, "", importAt); err == nil ||
+		f.ranWith("image-meta", "set") {
+		t.Errorf("over an unreadable listing answered %v and ran %v, want nothing recorded", err, f.calls)
+	}
+
+	f.metadataErr, f.snapIDs[gen] = nil, 0
+	if _, err := c.Probing(t.Context(), image, gen); err == nil || !strings.Contains(err.Error(), "no id") {
+		t.Errorf("a snapshot without an id was read as one: %v", err)
 	}
 }
 

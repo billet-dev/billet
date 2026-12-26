@@ -170,7 +170,11 @@ func TestRealRefreshVerifiesWhatAnInterruptedOneLeft(t *testing.T) {
 
 	// READABLE BY ANYONE, as a pull installs it: a jail's kernel is a link to this file, which its VMM opens as the
 	// jail's own uid.
-	if err := os.WriteFile(filepath.Join(dir, "kernels", kernelName), bytes, 0o644); err != nil {
+	copied := filepath.Join(dir, "kernels", kernelName)
+	if err := os.WriteFile(copied, bytes, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(copied, 0o644); err != nil {
 		t.Fatal(err)
 	}
 

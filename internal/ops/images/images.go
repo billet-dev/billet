@@ -142,11 +142,9 @@ func cmdImagesCompatible(ctx context.Context, env cli.Env, args []string) error 
 		return errors.New("billet images compatible: no image given and no firecracker tier names one")
 	}
 
-	boot := func(ctx context.Context, exact string) error {
-		return cmdImagesVerify(ctx, env, []string{"--config", *cfgPath, "--wait", wait.String(), exact})
-	}
+	boot := compatibilityBoot(env, *cfgPath, *wait)
 	if *noBoot {
-		boot = func(context.Context, string) error { return errNoBoot }
+		boot = func(context.Context, string, unpromotedProbe) error { return errNoBoot }
 	}
 
 	refresh, err := checkImagesCompatible(ctx, env, cfg, images, boot)
@@ -169,8 +167,16 @@ func cmdImagesCompatible(ctx context.Context, env cli.Env, args []string) error 
 // errNoBoot is what --no-boot answers in place of a compatibility boot.
 var errNoBoot = errors.New("it takes a boot, and --no-boot was given")
 
-// guestBoot boots an exact generation and records what it proved.
-type guestBoot func(ctx context.Context, exact string) error
+// guestBoot boots an exact generation and records what it proved, doing what unpromoted says with one a person
+// took back.
+type guestBoot func(ctx context.Context, exact string, unpromoted unpromotedProbe) error
+
+// compatibilityBoot is the boot a check makes: a verification of the exact generation.
+func compatibilityBoot(env cli.Env, cfgPath string, wait time.Duration) guestBoot {
+	return func(ctx context.Context, exact string, unpromoted unpromotedProbe) error {
+		return verifyImage(ctx, env, []string{"--config", cfgPath, "--wait", wait.String(), exact}, unpromoted, "")
+	}
+}
 
 // checkImagesCompatible answers the bare names of images that need a compatible generation.
 //
@@ -340,11 +346,19 @@ func checkImageCompatible(
 	// A GENERATION FROM BEFORE CONTRACT METADATA IS NOT ASSUMED INCOMPATIBLE. A
 	// real boot is cheaper than a multi-gigabyte replacement and produces the fact
 	// future upgrades can read without booting again.
-	if err := boot(ctx, exact); err != nil {
+	//
+	// ONE A PERSON TOOK BACK is booted where a tier pins it, whatever is said of it, and is no answer for
+	// `@verified`, which it does not make resolve (#2497): it was taken back since it was chosen above.
+	unpromoted := bootUnpromoted
+	if floating {
+		unpromoted = refuseUnpromoted
+	}
+
+	if err := boot(ctx, exact, unpromoted); err != nil {
 		return compatibilityBootFailure(exact, floating, err)
 	}
 
-	fmt.Fprintf(env.Stdout, "%s passed a compatibility boot and now records guest contract %s\n",
+	fmt.Fprintf(env.Stdout, "%s passed a compatibility boot with guest contract %s\n",
 		exact, firecracker.GuestContract)
 
 	return nil
@@ -778,13 +792,25 @@ func plural(n int, one, many string) string {
 
 // cmdImagesVerify boots one microVM from an image and makes the guest prove it works.
 func cmdImagesVerify(ctx context.Context, env cli.Env, args []string) error {
-	return verifyImage(ctx, env, args, "")
+	return verifyImage(ctx, env, args, promoteUnpromoted, "")
 }
+
+// unpromotedProbe is what a verification does with a generation a person took back (#2497).
+type unpromotedProbe int
+
+const (
+	// refuseUnpromoted boots nothing: nobody asked for the generation by name.
+	refuseUnpromoted unpromotedProbe = iota
+	// bootUnpromoted boots it and records nothing.
+	bootUnpromoted
+	// promoteUnpromoted verifies it as any other: a person asked for it by name.
+	promoteUnpromoted
+)
 
 // verifyImage is cmdImagesVerify, run for the node named owedBy because it owes the generation a
 // verification (#2416), empty where a person asked: one that is owed promotes only what is still owed
 // it and carries nothing the deployment stopped accepting.
-func verifyImage(ctx context.Context, env cli.Env, args []string, owedBy string) error {
+func verifyImage(ctx context.Context, env cli.Env, args []string, unpromoted unpromotedProbe, owedBy string) error {
 	fs := cli.NewFlagSet("billet images verify", env.Stdout)
 	cfgPath := cli.AddConfigFlag(fs)
 	wait := fs.Duration("wait", 3*time.Minute, "how long to give the guest to report back")
@@ -885,6 +911,8 @@ func verifyImage(ctx context.Context, env cli.Env, args []string, owedBy string)
 	}
 	disk := verifyDisk(cfg, override)
 
+	var probed ceph.Probed
+
 	// AN INCOMPLETE GENERATION IS NOT RECORDED, AND THAT IS ASKED BEFORE THE BOOT
 	// rather than after it: a boot that passes says nothing about what the image
 	// lacks.
@@ -913,6 +941,24 @@ func verifyImage(ctx context.Context, env cli.Env, args []string, owedBy string)
 		accepted, err := acceptedComponents(cfg)
 		if err != nil {
 			return fmt.Errorf("billet images verify: %w", err)
+		}
+
+		// BEFORE ANYTHING ELSE OF IT IS READ, since the verdict is held to it (#2497).
+		if probed, err = probing(ctx, cfg, rest); err != nil {
+			return fmt.Errorf("billet images verify: %w", err)
+		}
+
+		if probed.Withdrawn() {
+			switch unpromoted {
+			case refuseUnpromoted:
+				return fmt.Errorf("billet images verify: %s was unpromoted, so it is verified only by hand, with "+
+					"`billet images verify`", rest)
+			case bootUnpromoted:
+				fmt.Fprintf(env.Stdout, "%s was unpromoted, so its boot is not recorded\n", rest)
+
+				*record = false
+			case promoteUnpromoted:
+			}
 		}
 
 		imageName, generation, _ := strings.Cut(rest, "@")
@@ -1013,7 +1059,7 @@ func verifyImage(ctx context.Context, env cli.Env, args []string, owedBy string)
 	if err := verifyGuestImage(ctx, env, prov, cfg.Node.Firecracker.Bridge,
 		cfg.Node.Firecracker.ImageVerifyPort, rest, lease, disk, *wait, lock.hold, lock.kept); err != nil {
 		if *record {
-			err = errors.Join(err, settleFailedVerification(ctx, cfg, rest, err))
+			err = errors.Join(err, settleFailedVerification(ctx, cfg, probed, err))
 		}
 
 		return err
@@ -1095,7 +1141,7 @@ func verifyImage(ctx context.Context, env cli.Env, args []string, owedBy string)
 		// exists. The pairing and the verification were two unordered writes, and a
 		// reap landing between them leaves a generation verified but unpaired --
 		// every node takes it up and each boots it against its own kernel.
-		if err := store.RecordVerification(ctx, imageName, generation, record,
+		if err := store.RecordVerification(ctx, probed, record,
 			firecracker.GuestContract,
 			existing != "", *allowUnpaired, owedBy, time.Now()); err != nil {
 			return fmt.Errorf("%s booted and ran a container, but the result could not be "+
@@ -1123,9 +1169,10 @@ var newVerifyProvider = app.NewProbeProvider
 // settleWait bounds forgetting what a generation that failed was owed.
 const settleWait = 2 * time.Minute
 
-// verificationDebts is where what a generation is owed is forgotten.
+// verificationDebts is where a generation is read before its verification, and what it is owed forgotten.
 type verificationDebts interface {
-	ForgiveVerification(ctx context.Context, image, generation string) error
+	Probing(ctx context.Context, image, generation string) (ceph.Probed, error)
+	ForgiveVerification(ctx context.Context, probed ceph.Probed) error
 }
 
 // openVerificationDebts opens it, a seam for a test.
@@ -1133,11 +1180,27 @@ var openVerificationDebts = func(cfg *config.Config) (verificationDebts, error) 
 	return ceph.New(*cfg.Node.Ceph)
 }
 
-// settleFailedVerification forgets that image@generation is owed a verification (#2416) where
+// probing is the generation a verification is about to boot, as the store the command is bound to holds it.
+func probing(ctx context.Context, cfg *config.Config, exact string) (ceph.Probed, error) {
+	store, err := openVerificationDebts(cfg)
+	if err != nil {
+		return ceph.Probed{}, err
+	}
+
+	if ctx, err = pinTo(ctx, store); err != nil {
+		return ceph.Probed{}, err
+	}
+
+	image, generation, _ := strings.Cut(exact, "@")
+
+	return store.Probing(ctx, image, generation)
+}
+
+// settleFailedVerification forgets that probed is owed a verification (#2416) where
 // verdict is its guest's own failure, so no refresh boots it again; anything else leaves it owed, one
 // this host may be the reason for among them. A verdict that was reached stands though the command was cancelled
 // since, so it is settled past that, bounded, in the store the command is bound to.
-func settleFailedVerification(ctx context.Context, cfg *config.Config, exact string, verdict error) error {
+func settleFailedVerification(ctx context.Context, cfg *config.Config, probed ceph.Probed, verdict error) error {
 	if !errors.Is(verdict, errImageFailed) || errors.Is(verdict, errPerhapsHost) {
 		return nil
 	}
@@ -1154,9 +1217,7 @@ func settleFailedVerification(ctx context.Context, cfg *config.Config, exact str
 		return fmt.Errorf("billet images verify: %w", err)
 	}
 
-	image, generation, _ := strings.Cut(exact, "@")
-
-	return store.ForgiveVerification(ctx, image, generation)
+	return store.ForgiveVerification(ctx, probed)
 }
 
 // verifyDiskFallback is the probe's root disk when neither --disk nor a tier

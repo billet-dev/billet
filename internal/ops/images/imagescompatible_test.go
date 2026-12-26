@@ -257,15 +257,17 @@ type fakeCompatibleStore struct {
 	// store is the store this client binds a check to (#2397), and bound the store each contract read ran bound to.
 	store string
 	bound []string
-	// unverified is a generation imported and never booted.
+	// unverified leaves the generation without its mark.
 	unverified bool
+	// floats answers the generation as the newest `@verified` could resolve to.
+	floats bool
 }
 
 // noBootAsked is the boot of a check that needs none.
 func noBootAsked(t *testing.T) guestBoot {
 	t.Helper()
 
-	return func(_ context.Context, exact string) error {
+	return func(_ context.Context, exact string, _ unpromotedProbe) error {
 		t.Errorf("%s was booted", exact)
 
 		return nil
@@ -314,7 +316,13 @@ func (f *fakeCompatibleStore) NewestVerifiedForContract(context.Context, string,
 }
 
 func (f *fakeCompatibleStore) NewestForContract(context.Context, string, string) (ceph.Generation, bool, error) {
-	return ceph.Generation{}, false, nil
+	if !f.floats {
+		return ceph.Generation{}, false, nil
+	}
+
+	gen, _ := ceph.ParseGeneration(f.generation)
+
+	return gen, true, nil
 }
 
 func (f *fakeCompatibleStore) NewestVerified(context.Context, string) (ceph.Generation, bool, error) {
