@@ -14,7 +14,7 @@ Very little. Fifty idle control planes of six tiers each, on one 8 vCPU host, me
 | All fifty | 0.03 cores | 0.04 cores |
 | PostgreSQL connections per plane | none | 4 |
 
-One target's long polls share one connection, however many tiers it has (against the fake; real GitHub's count was not sampled). Billet's own part of a restart is small, under 0.1 s a plane, but **a control plane that is killed leaves its message sessions open, and the next one waits for GitHub to expire them, about 68 s on one real deployment**. A clean stop closes them. Queued jobs wait; none is lost. A connected node's cost is not in these numbers.
+One target's long polls share one connection, however many tiers it has (against the fake; real GitHub's count was not sampled). Billet's own part of a restart is small, under 0.1 s a plane, but **a control plane that is killed leaves its message sessions open, and the next one waits for GitHub to expire them, about 68 s on one real deployment**. A clean stop closes them. Queued jobs wait, and after a stop of some minutes they can [wait longer than the restart](../operating/upgrades.md#jobs-can-stay-queued-after-a-stop-of-some-minutes). A connected node's cost is not in these numbers.
 
 ## Connections to PostgreSQL
 

@@ -394,6 +394,12 @@ The Ansible role refuses its own binary transaction on a retained-node host befo
 
 The mark is raised even when there is nothing to install: finding the release already present is still acting on a decision, and accepting without raising it lets a delayed older instruction downgrade the machine. It is also read again *under* the claim, because the first read is of a file nothing was holding still.
 
+## Jobs can stay queued after a stop of some minutes
+
+When a tier has had no message session for some minutes, GitHub does not offer its waiting jobs to the new session. They stay queued, with billet polling and room free, until something else happens in the same organization. Measured on 2026-12-26: a gap of 45 seconds caused no wait, and a gap of 6 minutes always did ([U11](../reference/records/assignment-protocol.md#what-github-did)). An upgrade that copies and migrates a large ledger can take longer than that.
+
+Queuing any one job in the organization releases them all, within a few seconds in every run. The next push does it by itself. To avoid waiting for one, start a small workflow once the log says `opened this tier's message session` for every tier. A job queued before then does not help. If the waiting jobs are not assigned within a minute, queue one more, then cancel and re-run the ones that still wait.
+
 ## After it is killed, a control plane waits for its own session
 
 A message session is single-holder, and GitHub does not let a successor displace one an abandoned control plane left behind — measured against a real organization, not assumed. So a control plane that was killed rather than stopped cleanly finds its own session still outstanding and **waits for GitHub to expire it**, logging:
