@@ -52,6 +52,8 @@ func TestOnlyAMoveOrATurnLikeTheLastIsJoined(t *testing.T) {
 		"a turn back up":                {mouse, with(wheel, map[string]any{"deltaY": -30.0}), wheel, on, nil},
 		"a turn back across":            {mouse, with(wheel, map[string]any{"deltaX": 3.0}), with(wheel, map[string]any{"deltaX": -3.0}), on, nil},
 		"a sum past one turn's bound":   {mouse, with(wheel, map[string]any{"deltaY": 99_990.0}), wheel, on, nil},
+		"a turn down after one across":  {mouse, with(wheel, map[string]any{"deltaX": 30.0, "deltaY": 0.0}), wheel, on, nil},
+		"a turn across after one down":  {mouse, wheel, with(wheel, map[string]any{"deltaX": 30.0, "deltaY": 0.0}), on, nil},
 		"a turn with a button pressed":  {mouse, wheel, with(wheel, map[string]any{"buttons": 1}), on, nil},
 		"a move after a button changed": {mouse, move, with(move, map[string]any{"buttons": 0}), on, nil},
 		"a turn after a move":           {mouse, move, with(wheel, map[string]any{"button": "left", "buttons": 1}), on, nil},
@@ -602,4 +604,57 @@ func TestATouchsTimesNeverGoBack(t *testing.T) {
 			t.Errorf("what was handed over says %v, want %v", kept, want)
 		}
 	})
+}
+
+// AN ENDED VIEWER ACTS ON NOTHING, though it is still the holder until it has left: this one, which no
+// connection serves, never leaves.
+func TestAnEndedViewerActsOnNothing(t *testing.T) {
+	t.Parallel()
+
+	for _, ended := range []bool{false, true} {
+		t.Run(fmt.Sprintf("ended %v", ended), func(t *testing.T) {
+			t.Parallel()
+
+			synctest.Test(t, func(t *testing.T) {
+				in := holdInput(t, &fakeCaller{})
+
+				v, _ := in.h.join(true)
+				synctest.Wait()
+
+				if ended {
+					v.end()
+				}
+
+				in.h.dispatch(in.ctx, v, inputTarget{"T1", castDoc(in.h)}, "Input.insertText", map[string]any{"text": "a"})
+
+				if sent := len(in.did()) > 0; sent == ended {
+					t.Errorf("the page was sent its input: %v", sent)
+				}
+
+				in.h.addPage("S2", "T2", "", "")
+				synctest.Wait()
+
+				in.h.mu.Lock()
+				in.h.selected = "T1"
+				in.h.mu.Unlock()
+
+				in.h.choose(v, "T2")
+
+				in.h.mu.Lock()
+				if in.h.holder != v {
+					t.Error("it is not the holder, so nothing here was asked of its end")
+				}
+
+				if chose := in.h.selected == "T2"; chose == ended {
+					t.Errorf("it chose the page: %v", chose)
+				}
+				in.h.mu.Unlock()
+
+				in.h.leave(v)
+
+				_ = in.node.Close()
+				<-in.served
+			})
+		})
+	}
 }

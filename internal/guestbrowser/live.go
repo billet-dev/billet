@@ -212,6 +212,16 @@ func newViewer(input bool) *viewer {
 		focus: make(chan []byte, 1), dialog: make(chan []byte, 1), ctrl: make(chan []byte, viewerControl), done: make(chan struct{})}
 }
 
+// ended says whether v has ended.
+func (v *viewer) ended() bool {
+	select {
+	case <-v.done:
+		return true
+	default:
+		return false
+	}
+}
+
 func (v *viewer) end() { v.once.Do(func() { close(v.done) }) }
 
 // latest leaves msg as the one waiting in slot, replacing any not yet written. Only
@@ -1136,12 +1146,16 @@ func (h *hub) close() {
 	h.poke()
 }
 
+// actsLocked says whether v may act on the page: it holds the input and has not ended. Asked as each
+// thing is done, since an ended viewer is still the holder until it has left.
+func (h *hub) actsLocked(v *viewer) bool { return v.input && h.holder == v && !v.ended() }
+
 // choose watches the page target, if there is one and v holds input.
 func (h *hub) choose(v *viewer, target string) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 
-	if !v.input || h.holder != v {
+	if !h.actsLocked(v) {
 		return
 	}
 
@@ -1179,7 +1193,7 @@ func (h *hub) dispatch(ctx context.Context, v *viewer, ev inputTarget, method st
 
 		p, ok := h.castingLocked()
 
-		return ok && p.session == session && p.shown && p.dialog == nil && v.input && h.holder == v &&
+		return ok && p.session == session && p.shown && p.dialog == nil && h.actsLocked(v) &&
 			ev.page == p.target && ev.doc == p.doc
 	}
 
@@ -1503,6 +1517,7 @@ func writeViewer(conn net.Conn, v *viewer) {
 // reading, and all of it is over when readViewer returns.
 func readViewer(ctx context.Context, conn net.Conn, h *hub, v *viewer) {
 	queue, acted := newInputQueue(), make(chan struct{})
+	began := time.Now()
 
 	go func() {
 		defer close(acted)
@@ -1573,9 +1588,10 @@ func readViewer(ctx context.Context, conn net.Conn, h *hub, v *viewer) {
 		}
 
 		// WHEN IT CAME, not when its turn does: Chrome reads a flick's speed from its moves' times, and
-		// those that waited are sent at none of the finger's (#2600).
+		// those that waited are sent at none of the finger's (#2600). BY WHAT PASSED SINCE THE VIEWER CAME,
+		// not by the wall clock, which may be set while a finger is down.
 		if p, ok := params.(map[string]any); ok && kind == kindTouch {
-			p["timestamp"] = float64(time.Now().UnixMicro()) / 1e6
+			p["timestamp"] = float64(began.Add(time.Since(began)).UnixMicro()) / 1e6
 		}
 
 		queue.put(queuedInput{target: target, method: method, params: params})

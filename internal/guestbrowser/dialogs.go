@@ -187,7 +187,7 @@ func (h *hub) answerDialog(ctx context.Context, v *viewer, payload []byte) {
 		defer h.mu.Unlock()
 
 		p, ok := h.currentLocked()
-		if !ok || !v.input || h.holder != v || p.target != a.Page || p.dialog == nil || p.dialog.id != a.ID {
+		if !ok || !h.actsLocked(v) || p.target != a.Page || p.dialog == nil || p.dialog.id != a.ID {
 			return false
 		}
 

@@ -201,7 +201,9 @@ func TestRealChromeJoinsTheInputABusyPageKeepsWaiting(t *testing.T) {
 			send(kindTouch, map[string]any{"type": "end", "points": []map[string]any{}})
 
 			// SETTLED once it has stood still for a second and a half, a page still busy with it aside.
-			for settled, deadline := 0, time.Now().Add(20*time.Second); settled < 5 && time.Now().Before(deadline); {
+			settled := 0
+
+			for deadline := time.Now().Add(20 * time.Second); settled < 5 && time.Now().Before(deadline); {
 				time.Sleep(300 * time.Millisecond)
 
 				was := to
@@ -215,6 +217,10 @@ func TestRealChromeJoinsTheInputABusyPageKeepsWaiting(t *testing.T) {
 
 			r.eval(t, session, `window.got`, &g)
 			t.Logf("flick: a finger's 300 px scrolled %.0f px, in %d moves", to-from, g.Touches)
+
+			if settled < 5 {
+				t.Error("the page had not stood still 20 s after the flick")
+			}
 
 			if to-from < 250 {
 				t.Errorf("a flick of 300 px scrolled %.0f px", to-from)

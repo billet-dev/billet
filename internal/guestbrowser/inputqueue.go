@@ -9,8 +9,8 @@ import (
 
 // maxQueued is how many of a viewer's inputs wait at once. One more is held by the reader, which reads
 // nothing after it until one has gone, so a viewer that sends faster than the page takes is held back by
-// its connection.
-const maxQueued = 64
+// its connection. FEW ARE ENOUGH, since what a person sends fast is joined to the last of them.
+const maxQueued = 8
 
 // queuedInput is one thing a viewer asked for, waiting its turn: an input event, or act, which is
 // anything else done in the same order (a choice of page, a dialog's answer).
@@ -25,8 +25,8 @@ type queuedInput struct {
 //
 // WHAT WAITS IS JOINED, WHERE A BROWSER WOULD JOIN IT (#2600): each input waits for the page to have taken
 // the one before, so on a busy page the turns of a wheel queued for seconds after the person stopped. An
-// input is joined only to the one waiting right before it, never to one already being dispatched, so a page
-// that keeps up is sent every one of them.
+// input is joined only to the one waiting right before it, never to one already being dispatched, so what a
+// page has taken by the time the next comes is sent as it was.
 type inputQueue struct {
 	mu      sync.Mutex
 	changed *sync.Cond
@@ -166,7 +166,8 @@ func joinInputs(last, next queuedInput) (queuedInput, bool) {
 		dx, okX := addTurns(a["deltaX"], b["deltaX"])
 		dy, okY := addTurns(a["deltaY"], b["deltaY"])
 
-		if !okX || !okY {
+		// NOR ONE ACROSS WITH ONE DOWN: a page may take each its own way, and would be given one of both.
+		if !okX || !okY || across(a) != across(b) {
 			return queuedInput{}, false
 		}
 
@@ -178,6 +179,14 @@ func joinInputs(last, next queuedInput) (queuedInput, bool) {
 	}
 
 	return queuedInput{}, false
+}
+
+// across says a turn is more across than down.
+func across(turn map[string]any) bool {
+	x, _ := turn["deltaX"].(float64) //nolint:errcheck // addTurns refuses what is no number
+	y, _ := turn["deltaY"].(float64) //nolint:errcheck // as above
+
+	return math.Abs(x) > math.Abs(y)
 }
 
 func sameIn(a, b map[string]any, keys ...string) bool {

@@ -546,7 +546,7 @@ func (h *hub) answerSignIn(ctx context.Context, v *viewer, a dialogAnswer) bool 
 	h.mu.Lock()
 
 	p, ok := h.currentLocked()
-	if !ok || p.dialog != nil || !v.input || h.holder != v || p.target != a.Page {
+	if !ok || p.dialog != nil || !h.actsLocked(v) || p.target != a.Page {
 		h.mu.Unlock()
 
 		return false
