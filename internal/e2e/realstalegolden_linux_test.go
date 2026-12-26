@@ -5,6 +5,7 @@ import (
 	"crypto/rand"
 	"encoding/hex"
 	"encoding/json"
+	"fmt"
 	"log/slog"
 	"os/exec"
 	"slices"
@@ -212,6 +213,16 @@ func (oneSet) JITConfig(_ context.Context, _ int, runnerName, _ string) (node.Re
 	return mintedFor(runnerName), nil
 }
 
+// ValidateTrustedRunnerGroup vouches for the one group and allowlist the test's tier names, as the plane does for a
+// trusted tier before its runner is registered.
+func (oneSet) ValidateTrustedRunnerGroup(_ context.Context, tier, group string, workflows []string) error {
+	if tier != "real-stale" || group != "trusted" || len(workflows) != 1 {
+		return fmt.Errorf("the node asked about %s's group %q and %v", tier, group, workflows)
+	}
+
+	return nil
+}
+
 func (oneSet) RemoveRunner(context.Context, string, int64, string) error { return nil }
 
 func (oneSet) EnsureRunnerRemoved(context.Context, string) error { return nil }
@@ -259,7 +270,7 @@ func (env *realRootPool) cloneGenerations(t *testing.T, image string, names ...s
 	from, generation, _ := strings.Cut(env.image, "@")
 	pool := env.cephCfg.ImagePool + "/"
 
-	must("clone", "--rbd-default-clone-format", "2", pool+env.image, pool+image)
+	must("clone", pool+env.image, pool+image)
 
 	var recorded map[string]string
 	if err := json.Unmarshal(must("--format", "json", "image-meta", "list", pool+from), &recorded); err != nil {
