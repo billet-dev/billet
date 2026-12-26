@@ -1129,6 +1129,8 @@
           The billet upgrade failed {{
             'after its durable commit; committed state was finalized without rollback'
             if billet_upgrade_commit_state.stat.exists
+            else 'before its durable commit; nothing ran here before it, and what it installed was removed'
+            if not billet_upgrade_manifest.binary_existed | bool
             else 'before its durable commit; the previous binary, configuration, units, ledger, enablement, and active service state were restored'
           }}. {{ billet_rollback_node_left_stopped | default('') }}{{ ' ' if billet_rollback_node_left_stopped | default('') else ''
           }}The recovery copy remains at {{ billet_upgrade_recovery_dir }}.

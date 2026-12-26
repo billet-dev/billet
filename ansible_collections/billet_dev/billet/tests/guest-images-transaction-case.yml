@@ -78,7 +78,8 @@
     billet_upgrade_manifest:
       binary_existed: true
       server_was_active: true
-      node_was_active: "{{ billet_service_state_before_upgrade.results[1].rc == 0 }}"
+      node_was_active: >-
+        {{ billet_images_case.decided is not defined and billet_service_state_before_upgrade.results[1].rc == 0 }}
       candidate_server_active: true
       candidate_node_active: true
       server_enablement: enabled
@@ -103,6 +104,27 @@
 
     - name: Run the role's tasks
       ansible.builtin.include_tasks: "{{ billet_images_work.path }}/tasks/images.yml"
+      when: billet_images_case.decided is not defined
+
+    - name: Finish a transaction an earlier converge decided, as the role does before anything else
+      when: billet_images_case.decided is defined
+      vars:
+        billet_interrupted_upgrade: true
+      block:
+        - name: Leave what that converge had written
+          ansible.builtin.copy:
+            content: "{{ item.content }}"
+            dest: "{{ billet_images_host }}/recovery/{{ item.name }}"
+            mode: "0600"
+          loop:
+            - {name: commit.complete, content: "{{ billet_images_case.decided }}\n"}
+            - {name: node-stopped-for-network, content: "guest networking changed\n"}
+
+        - name: Recover the interrupted transaction
+          ansible.builtin.include_tasks: "{{ billet_images_work.path }}/tasks/upgrade-recover.yml"
+
+        - name: End the converge that recovered it
+          ansible.builtin.include_tasks: "{{ billet_images_work.path }}/tasks/upgrade-fresh-converge.yml"
   rescue:
     - name: Note how the transaction ended
       ansible.builtin.set_fact:
@@ -146,6 +168,18 @@
     - billet_images_case.rolled_back is not defined
     - billet_images_case.left_stopped is not defined
     - billet_images_case.held is not defined
+    - billet_images_case.decided is not defined
+
+- name: Hold a finished upgrade to a node that runs, with nothing said of an earlier one's
+  vars:
+    billet_images_after: "{{ billet_images_read.results[0].content | b64decode | from_json }}"
+  ansible.builtin.assert:
+    that:
+      - "'finished from its durable commit' in billet_images_failed and 'left stopped' not in billet_images_failed"
+      - billet_images_after.units['billet-node.service'].active
+      - not billet_images_left.results[0].stat.exists
+    fail_msg: "{{ billet_images_case.name }}: units {{ billet_images_after.units | to_json }}. It said: {{ billet_images_failed }}"
+  when: billet_images_case.decided | default('') == 'host upgrade committed'
 
 - name: Hold a stop nothing proved to a host left for a person
   ansible.builtin.assert:
@@ -178,7 +212,9 @@
     billet_images_after: "{{ billet_images_read.results[0].content | b64decode | from_json }}"
   ansible.builtin.assert:
     that:
-      - "'before its durable commit; the previous binary, configuration' in billet_images_failed"
+      - >-
+        ('was rolled back from' if billet_images_case.decided is defined
+         else 'before its durable commit; the previous binary, configuration') in billet_images_failed
       - "('billet-node.service is left stopped' in billet_images_failed) and (billet_images_case.left_stopped in billet_images_failed)"
       - billet_images_after.units['billet-server.service'].active and not billet_images_after.units['billet-node.service'].active
       - billet_images_after.units['billet-node.service'].enabled

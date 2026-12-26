@@ -74,7 +74,7 @@
           loop_control:
             label: "{{ item.file }}"
           vars:
-            billet_images_names: [upgrade-recover, upgrade-rollback, upgrade-finalize, node-ending, ending-answer,
+            billet_images_names: [upgrade-recover, upgrade-rollback, upgrade-finalize, upgrade-fresh-converge, node-ending, ending-answer,
                                   request-node-drain, release-node-drain, node-drain-owed, restore-provenance,
                                   ledger-tool, ledger-processes]
             billet_images_included: >-
@@ -120,6 +120,17 @@
                  | regex_findall(billet_images_command) | length)
                 == (lookup('ansible.builtin.file', billet_images_work.path + '/tasks/images.yml') | from_yaml | to_json
                  | regex_findall(billet_images_command) | length)
+
+        # WHY THE NODE WAS STOPPED IS ON THE DISK BEFORE ANYTHING NAMES THE TRANSACTION.
+        - name: Require the network stop's record to be flushed before the transaction is claimed
+          ansible.builtin.assert:
+            that:
+              - >-
+                billet_images_top.index('Record that this converge stopped the billet node to change guest networking')
+                < billet_images_top.index('Durably commit host-upgrade recovery inputs before publishing the pointer')
+              - >-
+                billet_images_top.index('Durably commit host-upgrade recovery inputs before publishing the pointer')
+                < billet_images_top.index("Stage this transaction's atomic host-upgrade claim")
 
         - name: Prove each case
           ansible.builtin.include_tasks: guest-images-transaction-case.yml
@@ -328,6 +339,16 @@
                 - prove the node drained
                 - stop billet-server.service
                 - start billet-server.service
+            - name: a rollback decided by a converge that then died, finished by the next one
+              node_stopped: true
+              decided: host rollback committed
+              left_stopped: stopped it to change guest networking
+              log: []
+            - name: an upgrade committed by a converge that then died, finished by the next one
+              node_stopped: true
+              decided: host upgrade committed
+              log:
+                - start billet-node.service
           loop_control:
             loop_var: billet_images_case
             label: "{{ billet_images_case.name }}"
