@@ -1279,31 +1279,9 @@ jobs:
           # The host role's guest-network tasks use ansible.posix.sysctl, and
           # the fresh-check parses the WHOLE role (static imports resolve
           # modules even for tasks a controller-only run skips), so bare
-          # ansible-core is not enough.
-          # --no-cache because the version is pinned exactly and the runner is
-          # fresh, so the galaxy response cache answers nothing this install
-          # needs and can only fail it: a partial entry ("Missing expected
-          # 'results' in ansible-galaxy cache") took out host-lifecycle (guard)
-          # before it ran a single gate, and galaxy's own diagnostic names this
-          # flag as the way out.
-          #
-          # BOUNDED RETRIES because galaxy.ansible.com is a third party this gate
-          # cannot do without and does not control: it answered 502 Bad Gateway on
-          # the very next run and took out host-lifecycle (policy) the same way,
-          # before any gate ran. Same treatment every apt call in these gates
-          # already gets. `until` consumes the status, so a failed attempt is a
-          # loop condition rather than something `set -e` ends the step on, and
-          # `timeout` bounds an attempt that hangs instead of answering.
-          posix="$(cat ansible_collections/billet_dev/billet/tests/ansible-posix-version)"
-          attempt=1
-          until timeout -k 10 120 ansible-galaxy collection install --no-cache "ansible.posix:$posix"; do
-            if [ "$attempt" -ge 5 ]; then
-              echo "galaxy did not serve ansible.posix:$posix after $attempt attempts" >&2
-              exit 1
-            fi
-            sleep $((attempt * 10))
-            attempt=$((attempt + 1))
-          done
+          # ansible-core is not enough. From Galaxy, or from its repository at
+          # the pinned release's commit when Galaxy does not serve it.
+          scripts/install-ansible-posix.sh
 
       # THE ROLE'S apt TASKS NEED PACKAGE LISTS, AND THE FLEET'S RUNNER SHIPS NONE:
       # the guest image build empties /var/lib/apt/lists. This update used to run
