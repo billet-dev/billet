@@ -23,13 +23,16 @@ import (
 type Host interface {
 	// StopNode stops the node so its compute drains. UNBOUNDED: a drain waits for
 	// the work already running for as long as it runs, and no elapsed time here
-	// may end a job.
-	StopNode(ctx context.Context) error
+	// may end a job. With drain, a node set to hand its compute over drains instead,
+	// and only a drain proves the stop; a node that is stopped already is judged by
+	// what its last process left.
+	StopNode(ctx context.Context, drain bool) error
 
 	// DownloadImages fetches and verifies what PrepareImages will need, while the host
-	// still serves, so its download is not downtime (#2558). It imports nothing and
-	// answers nothing, because PrepareImages downloads whatever is not here.
-	DownloadImages(ctx context.Context)
+	// still serves, so its download is not downtime (#2558). It imports nothing and boots
+	// nothing. True only where it was answered that this host's guest images need nothing,
+	// so PrepareImages has nothing to do; every failure is false.
+	DownloadImages(ctx context.Context) bool
 
 	// ReadLedgerAhead reads the ledger into this host's memory while its control plane
 	// still serves, so what the stopped steps read of it is not waited for on the disk
@@ -321,13 +324,19 @@ func advance(ctx context.Context, req Request, log *slog.Logger) error {
 			// gigabytes. Not on a resume, whose node may be stopped already.
 			began := time.Now()
 			if !j.Resumed {
-				host.DownloadImages(ctx)
+				j.ImagesSettled = host.DownloadImages(ctx)
 				j.took(PartDownloaded, began)
 
 				// ENDED WHILE IT DOWNLOADED, with nothing stopped yet: the node is not
 				// asked to drain under a context that cannot wait for it.
 				if err := ctx.Err(); err != nil {
 					return fmt.Errorf("%w: %w", errEndedAhead, err)
+				}
+
+				// ON THE DISK BEFORE THE STOP IT DECIDES, so a run that carries this one on
+				// neither asks again beside guests this stop left nor drains for nothing.
+				if err := j.Write(); err != nil {
+					return fmt.Errorf("recording what the guest images need: %w", err)
 				}
 			}
 
@@ -336,7 +345,11 @@ func advance(ctx context.Context, req Request, log *slog.Logger) error {
 			// THE NODE FIRST, so compute drains while the control plane is still
 			// there to record what happened to it. Stopping the server first would
 			// leave the node holding leases nothing is reading.
-			if err := host.StopNode(ctx); err != nil {
+			//
+			// AND IT DRAINS WHERE A GUEST IMAGE MAY BE BOOTED AFTER IT (#2644), even a node
+			// set to hand over: the guests a handoff leaves running would share the host's
+			// memory with that boot, which no lease accounts for.
+			if err := host.StopNode(ctx, !j.ImagesSettled); err != nil {
 				return err
 			}
 
@@ -362,7 +375,23 @@ func advance(ctx context.Context, req Request, log *slog.Logger) error {
 	}, {
 		step: StepImaged,
 		what: "pulling a guest generation the candidate accepts",
-		do:   host.PrepareImages,
+		do: func(ctx context.Context) error {
+			// NEVER ASKED AGAIN AFTER "NOTHING IS NEEDED": that node may have handed its
+			// guests over, and this question can boot one of its own beside them.
+			if j.ImagesSettled {
+				return nil
+			}
+
+			// A RUN THAT CARRIES ANOTHER ON PROVES THE DRAIN AGAIN, since the stop may be
+			// one a release before #2644 made, which a handoff passed.
+			if j.Resumed {
+				if err := host.StopNode(ctx, true); err != nil {
+					return err
+				}
+			}
+
+			return host.PrepareImages(ctx)
+		},
 	}, {
 		step: StepFenced,
 		what: "fencing the ledger",

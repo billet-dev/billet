@@ -195,6 +195,15 @@ type Journal struct {
 	// timed and what they add up to is no account of an upgrade.
 	Resumed bool `json:"resumed,omitempty"`
 
+	// ImagesSettled says the candidate answered, before the node's stop, that this host's
+	// guest images need nothing. Absent, a guest may be booted to judge or replace one, so
+	// the node's stop is a drain (#2644).
+	ImagesSettled bool `json:"images_settled,omitempty"`
+
+	// DrainRequested says this upgrade wrote the host's drain request and has not withdrawn
+	// it, which it does once the node's stop is judged. Another operation's is not marked.
+	DrainRequested bool `json:"drain_requested,omitempty"`
+
 	// Took is how long each part took, in the order they ended.
 	Took []PartTime `json:"took,omitempty"`
 }

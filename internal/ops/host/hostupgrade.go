@@ -2044,6 +2044,9 @@ type systemdHost struct {
 	staged   string
 	inspect  *lifeops.Inspector
 	converge *lifeops.Converger
+	// journal remembers a drain request this upgrade wrote, so a run that carries on one
+	// that died during the drain withdraws it.
+	journal *hostupgrade.Journal
 }
 
 // ledgerHost is the half of a host transaction that has nothing to do with the
@@ -2100,6 +2103,7 @@ func newSystemdHost(env cli.Env, cfg *config.Config, cfgPath, staged string,
 		staged:     staged,
 		inspect:    inspector,
 		converge:   lifeops.NewConverger(inspector),
+		journal:    journal,
 	}
 }
 
@@ -2155,12 +2159,26 @@ const uplinkRestartBound = 3*time.Minute + lifecycleDeadlineMargin
 // TimeoutStopSec kill ended exits 0 too. A drain is required when an operation
 // asked for one. An unproved stop fails the step, so the transaction rolls back
 // with nothing installed and leaves the node stopped for an acknowledgement.
-func (h *systemdHost) StopNode(ctx context.Context) error {
+//
+// WITH DRAIN, THE NODE IS ASKED TO (#2644): whether it hands over is the running
+// process's to decide, so the request is made whatever the configuration on disk says.
+func (h *systemdHost) StopNode(ctx context.Context, drain bool) error {
 	if h.cfg == nil || h.cfg.Node == nil {
 		return h.stop(ctx, nodeUnit)
 	}
 
-	how, err := stopNodeProved(ctx, h.converge, h.inspect, h.cfg, drainRequestedAt(nodeDrainRequestFile))
+	asked := drainRequestedAt(nodeDrainRequestFile)
+	if drain && !asked {
+		if err := h.requestDrain(); err != nil {
+			return err
+		}
+	}
+
+	// WITHDRAWN HOWEVER THE STOP ENDS: a node proved drained needs it no more, and one
+	// that was not is started over by nothing here that needs it to drain.
+	defer h.releaseDrain()
+
+	how, err := stopNodeProved(ctx, h.converge, h.inspect, h.cfg, drain || asked)
 	if err != nil {
 		return err
 	}
@@ -2168,6 +2186,41 @@ func (h *systemdHost) StopNode(ctx context.Context) error {
 	fmt.Fprintf(h.env.Stdout, "  %s\n", how)
 
 	return nil
+}
+
+// requestDrain asks the node to drain on its next stop. JOURNALED FIRST, so a run that
+// carries on one that died during the drain knows the request is this upgrade's; left
+// behind, it would make every later stop of this node a drain until the host reboots.
+func (h *systemdHost) requestDrain() error {
+	if h.journal != nil {
+		h.journal.DrainRequested = true
+
+		if err := h.journal.Write(); err != nil {
+			return fmt.Errorf("record that this upgrade asks the node to drain: %w", err)
+		}
+	}
+
+	return requestNodeDrain(nodeDrainRequestFile)
+}
+
+// releaseDrain withdraws the request this upgrade made, and no other's. A failure is only
+// said: a request left behind makes a later stop drain, which is slow and safe.
+func (h *systemdHost) releaseDrain() {
+	if h.journal == nil || !h.journal.DrainRequested {
+		return
+	}
+
+	if err := releaseNodeDrain(nodeDrainRequestFile); err != nil {
+		fmt.Fprintf(h.env.Stdout, "  %v; until it is removed, every stop of this node drains\n", err)
+
+		return
+	}
+
+	// NEITHER IS A JOURNAL THAT COULD NOT SAY SO: the step's own record is written next.
+	h.journal.DrainRequested = false
+	if err := h.journal.Write(); err != nil {
+		fmt.Fprintf(h.env.Stdout, "  could not record that the drain request was withdrawn: %v\n", err)
+	}
 }
 
 // StopServer stops the control plane, after the node's custody has settled.
@@ -2620,10 +2673,13 @@ func (h *systemdHost) PrepareImages(ctx context.Context) error {
 // --download-only refuses the flag, and every failure is only said: PrepareImages asks
 // again and downloads what is missing.
 //
+// TRUE ONLY WHERE THE CANDIDATE ANSWERED THAT NOTHING IS NEEDED (#2644), or this host
+// boots no such guest: then nothing asks again, and the node may hand its guests over.
+//
 // NOTHING IS BOOTED HERE, since a compatibility boot runs beside the node's jobs and
 // promotes what passes. And ONE DOWNLOAD SERVES THEM ALL: a release publishes one image a
 // machine, whatever name a tier gives it, and the first pull to import it removes the parts.
-func (h *systemdHost) DownloadImages(ctx context.Context) {
+func (h *systemdHost) DownloadImages(ctx context.Context) bool {
 	// BOUNDED, since it reads the image store and boots nothing, and a store that does not
 	// answer must not hold back an upgrade that needs nothing of it yet.
 	asking, answered := context.WithTimeout(ctx, aheadQuestionBound)
@@ -2633,11 +2689,11 @@ func (h *systemdHost) DownloadImages(ctx context.Context) {
 	if err != nil {
 		fmt.Fprintf(h.env.Stdout, "  no guest image was downloaded ahead of the stop: %v\n", err)
 
-		return
+		return false
 	}
 
 	if len(names) == 0 {
-		return
+		return true
 	}
 
 	fmt.Fprintf(h.env.Stdout, "  downloading %s while this host still serves\n", names[0])
@@ -2649,7 +2705,7 @@ func (h *systemdHost) DownloadImages(ctx context.Context) {
 		fmt.Fprintf(h.env.Stdout, "  %s was not downloaded ahead of the stop, so its pull downloads "+
 			"what is missing with the services stopped: %v\n", names[0], err)
 
-		return
+		return false
 	}
 
 	fmt.Fprintf(h.env.Stdout, "  %s was downloaded before the services stop (%s)\n", names[0],
@@ -2659,6 +2715,8 @@ func (h *systemdHost) DownloadImages(ctx context.Context) {
 		fmt.Fprintf(h.env.Stdout, "  its pull uses that download up, so %s will be downloaded with the "+
 			"services stopped\n", strings.Join(names[1:], ", "))
 	}
+
+	return false
 }
 
 // imagesToRefresh is each image this host boots that needs a generation the candidate

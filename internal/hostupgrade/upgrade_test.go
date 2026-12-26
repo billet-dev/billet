@@ -36,6 +36,11 @@ type fakeHost struct {
 	onFail func()
 	// onDownload runs as the images are downloaded ahead of the stop.
 	onDownload func()
+	// imagesSettled is what DownloadImages answers, and drains is what each StopNode was told.
+	imagesSettled bool
+	drains        []bool
+	// onStopNode runs as the node is stopped.
+	onStopNode func()
 	// takes is how long an operation sleeps before it answers.
 	takes map[string]time.Duration
 
@@ -50,12 +55,14 @@ func (h *fakeHost) ReadLedgerAhead(context.Context) {
 }
 
 // DownloadImages has none either.
-func (h *fakeHost) DownloadImages(context.Context) {
+func (h *fakeHost) DownloadImages(context.Context) bool {
 	h.did = append(h.did, "download-images")
 	time.Sleep(h.takes["download-images"])
 	if h.onDownload != nil {
 		h.onDownload()
 	}
+
+	return h.imagesSettled
 }
 
 func (h *fakeHost) record(what string) error {
@@ -81,7 +88,15 @@ func (h *fakeHost) record(what string) error {
 	return nil
 }
 
-func (h *fakeHost) StopNode(context.Context) error   { return h.record("stop-node") }
+func (h *fakeHost) StopNode(_ context.Context, drain bool) error {
+	h.drains = append(h.drains, drain)
+	if h.onStopNode != nil {
+		h.onStopNode()
+	}
+
+	return h.record("stop-node")
+}
+
 func (h *fakeHost) StopServer(context.Context) error { return h.record("stop-server") }
 func (h *fakeHost) HideBinary(context.Context) error { return h.record("hide-binary") }
 func (h *fakeHost) PrepareImages(context.Context) error {
@@ -798,5 +813,77 @@ func TestAFailedImagePullRollsBackBeforeTheFence(t *testing.T) {
 		if !slices.Contains(h.did, want) {
 			t.Errorf("the rollback did not %s:\n  %v", want, h.did)
 		}
+	}
+}
+
+// A NODE SET TO HAND OVER LEAVES ITS GUESTS RUNNING, and the question after its stop can boot
+// one beside them (#2644). So the stop drains unless the candidate answered that nothing is
+// needed, and after that answer nothing asks again. The answer is on the disk before the stop
+// it decides.
+func TestTheNodeDrainsUnlessNoGuestImageIsNeeded(t *testing.T) {
+	for name, settled := range map[string]bool{"nothing needed": true, "anything else": false} {
+		t.Run(name, func(t *testing.T) {
+			j := newJournal(t)
+			h := &fakeHost{imagesSettled: settled}
+
+			var recorded *Journal
+			h.onStopNode = func() {
+				var err error
+				if recorded, err = ReadJournal(j.Dir); err != nil {
+					t.Errorf("read the journal at the node's stop: %v", err)
+				}
+			}
+
+			if err := run(t, j, h); err != nil {
+				t.Fatal(err)
+			}
+
+			if !slices.Equal(h.drains, []bool{!settled}) {
+				t.Errorf("the node was stopped with drain %v, want one stop with %v", h.drains, !settled)
+			}
+			if asked := slices.Contains(h.did, "prepare-images"); asked == settled {
+				t.Errorf("the images were prepared after the stop: %v, want %v", asked, !settled)
+			}
+			if recorded == nil || recorded.ImagesSettled != settled {
+				t.Errorf("at the stop the journal held %+v, want images_settled %v", recorded, settled)
+			}
+		})
+	}
+}
+
+// A RUN THAT CARRIES ANOTHER ON PAST ITS STOP proves the drain before anything may boot, since a
+// release before #2644 let a handoff pass, and refuses where it cannot. One whose images were
+// settled asks nothing.
+func TestAResumedUpgradeProvesTheDrainBeforeItAsksAboutImages(t *testing.T) {
+	for name, tc := range map[string]struct {
+		settled bool
+		failAt  string
+		drains  []bool
+		asked   bool
+	}{
+		"settled":            {settled: true},
+		"drained":            {drains: []bool{true}, asked: true},
+		"handed over before": {failAt: "stop-node", drains: []bool{true}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			j := newJournal(t)
+			j.Resumed, j.ImagesSettled = true, tc.settled
+			if err := j.Advance(StepStopped); err != nil {
+				t.Fatal(err)
+			}
+
+			h := &fakeHost{failAt: tc.failAt}
+			err := runUnwinding(t, j, h)
+
+			if (tc.failAt != "") != errors.Is(err, ErrRolledBack) {
+				t.Errorf("the resumed upgrade answered %v", err)
+			}
+			if !slices.Equal(h.drains, tc.drains) {
+				t.Errorf("the node was stopped with drain %v, want %v", h.drains, tc.drains)
+			}
+			if asked := slices.Contains(h.did, "prepare-images"); asked != tc.asked {
+				t.Errorf("the images were prepared: %v, want %v", asked, tc.asked)
+			}
+		})
 	}
 }

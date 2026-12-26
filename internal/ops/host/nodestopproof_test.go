@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	"github.com/billet-dev/billet/internal/config"
+	"github.com/billet-dev/billet/internal/hostupgrade"
 	"github.com/billet-dev/billet/internal/lifeops"
 	"github.com/billet-dev/billet/internal/nodeending"
 )
@@ -134,7 +135,7 @@ func TestTheUpgradesNodeStopIsProvedByItsEnding(t *testing.T) {
 				writeFile(t, nodeDrainRequestFile, "drain\n", 0o644)
 			}
 
-			err := h.host.StopNode(t.Context())
+			err := h.host.StopNode(t.Context(), false)
 
 			switch {
 			case tc.wantErr == "" && err != nil:
@@ -182,6 +183,71 @@ func TestTheUpgradeStartsTheNodeOnlyOverAProvedEnding(t *testing.T) {
 	}
 }
 
+// ASKED TO DRAIN, THE UPGRADE WRITES THE REQUEST THE NODE READS AS IT STOPS (#2644), requires the
+// drain, and withdraws the request however the stop ends; one another operation wrote stays. A
+// request a run that died left is its successor's to withdraw.
+func TestTheUpgradeAsksTheNodeToDrainAndWithdrawsIt(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		ending   nodeending.Ending
+		leftover string // whose request is there before the stop: "", "another's" or "ours"
+		wantErr  string
+	}{
+		{"it drains", nodeending.Drained, "", ""},
+		{"it hands over all the same", nodeending.HandedOff, "", "required a drain"},
+		{"another operation asked too", nodeending.Drained, "another's", ""},
+		{"a run that died asked", nodeending.Drained, "ours", ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h := newStopProofHost(t, cleanAfter)
+			h.record(t, tc.ending)
+
+			dir := t.TempDir()
+			prev := nodeDrainRequestFile
+			nodeDrainRequestFile = filepath.Join(dir, "drain")
+			t.Cleanup(func() { nodeDrainRequestFile = prev })
+
+			// What the node finds as it is stopped.
+			systemctl := filepath.Join(filepath.Dir(h.state), "systemctl")
+			body, err := os.ReadFile(systemctl)
+			if err != nil {
+				t.Fatal(err)
+			}
+			seen := filepath.Join(dir, "seen")
+			writeFile(t, systemctl, strings.Replace(string(body), "stop) ",
+				`stop) [ -e "`+nodeDrainRequestFile+`" ] && : >"`+seen+`"; `, 1), 0o755)
+
+			h.host.journal = &hostupgrade.Journal{Dir: t.TempDir(), Step: hostupgrade.StepStaged,
+				DrainRequested: tc.leftover == "ours"}
+			if tc.leftover != "" {
+				writeFile(t, nodeDrainRequestFile, "drain\n", 0o644)
+			}
+
+			err = h.host.StopNode(t.Context(), true)
+			if (tc.wantErr == "") != (err == nil) || err != nil && !strings.Contains(err.Error(), tc.wantErr) {
+				t.Errorf("StopNode = %v, want %q", err, tc.wantErr)
+			}
+			if _, err := os.Stat(seen); err != nil {
+				t.Errorf("the node was stopped with no request to drain: %v", err)
+			}
+
+			_, err = os.Stat(nodeDrainRequestFile)
+			if kept := err == nil; kept != (tc.leftover == "another's") {
+				t.Errorf("after the stop the request is there: %v (%v)", kept, err)
+			}
+
+			j, err := hostupgrade.ReadJournal(h.host.journal.Dir)
+			if tc.leftover == "another's" {
+				if err == nil {
+					t.Errorf("the journal took another operation's request for its own: %+v", j)
+				}
+			} else if err != nil || j.DrainRequested {
+				t.Errorf("the journal reads %+v, %v, want the request withdrawn", j, err)
+			}
+		})
+	}
+}
+
 // A NODE ALREADY STOPPED IS JUDGED BY WHAT ITS LAST PROCESS LEFT: a retried
 // upgrade over a node an earlier attempt stopped unproved is refused again,
 // with nothing stopped; one that drained passes.
@@ -199,7 +265,7 @@ func TestTheUpgradeJudgesANodeThatWasAlreadyStopped(t *testing.T) {
 			writeFile(t, h.state, timedOutAfter, 0o644)
 			h.record(t, tc.ending)
 
-			err := h.host.StopNode(t.Context())
+			err := h.host.StopNode(t.Context(), false)
 
 			switch {
 			case tc.wantErr == "" && err != nil:
@@ -222,7 +288,7 @@ func TestAnUnansweredJobIsNotNoJob(t *testing.T) {
 	writeFile(t, h.state, "ActiveState=inactive\nSubState=dead\nResult=success\nMainPID=0\nInvocationID=\n", 0o644)
 	h.record(t, nodeending.Drained)
 
-	if err := h.host.StopNode(t.Context()); err == nil || !strings.Contains(err.Error(), "did not answer Job") {
+	if err := h.host.StopNode(t.Context(), false); err == nil || !strings.Contains(err.Error(), "did not answer Job") {
 		t.Fatalf("StopNode with Job unanswered = %v, want could-not-tell", err)
 	}
 }
