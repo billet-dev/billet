@@ -25,8 +25,9 @@ const scrollPage = `<!doctype html><meta name=viewport content="width=device-wid
 <input id=s class=at type=range min=0 max=1000 value=0><div id=d class=at draggable=true></div><div id=z class=at></div><div id=p class=at></div>
 <script>
 const busy = +new URLSearchParams(location.search).get("busy");
-window.got = {turned: 0, turns: 0, at: 0, path: [], up: 0, dropped: 0, touches: 0};
+window.got = {turned: 0, turns: 0, at: 0, path: [], up: 0, dropped: 0, touches: 0, lifts: 0};
 addEventListener("wheel", (e) => { got.turned += e.deltaY; got.turns++; got.at = Date.now(); }, {passive: false});
+addEventListener("touchend", () => got.lifts++);
 addEventListener("touchmove", () => { got.touches++; got.at = Date.now(); }, {passive: false});
 z.ondragover = (e) => e.preventDefault();
 z.ondrop = (e) => { e.preventDefault(); got.dropped++; };
@@ -122,6 +123,7 @@ func TestRealChromeJoinsTheInputABusyPageKeepsWaiting(t *testing.T) {
 				Up      int          `json:"up"`
 				Dropped int          `json:"dropped"`
 				Touches int          `json:"touches"`
+				Lifts   int          `json:"lifts"`
 			}
 
 			// until reads the page until done, for at most thirty seconds.
@@ -200,6 +202,8 @@ func TestRealChromeJoinsTheInputABusyPageKeepsWaiting(t *testing.T) {
 
 			send(kindTouch, map[string]any{"type": "end", "points": []map[string]any{}})
 
+			until("the flick's lift", func(g got) bool { return g.Lifts == 1 })
+
 			// SETTLED once it has stood still for a second and a half, a page still busy with it aside.
 			settled := 0
 
@@ -264,8 +268,13 @@ func frameOfTheDocumentNow(t *testing.T, r *realEngine, addr string) frameMeta {
 
 		meta, _ := parseFrame(t, frameBytes(kind, payload))
 
-		for casting().doc == meta.Doc && time.Now().Before(deadline) {
-			if casting().shown {
+		for time.Now().Before(deadline) {
+			now := casting()
+			if now.doc != meta.Doc {
+				break
+			}
+
+			if now.shown {
 				return meta
 			}
 

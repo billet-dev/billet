@@ -34,10 +34,13 @@ type inputQueue struct {
 	// closed takes no more, and what waits is still dispatched; dropped is a viewer that has ended, and
 	// nothing more of its is.
 	closed, dropped bool
+	// ended is closed as its viewer ends, which may be before it is dropped.
+	ended <-chan struct{}
 }
 
-func newInputQueue() *inputQueue {
-	q := &inputQueue{}
+// newInputQueue is the queue of a viewer that ends as ended closes.
+func newInputQueue(ended <-chan struct{}) *inputQueue {
+	q := &inputQueue{ended: ended}
 	q.changed = sync.NewCond(&q.mu)
 
 	return q
@@ -96,12 +99,19 @@ func (q *inputQueue) endsInMoves() bool {
 
 func isTouch(in queuedInput) bool { return in.method == "Input.dispatchTouchEvent" }
 
-// take is the next input, waiting for one, or false once there will be none.
+// take is the next input, waiting for one, or false once there will be none. AN ENDED VIEWER'S NEXT IS NOT
+// BEGUN, its queue dropped yet or not; the one already begun is finished, or a key's lift might be lost.
 func (q *inputQueue) take() (queuedInput, bool) {
 	q.mu.Lock()
 	defer q.mu.Unlock()
 
 	for {
+		select {
+		case <-q.ended:
+			return queuedInput{}, false
+		default:
+		}
+
 		switch {
 		case q.dropped:
 			return queuedInput{}, false

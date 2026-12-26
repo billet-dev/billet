@@ -187,7 +187,7 @@ func (h *hub) answerAccounts(ctx context.Context, v *viewer, a dialogAnswer) boo
 		defer h.mu.Unlock()
 
 		p, ok := h.currentLocked()
-		if !ok || !h.actsLocked(v) || p.target != a.Page || p.dialog != nil || h.signInLocked(p.target) != nil {
+		if !ok || !v.input || h.holder != v || p.target != a.Page || p.dialog != nil || h.signInLocked(p.target) != nil {
 			return false
 		}
 

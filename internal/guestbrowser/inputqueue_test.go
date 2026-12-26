@@ -151,6 +151,8 @@ func (in *heldInput) did() []string {
 			got = append(got, fmt.Sprintf("%v %v,%v %v", p["type"], p["x"], p["y"], p["deltaY"]))
 		case "Input.insertText":
 			got = append(got, fmt.Sprintf("text %v", p["text"]))
+		case "Input.dispatchKeyEvent":
+			got = append(got, fmt.Sprintf("%v %v", p["type"], p["key"]))
 		}
 	}
 
@@ -289,7 +291,7 @@ func TestAFullQueueHoldsItsReaderBack(t *testing.T) {
 			return queuedInput{method: "Input.insertText", params: map[string]any{"text": fmt.Sprint(i)}}
 		}
 
-		q := newInputQueue()
+		q := newInputQueue(nil)
 		for i := range maxQueued {
 			q.put(text(i))
 		}
@@ -371,7 +373,7 @@ func TestAWaitingFingerKeepsItsLastTwoMovesAndTheirTimes(t *testing.T) {
 
 			at, ok := p["timestamp"].(float64)
 			if !ok {
-				t.Fatalf("%v says no time it came", p["type"])
+				t.Errorf("%v says no time it came", p["type"])
 			}
 
 			y := any("-")
@@ -513,7 +515,7 @@ func TestAnOwedTouchEndIsNotSentAnEarlierTime(t *testing.T) {
 
 			at, ok := p["timestamp"].(float64)
 			if !ok {
-				t.Fatalf("%v says no time it came", p["type"])
+				t.Errorf("%v says no time it came", p["type"])
 			}
 
 			got = append(got, fmt.Sprintf("%v +%.0fs", p["type"], at-float64(began.Unix())))
@@ -606,55 +608,82 @@ func TestATouchsTimesNeverGoBack(t *testing.T) {
 	})
 }
 
-// AN ENDED VIEWER ACTS ON NOTHING, though it is still the holder until it has left: this one, which no
-// connection serves, never leaves.
-func TestAnEndedViewerActsOnNothing(t *testing.T) {
+// AN ENDED VIEWER'S NEXT INPUT IS NOT BEGUN, though nothing has dropped its queue yet.
+func TestAnEndedViewersNextInputIsNotBegun(t *testing.T) {
 	t.Parallel()
 
-	for _, ended := range []bool{false, true} {
-		t.Run(fmt.Sprintf("ended %v", ended), func(t *testing.T) {
-			t.Parallel()
+	ended := make(chan struct{})
+	q := newInputQueue(ended)
 
-			synctest.Test(t, func(t *testing.T) {
-				in := holdInput(t, &fakeCaller{})
+	for i := range 2 {
+		q.put(queuedInput{method: "Input.insertText", params: map[string]any{"text": fmt.Sprint(i)}})
+	}
 
-				v, _ := in.h.join(true)
+	if _, ok := q.take(); !ok {
+		t.Fatal("nothing was taken before it ended")
+	}
+
+	close(ended)
+
+	if in, ok := q.take(); ok {
+		t.Errorf("took %+v once it had ended", in)
+	}
+}
+
+// A KEY'S LIFT ALREADY BEGUN AS ITS VIEWER ENDS IS SENT, or the key would stay down.
+func TestALiftBegunAsItsViewerEndsIsSent(t *testing.T) {
+	t.Parallel()
+
+	synctest.Test(t, func(t *testing.T) {
+		in := holdInput(t, &fakeCaller{})
+		v, _ := in.h.join(true)
+		synctest.Wait()
+
+		target := inputTarget{"T1", castDoc(in.h)}
+
+		in.h.dispatch(in.ctx, v, target, "Input.dispatchKeyEvent", map[string]any{"type": "keyDown", "key": "a"})
+		v.end()
+		in.h.dispatch(in.ctx, v, target, "Input.dispatchKeyEvent", map[string]any{"type": "keyUp", "key": "a"})
+
+		if did, want := in.did(), []string{"keyDown a", "keyUp a"}; !slices.Equal(did, want) {
+			t.Errorf("the page was sent %q, want %q", did, want)
+		}
+
+		in.h.leave(v)
+
+		_ = in.node.Close()
+		<-in.served
+	})
+}
+
+// NOR IS WHAT ITS VIEWER SENT AND LEFT WAITING, the page answering the one before just as it ends. Many
+// times over, since which of the two is first is the scheduler's.
+func TestWhatAViewerLeavesWaitingIsNotBegunAsItEnds(t *testing.T) {
+	t.Parallel()
+
+	for range 300 {
+		synctest.Test(t, func(t *testing.T) {
+			answered := make(chan struct{})
+			in := holdInput(t, &fakeCaller{reply: map[string]chan struct{}{"Input.insertText": answered}})
+
+			in.h.mu.Lock()
+			v := in.h.holder
+			in.h.mu.Unlock()
+
+			for _, text := range []string{"a", "b"} {
+				in.send(t, kindText, fmt.Sprintf(`"text":%q`, text))
 				synctest.Wait()
+			}
 
-				if ended {
-					v.end()
-				}
+			v.end()
+			close(answered)
+			<-in.served
 
-				in.h.dispatch(in.ctx, v, inputTarget{"T1", castDoc(in.h)}, "Input.insertText", map[string]any{"text": "a"})
+			if did := in.did(); !slices.Equal(did, []string{"text a"}) {
+				t.Errorf("the page was sent %q, want the one already begun alone", did)
+			}
 
-				if sent := len(in.did()) > 0; sent == ended {
-					t.Errorf("the page was sent its input: %v", sent)
-				}
-
-				in.h.addPage("S2", "T2", "", "")
-				synctest.Wait()
-
-				in.h.mu.Lock()
-				in.h.selected = "T1"
-				in.h.mu.Unlock()
-
-				in.h.choose(v, "T2")
-
-				in.h.mu.Lock()
-				if in.h.holder != v {
-					t.Error("it is not the holder, so nothing here was asked of its end")
-				}
-
-				if chose := in.h.selected == "T2"; chose == ended {
-					t.Errorf("it chose the page: %v", chose)
-				}
-				in.h.mu.Unlock()
-
-				in.h.leave(v)
-
-				_ = in.node.Close()
-				<-in.served
-			})
+			_ = in.node.Close()
 		})
 	}
 }
