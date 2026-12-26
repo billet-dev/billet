@@ -121,7 +121,7 @@ func TestRealRefreshVerifiesWhatAnInterruptedOneLeft(t *testing.T) {
 	})
 
 	// THE IMAGE AS AN INTERRUPTED REFRESH LEFT IT: everything the source records of the generation, and the debt.
-	must("clone", "--rbd-default-clone-format", "2", cephCfg.ImagePool+"/"+source, spec)
+	must("clone", cephCfg.ImagePool+"/"+source, spec)
 
 	var recorded map[string]string
 	if err := json.Unmarshal(must("--format", "json", "image-meta", "list", cephCfg.ImagePool+"/"+from),
@@ -168,7 +168,9 @@ func TestRealRefreshVerifiesWhatAnInterruptedOneLeft(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if err := os.WriteFile(filepath.Join(dir, "kernels", kernelName), bytes, 0o600); err != nil {
+	// READABLE BY ANYONE, as a pull installs it: a jail's kernel is a link to this file, which its VMM opens as the
+	// jail's own uid.
+	if err := os.WriteFile(filepath.Join(dir, "kernels", kernelName), bytes, 0o644); err != nil {
 		t.Fatal(err)
 	}
 
