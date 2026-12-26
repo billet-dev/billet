@@ -1048,6 +1048,11 @@ func TestAdvertisingNothingAlsoRefusesWork(t *testing.T) {
 				t.Errorf("work arrived under a zero ceiling and nothing said so: %s",
 					logged.String())
 			}
+
+			if !strings.Contains(logged.String(),
+				`capacity=0 reason="a cap this control plane was started with"`) {
+				t.Errorf("nothing said why this tier advertises no capacity: %s", logged.String())
+			}
 		})
 	}
 }

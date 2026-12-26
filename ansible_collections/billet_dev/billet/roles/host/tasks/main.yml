@@ -1023,6 +1023,13 @@
     - name: Refuse a host whose Ceph is not the declared cluster before anything changes
       ansible.builtin.import_tasks: ceph-named.yml
 
+    # AND A LEDGER'S PARAMETER THIS ROLE'S OWN COMMANDS CAN READ (#2587), before
+    # this converge installs, configures or stops anything; ledger-parameter.yml says why
+    # as root, and which configurations are asked.
+    - name: Refuse a ledger parameter this host cannot read itself
+      ansible.builtin.import_tasks: ledger-parameter.yml
+      when: not billet_retirement_node_ordinary | bool
+
     - name: Admit concrete retained node operations before ordinary mutation
       ansible.builtin.import_tasks: retirement-node-preflight.yml
       when: billet_retirement_node_ordinary | bool

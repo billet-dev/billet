@@ -35,6 +35,7 @@ import (
 
 	"github.com/billet-dev/billet/internal/awscreds"
 	"github.com/billet-dev/billet/internal/awssig"
+	"github.com/billet-dev/billet/internal/httptransport"
 )
 
 const (
@@ -112,7 +113,7 @@ func New(region, endpoint string, creds awscreds.Source, httpClient *http.Client
 	}
 
 	if httpClient == nil {
-		httpClient = &http.Client{Timeout: timeout}
+		httpClient = &http.Client{Transport: httptransport.Shared(), Timeout: timeout}
 	}
 
 	// A REDIRECT IS REFUSED, never followed: it would replay the signed request, its

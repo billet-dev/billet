@@ -86,6 +86,40 @@ func TestAnEvictionPassLetsTheLockGoEveryFewSeconds(t *testing.T) {
 	}
 }
 
+// AN OPERATOR'S EVICTION LETS THE LOCK GO AFTER A SECOND AND THE REMOVAL IN HAND: it runs in a
+// process of its own, so it never sees that a job of the node's waits.
+func TestAnEvictionToAGoalHoldsTheLockForASecondAtATime(t *testing.T) {
+	t.Parallel()
+
+	const removal = 600 * time.Millisecond
+
+	f, c, handles := evictToFake(t, 10)
+	clock := time.Now()
+	run, holds := lockHolds(func(ctx context.Context, bin string, args []string) ([]byte, error) {
+		if removesGeneration(args) {
+			clock = clock.Add(removal)
+		}
+
+		return f.run(ctx, bin, args)
+	}, func() time.Time { return clock })
+	c.run, c.clock, c.cacheLockRetry = run, func() time.Time { return clock }, time.Millisecond
+
+	report, err := c.EvictTo(t.Context(), EvictGoal{Fill: 0.01})
+	if err != nil || !report.Met || report.Evicted != len(handles) {
+		t.Fatalf("EvictTo = %+v, %v, want all %d taken", report, err, len(handles))
+	}
+
+	// TWO REMOVALS A HOLD: the second is in hand as the second passes.
+	if len(holds()) < len(handles)/2 {
+		t.Fatalf("it took the lock %d times for %d removals of %s", len(holds()), len(handles), removal)
+	}
+	for i, held := range holds() {
+		if held > upkeepYieldAfter+removal {
+			t.Errorf("hold %d lasted %s, want at most %s and one removal", i+1, held, upkeepYieldAfter)
+		}
+	}
+}
+
 // AN OPERATION WAITING FOR THE LOCK GETS IT WELL INSIDE A JOB'S MINUTE while a pass spends
 // its whole budget, which one hold of that budget never let it (the reference deployment,
 // December 2026: a breaker opened beside a pass that held the lock for five minutes).

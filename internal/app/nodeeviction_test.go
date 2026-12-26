@@ -240,6 +240,13 @@ type pressureStore struct {
 	order  []string
 	report ceph.PressureReport
 	err    error
+	// evicts is what each pass takes, the last answering for every one after it, in place of
+	// the report's own; took is how long a pass lasts.
+	evicts []int
+	took   time.Duration
+	passes int
+	// defers is how many passes, the first ones, find earlier removals not deleted yet.
+	defers int
 }
 
 func (s *pressureStore) Evict(context.Context, time.Duration) error { return nil }
@@ -252,8 +259,18 @@ func (s *pressureStore) EvictSuperseded(context.Context) error {
 
 func (s *pressureStore) EvictUnderPressure(context.Context) (ceph.PressureReport, error) {
 	s.order = append(s.order, "pressure")
+	time.Sleep(s.took)
 
-	return s.report, s.err
+	report := s.report
+	switch {
+	case s.passes < s.defers:
+		report.Deferred = errors.New("9 already removed")
+	case len(s.evicts) > 0:
+		report.Evicted = s.evicts[min(s.passes-s.defers, len(s.evicts)-1)]
+	}
+	s.passes++
+
+	return report, s.err
 }
 
 // EVERY SWEEP ASKS ABOUT PRESSURE, AFTER THE SUPERSEDED GENERATIONS GO, and says
@@ -265,6 +282,7 @@ func TestTheSweepEvictsUnderPressureAfterTheSupersededGo(t *testing.T) {
 	for name, tc := range map[string]struct {
 		report ceph.PressureReport
 		err    error
+		evicts []int
 		want   []string
 		quiet  bool
 	}{
@@ -280,13 +298,11 @@ func TestTheSweepEvictsUnderPressureAfterTheSupersededGo(t *testing.T) {
 		"no ceiling told": {report: ceph.PressureReport{Fill: 0.5, Target: 0.4, Threshold: 0.4,
 			CeilingUnread: errors.New("two device classes")},
 			want: []string{"configured target alone", "target=0.4", "two device classes"}},
-		"pressed": {report: ceph.PressureReport{Read: true, Fill: 0.88, Threshold: 0.75, Evicted: 31}, want: []string{"past its fill threshold", "fill=0.88", "evicted=31"}},
+		"pressed": {report: ceph.PressureReport{Read: true, Fill: 0.88, Threshold: 0.75}, evicts: []int{31, 0},
+			want: []string{"past its fill threshold", "fill=0.88", "evicted=31"}},
 		// PRESSED WITH NOTHING TO TAKE is said too: a pool past its threshold that
 		// pressure cannot relieve is the operator's to look at.
-		"pressed, nothing to take": {report: ceph.PressureReport{Read: true, Fill: 0.9, Threshold: 0.75}, want: []string{"past its fill threshold", "evicted=0"}},
-		"pressed, the last not deleted yet": {report: ceph.PressureReport{Read: true, Fill: 0.9, Threshold: 0.75,
-			Deferred: errors.New("3 already removed")},
-			want: []string{"nothing more is evicted until it is", "3 already removed"}},
+		"pressed, nothing to take": {report: ceph.PressureReport{Read: true, Fill: 0.9, Threshold: 0.75}, want: []string{"past its fill threshold", "evicted=0", "no cache generation can be evicted"}},
 		// A PURGE'S FAILURE IS THE TRASH'S, never an eviction's.
 		"room, a purge that failed": {report: ceph.PressureReport{Read: true, Fill: 0.5, Threshold: 0.75,
 			CeilingRead: true, Ceiling: 0.87, PurgeErr: errors.New("held open")},
@@ -298,11 +314,12 @@ func TestTheSweepEvictsUnderPressureAfterTheSupersededGo(t *testing.T) {
 
 			var logged bytes.Buffer
 			log := slog.New(slog.NewTextHandler(&logged, nil))
-			store := &pressureStore{report: tc.report, err: tc.err}
+			store := &pressureStore{report: tc.report, err: tc.err, evicts: tc.evicts}
 
 			sweepSuperseded(t.Context(), store, log)
 
-			if strings.Join(store.order, ",") != "superseded,pressure" {
+			if got := strings.Join(store.order, ","); !strings.HasPrefix(got, "superseded,pressure") ||
+				len(store.order) != 1+max(1, len(tc.evicts)) {
 				t.Errorf("the sweep ran %v, want the superseded sweep and then pressure", store.order)
 			}
 			if tc.quiet && logged.Len() != 0 {
@@ -323,4 +340,81 @@ func TestTheSweepEvictsUnderPressureAfterTheSupersededGo(t *testing.T) {
 			}
 		})
 	}
+}
+
+// PRESSURE GOES ON WHILE IT TAKES SOMETHING (#2591), one pass after another in the tick that
+// began it, and gives way once the next superseded sweep is due however full the pool still is.
+func TestPressureGoesOnWhileThePoolIsPastItsThreshold(t *testing.T) {
+	t.Parallel()
+
+	pressed := ceph.PressureReport{Read: true, Fill: 0.9, Threshold: 0.75, Target: 0.75}
+	for name, tc := range map[string]struct {
+		store *pressureStore
+		want  int
+		says  string
+		waits time.Duration
+	}{
+		"until a pass takes nothing": {store: &pressureStore{report: pressed, evicts: []int{9, 9, 0}}, want: 3,
+			says: "no cache generation can be evicted"},
+		// A PASS THAT SPENT ITS TIME UNDER THE LOCK says so as an error, having taken some.
+		"past a pass that ran out of time": {store: &pressureStore{report: pressed, evicts: []int{9, 9, 0},
+			err: errors.New("the cache lock was held 2m0s")}, want: 3, says: "held 2m0s"},
+		"until the next sweep is due": {store: &pressureStore{report: pressed, evicts: []int{9},
+			took: supersededSweepEvery / 4}, want: 4, says: "at its last reading and the next sweep is due"},
+		"not past a lock it may still hold": {store: &pressureStore{report: ceph.PressureReport{Read: true,
+			Fill: 0.9, Threshold: 0.75, LockInDoubt: true}, evicts: []int{9},
+			err: errors.New("the cache lock may still be held")}, want: 1, says: "may still be held"},
+		// WHAT WAS REMOVED BEFORE AND IS NOT DELETED YET is waited for, a few times.
+		"once what it took is deleted": {store: &pressureStore{report: pressed, defers: 1, evicts: []int{9, 0}},
+			want: 3, says: "nothing more is evicted until it is", waits: pressureDeferralWait},
+		"not while what it took stays undeleted": {store: &pressureStore{report: pressed, defers: 9}, want: 3,
+			says: "9 already removed", waits: 2 * pressureDeferralWait},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			synctest.Test(t, func(t *testing.T) {
+				var logged bytes.Buffer
+				began := time.Now()
+				sweepSuperseded(t.Context(), tc.store, slog.New(slog.NewTextHandler(&logged, nil)))
+
+				if waited := time.Since(began) - time.Duration(tc.store.passes)*tc.store.took; waited != tc.waits {
+					t.Errorf("it waited %s between passes, want %s", waited, tc.waits)
+				}
+				if tc.store.passes != tc.want {
+					t.Errorf("pressure made %d passes, want %d", tc.store.passes, tc.want)
+				}
+				if !strings.Contains(logged.String(), tc.says) {
+					t.Errorf("it logged %q, want it to say %q", logged.String(), tc.says)
+				}
+				if n := strings.Count(logged.String(), "could not tell the fill"); n > 1 {
+					t.Errorf("the ceiling was said %d times in one sweep, want once", n)
+				}
+			})
+		})
+	}
+
+	// A STOP ENDS IT AFTER THE PASS IN HAND.
+	ctx, cancel := context.WithCancel(t.Context())
+	store := &pressureStore{report: pressed, evicts: []int{9}}
+	sweepSuperseded(ctx, stopsAfter{store, 2, cancel}, slog.New(slog.DiscardHandler))
+	if store.passes != 2 {
+		t.Errorf("pressure made %d passes, want the two before the stop", store.passes)
+	}
+}
+
+// stopsAfter cancels its sweep's context during the pass that makes n.
+type stopsAfter struct {
+	*pressureStore
+	n    int
+	stop context.CancelFunc
+}
+
+func (s stopsAfter) EvictUnderPressure(ctx context.Context) (ceph.PressureReport, error) {
+	report, err := s.pressureStore.EvictUnderPressure(ctx)
+	if s.passes == s.n {
+		s.stop()
+	}
+
+	return report, err
 }

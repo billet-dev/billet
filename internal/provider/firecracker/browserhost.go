@@ -176,6 +176,8 @@ func (p *Provider) launchBrowserOnce(
 					return nil, err
 				}
 
+				inst.Reused = true
+
 				return inst, nil
 			}
 
@@ -184,6 +186,8 @@ func (p *Provider) launchBrowserOnce(
 
 		return nil, fmt.Errorf("firecracker: %s was ended: %w: %w", spec.Name, err, errEndedAfresh)
 	}
+
+	inst.Reused = true
 
 	return inst, nil
 }

@@ -10,6 +10,8 @@ import (
 	"net/url"
 	"strconv"
 	"strings"
+
+	"github.com/billet-dev/billet/internal/httptransport"
 )
 
 // Scope is which of GitHub's runner scopes a target is.
@@ -200,7 +202,7 @@ func readAt(ctx context.Context, client *http.Client, endpoint, what, bearer str
 	if bearer != "" {
 		req.Header.Set("Authorization", "Bearer "+bearer)
 		if client == nil {
-			client = &http.Client{Timeout: requestTimout}
+			client = &http.Client{Transport: httptransport.Shared(), Timeout: requestTimout}
 		}
 		noRedirects := *client
 		noRedirects.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
