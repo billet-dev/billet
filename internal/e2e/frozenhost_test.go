@@ -5,6 +5,7 @@ import (
 	"errors"
 	"log/slog"
 	"net/http"
+	"slices"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -215,6 +216,10 @@ func TestARetirementAHostWasAwayForEndsWhenItRegisters(t *testing.T) {
 			instance := first.awaitOneRunning(t)[0]
 			leaseID, _ := provider.LeaseOf(instance)
 
+			// ACKNOWLEDGED FIRST: an assignment left unacknowledged is redelivered to the next
+			// controller, which rightly starts another runner for it.
+			awaitWithin(t, "both messages to be acknowledged", func() bool { return len(first.plane.ackedIDs()) >= 2 })
+
 			// THE CONTROLLER STOPS WITH THE RUNNER RETIRING, and its host with the runner running.
 			stop()
 
@@ -259,8 +264,12 @@ func TestARetirementAHostWasAwayForEndsWhenItRegisters(t *testing.T) {
 			if inst, found, err := gate.Find(t.Context(), instance); err != nil || !found || !inst.Running {
 				t.Fatalf("the runner is not running while its host is away: %+v, %v, %v", inst, found, err)
 			}
-			// SEVERAL PASSES LATER, since this service answers every poll at once.
-			time.Sleep(time.Second)
+			// TRIED TWICE MORE while its host is away: the second is asked only once the first
+			// has ended.
+			asked := s.plane.runnersLookedUp()
+			awaitWithin(t, "the retirement to be tried twice more", func() bool {
+				return s.plane.runnersLookedUp() >= asked+2
+			})
 			if after, err := s.alloc.Lease(t.Context(), leaseID); err != nil || after.Phase.Terminal() {
 				t.Fatalf("while its host is away the lease is %+v, %v, want it held", after, err)
 			}
@@ -268,7 +277,9 @@ func TestARetirementAHostWasAwayForEndsWhenItRegisters(t *testing.T) {
 			settled := func() bool {
 				members, err := s.alloc.PoolRunners(t.Context(), simulatedTier)
 
-				return err == nil && len(members) == 0
+				return err == nil && !slices.ContainsFunc(members, func(m alloc.PoolRunner) bool {
+					return m.LeaseID == leaseID
+				})
 			}
 			if tc.released {
 				if _, err := s.alloc.ForceRelease(t.Context(), leaseID); err != nil {
@@ -277,8 +288,8 @@ func TestARetirementAHostWasAwayForEndsWhenItRegisters(t *testing.T) {
 				awaitWithin(t, "the released retirement to be forgotten", settled)
 			}
 
-			startHost(t, s, s.node, gate)
 			back := time.Now()
+			startHost(t, s, s.node, gate)
 
 			// ITS RUNNER GOES TOO, a wrongly released one as an instance no lease accounts for.
 			awaitWithin(t, "the host that came back to end the runner and its retirement", func() bool {
@@ -286,10 +297,11 @@ func TestARetirementAHostWasAwayForEndsWhenItRegisters(t *testing.T) {
 
 				return err == nil && !found && settled()
 			})
-			t.Logf("settled %s after its host registered", time.Since(back).Round(time.Millisecond))
+			t.Logf("settled %s after its host was started", time.Since(back).Round(time.Millisecond))
 
-			if after, err := s.alloc.Lease(t.Context(), leaseID); err == nil && !after.Phase.Terminal() {
-				t.Errorf("the lease is still %s, so its capacity is still held", after.Phase)
+			// ENDED, AND SAID SO: an unread lease is not an ended one.
+			if after, err := s.alloc.Lease(t.Context(), leaseID); !errors.Is(err, alloc.ErrLeaseNotFound) {
+				t.Errorf("the lease reads %+v, %v, want it ended and its capacity back", after, err)
 			}
 		})
 	}
@@ -316,7 +328,7 @@ func TestALaunchALeavingHostNeverTookIsReleasedAtOnce(t *testing.T) {
 	s.plane.queue(fakeactions.StatisticsJSON(0, 1),
 		fakeactions.JobJSON("JobAssigned", request, "push", simulatedTier))
 	awaitWithin(t, "the launch to be queued for its host", func() bool {
-		return s.wire.QueuedForTest(frozenHost) > 0
+		return s.wire.QueuedLaunchForTest(frozenHost, request)
 	})
 
 	if err := s.wire.Withdraw(t.Context(), frozenHost, frozenIncarnation); err != nil {
@@ -487,6 +499,69 @@ func TestAForcedReleaseEndsTheJobItsHostComesBackWith(t *testing.T) {
 			// One in custody is given back by the host itself and ended by a sweep after (#2630).
 			if !tc.readopted && back.early.Load() {
 				t.Error("the host took work into the released job's room with that job still there")
+			}
+
+			// GITHUB'S RESULT FOR THE KILLED JOB COMES LAST, and once more. Its lease has ended, so
+			// billet destroys by the request alone and asks every host when it knows no owner
+			// (#2651); the next job has another request, so nothing of it is touched here.
+			running := func() []string {
+				instances, err := gate.List(t.Context())
+				if err != nil {
+					t.Fatalf("List: %v", err)
+				}
+				var names []string
+				for _, inst := range instances {
+					if inst.Running {
+						names = append(names, inst.Name)
+					}
+				}
+
+				return names
+			}
+
+			// THE NEXT JOB IS STARTED ON ITS MACHINE FIRST, which nothing may then retire as spare:
+			// GitHub still counts the killed job, so there may be a second one.
+			var beside string
+			awaitWithin(t, "the waiting job's machine to run", func() bool {
+				for _, name := range running() {
+					if name != instance {
+						beside = name
+					}
+				}
+
+				return beside != ""
+			})
+			nextLease, _ := provider.LeaseOf(beside)
+			began := fakeactions.JobFields{RunnerID: 99, RunnerName: beside}
+			s.plane.queue(fakeactions.StatisticsJSON(0, 2),
+				began.Apply(fakeactions.JobJSON("JobStarted", next, "push", simulatedTier)))
+			awaitWithin(t, "the waiting job to be recorded as running", func() bool {
+				job, err := s.alloc.Job(t.Context(), nextLease)
+
+				return err == nil && job.StartedAt != ""
+			})
+
+			over := fakeactions.JobFields{RunnerID: 99, RunnerName: instance, Result: "failed"}
+			for range 2 {
+				acked := len(s.plane.ackedIDs())
+				s.plane.queue(fakeactions.StatisticsJSON(0, 1),
+					over.Apply(fakeactions.JobJSON("JobCompleted", request, "push", simulatedTier)))
+				awaitWithin(t, "the killed job's completion to be acknowledged", func() bool {
+					return len(s.plane.ackedIDs()) > acked
+				})
+			}
+
+			awaitWithin(t, "the killed job's result to be recorded", func() bool {
+				job, err := s.alloc.Job(t.Context(), leaseID)
+
+				return err == nil && job.Result == "failed"
+			})
+			if job, err := s.alloc.Job(t.Context(), leaseID); err != nil ||
+				job.Conclusion != string(alloc.PhaseFailed) || job.FailureReason != alloc.ForceReleasedReason {
+				t.Errorf("after GitHub's result the job reads %+v, %v, want the forced release kept", job, err)
+			}
+			if after := running(); !slices.Contains(after, beside) {
+				t.Errorf("after the killed job's completion %v run, want the next job's %s left alone", after, beside)
 			}
 		})
 	}

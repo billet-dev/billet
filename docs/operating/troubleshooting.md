@@ -97,16 +97,21 @@ A host can stop answering and still look alive: its Docker hangs, say, while its
 
 ```bash
 systemctl stop --no-block billet-node
-systemctl kill -s TERM --kill-whom=main billet-node
 systemctl is-active billet-node
 ```
 
-The last command says `inactive` within a few seconds; if it goes on saying `deactivating`, send the second signal again. Repair what was stuck, then `systemctl start billet-node`. The node adopts the jobs still running and clears up after any that finished while it was away. Leave its leases alone meanwhile, in `custody` or `quarantine`: its jobs are still running.
+What comes next depends on `node.stop` in its `billet.yaml`:
 
-Which commands a host needs depends on `node.stop` in its `billet.yaml`:
+- **`handoff`, for Firecracker, EC2 and CodeBuild:** normally nothing. The node leaves its jobs running, logs `handing over to the next node process`, and exits once any launch it had begun is finished. Send the second signal below only if it still says `deactivating` after a minute: it cancels such a launch, and ends the wait when a drain was asked for.
+- **`drain`, the default, and always so for Docker:** send the second signal. Without it the node waits for every running job, up to the unit's 24 hours, and counts as present all that time. With it the node stops waiting and logs `LEFT RUNNING`.
 
-- **`drain`, the default, and always so for Docker:** both. The first signal alone waits for every running job, up to the unit's 24 hours, and the node counts as present all that time. The second ends the wait, and the node logs `LEFT RUNNING`.
-- **`handoff`, for Firecracker, EC2 and CodeBuild:** the first is normally enough. The node leaves its jobs running, logs `handing over to the next node process`, and exits once any launch it had begun is finished. Send the second only if it is still `deactivating` after a minute: it cancels such a launch, and ends the wait when the node could not tell the control plane it was leaving or a drain was asked for.
+The second signal:
+
+```bash
+systemctl kill -s TERM --kill-whom=main billet-node
+```
+
+Go on only once `systemctl is-active billet-node` says `inactive`. That normally takes a few seconds, and longer while the node cannot reach the control plane to say it is leaving. Then repair what was stuck, and `systemctl start billet-node`. The node adopts the jobs still running and clears up after any that finished while it was away. Leave its leases alone meanwhile, in `custody` or `quarantine`: its jobs are still running.
 
 These steps were tried on Docker hosts only, on 2026-12-25. The `handoff` line is read from the code, and neither was tried on a stuck Firecracker host. No steps have been tried for a Mac, whose node is a launch agent.
 
@@ -114,7 +119,14 @@ These steps were tried on Docker hosts only, on 2026-12-25. The `handoff` line i
 
 **`a retiring runner's compute could not be proved gone` needs nothing while its host is coming back**, as in an upgrade or a reboot. The capacity is held on that host until it registers, even if the lease is listed as quarantined meanwhile.
 
-**Before you force a release, be sure the host is gone for good**: scrapped, reinstalled, or its instance terminated. If it comes back, its node ends whatever still runs under the released lease, **a job in the middle of its work included**, and the job is recorded as failed. For a lease in `custody`, a second job may share the first one's room for up to five minutes before that ([#2630](https://github.com/billet-dev/billet/issues/2630)). Then `billet leases quarantined` lists the lease, and `billet leases release <lease> --force` gives its capacity back.
+**Force a release only on proof that the machine the job ran on is gone.** billet takes your word for it, and if you are wrong that room is sold twice: a second job starts beside the first.
+
+- **Docker, Firecracker and Tart:** the job ran on the host itself, so the host must be gone for good: scrapped, reinstalled, or its own instance terminated. A host that is only off or rebooting is not.
+- **EC2 and CodeBuild:** the job runs in AWS and can outlive the host that started it, so the host being gone proves nothing. AWS must show the job's own instance as `terminated`, or its build as ended. The instance's `Name` tag is `billet-` and the lease's id, and a build carries the same name among its environment variables.
+
+If the host comes back after a wrong release, its node ends whatever still runs under that lease, **a job in the middle of its work included**, and billet records the lease as failed. Until that machine has stopped, it shares its room with whatever was started since. For a lease in `custody` that can be five minutes ([#2630](https://github.com/billet-dev/billet/issues/2630)), and on EC2 it lasts until AWS has ended the instance.
+
+`billet leases quarantined` lists the lease, and `billet leases release <lease> --force` gives its capacity back.
 
 ## Something looks wrong in the cache
 

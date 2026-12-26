@@ -2,11 +2,13 @@ package nodeplane
 
 import (
 	"errors"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/billet-dev/billet/internal/config"
 	"github.com/billet-dev/billet/internal/dispatch"
+	"github.com/billet-dev/billet/internal/nodeapi"
 )
 
 // A DESTROY NAMING ITS HOST ASKS NO OTHER (#2624): the plane knows no owner, as after a
@@ -64,13 +66,36 @@ func TestADestroyNamingAFrozenHostFails(t *testing.T) {
 	p := testPlane(t, WithCommandTimeout(100*time.Millisecond))
 	register(t, p, "frozen", config.ProviderDocker)
 	register(t, p, "n1", config.ProviderDocker)
-	answerOneCommand(t, p, "")
+	taken := answerEveryCommand(t, p, "n1")
 
 	if err := p.NewRunner().DestroyOn(t.Context(), 7, "frozen"); err == nil {
 		t.Error("a destroy its host never answered reported success")
 	}
 
-	if n := p.QueuedForTest("n1"); n != 0 {
-		t.Errorf("%d commands were queued for another host", n)
+	// TAKEN OR STILL QUEUED: a healthy host empties its queue, so the queue alone hides one.
+	if n := int(taken.Load()) + p.QueuedForTest("n1"); n != 0 {
+		t.Errorf("%d commands were sent to another host", n)
 	}
+}
+
+// answerEveryCommand has host confirm whatever it is sent, and counts it.
+func answerEveryCommand(t *testing.T, p *Plane, host string) *atomic.Int64 {
+	t.Helper()
+
+	var taken atomic.Int64
+
+	go func() {
+		for t.Context().Err() == nil {
+			got, took, err := p.Poll(t.Context(), host, "")
+			if err != nil || !took {
+				continue
+			}
+			taken.Add(1)
+
+			//nolint:errcheck // the result's fate is not what this counts
+			_ = p.Result(host, "", nodeapi.CommandResult{ID: got.ID, OK: true})
+		}
+	}()
+
+	return &taken
 }
