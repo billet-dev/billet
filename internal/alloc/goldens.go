@@ -1349,7 +1349,8 @@ type GoldenHoldersOff struct {
 	// Away is whether one may be placed again as the tier is configured: one restarting, offline, draining, or not
 	// yet saying it holds the tier's image.
 	Away bool
-	// Gone is whether one never will be: decommissioned, or of a name, site or provider the tier no longer takes.
+	// Gone is whether one never will be: decommissioned, of a name, site or provider the tier no longer takes, or
+	// saying it starts every runner cold (#2498).
 	Gone bool
 }
 
@@ -1455,7 +1456,7 @@ func holdersOff(ctx context.Context, q state.ReadOps, t config.Tier, eligible []
 	for _, name := range holders {
 		i := slices.IndexFunc(expected, func(h ledgerdb.ListFleetHostsRow) bool { return h.Name == name })
 
-		if i >= 0 && (t.Node == "" || t.Node == name) && t.AllowsSite(expected[i].Site) &&
+		if i >= 0 && expected[i].ColdRunners == 0 && (t.Node == "" || t.Node == name) && t.AllowsSite(expected[i].Site) &&
 			t.AcceptsProvider(config.ProviderKind(expected[i].Provider)) {
 			off.Away = true
 		} else {
@@ -1516,6 +1517,8 @@ type WorkspaceNode struct {
 	// Browsers is whether it runs an application's browser sessions (#1022), which a
 	// host may without running workspaces: a session takes no checkout.
 	Browsers bool
+	// ColdRunners is whether it can start no runner from a snapshot (#2498).
+	ColdRunners bool
 }
 
 // WorkspaceNodes is every placeable host and its workspace capability.
@@ -1532,8 +1535,8 @@ func (a *Allocator) WorkspaceNodes(ctx context.Context) ([]WorkspaceNode, error)
 			r := &rows[i]
 			out = append(out, WorkspaceNode{
 				Name: r.Name, Provider: config.ProviderKind(r.Provider), Runs: r.RunsWorkspaces == 1,
-				Browsers: r.RunsBrowsers == 1,
-				Builds:   r.BuildsGoldens == 1, Store: r.GoldenStore, Wire: int(r.WireVersion),
+				Browsers: r.RunsBrowsers == 1, ColdRunners: r.ColdRunners == 1,
+				Builds: r.BuildsGoldens == 1, Store: r.GoldenStore, Wire: int(r.WireVersion),
 			})
 		}
 

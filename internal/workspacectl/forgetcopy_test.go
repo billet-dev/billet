@@ -3,6 +3,7 @@ package workspacectl
 import (
 	"errors"
 	"log/slog"
+	"maps"
 	"strings"
 	"testing"
 
@@ -94,8 +95,15 @@ func TestAGoldensCopyOnAMovedHostGoesOnAnOperatorsWord(t *testing.T) {
 	}
 
 	if err := c.remove(ctx, g); err == nil || !strings.Contains(err.Error(), "goldens forget-copy "+g.ID+" --node "+
-		movedHost) || !strings.Contains(err.Error(), g.Snapshot) {
+		movedHost) || !strings.Contains(err.Error(), "delete the snapshot "+g.Snapshot+" there") {
 		t.Fatalf("remove with a copy on a moved host: %v, want what to delete and run", err)
+	}
+
+	// THE MOVED HOST IS ASKED FOR NOTHING, and every other only as a process of the golden's provider: one that
+	// registered on another meanwhile may answer done having removed nothing.
+	if want := map[string]config.ProviderKind{netHost: g.Provider, other: g.Provider}; g.Provider == "" ||
+		!maps.Equal(wire.removals, want) {
+		t.Fatalf("asked to remove a copy: %v, want %v", wire.removals, want)
 	}
 
 	copies, err := a.GoldenCopies(ctx, g.ID)
@@ -113,6 +121,29 @@ func TestAGoldensCopyOnAMovedHostGoesOnAnOperatorsWord(t *testing.T) {
 	}
 
 	refused(movedHost, "deleted", "left to forget")
+
+	// A REMOVAL PROVED A MOMENT AFTER KEEPS WHO SAID IT WAS GONE.
+	if err := a.MarkGoldenCopy(ctx, g.ID, movedHost, workspace.CopyRemoved); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := db.View(ctx, func(tx state.Querier) error {
+		rows, err := state.ReadQueries(tx).ListGoldenCopies(ctx, g.ID)
+		if err != nil {
+			return err
+		}
+
+		for _, r := range rows {
+			if r.Node == movedHost && (r.ForgottenBy != "ops" || r.ForgottenReason != "deleted by hand") {
+				t.Errorf("the copy on %s was forgotten by %q for %q, want ops, deleted by hand", r.Node,
+					r.ForgottenBy, r.ForgottenReason)
+			}
+		}
+
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
 
 	if err := c.remove(ctx, g); err != nil {
 		t.Fatalf("remove once the copy is forgotten: %v", err)

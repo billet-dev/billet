@@ -182,15 +182,24 @@ func (a *Allocator) restoringNodes(ctx context.Context, tx querier, t config.Tie
 }
 
 // StartsRunnersCold says whether node's newest registration said its host can start no runner from a
-// snapshot (#2498); false for a host not placeable now, or too old to say.
+// snapshot (#2498), placeable now or not; false for one too old to say, and true for one never registered,
+// since a cold start is always safe.
 func (a *Allocator) StartsRunnersCold(ctx context.Context, node string) (bool, error) {
 	var cold bool
 
 	err := a.db.View(ctx, func(tx querier) error {
-		caps, err := readWorkspaceCaps(ctx, tx)
-		cold = caps[node].coldRunners
+		said, err := state.ReadQueries(tx).ReadNodeColdRunners(ctx, node)
+		if errors.Is(err, sql.ErrNoRows) {
+			cold = true
 
-		return err
+			return nil
+		} else if err != nil {
+			return fmt.Errorf("alloc: read whether node %s starts runners cold: %w", node, err)
+		}
+
+		cold = said == 1
+
+		return nil
 	})
 
 	return cold, err

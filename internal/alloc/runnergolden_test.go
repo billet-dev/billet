@@ -276,6 +276,11 @@ func TestAHostThatStartsRunnersColdIsGivenNoRunnerGolden(t *testing.T) {
 		}
 	}
 
+	// ONE NEVER REGISTERED IS TAKEN TO, a cold start being always safe.
+	if cold, err := a.StartsRunnersCold(t.Context(), "never-registered"); err != nil || !cold {
+		t.Fatalf("StartsRunnersCold of a host never registered = %t, %v, want true", cold, err)
+	}
+
 	register(true)
 
 	if _, _, err := a.RequestGoldenBuild(t.Context(), runnerGoldenRequest("small")); !errors.Is(err, ErrNoCapacity) ||

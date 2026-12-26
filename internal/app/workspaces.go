@@ -127,6 +127,16 @@ func (n alertNotifier) NotifyIdle(ctx context.Context, w alloc.IdleWorkspace, si
 func NodeWorkspaceCapability(ctx context.Context, p provider.Provider, log *slog.Logger) *nodeapi.WorkspaceCapability {
 	var c nodeapi.WorkspaceCapability
 
+	// A HOST THAT STARTS EVERY RUNNER COLD SAYS SO (#2498), whatever its store answers, or a tier's runner golden
+	// is built and kept where none of its runners is restored from it.
+	if gate, ok := p.(provider.RunnerForkGate); ok {
+		if err := gate.RunnerForkSupported(); errors.Is(err, provider.ErrRunnerForkUnsupported) {
+			log.Info("this node starts every runner cold", "reason", err)
+
+			c.ColdRunners = true
+		}
+	}
+
 	store, ok := p.(provider.GoldenStore)
 	if !ok {
 		return nil
@@ -137,7 +147,7 @@ func NodeWorkspaceCapability(ctx context.Context, p provider.Provider, log *slog
 		log.Warn("this node's golden store cannot say what it is, so it builds and runs no workspace",
 			"error", err)
 
-		return nil
+		return coldRunnersAlone(c)
 	}
 
 	c.Store = id
@@ -202,17 +212,7 @@ func NodeWorkspaceCapability(ctx context.Context, p provider.Provider, log *slog
 	}
 
 	if !c.Builds && !c.Runs && !c.Browsers {
-		return nil
-	}
-
-	// A HOST THAT STARTS EVERY RUNNER COLD SAYS SO (#2498), or a tier's runner golden is built and kept
-	// where none of its runners is restored from it.
-	if gate, ok := p.(provider.RunnerForkGate); ok {
-		if err := gate.RunnerForkSupported(); errors.Is(err, provider.ErrRunnerForkUnsupported) {
-			log.Info("this node starts every runner cold", "reason", err)
-
-			c.ColdRunners = true
-		}
+		return coldRunnersAlone(c)
 	}
 
 	// WHETHER IT REFUSES ITS OWN PUBLIC ADDRESS (#1437), said only by a node that learns one:
@@ -222,6 +222,16 @@ func NodeWorkspaceCapability(ctx context.Context, p provider.Provider, log *slog
 	c.OwnAddress = NodeOwnAddress(p)
 
 	return &c
+}
+
+// coldRunnersAlone is what a node that does nothing with workspaces says of itself: that it starts every runner
+// cold, or nothing.
+func coldRunnersAlone(c nodeapi.WorkspaceCapability) *nodeapi.WorkspaceCapability {
+	if !c.ColdRunners {
+		return nil
+	}
+
+	return &nodeapi.WorkspaceCapability{ColdRunners: true}
 }
 
 // NodeOwnAddress is what p's node says of refusing its own public address now (#1437, #1509): yes

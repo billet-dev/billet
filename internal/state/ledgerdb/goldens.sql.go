@@ -1407,7 +1407,8 @@ const upsertGoldenCopy = `-- name: UpsertGoldenCopy :exec
 INSERT INTO golden_copies (golden_id, node, state, updated_at)
 VALUES ($1, $2, $3, $4)
 ON CONFLICT (golden_id, node) DO UPDATE SET state = excluded.state, updated_at = excluded.updated_at,
-  forgotten_by = '', forgotten_reason = ''
+  forgotten_by = CASE WHEN excluded.state = 'removed' THEN golden_copies.forgotten_by ELSE '' END,
+  forgotten_reason = CASE WHEN excluded.state = 'removed' THEN golden_copies.forgotten_reason ELSE '' END
 `
 
 type UpsertGoldenCopyParams struct {
@@ -1417,6 +1418,7 @@ type UpsertGoldenCopyParams struct {
 	UpdatedAt string
 }
 
+// A copy recorded removed again keeps who said so (#2498): the controller may prove it a moment after an operator did.
 func (q *Queries) UpsertGoldenCopy(ctx context.Context, arg UpsertGoldenCopyParams) error {
 	_, err := q.db.ExecContext(ctx, upsertGoldenCopy,
 		arg.GoldenID,

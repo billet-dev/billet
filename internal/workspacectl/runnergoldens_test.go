@@ -69,6 +69,8 @@ type runnerHarness struct {
 	stale  *StaleRunnerGoldens
 	// epochs are each host's registration's, which a fingerprint is recorded under.
 	epochs map[string]int64
+	// cold are the hosts register registers as starting every runner cold (#2498).
+	cold map[string]bool
 
 	mu  sync.Mutex
 	now time.Time
@@ -250,7 +252,7 @@ func (h *runnerHarness) register(t *testing.T, node, store string, wire int, mem
 
 	epoch, err := h.a.RegisterNode(t.Context(), alloc.NodeRegistration{Name: node, Provider: config.ProviderFirecracker,
 		VCPU: 8, Memory: memory, RunsWorkspaces: true, BuildsGoldens: true, GoldenStore: store,
-		GuestDisks: config.GuestDisksHolds, WireMin: 12, WireMax: wire, WireVersion: wire})
+		GuestDisks: config.GuestDisksHolds, ColdRunners: h.cold[node], WireMin: 12, WireMax: wire, WireVersion: wire})
 	if err != nil {
 		t.Fatalf("RegisterNode %s: %v", node, err)
 	}
@@ -738,10 +740,30 @@ func TestALaunchNamesItsTiersGoldenOnlyWhereItsHostHoldsACopy(t *testing.T) {
 		t.Fatal(err)
 	}
 
+	if !slices.ContainsFunc(hosts, func(o alloc.GoldenHost) bool { return o.Name == runnerPeer }) {
+		t.Fatalf("the tier's hosts are %+v, want %s among them", hosts, runnerPeer)
+	}
+
 	for i := range hosts {
 		if hosts[i].Cold != (hosts[i].Name == runnerPeer) {
 			t.Fatalf("host %s starts runners cold %t, want it of %s alone", hosts[i].Name, hosts[i].Cold, runnerPeer)
 		}
+	}
+
+	// AND ONCE CORDONED, since a launch placed on it before is still to be delivered.
+	if err := h.a.CordonNode(t.Context(), runnerPeer, "test"); err != nil {
+		t.Fatal(err)
+	}
+
+	if g := named(tier, runnerPeer); g != nil {
+		t.Fatalf("a cordoned host that starts runners cold was named %+v", g)
+	}
+
+	h.register(t, runnerPeer, netStore, nodeapi.VersionRunnerGolden, 16*config.GiB)
+	fingerprint(runnerPeer, netFingerprint)
+
+	if g := named(tier, runnerPeer); g == nil {
+		t.Fatal("a host that restores runners again was named no golden")
 	}
 
 	if err := h.a.MarkGoldenCopy(t.Context(), small[0].ID, runnerPeer, workspace.CopyRemoving); err != nil {
@@ -1757,8 +1779,30 @@ func TestAHostTheRunnerGoldenNeverReachesIsFingerprinted(t *testing.T) {
 		t.Fatal("a host the shared golden could be copied to was not asked its fingerprint")
 	}
 
-	// THE FAKE'S FINGERPRINT IS ANOTHER THAN THE GOLDEN'S.
 	g := first[0]
+
+	// NOR IS ONE THAT STARTS EVERY RUNNER COLD (#2498), though it holds a copy from before it said so.
+	if err := h.a.MarkGoldenCopy(ctx, g.ID, runnerPeer, workspace.CopyPresent); err != nil {
+		t.Fatal(err)
+	}
+
+	h.cold = map[string]bool{runnerPeer: true}
+
+	if asked(nodeapi.VersionRunnerGolden, true) {
+		t.Error("a holder that starts every runner cold was asked its fingerprint")
+	}
+
+	h.cold = nil
+
+	if !asked(nodeapi.VersionRunnerGolden, true) {
+		t.Error("a holder that restores runners again was not asked its fingerprint")
+	}
+
+	if err := h.a.MarkGoldenCopy(ctx, g.ID, runnerPeer, workspace.CopyRemoved); err != nil {
+		t.Fatal(err)
+	}
+
+	// THE FAKE'S FINGERPRINT IS ANOTHER THAN THE GOLDEN'S.
 	if !h.r.unrestorable(ctx, &tier, &g) {
 		t.Error("a tier whose one holder is below the wire, and whose other host is of another kernel, keeps its golden")
 	}
@@ -1783,6 +1827,7 @@ func TestATierMovedToAnotherStoreIsBuiltAGoldenThere(t *testing.T) {
 		tier         config.Tier
 		decommission bool
 		offline      bool
+		cold         bool
 		rebuiltAs    config.ProviderKind
 		peer         workspace.CopyState
 		builds       bool
@@ -1792,6 +1837,7 @@ func TestATierMovedToAnotherStoreIsBuiltAGoldenThere(t *testing.T) {
 		"moved to a site elsewhere":     {tier: sited, builds: true, want: true},
 		"its holder decommissioned":     {tier: small, decommission: true, builds: true, want: true},
 		"its holder offline":            {tier: small, offline: true, builds: true},
+		"its holder cold, then offline": {tier: small, offline: true, cold: true, builds: true, want: true},
 		"moved, its holder offline too": {tier: sited, offline: true, builds: true, want: true},
 		"one holder gone, one away":     {tier: small, decommission: true, peer: workspace.CopyPresent, builds: true},
 		"one holder gone, one's copy removed": {tier: small, decommission: true, peer: workspace.CopyRemoved,
@@ -1830,6 +1876,11 @@ func TestATierMovedToAnotherStoreIsBuiltAGoldenThere(t *testing.T) {
 			}
 
 			h.offline(t, runnerPeer)
+
+			if tc.cold {
+				h.cold = map[string]bool{netHost: true}
+				h.register(t, netHost, netStore, nodeapi.VersionRunnerGolden, 16*config.GiB)
+			}
 
 			if tc.offline || tc.decommission {
 				h.offline(t, netHost)

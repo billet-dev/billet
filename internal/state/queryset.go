@@ -304,6 +304,7 @@ type ReadOps interface {
 	ReadNodeIncarnation(ctx context.Context, name string) (string, error)
 	ReadNodeLiveness(ctx context.Context, name string) (int64, error)
 	ReadNodeProvider(ctx context.Context, name string) (string, error)
+	ReadNodeColdRunners(ctx context.Context, name string) (int64, error)
 	ReadNodeRegistration(ctx context.Context, name string) (ledgerdb.ReadNodeRegistrationRow, error)
 	ReadNodeSize(ctx context.Context, name string) (ledgerdb.ReadNodeSizeRow, error)
 	ReadPoolRunnerByLease(ctx context.Context, leaseID string) (ledgerdb.PoolRunner, error)

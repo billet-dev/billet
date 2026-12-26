@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"reflect"
 	"testing"
 
 	"github.com/billet-dev/billet/internal/nodeapi"
@@ -307,5 +308,35 @@ func TestANodeSaysItsRunnersStartColdOnlyOnProof(t *testing.T) {
 		if c == nil || c.ColdRunners != tc.want {
 			t.Errorf("%s: the capability is %+v, want cold runners %t", name, c, tc.want)
 		}
+	}
+}
+
+// storeless is a backend whose golden store cannot say what it is.
+type storeless struct{ coldHost }
+
+func (storeless) StoreID(context.Context) (string, error) {
+	return "", errors.New("ceph fsid timed out")
+}
+
+// A STORE THAT CANNOT SAY WHAT IT IS HIDES NO PROOF THAT RUNNERS START COLD (#2498): the node says that alone, and
+// nothing where its runners do not.
+func TestANodeWithoutItsStoreStillSaysItsRunnersStartCold(t *testing.T) {
+	t.Parallel()
+
+	p, err := simulated.New("deployment-a")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	log := slog.New(slog.DiscardHandler)
+	cold := storeless{coldHost{p, provider.ErrRunnerForkUnsupported}}
+
+	if c := NodeWorkspaceCapability(t.Context(), cold, log); c == nil ||
+		!reflect.DeepEqual(*c, nodeapi.WorkspaceCapability{ColdRunners: true}) {
+		t.Errorf("a node that starts runners cold, its store unread, says %+v, want that alone", c)
+	}
+
+	if c := NodeWorkspaceCapability(t.Context(), storeless{coldHost{p, nil}}, log); c != nil {
+		t.Errorf("a node whose store is unread says %+v, want nothing", c)
 	}
 }

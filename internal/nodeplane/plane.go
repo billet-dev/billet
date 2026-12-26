@@ -359,6 +359,9 @@ type node struct {
 	// goldenStore is the store its newest registration said its goldens are in, "" for none: a launch
 	// naming a runner golden is delivered with it only to a process on the golden's store (#2397).
 	goldenStore string
+	// coldRunners is its newest registration saying it can start no runner from a snapshot (#2498): a launch is
+	// delivered to it without the golden it names.
+	coldRunners bool
 	// ownAddress is what its newest registration said of refusing its own public address
 	// (#1437), as negotiatedWorkspaces reads it: under the deployment's requirement a
 	// workspace's start, a browser session's and a golden build's go only to a process that
@@ -2090,7 +2093,8 @@ func (p *Plane) register(
 	// keeps the name's process, and so its site (a browser session's start is held to it).
 	if req.Incarnation != "" {
 		n.site = req.Site
-		n.goldenStore = negotiatedWorkspaces(req.Workspaces, negotiated).Store
+		said := negotiatedWorkspaces(req.Workspaces, negotiated)
+		n.goldenStore, n.coldRunners = said.Store, said.ColdRunners
 	}
 
 	if req.Incarnation != "" || negotiated < nodeapi.VersionHomes {
@@ -3695,10 +3699,10 @@ func (p *Plane) takeLocked(n *node, incarnation string, holding []string) (nodea
 		// copy, its disk's name there another's. Any other boots its runner cold, which is always safe, so this is
 		// decided before the job's own requirements and never refuses the job.
 		if pend.cmd.Golden != nil && (pend.goldenStore == "" || pend.goldenStore != n.goldenStore ||
-			n.wireVersion < pend.goldenWire) {
+			n.wireVersion < pend.goldenWire || n.coldRunners) {
 			p.log.Warn("the node process taking a launch cannot restore the runner golden it names, so its runner "+
 				"boots cold", "node", n.name, "golden", pend.cmd.Golden.ID, "golden_store", pend.goldenStore,
-				"node_store", n.goldenStore, "wire", n.wireVersion)
+				"node_store", n.goldenStore, "wire", n.wireVersion, "starts_runners_cold", n.coldRunners)
 
 			pend.cmd.Golden = nil
 		}

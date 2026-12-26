@@ -482,12 +482,16 @@ func (c *Controller) remove(ctx context.Context, g workspace.Golden) error {
 			// waited for.
 			gone, err := c.alloc.NodeDecommissioned(ctx, node)
 			if err != nil {
-				return err
+				errs = append(errs, err)
+
+				continue
 			}
 
 			if gone {
 				if err := c.alloc.MarkGoldenCopy(ctx, g.ID, node, workspace.CopyRemoved); err != nil {
-					return err
+					errs = append(errs, err)
+
+					continue
 				}
 
 				left--
@@ -500,7 +504,9 @@ func (c *Controller) remove(ctx context.Context, g workspace.Golden) error {
 		// copy is gone (ForgetGoldenCopy).
 		now, moved, err := c.alloc.GoldenHostMoved(ctx, g.ID, node)
 		if err != nil {
-			return err
+			errs = append(errs, err)
+
+			continue
 		}
 
 		if moved {
@@ -517,7 +523,9 @@ func (c *Controller) remove(ctx context.Context, g workspace.Golden) error {
 
 		res, _, err := c.Ask(ctx, node, nodeapi.CommandGoldenRemove, nodeapi.WorkspaceCommand{
 			Snapshot: g.Snapshot, Golden: goldenEvidence(g),
-		}, nodeplane.WorkspaceDispatch{})
+			// ONLY TO A PROCESS ON THE GOLDEN'S OWN PROVIDER: one registered on another since it was read above
+			// may answer done having removed nothing.
+		}, nodeplane.WorkspaceDispatch{Provider: g.Provider})
 		if err != nil {
 			errs = append(errs, fmt.Errorf("remove the copy on %s: %w", node, err))
 
@@ -531,7 +539,9 @@ func (c *Controller) remove(ctx context.Context, g workspace.Golden) error {
 		}
 
 		if err := c.alloc.MarkGoldenCopy(ctx, g.ID, node, workspace.CopyRemoved); err != nil {
-			return err
+			errs = append(errs, err)
+
+			continue
 		}
 
 		left--
