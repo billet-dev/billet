@@ -135,7 +135,7 @@ test("a load starting after the hand-off loses the view; before it, nothing; aft
     [{ type: "ended", why: "lost", code: 0 }]);
 
   const ended = { type: "message", event: { type: "ended", why: "released", code: 4000 } };
-  const after = run([10, ready], [20, connected], [30, ended], [40, { type: "loadStart" }]);
+  const after = run([5, { type: "loadStart" }], [10, ready], [20, connected], [30, ended], [40, { type: "loadStart" }]);
   assert.equal(told(after.effects).length, 2);
   assert.ok(has(after.effects.filter((e) => e.at === 40), "over"));
 });
@@ -174,7 +174,8 @@ test("an effect run again arms what is left of each deadline, never a fresh one"
 test("an event its stage does not expect changes nothing and is told to no one", () => {
   const input = { type: "message", event: { type: "input", held: true } };
   const session = { type: "message", event: { type: "session", recordsHosts: true } };
-  const stages = { waiting: [[], [connected, input, session]], handed: [[[10, ready]], [input, session]],
+  const ended = { type: "message", event: { type: "ended", why: "released", code: 4000 } };
+  const stages = { waiting: [[], [connected, input, session, ended]], handed: [[[10, ready]], [input, session]],
     open: [[[10, ready], [20, connected]], [connected]] };
   for (const [stage, [before, events]] of Object.entries(stages)) {
     for (const event of events) {
@@ -197,20 +198,26 @@ test("the page's own load told of after its ready loses nothing; the next one do
   }
 });
 
-test("a view that ends before the hand-off holds no token", () => {
-  const { state, effects } = run([5, { type: "message", event: { type: "ended", why: "released", code: 4000 } }]);
-  assert.equal(state.stage, "ended");
-  assert.equal(state.token, null);
-  assert.ok(!has(effects, "inject"));
-
-  // A DOCUMENT GOING before or after the hand-off ends the view, given nothing more.
-  const departed = { type: "message", event: { type: "ended", why: "lost", code: 0, departed: true } };
-  for (const before of [[], [[10, ready]]]) {
-    const { state, effects } = run(...before, [20, departed]);
+test("a view that ends before the hand-off holds no token, and one the page is going from is lost", () => {
+  for (const input of [{ type: "lost" }, { type: "readyTimeout" }]) {
+    const { state, effects } = run([5, input]);
     assert.equal(state.stage, "ended");
     assert.equal(state.token, null);
-    assert.deepEqual(told(effects).at(-1), { type: "ended", why: "lost", code: 0 });
+    assert.ok(!has(effects, "inject"));
   }
+
+  const departed = { type: "message", event: { type: "ended", why: "lost", code: 0, departed: true } };
+  const { state, effects } = run([10, ready], [20, departed]);
+  assert.equal(state.stage, "ended");
+  assert.deepEqual(told(effects), [{ type: "ended", why: "lost", code: 0 }]);
+});
+
+test("a first load told of after the viewer's own ending leaves the page that says why", () => {
+  const refused = { type: "message", event: { type: "ended", why: "refused", code: 1013 } };
+  const { effects } = run([10, ready], [20, refused], [30, { type: "loadStart" }]);
+  assert.deepEqual(told(effects), [{ type: "ended", why: "refused", code: 1013 }]);
+  assert.ok(!has(effects, "over"));
+  assert.ok(has(run([10, ready], [20, refused], [30, { type: "loadStart" }], [40, { type: "loadStart" }]).effects, "over"));
 });
 
 test("the component handles every effect the state machine asks for", () => {
@@ -241,40 +248,58 @@ test("the page's input and session events are told while the view is open", () =
     { type: "session", recordsHosts: true }]);
 });
 
-// mounted is BilletLiveView.js itself, run with a React of this test's own that renders once: the props
-// it gives its WebView, what it injected and what it told the application.
+// mounted is BilletLiveView.js itself, given what it imports of protocol.js alone and a React of this
+// test's own: the props it gives its WebView, null once it shows none, what it injected and what it told
+// the application.
 function mounted(t) {
-  const source = readFileSync(new URL("../react-native/BilletLiveView.js", import.meta.url), "utf8")
+  const file = readFileSync(new URL("../react-native/BilletLiveView.js", import.meta.url), "utf8");
+  const imported = /^import \{ (.*) \} from "\.\/protocol";$/m.exec(file)[1].split(", ");
+  const source = file
     .replace(/^import .*$/gm, "")
     .replace("export default function", "return function")
-    .replace(/<WebView\n([\s\S]*?)\n\s*\/>/, (_, props) => `{${props.split("\n").map((line) => {
-      const [, name, , value] = /^\s+(\w+)(=\{(.*)\})?$/.exec(line);
-      return `${name}: (${value ?? "true"})`;
-    }).join(",\n")}}`);
+    .replace(/<WebView\n([\s\S]*?)\n\s*\/>/, (_, props) => `{${props.split("\n")
+      .filter((line) => !line.trim().startsWith("//")).map((line) => {
+        const [, name, , value] = /^\s+(\w+)(=\{(.*)\})?$/.exec(line);
+        return `${name}: (${value ?? "true"})`;
+      }).join(",\n")}}`);
   const injected = [];
   const events = [];
-  const gone = [];
-  const refs = [];
-  const react = {
-    useRef: (current) => refs[refs.push({ current }) - 1],
-    useState: (value) => [value, (next) => gone.push(next)],
-    useMemo: (make) => make(),
-    useCallback: (fn) => fn,
-    useEffect: (fn) => t.after(fn()),
+  // EACH HOOK KEEPS ITS OWN between renders, by the order it is called in.
+  const kept = [];
+  let at = 0;
+  const hook = (make) => {
+    if (at === kept.length) {
+      kept.push(make());
+    }
+    return kept[at++];
   };
-  const view = new Function(...Object.keys(react), ...Object.keys(protocol), source)(...Object.values(react),
-    ...Object.values(protocol));
-  const props = view({ viewerUrl: VIEWER, token: TOKEN, onEvent: (e) => events.push(e) });
+  const react = {
+    useRef: (current) => hook(() => ({ current })),
+    useState: (value) => {
+      const state = hook(() => ({ value }));
+      return [state.value, (next) => { state.value = next; }];
+    },
+    useMemo: (make) => hook(make),
+    useCallback: (fn) => hook(() => fn),
+    useEffect: (fn) => hook(() => { t.after(fn()); }),
+  };
+  const view = new Function(...Object.keys(react), ...imported, source)(...Object.values(react),
+    ...imported.map((name) => protocol[name]));
+  const render = () => {
+    at = 0;
+    return view({ viewerUrl: VIEWER, token: TOKEN, onEvent: (e) => events.push(e) });
+  };
+  const props = render();
   props.ref.current = { injectJavaScript: (script) => injected.push(script) };
   const say = (url, type, more) =>
     props.onMessage({ nativeEvent: { url, data: JSON.stringify({ ...more, type: `billet.live-view.${type}` }) } });
-  return { props, injected, events, gone, say };
+  return { props, injected, events, render, say };
 }
 
 test("the component hands the token to a page that names its origin alone, and to no other", (t) => {
   const origin = new URL(VIEWER).origin;
   for (const from of [VIEWER, origin]) {
-    const { props, injected, events, gone, say } = mounted(t);
+    const { props, injected, events, render, say } = mounted(t);
     props.onLoadStart();
     for (const other of ["https://evil.example", "", undefined, `${VIEWER}#x`]) {
       say(other, "ready");
@@ -286,18 +311,21 @@ test("the component hands the token to a page that names its origin alone, and t
     say(from, "connected");
     say(from, "input", { held: true });
     assert.deepEqual(events, [{ type: "connected" }, { type: "input", held: true }]);
-    assert.deepEqual(gone, []);
+    assert.notEqual(render(), null);
     props.onLoadStart();
     assert.deepEqual(events.at(-1), { type: "ended", why: "lost", code: 0 });
-    assert.deepEqual(gone, [true], "its WebView goes");
+    assert.equal(render(), null, "its WebView goes");
     assert.equal(injected.length, 1);
   }
 });
 
 test("the component navigates to the viewer's address alone", (t) => {
   const { props } = mounted(t);
+  // THE LIBRARY OPENS WHAT THIS LIST LEAVES OUT in another app, asking the component nothing.
+  assert.deepEqual(props.originWhitelist, ["*"]);
   assert.ok(props.onShouldStartLoadWithRequest({ url: VIEWER }));
-  for (const url of [new URL(VIEWER).origin, `${VIEWER}?x=1`, `${VIEWER}#x`, "https://evil.example/"]) {
+  for (const url of [new URL(VIEWER).origin, `${VIEWER}?x=1`, `${VIEWER}#x`, "https://evil.example/", `${VIEWER}?`, `${VIEWER}#`,
+    VIEWER.replace("://", "://u@"), "tel:1", "about:blank"]) {
     assert.ok(!props.onShouldStartLoadWithRequest({ url }), url);
   }
 });

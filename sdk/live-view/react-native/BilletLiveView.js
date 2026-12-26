@@ -3,7 +3,7 @@
 // page asks for its token once it has loaded; this component hands it over by calling
 // the page's own function with injected script, once, and drops it. The WebView shows
 // the viewer page and nothing else: every other navigation is refused, and it keeps no
-// cookie, cache or storage.
+// cache or storage; on Android its incognito clears the cookies of every WebView of the app.
 //
 //   import BilletLiveView from "./BilletLiveView";
 //   <BilletLiveView viewerUrl={viewer_url} token={token} onEvent={(e) => ...} style={{flex: 1}} />
@@ -108,7 +108,8 @@ export default function BilletLiveView({ viewerUrl, token, onEvent, style }) {
     <WebView
       ref={webview}
       source={{ uri: url.href }}
-      originWhitelist={[url.origin]}
+      // EVERY ADDRESS IS ASKED OF isViewer: one outside this list the library opens in another app instead.
+      originWhitelist={["*"]}
       onShouldStartLoadWithRequest={(req) => isViewer(req.url, viewer.current)}
       onMessage={onMessage}
       onLoadStart={loadStarted}

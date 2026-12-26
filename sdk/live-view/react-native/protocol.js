@@ -27,18 +27,11 @@ export function viewerURL(viewerUrl) {
   return url;
 }
 
-// isViewer says a navigation is to the viewer page itself: the WebView shows nothing else.
+// isViewer says a navigation is to the viewer page itself, its address and nothing more: the WebView
+// shows nothing else.
 export function isViewer(candidate, viewerUrl) {
   const want = viewerURL(viewerUrl);
-  if (!want) {
-    return false;
-  }
-  try {
-    const got = new URL(candidate);
-    return got.origin === want.origin && got.pathname === want.pathname && !got.search && !got.hash;
-  } catch {
-    return false;
-  }
+  return !!want && candidate === want.origin + want.pathname;
 }
 
 // fromViewer says a message's sender, as the WebView names it, is the viewer page: iOS names the
@@ -63,7 +56,7 @@ export function openScript(token, viewerUrl) {
     return null;
   }
   const where = JSON.stringify(url.origin + url.pathname);
-  return `(function(){if(window.top===window&&location.origin+location.pathname===${where}&&!location.search&&!location.hash&&` +
+  return `(function(){if(window.top===window&&location.href===${where}&&` +
     `typeof window.billetLiveViewOpen==="function"){window.billetLiveViewOpen(${JSON.stringify(token)});}})();true;`;
 }
 
@@ -190,9 +183,6 @@ export function step(state, input, now, viewerUrl) {
       // PAGE'S OWN, even one told of after its ready: a second document's ready ends the view too.
       if (!next.loading) {
         next.loading = true;
-        if (next.stage === "ended") {
-          effects.push({ type: "over" });
-        }
       } else if (next.stage === "handed" || next.stage === "open") {
         endHere("lost");
       } else if (next.stage === "ended") {
@@ -207,8 +197,8 @@ export function step(state, input, now, viewerUrl) {
   }
 
   // THE TOKEN IS HELD WHILE THE VIEW WAITS AND NOWHERE ELSE: a view that leaves waiting by any
-  // way but the hand-off (an ending) keeps
-  // none either.
+  // way but the hand-off keeps none
+  // either.
   if (next.stage !== "waiting") {
     next.token = null;
   }
@@ -254,9 +244,9 @@ function onMessage(next, input, now, viewerUrl, effects, endHere, fail) {
     }
     return;
   }
-  // WHAT THE STAGE DOES NOT EXPECT IS NOTHING: a page connects once, after it was given the token, and
-  // says the rest once connected.
-  if (ev.type === "connected" ? next.stage !== "handed" : ev.type !== "ended" && next.stage !== "open") {
+  // WHAT THE STAGE DOES NOT EXPECT IS NOTHING: a page connects or ends once it was
+  // given the token, and says the rest once connected.
+  if (ev.type === "ended" ? next.stage === "waiting" : next.stage !== (ev.type === "connected" ? "handed" : "open")) {
     return;
   }
   if (ev.type === "connected") {

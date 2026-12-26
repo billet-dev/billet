@@ -325,14 +325,15 @@ test("the React Native wrapper hands the token only through the page's own funct
     window.top = top === undefined ? window : top;
     vm.runInNewContext(script, { window, location });
   };
-  const viewerAt = { origin: "https://edge.example", pathname: `/browser/sessions/${SESSION}/live`, search: "", hash: "" };
+  const viewerAt = { href: `https://edge.example/browser/sessions/${SESSION}/live` };
   const got = [];
   run(viewerAt, undefined, (t) => got.push(t));
   assert.deepEqual(got, [TOKEN]);
-  run({ origin: "https://evil.example", pathname: viewerAt.pathname }, undefined, (t) => got.push(t));
-  run({ origin: viewerAt.origin, pathname: "/elsewhere" }, undefined, (t) => got.push(t));
-  run({ ...viewerAt, search: "?x=1" }, undefined, (t) => got.push(t));
-  run({ ...viewerAt, hash: "#x" }, undefined, (t) => got.push(t));
+  run({ href: viewerAt.href.replace("edge", "evil") }, undefined, (t) => got.push(t));
+  run({ href: "https://edge.example/elsewhere" }, undefined, (t) => got.push(t));
+  for (const more of ["?", "?x=1", "#", "#x"]) {
+    run({ href: viewerAt.href + more }, undefined, (t) => got.push(t));
+  }
   run(viewerAt, {}, (t) => got.push(t));
   assert.deepEqual(got, [TOKEN], "another document, or a framed one, is given nothing");
   run(viewerAt, undefined, undefined);
