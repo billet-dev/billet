@@ -1397,6 +1397,13 @@ jobs:
         if: matrix.group == 'upgrade'
         run: scripts/gates/scenario.sh ledger-proof
 
+      # No guest boots and none is promoted while the node still serves, and a candidate
+      # that refuses its images once it is stopped is rolled back by the role's own
+      # recovery (#2637).
+      - name: Prove no guest boots before the transaction stops the node
+        if: matrix.group == 'upgrade'
+        run: scripts/gates/scenario.sh guest-images-transaction
+
       - name: Prove a sealing key no controller holds fails the converge
         if: matrix.group == 'upgrade'
         run: scripts/gates/scenario.sh sealing-holders
