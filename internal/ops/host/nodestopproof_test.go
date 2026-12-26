@@ -320,11 +320,13 @@ func TestAGuestImageIsBootedOnlyOverAProvedDrain(t *testing.T) {
 // the run before it stopped refuses, stopping nothing, rather than waiting on itself.
 func TestACarriedOnUpgradeAsksForNoDrainWithItsServerStopped(t *testing.T) {
 	for name, tc := range map[string]struct {
-		server  string
-		wantErr bool
+		server   string
+		anothers bool // another operation asked for the drain, and this upgrade needs none
+		wantErr  bool
 	}{
-		"the server is stopped": {cleanAfter, true},
-		"the server runs":       {runningUnit, false},
+		"the server is stopped":           {cleanAfter, false, true},
+		"the server runs":                 {runningUnit, false, false},
+		"another's drain, server stopped": {cleanAfter, true, true},
 	} {
 		t.Run(name, func(t *testing.T) {
 			h := newStopProofHost(t, cleanAfter)
@@ -338,6 +340,10 @@ func TestACarriedOnUpgradeAsksForNoDrainWithItsServerStopped(t *testing.T) {
 			nodeDrainRequestFile = filepath.Join(dir, "drain")
 			t.Cleanup(func() { nodeDrainRequestFile = prev })
 
+			if tc.anothers {
+				writeFile(t, nodeDrainRequestFile, "drain\n", 0o644)
+			}
+
 			// systemctl answers the server from a file of its own.
 			server := filepath.Join(dir, "server")
 			writeFile(t, server, tc.server, 0o644)
@@ -349,15 +355,15 @@ func TestACarriedOnUpgradeAsksForNoDrainWithItsServerStopped(t *testing.T) {
 			writeFile(t, systemctl, strings.Replace(string(body), `case "$1" in`+"\nshow) ",
 				`case "$1 $*" in "show "*`+serverUnit+`*) cat "`+server+`"; exit ;; esac`+"\n"+`case "$1" in`+"\nshow) ", 1), 0o755)
 
-			err = h.host.StopNode(t.Context(), true)
+			err = h.host.StopNode(t.Context(), !tc.anothers)
 			if tc.wantErr != (err != nil) || err != nil && !strings.Contains(err.Error(), "could not finish the drain") {
 				t.Errorf("StopNode = %v, want a refusal: %v", err, tc.wantErr)
 			}
 			if stopped := h.verbs(t) != ""; stopped == tc.wantErr {
 				t.Errorf("systemctl was asked %q", h.verbs(t))
 			}
-			if _, err := os.Stat(nodeDrainRequestFile); !os.IsNotExist(err) {
-				t.Errorf("a drain request was left: %v", err)
+			if _, err := os.Stat(nodeDrainRequestFile); (err == nil) != tc.anothers {
+				t.Errorf("after the stop, another's request is there: %v (%v)", err == nil, err)
 			}
 		})
 	}

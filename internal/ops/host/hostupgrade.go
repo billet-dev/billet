@@ -24,6 +24,7 @@ import (
 	"github.com/billet-dev/billet/internal/cli"
 	"github.com/billet-dev/billet/internal/config"
 	"github.com/billet-dev/billet/internal/deployarchive"
+	"github.com/billet-dev/billet/internal/durablefile"
 	"github.com/billet-dev/billet/internal/hostupgrade"
 	"github.com/billet-dev/billet/internal/initconfig"
 	"github.com/billet-dev/billet/internal/lifeops"
@@ -2172,12 +2173,6 @@ func (h *systemdHost) StopNode(ctx context.Context, drain bool) error {
 	// launches elsewhere still hands over, a resumed run that never asked about images too.
 	drain = drain && h.bootsGuestImages()
 
-	if drain && h.journal != nil && h.journal.Resumed {
-		if err := h.canDrain(ctx); err != nil {
-			return err
-		}
-	}
-
 	// WITHDRAWN HOWEVER THE STOP ENDS: a node proved drained needs it no more, and one
 	// that was not is started over by nothing here that needs it to drain. A run that died
 	// left its own, which this withdraws too.
@@ -2188,7 +2183,14 @@ func (h *systemdHost) StopNode(ctx context.Context, drain bool) error {
 		}
 	}()
 
+	// WHOEVER ASKED, the running node drains.
 	asked := drainRequestedAt(nodeDrainRequestFile)
+	if (drain || asked) && h.journal != nil && h.journal.Resumed {
+		if err := h.canDrain(ctx); err != nil {
+			return err
+		}
+	}
+
 	if drain && !asked {
 		if err := requestNodeDrainAs(nodeDrainRequestFile, mine); err != nil {
 			return err
@@ -2398,8 +2400,16 @@ func preservedPaths() []string {
 }
 
 // HideBinary removes the installed executable.
-func (h *systemdHost) HideBinary(_ context.Context) error {
+func (h *systemdHost) HideBinary(_ context.Context) error { return hideInstalledBinary() }
+
+// hideInstalledBinary removes the installed executable, on the disk before the journal says so:
+// after a power loss that brought it back, a node could start behind a step that says none can.
+func hideInstalledBinary() error {
 	if err := os.Remove(installedBinary); err != nil && !os.IsNotExist(err) {
+		return fmt.Errorf("hide %s: %w", installedBinary, err)
+	}
+
+	if err := (durablefile.Installer{}).SyncDirectory(filepath.Dir(installedBinary)); err != nil {
 		return fmt.Errorf("hide %s: %w", installedBinary, err)
 	}
 
@@ -2409,12 +2419,12 @@ func (h *systemdHost) HideBinary(_ context.Context) error {
 // BinaryHidden reports whether the installed executable is gone.
 func (h *systemdHost) BinaryHidden() bool { return installedBinaryGone() }
 
-// installedBinaryGone answers yes when it cannot tell: what follows puts the preserved binary
-// back, which is the same file where it was there after all.
+// installedBinaryGone is true only of a file proved absent: what follows overwrites the host's
+// files with the preserved ones.
 func installedBinaryGone() bool {
 	_, err := os.Lstat(installedBinary)
 
-	return err != nil
+	return errors.Is(err, os.ErrNotExist)
 }
 
 // Fence makes already-open operator handles refuse transactions.

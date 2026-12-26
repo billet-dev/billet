@@ -171,13 +171,7 @@ func (h *launchdHost) preservedPaths() []string {
 // REMOVING THE FILE THIS PROCESS IS RUNNING FROM IS FINE ON macOS: the inode
 // lives until the last process holding it exits, which is this updater, after
 // it has put a replacement under the same name.
-func (h *launchdHost) HideBinary(_ context.Context) error {
-	if err := os.Remove(installedBinary); err != nil && !os.IsNotExist(err) {
-		return fmt.Errorf("hide %s: %w", installedBinary, err)
-	}
-
-	return nil
-}
+func (h *launchdHost) HideBinary(_ context.Context) error { return hideInstalledBinary() }
 
 // BinaryHidden reports whether the installed executable is gone.
 func (h *launchdHost) BinaryHidden() bool { return installedBinaryGone() }

@@ -3,6 +3,7 @@ package hostupgrade
 import (
 	"context"
 	"errors"
+	"log/slog"
 	"os"
 	"path/filepath"
 	"slices"
@@ -151,21 +152,50 @@ func TestAnUpgradeEndedWhileItDownloadedIsRolledBack(t *testing.T) {
 	}
 }
 
+// onError runs a function as an error is logged, which an upgrade does before it unwinds.
+type onError struct {
+	slog.Handler
+
+	do func()
+}
+
+func (onError) Enabled(context.Context, slog.Level) bool { return true }
+
+func (h onError) Handle(_ context.Context, r slog.Record) error {
+	if r.Level == slog.LevelError {
+		h.do()
+	}
+
+	return nil
+}
+
 // A JOURNAL THAT CANNOT SAY WHAT THE IMAGES NEED ENDS THE UPGRADE BEFORE ITS FIRST STOP, and so
-// touches nothing, once the disk takes the decision again.
+// touches nothing once the disk takes a write again, whatever the host says of its binary.
 func TestAnUpgradeThatCannotRecordItsImagesTouchesNothing(t *testing.T) {
 	t.Parallel()
 
 	j := newJournal(t)
-	kept := j.Dir
-	h := &fakeHost{onDownload: func() { j.Dir = filepath.Join(kept, "gone") }}
+	inTheWay := filepath.Join(j.Dir, JournalName+".new")
+	h := &fakeHost{hidden: true, onDownload: func() {
+		if err := os.Mkdir(inTheWay, 0o700); err != nil {
+			t.Error(err)
+		}
+	}}
+	log := slog.New(onError{slog.DiscardHandler, func() {
+		if err := os.Remove(inTheWay); err != nil {
+			t.Error(err)
+		}
+	}})
 
-	err := Run(t.Context(), Request{Journal: j, Host: loaded{h}, Log: quiet()})
-	if err == nil || !j.Untouched {
-		t.Errorf("the upgrade answered %v and its journal holds %+v, want it untouched", err, j)
+	err := Run(t.Context(), Request{Journal: j, Host: loaded{h}, Log: log})
+	if !errors.Is(err, ErrRolledBack) || errors.Is(err, ErrCordoned) {
+		t.Errorf("the upgrade answered %v, want it rolled back", err)
 	}
-	if slices.Contains(h.did, "stop-node") || slices.Contains(h.did, "start-services") {
-		t.Errorf("it did %v, want nothing to the services", h.did)
+	if want := []string{"preserve", "download-images"}; !slices.Equal(h.did, want) {
+		t.Errorf("it did %v, want %v and nothing to the host", h.did, want)
+	}
+	if kept, err := ReadJournal(j.Dir); err != nil || kept.Step != StepRolledBack || !kept.Untouched {
+		t.Errorf("the journal holds %+v (%v), want it rolled back and untouched", kept, err)
 	}
 }
 

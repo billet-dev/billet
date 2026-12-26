@@ -56,8 +56,7 @@ type Host interface {
 	// cannot enter through either version while the swap is underway.
 	HideBinary(ctx context.Context) error
 
-	// BinaryHidden reports whether the installed executable is gone, or cannot be told to
-	// be there.
+	// BinaryHidden reports whether the installed executable is proved gone.
 	BinaryHidden() bool
 
 	// PrepareImages puts a guest generation the candidate's contract accepts in
@@ -395,7 +394,14 @@ func advance(ctx context.Context, req Request, log *slog.Logger) error {
 			// PROVED AGAIN NOW THAT THE BINARY IS HIDDEN and nothing can start the node: one
 			// started after its stop took jobs, and the stop a resumed run finds may be one a
 			// release before #2644 let a handoff pass. Never by another stop, whose drain
-			// would wait on a control plane this step finds stopped.
+			// would wait on a control plane this step finds stopped. HIDDEN AGAIN on a resume,
+			// since a release before #2644 did not put the removal on the disk.
+			if j.Resumed {
+				if err := host.HideBinary(ctx); err != nil {
+					return err
+				}
+			}
+
 			if err := host.ProveDrained(ctx, j.Resumed); err != nil {
 				return err
 			}
@@ -640,7 +646,8 @@ func rollBack(ctx context.Context, req Request, log *slog.Logger, cause error) e
 
 	// HIDDEN BEFORE ITS STEP IS RECORDED, so a run that died between the two left a journal
 	// that says nothing was stopped about a host with no billet to start.
-	if j.Reached(StepStopped) || host.BinaryHidden() {
+	// An upgrade that touched nothing restores nothing.
+	if j.Reached(StepStopped) || !j.Untouched && host.BinaryHidden() {
 		if err := host.RestorePreserved(ctx, j.Dir); err != nil {
 			return cordon("restoring the previous binary, units and configuration", err)
 		}

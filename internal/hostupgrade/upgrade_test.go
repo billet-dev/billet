@@ -899,12 +899,12 @@ func TestNoGuestImageIsBootedBeforeTheDrainIsProvedAgain(t *testing.T) {
 			if !slices.Equal(h.byRecord, tc.byRecord) {
 				t.Errorf("the drain was proved with byRecord %v, want %v", h.byRecord, tc.byRecord)
 			}
-			if tc.resumed && len(h.drains) != 0 {
-				t.Errorf("a run past the stop stopped the node again: %v", h.drains)
-			}
-			if hid, proved := slices.Index(h.did, "hide-binary"), slices.Index(h.did, "prove-drained"); !tc.resumed &&
+			if hid, proved := slices.Index(h.did, "hide-binary"), slices.Index(h.did, "prove-drained"); !tc.settled &&
 				(hid < 0 || proved < hid) {
 				t.Errorf("the drain was not proved after the binary was hidden: %v", h.did)
+			}
+			if tc.resumed && len(h.drains) != 0 {
+				t.Errorf("a run past the stop stopped the node again: %v", h.drains)
 			}
 			if asked := slices.Contains(h.did, "prepare-images"); asked != tc.asked {
 				t.Errorf("the images were prepared: %v, want %v", asked, tc.asked)
