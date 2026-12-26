@@ -115,6 +115,7 @@ scripts/boot-guest-image.sh	internal/provider/firecracker
 scripts/build-guest-image.sh	internal/provider/firecracker
 scripts/build-guest-image.sh	internal/ops/guest
 scripts/check-guest-image.sh	internal/provider/firecracker
+scripts/install-ansible-posix.sh	actions
 scripts/kernel/LICENSE	scripts/mknotices
 scripts/kernel/NOTICE	scripts/mknotices
 scripts/kernel/check-config.sh	scripts/mknotices
