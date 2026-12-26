@@ -54,50 +54,62 @@
     - billet_binary_upgrade | default(false)
     - not ansible_check_mode
 
-- name: Initialize guest compatibility refreshes
-  ansible.builtin.set_fact:
-    billet_guest_refresh_images: []
-  when:
-    - billet_binary_upgrade | default(false)
-    - not ansible_check_mode
-
-- name: Prove every configured guest image is compatible with the candidate binary
+# WHILE THE HOST STILL SERVES, A QUESTION THAT BOOTS NOTHING (#2637). A compatibility boot
+# runs a guest of the candidate's beside the node's jobs, on memory no lease holds, and
+# promotes the generation that passes under the billet the host still runs. So this asks only
+# what the download below can use, as `billet host-upgrade` does (DownloadImages), and
+# decides nothing: whatever it could not tell, the transaction asks again in full once the
+# node is stopped. Bounded, since an image store that does not answer must not hold back an
+# upgrade that may need nothing of it. Its answer is a file of its own, never the one the
+# deciding question writes.
+- name: Ask which guest images the candidate needs, booting none while the host serves
   ansible.builtin.command:
     argv:
+      - timeout
+      - -k
+      - "10"
+      - "120"
       - "{{ billet_upgrade_recovery_dir }}/billet.candidate"
       - images
       - compatible
+      - --no-boot
       - --result-file
-      - "{{ billet_upgrade_recovery_dir }}/guest-images-to-refresh"
+      - "{{ billet_upgrade_recovery_dir }}/guest-images-ahead"
       - --config
       - "{{ billet_upgrade_recovery_dir }}/billet.yaml.candidate"
-  register: billet_guest_compatibility
+  register: billet_guest_ahead
   changed_when: false
-  failed_when: billet_guest_compatibility.rc not in [0, 2]
+  failed_when: false
   when:
     - billet_binary_upgrade | default(false)
     - billet_firecracker_enabled
     - not ansible_check_mode
   become: true
 
-- name: Read the guest images that need a compatible generation
+- name: Read the guest images the candidate already says it needs
   ansible.builtin.slurp:
-    src: "{{ billet_upgrade_recovery_dir }}/guest-images-to-refresh"
-  register: billet_guest_refresh_file
+    src: "{{ billet_upgrade_recovery_dir }}/guest-images-ahead"
+  register: billet_guest_ahead_file
+  failed_when: false
   when:
     - billet_binary_upgrade | default(false)
     - billet_firecracker_enabled
     - not ansible_check_mode
-    - billet_guest_compatibility.rc == 2
+    - billet_guest_ahead.rc | default(1) == 2
   become: true
 
-- name: Remember every guest image that needs a compatible generation
-  ansible.builtin.set_fact:
-    billet_guest_refresh_images: "{{ (billet_guest_refresh_file.content | b64decode).splitlines() }}"
+- name: Say why no guest image is downloaded ahead of the stop
+  ansible.builtin.debug:
+    msg: >-
+      No guest image was downloaded ahead of the stop, because the candidate could not say
+      without a boot which it needs. It is asked again once the node is stopped.
+      {{ billet_guest_ahead.stderr | default('') | trim }}
   when:
     - billet_binary_upgrade | default(false)
+    - billet_firecracker_enabled
     - not ansible_check_mode
-    - billet_guest_refresh_file.content is defined
+    - billet_guest_ahead.rc | default(1) != 0
+    - billet_guest_ahead_file.content is not defined
 
 - name: Record every input needed to recover the host transaction
   ansible.builtin.set_fact:
@@ -268,7 +280,7 @@
       - --config
       - "{{ billet_upgrade_recovery_dir }}/billet.yaml.candidate"
       - "{{ item }}"
-  loop: "{{ (billet_guest_refresh_images | default([]))[:1] }}"
+  loop: "{{ (billet_guest_ahead_file.content | default('') | b64decode).splitlines()[:1] }}"
   loop_control:
     label: "{{ item }}"
   register: billet_guest_downloads
@@ -537,6 +549,36 @@
         - >-
           not billet_node_should_run or (billet_candidate_config_compare.rc | default(2)) != 0 or
           billet_node_drain_owed_dir | default('') | length > 0
+
+    # ASKED IN FULL ONLY NOW (#2637), with no job on the host for its boot to run beside, and
+    # it decides: a candidate that cannot say, or that says images are needed and names none,
+    # fails the transaction here, and the rescue puts the host back as it was.
+    - name: Prove every configured guest image is compatible with the candidate binary
+      ansible.builtin.command:
+        argv:
+          - "{{ billet_upgrade_recovery_dir }}/billet.candidate"
+          - images
+          - compatible
+          - --result-file
+          - "{{ billet_upgrade_recovery_dir }}/guest-images-to-refresh"
+          - --config
+          - "{{ billet_upgrade_recovery_dir }}/billet.yaml.candidate"
+      register: billet_guest_compatibility
+      changed_when: false
+      failed_when: billet_guest_compatibility.rc not in [0, 2]
+      when: billet_firecracker_enabled
+
+    - name: Read the guest images that need a compatible generation
+      ansible.builtin.slurp:
+        src: "{{ billet_upgrade_recovery_dir }}/guest-images-to-refresh"
+      register: billet_guest_refresh_file
+      when:
+        - billet_firecracker_enabled
+        - billet_guest_compatibility.rc == 2
+
+    - name: Remember every guest image that needs a compatible generation
+      ansible.builtin.set_fact:
+        billet_guest_refresh_images: "{{ (billet_guest_refresh_file.content | default('') | b64decode).splitlines() }}"
 
     - name: Pull, boot-verify, and promote every compatible guest needed
       ansible.builtin.command:
