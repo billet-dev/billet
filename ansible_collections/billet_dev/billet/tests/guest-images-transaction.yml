@@ -344,6 +344,12 @@
               decided: host rollback committed
               left_stopped: stopped it to change guest networking
               log: []
+            - name: a rollback of a converge that also took the node out of the configuration
+              node_stopped: true
+              node_disabled: true
+              decided: host rollback committed
+              left_stopped: The configuration converged here does not run it
+              log: []
             - name: an upgrade committed by a converge that then died, finished by the next one
               node_stopped: true
               decided: host upgrade committed

@@ -4,6 +4,8 @@
 - name: Forget how the case before ended
   ansible.builtin.set_fact:
     billet_images_failed: ''
+    # WHAT AN EARLIER TRANSACTION OF THIS PLAY SAID, which no case may repeat.
+    billet_rollback_node_left_stopped: billet-node.service is left stopped by an earlier transaction
 
 - name: Remove the host of the case before
   ansible.builtin.file:
@@ -81,7 +83,7 @@
       node_was_active: >-
         {{ billet_images_case.decided is not defined and billet_service_state_before_upgrade.results[1].rc == 0 }}
       candidate_server_active: true
-      candidate_node_active: true
+      candidate_node_active: "{{ not billet_images_case.node_disabled | default(false) }}"
       server_enablement: enabled
       node_enablement: enabled
       inputs:
@@ -215,6 +217,7 @@
       - >-
         ('was rolled back from' if billet_images_case.decided is defined
          else 'before its durable commit; the previous binary, configuration') in billet_images_failed
+      - "'an earlier transaction' not in billet_images_failed"
       - "('billet-node.service is left stopped' in billet_images_failed) and (billet_images_case.left_stopped in billet_images_failed)"
       - billet_images_after.units['billet-server.service'].active and not billet_images_after.units['billet-node.service'].active
       - billet_images_after.units['billet-node.service'].enabled
