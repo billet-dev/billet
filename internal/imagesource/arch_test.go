@@ -313,7 +313,7 @@ func TestAnOperatorsSourceFallsBackOnAForbiddenAndNothingElse(t *testing.T) {
 		fallback bool
 	}{
 		{"403", http.StatusForbidden, true},
-		{"500", http.StatusInternalServerError, false},
+		{"401", http.StatusUnauthorized, false},
 	} {
 		asked := &requests{}
 		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -392,7 +392,7 @@ func TestAFailedFallbackIsAbsenceOnlyWhenItWasNotFoundToo(t *testing.T) {
 		absent bool
 	}{
 		{"404 then 404", http.StatusNotFound, true},
-		{"404 then 500", http.StatusInternalServerError, false},
+		{"404 then 401", http.StatusUnauthorized, false},
 	} {
 		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			if r.URL.Path == "/manifest.json" {
