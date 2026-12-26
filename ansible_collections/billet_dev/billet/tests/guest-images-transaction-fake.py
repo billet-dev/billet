@@ -20,6 +20,11 @@ def log(line):
     host_file.write_text(json.dumps(host))
 
 
+def once(line):
+    if host['log'][-1:] != [line]:
+        log(line)
+
+
 def refuse():
     sys.exit('guest-images-transaction: the ' + tool + ' fake does not answer ' + repr(args))
 
@@ -62,6 +67,11 @@ def systemctl():
         host_file.write_text(json.dumps(host))
     elif verb in ('start', 'restart', 'stop'):
         unit['active'] = verb != 'stop'
+        if unit is node:
+            # A NODE SET TO HAND OVER LEAVES ITS GUESTS RUNNING unless its stop was asked to drain, and one
+            # that was killed leaves them whatever it was asked.
+            host['guests'] = verb != 'stop' or bool(host['case'].get('killed')) or (
+                bool(host['case'].get('handoff')) and not (host_file.parent / 'drain-request').exists())
         log(verb + ' ' + name)
     else:
         refuse()
@@ -74,7 +84,12 @@ def ending():
         refuse()
     fixtures = pathlib.Path(__file__).resolve().parent / 'fixtures' / 'node-ending'
     call = args[2]
-    doc = json.loads((fixtures / (call + '-proved.json')).read_text())
+    proved = True
+    if call == 'check':
+        # LOGGED ONCE, however many of the executables are asked it.
+        once('prove the node ' + ('drained' if '--drain' in args else 'stopped'))
+        proved = not host['case'].get('killed') and not (host['guests'] and '--drain' in args)
+    doc = json.loads((fixtures / (call + ('-proved.json' if proved else '-unproved.json'))).read_text())
     for member in ('invocation', 'drain'):
         doc.pop(member, None)
     if '--invocation' in args:
@@ -82,10 +97,15 @@ def ending():
     if '--drain' in args:
         doc['drain'] = True
     print(json.dumps(doc))
+    sys.exit(0 if proved else 2)
 
 
 def images():
-    serving = ' while the node serves' if node['active'] else ' with the node stopped'
+    serving = (' while the node serves' if node['active']
+               else ' beside its guests' if host['guests'] else ' with the node stopped')
+    # THE STAGED CONFIGURATION, never the one installed: the candidate judges what its own tiers boot.
+    if args[args.index('--config') + 1] != str(host_file.parent / 'recovery' / 'billet.yaml.candidate'):
+        refuse()
     if args[1] == 'pull':
         log('pull ' + ' '.join(a for a in args[2:] if a.startswith('--') and a != '--config') + ' ' + args[-1] + serving)
         sys.exit(host['case'].get('download_rc', 0) if '--download-only' in args else 0)

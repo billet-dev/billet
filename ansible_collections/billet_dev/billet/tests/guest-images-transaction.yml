@@ -95,6 +95,16 @@
           loop_control:
             label: "{{ item | basename }}"
 
+        # EVERY IMAGE COMMAND THE ROLE'S TRANSACTION HAS IS AMONG THE TASKS RUN, so one added outside the cut
+        # is not passed over.
+        - name: Require the cut to hold every image command services.yml has
+          vars:
+            billet_images_command: "(?m)^ *- images$"
+          ansible.builtin.assert:
+            that:
+              - lookup('ansible.builtin.file', billet_images_role + '/services.yml') | regex_findall(billet_images_command) | length == 4
+              - lookup('ansible.builtin.file', billet_images_work.path + '/tasks/images.yml') | regex_findall(billet_images_command) | length == 4
+
         - name: Prove each case
           ansible.builtin.include_tasks: guest-images-transaction-case.yml
           loop:
@@ -104,13 +114,33 @@
               log:
                 - ask without a boot while the node serves
                 - stop billet-node.service
+                - prove the node stopped
                 - ask with a boot with the node stopped
+            - name: nothing needed, on a node that hands over
+              no_boot: {rc: 0}
+              boot: {rc: 0}
+              handoff: true
+              log:
+                - ask without a boot while the node serves
+                - stop billet-node.service
+                - prove the node stopped
+                - ask with a boot beside its guests
             - name: only a boot can tell, and it passes
               no_boot: {rc: 1, says: "it takes a boot, and --no-boot was given\n"}
               boot: {rc: 0}
               log:
                 - ask without a boot while the node serves
                 - stop billet-node.service
+                - prove the node drained
+                - ask with a boot with the node stopped
+            - name: only a boot can tell, on a node that hands over
+              no_boot: {rc: 1, says: "it takes a boot, and --no-boot was given\n"}
+              boot: {rc: 0}
+              handoff: true
+              log:
+                - ask without a boot while the node serves
+                - stop billet-node.service
+                - prove the node drained
                 - ask with a boot with the node stopped
             - name: only a boot can tell, and it needs another image
               no_boot: {rc: 1, says: "it takes a boot, and --no-boot was given\n"}
@@ -118,6 +148,7 @@
               log:
                 - ask without a boot while the node serves
                 - stop billet-node.service
+                - prove the node drained
                 - ask with a boot with the node stopped
                 - pull --verify ubuntu-2404-x64 with the node stopped
             - name: two images needed, the first downloaded while the host serves
@@ -127,17 +158,19 @@
                 - ask without a boot while the node serves
                 - pull --download-only ubuntu-2404-x64 while the node serves
                 - stop billet-node.service
+                - prove the node drained
                 - ask with a boot with the node stopped
                 - pull --verify ubuntu-2404-x64 with the node stopped
                 - pull --verify ubuntu-small with the node stopped
-            - name: a download that fails is the pull's
+            - name: "a download that fails is the pull's"
               no_boot: {rc: 2, names: [ubuntu-2404-x64]}
-              download_rc: 1
               boot: {rc: 2, names: [ubuntu-2404-x64]}
+              download_rc: 1
               log:
                 - ask without a boot while the node serves
                 - pull --download-only ubuntu-2404-x64 while the node serves
                 - stop billet-node.service
+                - prove the node drained
                 - ask with a boot with the node stopped
                 - pull --verify ubuntu-2404-x64 with the node stopped
             - name: an image promoted since the first question is not pulled
@@ -147,13 +180,25 @@
                 - ask without a boot while the node serves
                 - pull --download-only ubuntu-2404-x64 while the node serves
                 - stop billet-node.service
+                - prove the node drained
                 - ask with a boot with the node stopped
+            - name: a name that reads as a variable is passed as it is
+              no_boot: {rc: 2, names: ['ci-$HOME']}
+              boot: {rc: 2, names: ['ci-$HOME']}
+              log:
+                - ask without a boot while the node serves
+                - pull --download-only ci-$HOME while the node serves
+                - stop billet-node.service
+                - prove the node drained
+                - ask with a boot with the node stopped
+                - pull --verify ci-$HOME with the node stopped
             - name: a candidate from before --no-boot
               no_boot: {rc: 1, died: true, says: "flag provided but not defined: -no-boot\n"}
               boot: {rc: 2, names: [ubuntu-2404-x64]}
               log:
                 - ask without a boot while the node serves
                 - stop billet-node.service
+                - prove the node drained
                 - ask with a boot with the node stopped
                 - pull --verify ubuntu-2404-x64 with the node stopped
             - name: a first answer that names nothing is no answer
@@ -162,30 +207,80 @@
               log:
                 - ask without a boot while the node serves
                 - stop billet-node.service
+                - prove the node drained
                 - ask with a boot with the node stopped
             - name: a refusal once the node is stopped is rolled back
               no_boot: {rc: 1, says: "it takes a boot, and --no-boot was given\n"}
               boot: {rc: 1, says: "the guest did not answer\n"}
-              rolled_back: Prove every configured guest image is compatible with the candidate binary
-              log: "{{ billet_images_rolled_back }}"
-            - name: an answer that names nothing once the node is stopped is rolled back
+              rolled_back: true
+              log:
+                - ask without a boot while the node serves
+                - stop billet-node.service
+                - prove the node drained
+                - ask with a boot with the node stopped
+                - prove the node drained
+                - stop billet-server.service
+                - start billet-server.service
+                - prove the node drained
+                - start billet-node.service
+            - name: a refusal on a node that hands over is rolled back
+              no_boot: {rc: 1, says: "it takes a boot, and --no-boot was given\n"}
+              boot: {rc: 1, says: "the guest did not answer\n"}
+              handoff: true
+              rolled_back: true
+              log:
+                - ask without a boot while the node serves
+                - stop billet-node.service
+                - prove the node drained
+                - ask with a boot with the node stopped
+                - prove the node drained
+                - stop billet-server.service
+                - start billet-server.service
+                - prove the node drained
+                - start billet-node.service
+            - name: an answer with no list once the node is stopped is rolled back
               no_boot: {rc: 2, names: [ubuntu-2404-x64]}
               boot: {rc: 2, died: true}
-              rolled_back: Read the guest images that need a compatible generation
-              log: >-
-                {{ billet_images_rolled_back[:1] + ['pull --download-only ubuntu-2404-x64 while the node serves']
-                   + billet_images_rolled_back[1:] }}
+              rolled_back: true
+              log:
+                - ask without a boot while the node serves
+                - pull --download-only ubuntu-2404-x64 while the node serves
+                - stop billet-node.service
+                - prove the node drained
+                - ask with a boot with the node stopped
+                - prove the node drained
+                - stop billet-server.service
+                - start billet-server.service
+                - prove the node drained
+                - start billet-node.service
+            - name: an answer with a blank list once the node is stopped is rolled back
+              no_boot: {rc: 2, names: [ubuntu-2404-x64]}
+              boot: {rc: 2, names: ['', ' ']}
+              rolled_back: true
+              log:
+                - ask without a boot while the node serves
+                - pull --download-only ubuntu-2404-x64 while the node serves
+                - stop billet-node.service
+                - prove the node drained
+                - ask with a boot with the node stopped
+                - prove the node drained
+                - stop billet-server.service
+                - start billet-server.service
+                - prove the node drained
+                - start billet-node.service
+            - name: a stop its ending does not prove asks nothing more
+              no_boot: {rc: 0}
+              boot: {rc: 0}
+              killed: true
+              held: true
+              log:
+                - ask without a boot while the node serves
+                - stop billet-node.service
+                - prove the node stopped
+                - prove the node drained
           loop_control:
             loop_var: billet_images_case
             label: "{{ billet_images_case.name }}"
-          vars:
-            billet_images_rolled_back:
-              - ask without a boot while the node serves
-              - stop billet-node.service
-              - ask with a boot with the node stopped
-              - stop billet-server.service
-              - start billet-server.service
-              - start billet-node.service
       always:
         - name: Remove the scenario's workspace
           ansible.builtin.file:

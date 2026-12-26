@@ -280,7 +280,9 @@
       - --config
       - "{{ billet_upgrade_recovery_dir }}/billet.yaml.candidate"
       - "{{ item }}"
-  loop: "{{ (billet_guest_ahead_file.content | default('') | b64decode).splitlines()[:1] }}"
+    # An image's name is the candidate's word for it, never one of the environment's.
+    expand_argument_vars: false
+  loop: "{{ ((billet_guest_ahead_file.content | default('') | b64decode).splitlines() | map('trim') | select | list)[:1] }}"
   loop_control:
     label: "{{ item }}"
   register: billet_guest_downloads
@@ -457,11 +459,20 @@
     - not ansible_check_mode
   become: true
   block:
-    - name: Make the transaction's node stop a drain when the node will not run again or its config changes
+    # A NODE THAT HANDS OVER LEAVES ITS GUESTS RUNNING THROUGH ITS STOP (node.stop: handoff,
+    # #374), and a boot after it would run beside them all the same (#2637). So where the first
+    # question did not answer that nothing is needed, the stop is asked to drain; where it did,
+    # no image needs a boot, and the node hands over as it is set to.
+    - name: Note whether the transaction may boot a guest to judge or replace an image
+      ansible.builtin.set_fact:
+        billet_guest_images_may_boot: "{{ billet_firecracker_enabled | bool and billet_guest_ahead.rc | default(1) != 0 }}"
+
+    - name: Make the transaction's node stop a drain when the node will not run again, its config changes or a guest may boot
       ansible.builtin.include_tasks: request-node-drain.yml
       when: >-
         not billet_node_should_run or
         (billet_candidate_config_compare.rc | default(2)) != 0 or
+        billet_guest_images_may_boot or
         billet_node_drain_owed_dir | default('') | length > 0
 
     # THE INVOCATION BESIDE THE MAIN PROCESS, read before the stop because a
@@ -493,7 +504,9 @@
       when:
         - billet_service_state_before_upgrade.results[1].rc != 4
         - billet_previous_config.get('node') is mapping
-        - not billet_node_should_run or (billet_candidate_config_compare.rc | default(2)) != 0
+        - >-
+          not billet_node_should_run or (billet_candidate_config_compare.rc | default(2)) != 0 or
+          billet_guest_images_may_boot
 
     - name: Flush the drain the billet node owes before the transaction's stop
       ansible.builtin.command:
@@ -537,7 +550,7 @@
              else (billet_transaction_node_before.stdout_lines | select('match', '^InvocationID=') | first)[13:] }}
         billet_ending_drain: >-
           {{ not billet_node_should_run or (billet_candidate_config_compare.rc | default(2)) != 0 or
-             billet_node_drain_owed_dir | default('') | length > 0 }}
+             billet_guest_images_may_boot or billet_node_drain_owed_dir | default('') | length > 0 }}
         billet_ending_state_dir: "{{ billet_node_drain_owed_dir | default('') }}"
       when: billet_service_state_before_upgrade.results[1].rc != 4
 
@@ -548,9 +561,9 @@
         - billet_service_state_before_upgrade.results[1].rc != 4
         - >-
           not billet_node_should_run or (billet_candidate_config_compare.rc | default(2)) != 0 or
-          billet_node_drain_owed_dir | default('') | length > 0
+          billet_guest_images_may_boot or billet_node_drain_owed_dir | default('') | length > 0
 
-    # ASKED IN FULL ONLY NOW (#2637), with no job on the host for its boot to run beside, and
+    # ASKED IN FULL ONLY NOW (#2637), with no guest of the node's for its boot to run beside, and
     # it decides: a candidate that cannot say, or that says images are needed and names none,
     # fails the transaction here, and the rescue puts the host back as it was.
     - name: Prove every configured guest image is compatible with the candidate binary
@@ -578,7 +591,17 @@
 
     - name: Remember every guest image that needs a compatible generation
       ansible.builtin.set_fact:
-        billet_guest_refresh_images: "{{ (billet_guest_refresh_file.content | default('') | b64decode).splitlines() }}"
+        billet_guest_refresh_images: >-
+          {{ (billet_guest_refresh_file.content | default('') | b64decode).splitlines() | map('trim') | select | list }}
+
+    - name: Refuse a candidate that needs guest images and names none
+      ansible.builtin.assert:
+        that: billet_guest_refresh_images | length > 0
+        fail_msg: >-
+          The candidate said this host's guest images need a generation it can boot, and named none.
+      when:
+        - billet_firecracker_enabled
+        - billet_guest_compatibility.rc == 2
 
     - name: Pull, boot-verify, and promote every compatible guest needed
       ansible.builtin.command:
@@ -590,6 +613,7 @@
           - --config
           - "{{ billet_upgrade_recovery_dir }}/billet.yaml.candidate"
           - "{{ item }}"
+        expand_argument_vars: false
       loop: "{{ billet_guest_refresh_images }}"
       loop_control:
         label: "{{ item }}"

@@ -32,7 +32,7 @@
   loop:
     - path: host.json
       content: >-
-        {{ {'case': billet_images_case, 'log': [],
+        {{ {'case': billet_images_case, 'log': [], 'guests': true,
             'units': {'billet-server.service': {'active': true, 'enabled': true, 'invocation': 'aaaa0001'},
                       'billet-node.service': {'active': true, 'enabled': true, 'invocation': 'bbbb0001'}}} | to_json }}
     - {path: bin/systemctl, mode: "0755", content: "{{ billet_images_program | replace('TOOL', 'systemctl') }}"}
@@ -123,6 +123,10 @@
     that:
       - billet_images_after.log == billet_images_case.log
       - billet_images_after.log | select('search', '(with a boot|--verify).*while the node serves') | list | length == 0
+      # AND BESIDE NO GUEST A STOPPED NODE LEFT, but for a question an earlier answer showed boots nothing.
+      - >-
+        billet_images_case.no_boot.rc == 0
+        or billet_images_after.log | select('search', 'beside its guests') | list | length == 0
     fail_msg: >-
       {{ billet_images_case.name }}: {{ billet_images_after.log | to_json }}, and it must be
       {{ billet_images_case.log | to_json }}. The transaction said: {{ billet_images_failed }}
@@ -133,7 +137,17 @@
       - billet_images_failed == ''
       - billet_images_left.results[0].stat.exists
     fail_msg: "{{ billet_images_case.name }}: the transaction ended: {{ billet_images_failed }}"
-  when: billet_images_case.rolled_back is not defined
+  when:
+    - billet_images_case.rolled_back is not defined
+    - billet_images_case.held is not defined
+
+- name: Hold a stop nothing proved to a host left for a person
+  ansible.builtin.assert:
+    that:
+      - billet_images_failed | length > 0
+      - billet_images_left.results[0].stat.exists
+    fail_msg: "{{ billet_images_case.name }}: the transaction said: {{ billet_images_failed }}"
+  when: billet_images_case.held is defined
 
 - name: Hold a refused case to a host serving as it was
   vars:
