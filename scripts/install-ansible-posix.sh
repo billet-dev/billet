@@ -15,7 +15,8 @@ repository=https://github.com/ansible-collections/ansible.posix.git
 collections=$HOME/.ansible/collections
 
 version=$(tr -d '[:space:]' <"$tests/ansible-posix-version")
-read -r of commit <"$tests/ansible-posix-commit"
+pinned=$(cat "$tests/ansible-posix-commit")
+read -r of commit <<<"$pinned"
 
 if [ -z "$version" ] || [ "$of" != "$version" ] || ! [[ $commit =~ ^[0-9a-f]{40}$ ]]; then
 	echo "ansible-posix-commit names '$of $commit', which is no commit of the pinned ansible.posix '$version'" >&2
@@ -38,8 +39,8 @@ from_galaxy() {
 # BUILT AND INSTALLED OFFLINE, so nothing of this route asks Galaxy. git proves the
 # commit it fetched by its own hash.
 from_repository() {
-	rm -rf "$work/source" "$work/built"
-	git init -q "$work/source" &&
+	rm -rf "$work/source" "$work/built" &&
+		git init -q "$work/source" &&
 		timeout -k 10 120 git -C "$work/source" fetch -q --depth 1 "$repository" "$commit" &&
 		git -C "$work/source" checkout -q --detach "$commit" &&
 		timeout -k 10 120 ansible-galaxy collection build --output-path "$work/built" "$work/source" &&

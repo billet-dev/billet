@@ -20,17 +20,21 @@ fi
 echo "$tool $*" >>"$POSIX_CALLS"
 serves() { case " $POSIX_SERVES " in *" $1="*) v=${POSIX_SERVES#*"$1="}; version=${v%% *} ;; *) echo "$1 answered 503" >&2; exit 1 ;; esac; }
 case "$tool $*" in
-"git "*" fetch "*) serves repository ;;
-"ansible-galaxy collection build "*) mkdir -p "$4" && : >"$4/ansible-posix-2.2.2.tar.gz"; exit ;;
+"git init "*) mkdir "$3" ;;
+"git "*" fetch "*) serves repository; for last; do :; done; echo "$last" >"$2/fetched" ;;
+"git "*" checkout "*) for last; do :; done; [ "$(cat "$2/fetched")" = "$last" ] && : >"$2/galaxy.yml" ;;
+"ansible-galaxy collection build "*) [ -f "$5/galaxy.yml" ] && mkdir -p "$4" && : >"$4/ansible-posix-2.2.2.tar.gz" ;;
 "ansible-galaxy collection install "*) case "$*" in *" --offline "*) for last; do :; done; [ -f "$last" ] || exit 1; serves repository ;; *) serves galaxy ;; esac
-	at=$HOME/.ansible/collections/ansible_collections/ansible/posix
+	force=no at=
+	while [ $# -gt 0 ]; do case "$1" in --force) force=yes ;; -p) at=$2/ansible_collections/ansible/posix ;; esac; shift; done
+	[ "$force" = yes ] || [ ! -e "$at" ] || exit 0
 	mkdir -p "$at" && printf '{"collection_info":{"version":"%s"}}' "$version" >"$at/MANIFEST.json" ;;
 esac
 `
 
 // GALAXY FIRST, AND ITS OUTAGE COSTS TWO ATTEMPTS: then the pinned release's commit is fetched
 // from its repository, and built and installed without asking Galaxy. What is judged is the
-// version installed, whichever route it came by, and neither route serving it is a failure.
+// version installed over the one that was there, whichever route it came by, and neither route serving it is a failure.
 func TestAnsiblePosixIsInstalledWithoutGalaxy(t *testing.T) {
 	t.Parallel()
 
@@ -56,7 +60,8 @@ func TestAnsiblePosixIsInstalledWithoutGalaxy(t *testing.T) {
 			root := t.TempDir()
 			pins := filepath.Join(root, "ansible_collections", "billet_dev", "billet", "tests")
 			bin := filepath.Join(root, "bin")
-			for _, dir := range []string{pins, bin, filepath.Join(root, "scripts"), filepath.Join(root, "home")} {
+			stale := filepath.Join(root, "home", ".ansible", "collections", "ansible_collections", "ansible", "posix")
+			for _, dir := range []string{pins, bin, filepath.Join(root, "scripts"), stale} {
 				if err := os.MkdirAll(dir, 0o750); err != nil {
 					t.Fatal(err)
 				}
@@ -73,7 +78,8 @@ func TestAnsiblePosixIsInstalledWithoutGalaxy(t *testing.T) {
 			}
 			for path, content := range map[string]string{
 				filepath.Join(pins, "ansible-posix-version"): "2.2.2\n",
-				filepath.Join(pins, "ansible-posix-commit"):  pinned + "\n",
+				filepath.Join(pins, "ansible-posix-commit"):  pinned, // no newline, as an editor may leave it
+				filepath.Join(stale, "MANIFEST.json"):        `{"collection_info":{"version":"1.0.0"}}`,
 			} {
 				if err := os.WriteFile(path, []byte(content), 0o600); err != nil {
 					t.Fatal(err)
