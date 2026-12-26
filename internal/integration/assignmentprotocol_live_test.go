@@ -1047,7 +1047,8 @@ func (p *protocolProbe) measureU10() {
 // leaves it; another is opened BILLET_LIVE_U10_GAP (default 45s) later, or as soon as GitHub
 // allows, and listened on for BILLET_LIVE_U10_LISTEN (default 8m). Only a job whose own five
 // minutes fell while no session was open is judged: assigned again, cancelled and not, or
-// neither said, for the last message's statistics to settle.
+// neither said, for the last message's statistics to settle. Its scale set is left as it is
+// unless BILLET_LIVE_U10_DELETE is set.
 func (p *protocolProbe) measureExpiry(ask func(string), jobs int, abandon bool) {
 	const (
 		kept          = 5 * time.Minute
@@ -1193,6 +1194,12 @@ func (p *protocolProbe) measureExpiry(ask func(string), jobs int, abandon bool) 
 // closeAndDelete ends a measurement's session and its scale set.
 func (p *protocolProbe) closeAndDelete() {
 	p.closeSession()
+
+	// ITS SET STAYS UNLESS ASKED: a set GitHub stopped serving is evidence, and a run that
+	// ended as planned deleted one (#2629, 2026-12-26).
+	if os.Getenv("BILLET_LIVE_U10_DELETE") == "" {
+		return
+	}
 
 	deleted, err := p.client.DeleteScaleSet(probeCtx(p.t), p.set.Name, "", []string{p.set.Name}, false)
 	if err != nil || !deleted {
