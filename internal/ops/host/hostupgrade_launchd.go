@@ -177,7 +177,7 @@ func (h *launchdHost) HideBinary(_ context.Context) error {
 }
 
 // BinaryHidden reports whether the installed executable is gone.
-func (h *launchdHost) BinaryHidden() (bool, error) { return installedBinaryGone() }
+func (h *launchdHost) BinaryHidden() (bool, error) { return binaryGone(installedBinary) }
 
 // ProveDrained has nothing to ask: a tart pull boots nothing.
 func (h *launchdHost) ProveDrained(context.Context, bool) error { return nil }

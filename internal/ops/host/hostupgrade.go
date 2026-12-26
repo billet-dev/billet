@@ -2419,10 +2419,10 @@ func hideBinary(disk durablefile.Installer, path string) error {
 }
 
 // BinaryHidden reports whether the installed executable is gone.
-func (h *systemdHost) BinaryHidden() (bool, error) { return installedBinaryGone() }
+func (h *systemdHost) BinaryHidden() (bool, error) { return binaryGone(installedBinary) }
 
-func installedBinaryGone() (bool, error) {
-	_, err := os.Lstat(installedBinary)
+func binaryGone(path string) (bool, error) {
+	_, err := os.Lstat(path)
 	if errors.Is(err, os.ErrNotExist) {
 		return true, nil
 	}

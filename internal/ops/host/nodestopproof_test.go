@@ -274,7 +274,13 @@ func TestTheUpgradeWithdrawsOnlyItsOwnDrainRequest(t *testing.T) {
 func TestADrainRequestIsPublishedWholeAndReadBounded(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "drain")
 	full := errors.New("no space left on device")
-	disk := durablefile.Installer{SyncFile: func(*os.File) error { return full }}
+	disk := durablefile.Installer{SyncFile: func(*os.File) error {
+		if _, err := os.Lstat(path); !errors.Is(err, fs.ErrNotExist) {
+			t.Errorf("the request is there before the disk has it: %v", err)
+		}
+
+		return full
+	}}
 
 	if err := publishNodeDrain(disk, path, "ours\n"); !errors.Is(err, full) {
 		t.Errorf("publishNodeDrain = %v, want the disk's refusal", err)
@@ -285,8 +291,11 @@ func TestADrainRequestIsPublishedWholeAndReadBounded(t *testing.T) {
 
 	large := strings.Repeat("x", maxNodeDrainRequest+1)
 	writeFile(t, path, large, 0o644)
-	if err := withdrawNodeDrain(path, large); err == nil {
-		t.Error("a request larger than any was read whole")
+	if err := withdrawNodeDrain(path, large); err == nil || !strings.Contains(err.Error(), "read whose request") {
+		t.Errorf("withdrawNodeDrain = %v, want a request larger than any refused", err)
+	}
+	if _, err := os.Lstat(path); err != nil {
+		t.Errorf("a request nobody could read was removed: %v", err)
 	}
 
 	link := filepath.Join(t.TempDir(), "drain")
@@ -294,8 +303,11 @@ func TestADrainRequestIsPublishedWholeAndReadBounded(t *testing.T) {
 	if err := os.Symlink(path, link); err != nil {
 		t.Fatal(err)
 	}
-	if err := withdrawNodeDrain(link, "ours\n"); err == nil {
-		t.Error("a request was read through a link")
+	if err := withdrawNodeDrain(link, "ours\n"); err == nil || !strings.Contains(err.Error(), "read whose request") {
+		t.Errorf("withdrawNodeDrain = %v, want a link refused", err)
+	}
+	if _, err := os.Lstat(link); err != nil {
+		t.Errorf("a link nobody read was removed: %v", err)
 	}
 }
 
@@ -309,6 +321,10 @@ func TestTheBinaryIsHiddenOnTheDisk(t *testing.T) {
 	disk := durablefile.Installer{SyncDir: func(dir string) error {
 		synced = append(synced, dir)
 
+		if _, err := os.Lstat(path); !errors.Is(err, fs.ErrNotExist) {
+			t.Errorf("the directory is flushed with the binary still in it: %v", err)
+		}
+
 		return fail
 	}}
 
@@ -321,8 +337,22 @@ func TestTheBinaryIsHiddenOnTheDisk(t *testing.T) {
 	if want := []string{filepath.Dir(path), filepath.Dir(path)}; !slices.Equal(synced, want) {
 		t.Errorf("it flushed %v, want %v", synced, want)
 	}
-	if _, err := os.Lstat(path); !errors.Is(err, fs.ErrNotExist) {
-		t.Errorf("the binary is still there: %v", err)
+}
+
+// A BINARY NOBODY COULD LOOK UP IS NOT ONE THAT IS THERE, nor one that is gone.
+func TestABinaryThatCannotBeLookedUpIsNeitherThereNorGone(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "billet")
+
+	if gone, err := binaryGone(path); !gone || err != nil {
+		t.Errorf("an absent binary is %v, %v, want gone", gone, err)
+	}
+
+	writeFile(t, path, "a billet", 0o755)
+	if gone, err := binaryGone(path); gone || err != nil {
+		t.Errorf("a present binary is %v, %v, want there", gone, err)
+	}
+	if gone, err := binaryGone(filepath.Join(path, "under")); gone || err == nil {
+		t.Errorf("a binary under a file is %v, %v, want an error", gone, err)
 	}
 }
 
