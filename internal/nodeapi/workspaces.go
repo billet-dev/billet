@@ -182,6 +182,10 @@ type WorkspaceCapability struct {
 	// VersionWorkspaceVolumeBytes (#516), which the plane records on the node. Absent or 0, it
 	// says no size, which the plane records as one it cannot tell.
 	VolumeBytes int64 `json:"volume_bytes,omitempty"`
+	// ColdRunners says its host can start no runner from a snapshot, as one with no
+	// node.firecracker.workspace_network cannot, from VersionColdRunners (#2498). Absent, it can, or
+	// its node is too old to say.
+	ColdRunners bool `json:"cold_runners,omitempty"`
 }
 
 // What a capability's OwnAddress says (#1437), spelled as the ledger records them

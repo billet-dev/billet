@@ -165,13 +165,44 @@ func (a *Allocator) eligibleNodes(ctx context.Context, tx querier, t config.Tier
 	return a.eligibleNodesFor(ctx, tx, t, wireFloor(t))
 }
 
-// TierNodes names the live hosts tier could be placed on now, by the rule its leases are placed by
-// (eligibleNodes), in name order: where a runner golden's copies are fetched ahead of need (#939).
+// restoringNodes is eligibleNodes without those that said they can start no runner from a snapshot
+// (#2498): where a runner of t may be restored from its golden.
+func (a *Allocator) restoringNodes(ctx context.Context, tx querier, t config.Tier) ([]nodeRow, error) {
+	eligible, err := a.eligibleNodes(ctx, tx, t)
+	if err != nil {
+		return nil, err
+	}
+
+	caps, err := readWorkspaceCaps(ctx, tx)
+	if err != nil {
+		return nil, err
+	}
+
+	return slices.DeleteFunc(eligible, func(n nodeRow) bool { return caps[n.name].coldRunners }), nil
+}
+
+// StartsRunnersCold says whether node's newest registration said its host can start no runner from a
+// snapshot (#2498); false for a host not placeable now, or too old to say.
+func (a *Allocator) StartsRunnersCold(ctx context.Context, node string) (bool, error) {
+	var cold bool
+
+	err := a.db.View(ctx, func(tx querier) error {
+		caps, err := readWorkspaceCaps(ctx, tx)
+		cold = caps[node].coldRunners
+
+		return err
+	})
+
+	return cold, err
+}
+
+// TierNodes names the live hosts a runner of t could be placed on now and restored from a golden on
+// (restoringNodes), in name order: where a runner golden's copies are fetched ahead of need (#939).
 func (a *Allocator) TierNodes(ctx context.Context, t config.Tier) ([]string, error) {
 	var names []string
 
 	err := a.db.View(ctx, func(tx querier) error {
-		rows, err := a.eligibleNodes(ctx, tx, t)
+		rows, err := a.restoringNodes(ctx, tx, t)
 		for _, n := range rows {
 			names = append(names, n.name)
 		}

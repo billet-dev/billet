@@ -256,6 +256,17 @@ type GoldenRestorer interface {
 	Restore(ctx context.Context, spec Spec, snapshot string, want SnapshotEvidence) (*Instance, error)
 }
 
+// RunnerForkGate is what a GoldenRestorer may also be, to say whether its host is set up to restore a
+// runner at all (#2498). An error wrapping ErrRunnerForkUnsupported is a host whose configuration
+// refuses every runner's fork, and its node says so; nil is one that refuses none for that. What a host
+// may only lack for now is not asked: each restore judges it.
+type RunnerForkGate interface {
+	RunnerForkSupported() error
+}
+
+// ErrRunnerForkUnsupported is a host that starts every runner cold (RunnerForkGate).
+var ErrRunnerForkUnsupported = errors.New("provider: this host starts no runner from a snapshot")
+
 // GoldenSharer copies a golden this node published into its store (GoldenStore),
 // beside the golden's system disk, so another node of that store can fetch it. It is
 // idempotent.

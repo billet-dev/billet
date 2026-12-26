@@ -152,6 +152,19 @@ type forkWays struct {
 	mirrors     []workspaceMirror
 }
 
+var _ provider.RunnerForkGate = (*Provider)(nil)
+
+// RunnerForkSupported refuses a node with no range for its forks' veths, whose every runner's fork
+// checkRunnerFork refuses.
+func (p *Provider) RunnerForkSupported() error {
+	if !p.pool.IsValid() {
+		return fmt.Errorf("%w: it has no node.firecracker.workspace_network to give a fork's veth an address in",
+			provider.ErrRunnerForkUnsupported)
+	}
+
+	return nil
+}
+
 // checkRunnerFork refuses a runner's fork this node cannot run, before anything is claimed,
 // so its caller boots the job cold instead: only where its egress is a list or the host role's
 // guard is proved to keep a cold runner off what a fork is refused (#1751), on a

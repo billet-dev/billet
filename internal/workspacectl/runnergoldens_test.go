@@ -716,6 +716,34 @@ func TestALaunchNamesItsTiersGoldenOnlyWhereItsHostHoldsACopy(t *testing.T) {
 			small[0].ID)
 	}
 
+	// NOR TO A HOST THAT STARTS RUNNERS COLD (#2498), whose copy is from before it said so.
+	epoch, err := h.a.RegisterNode(t.Context(), alloc.NodeRegistration{Name: runnerPeer,
+		Provider: config.ProviderFirecracker, VCPU: 8, Memory: 16 * config.GiB, RunsWorkspaces: true,
+		GoldenStore: netStore, GuestDisks: config.GuestDisksHolds, ColdRunners: true,
+		WireMin: 12, WireMax: nodeapi.VersionRunnerGolden, WireVersion: nodeapi.VersionRunnerGolden})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	h.epochs[runnerPeer] = epoch
+	fingerprint(runnerPeer, netFingerprint)
+
+	if g := named(tier, runnerPeer); g != nil {
+		t.Fatalf("a host that starts runners cold was named %+v", g)
+	}
+
+	// AND IS READ SO WHERE ITS COPY IS JUDGED.
+	_, hosts, _, err := h.a.GoldenHosts(t.Context(), tier, published.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	for i := range hosts {
+		if hosts[i].Cold != (hosts[i].Name == runnerPeer) {
+			t.Fatalf("host %s starts runners cold %t, want it of %s alone", hosts[i].Name, hosts[i].Cold, runnerPeer)
+		}
+	}
+
 	if err := h.a.MarkGoldenCopy(t.Context(), small[0].ID, runnerPeer, workspace.CopyRemoving); err != nil {
 		t.Fatal(err)
 	}
@@ -1328,6 +1356,11 @@ func TestARunnerGoldenIsReplacedOnlyWhereThatMendsIt(t *testing.T) {
 
 		return h
 	}
+	cold := func(h alloc.GoldenHost) alloc.GoldenHost {
+		h.Cold = true
+
+		return h
+	}
 	cannotBuild := func(h alloc.GoldenHost) alloc.GoldenHost {
 		h.Builds = false
 
@@ -1369,6 +1402,14 @@ func TestARunnerGoldenIsReplacedOnlyWhereThatMendsIt(t *testing.T) {
 			cannotBuild(host(elsewhere, restores, ""))}, false},
 		"too small alone, a builder of another kernel": {g, []alloc.GoldenHost{
 			tooSmall(holder(netStore, restores, netFingerprint)), host(netStore, restores, "sha256:other")}, true},
+		"on a host that starts runners cold, a builder elsewhere": {g, []alloc.GoldenHost{
+			cold(holder(netStore, restores, netFingerprint)), host(elsewhere, restores, "")}, true},
+		"on a host that starts runners cold alone": {g, []alloc.GoldenHost{
+			cold(holder(netStore, restores, netFingerprint))}, false},
+		"on a host that starts runners cold, the builder another": {g, []alloc.GoldenHost{
+			cold(holder(netStore, restores, netFingerprint)), cold(host(elsewhere, restores, ""))}, false},
+		"on a host that starts runners cold, one still to be copied to": {g, []alloc.GoldenHost{
+			cold(holder(netStore, restores, netFingerprint)), host(netStore, restores, netFingerprint)}, false},
 		"below alone, a builder elsewhere too small": {g, []alloc.GoldenHost{holder(netStore, below, ""),
 			tooSmall(host(elsewhere, restores, ""))}, false},
 		"below alone, a builder elsewhere below too": {g, []alloc.GoldenHost{holder(netStore, below, ""),

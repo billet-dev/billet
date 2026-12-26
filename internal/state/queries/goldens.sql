@@ -118,10 +118,18 @@ UPDATE goldens SET shared = 1 WHERE id = @id;
 -- name: UpsertGoldenCopy :exec
 INSERT INTO golden_copies (golden_id, node, state, updated_at)
 VALUES (@golden_id, @node, @state, @updated_at)
-ON CONFLICT (golden_id, node) DO UPDATE SET state = excluded.state, updated_at = excluded.updated_at;
+ON CONFLICT (golden_id, node) DO UPDATE SET state = excluded.state, updated_at = excluded.updated_at,
+  forgotten_by = '', forgotten_reason = '';
+
+-- name: ForgetGoldenCopy :execrows
+-- An operator's word that a golden's copy on a host moved to another provider is gone (#2498).
+UPDATE golden_copies
+   SET state = 'removed', updated_at = @updated_at, forgotten_by = @forgotten_by,
+       forgotten_reason = @forgotten_reason
+ WHERE golden_id = @golden_id AND node = @node AND state <> 'removed';
 
 -- name: ListGoldenCopies :many
-SELECT golden_id, node, state, updated_at FROM golden_copies
+SELECT golden_id, node, state, updated_at, forgotten_by, forgotten_reason FROM golden_copies
  WHERE golden_id = @golden_id
  ORDER BY node;
 

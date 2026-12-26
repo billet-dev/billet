@@ -2458,6 +2458,9 @@ type NodeRegistration struct {
 	// runs workspaces, as the size a checkout it creates will have; 0 is none said. No
 	// workspace is charged it: a workspace is charged what its start read.
 	WorkspaceVolumeBytes int64
+	// ColdRunners is the node saying its host can start no runner from a snapshot
+	// (nodeapi.VersionColdRunners, #2498): no runner golden is built on it, copied to it or named to it.
+	ColdRunners bool
 }
 
 // What a registration said about refusing its node's own public address (#1437), as the
@@ -3225,6 +3228,7 @@ func (a *Allocator) RegisterNode(ctx context.Context, reg NodeRegistration) (int
 			ForksWorkspaces:      boolInt(forksWorkspaces(reg)),
 			OwnAddress:           recordedOwnAddress(reg),
 			WorkspaceVolumeBytes: recordedVolumeBytes(reg),
+			ColdRunners:          boolInt(reg.ColdRunners),
 		}); err != nil {
 			return fmt.Errorf("alloc: record what node %s does with workspaces: %w", name, err)
 		}

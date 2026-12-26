@@ -106,6 +106,36 @@ func (q *Queries) FailPlacedGoldenBuild(ctx context.Context, arg FailPlacedGolde
 	return result.RowsAffected()
 }
 
+const forgetGoldenCopy = `-- name: ForgetGoldenCopy :execrows
+UPDATE golden_copies
+   SET state = 'removed', updated_at = $1, forgotten_by = $2,
+       forgotten_reason = $3
+ WHERE golden_id = $4 AND node = $5 AND state <> 'removed'
+`
+
+type ForgetGoldenCopyParams struct {
+	UpdatedAt       string
+	ForgottenBy     string
+	ForgottenReason string
+	GoldenID        string
+	Node            string
+}
+
+// An operator's word that a golden's copy on a host moved to another provider is gone (#2498).
+func (q *Queries) ForgetGoldenCopy(ctx context.Context, arg ForgetGoldenCopyParams) (int64, error) {
+	result, err := q.db.ExecContext(ctx, forgetGoldenCopy,
+		arg.UpdatedAt,
+		arg.ForgottenBy,
+		arg.ForgottenReason,
+		arg.GoldenID,
+		arg.Node,
+	)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected()
+}
+
 const forgetGoldenPasskeys = `-- name: ForgetGoldenPasskeys :execrows
 UPDATE goldens
    SET passkeys = '', passkeys_product = '', passkeys_round = passkeys_round + 1
@@ -323,7 +353,7 @@ func (q *Queries) ListGoldenBuilders(ctx context.Context) ([]string, error) {
 }
 
 const listGoldenCopies = `-- name: ListGoldenCopies :many
-SELECT golden_id, node, state, updated_at FROM golden_copies
+SELECT golden_id, node, state, updated_at, forgotten_by, forgotten_reason FROM golden_copies
  WHERE golden_id = $1
  ORDER BY node
 `
@@ -342,6 +372,8 @@ func (q *Queries) ListGoldenCopies(ctx context.Context, goldenID string) ([]Gold
 			&i.Node,
 			&i.State,
 			&i.UpdatedAt,
+			&i.ForgottenBy,
+			&i.ForgottenReason,
 		); err != nil {
 			return nil, err
 		}
@@ -1374,7 +1406,8 @@ func (q *Queries) SumGoldenCharges(ctx context.Context) (SumGoldenChargesRow, er
 const upsertGoldenCopy = `-- name: UpsertGoldenCopy :exec
 INSERT INTO golden_copies (golden_id, node, state, updated_at)
 VALUES ($1, $2, $3, $4)
-ON CONFLICT (golden_id, node) DO UPDATE SET state = excluded.state, updated_at = excluded.updated_at
+ON CONFLICT (golden_id, node) DO UPDATE SET state = excluded.state, updated_at = excluded.updated_at,
+  forgotten_by = '', forgotten_reason = ''
 `
 
 type UpsertGoldenCopyParams struct {

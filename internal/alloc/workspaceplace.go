@@ -179,7 +179,9 @@ type workspaceCaps struct {
 	// ownAddress is what its registration said about refusing its own public address
 	// (#1437), "" unknown.
 	ownAddress string
-	wire       int64
+	// coldRunners is its registration saying it can start no runner from a snapshot (#2498).
+	coldRunners bool
+	wire        int64
 }
 
 // ownAddressAdmits says whether c's host may be placed a workspace, a browser session or a
@@ -255,7 +257,7 @@ func readWorkspaceCaps(ctx context.Context, tx querier) (map[string]workspaceCap
 		out[row.Name] = workspaceCaps{
 			runs: row.RunsWorkspaces == 1, builds: row.BuildsGoldens == 1, store: row.GoldenStore,
 			suspends: row.SuspendsWorkspaces == 1, forks: row.ForksWorkspaces == 1, browsers: row.RunsBrowsers == 1,
-			ownAddress: row.OwnAddress, wire: row.WireVersion,
+			ownAddress: row.OwnAddress, wire: row.WireVersion, coldRunners: row.ColdRunners == 1,
 		}
 	}
 

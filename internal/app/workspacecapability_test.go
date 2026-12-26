@@ -275,3 +275,37 @@ func TestANodeWhoseHostMayNotSuspendSaysItDoesNot(t *testing.T) {
 		t.Errorf("a node whose gate admits says %+v, want it to suspend, its forking left to its suspending", c)
 	}
 }
+
+// coldHost is a backend whose runner-fork gate answers err.
+type coldHost struct {
+	notSuspending
+	err error
+}
+
+func (h coldHost) RunnerForkSupported() error { return h.err }
+
+// A NODE SAYS ITS RUNNERS START COLD ONLY WHERE ITS GATE PROVES IT (#2498): not for a gate that answers they do not,
+// nor one that could not tell, nor a backend with no gate.
+func TestANodeSaysItsRunnersStartColdOnlyOnProof(t *testing.T) {
+	t.Parallel()
+
+	p, err := simulated.New("deployment-a")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	for name, tc := range map[string]struct {
+		p    provider.Provider
+		want bool
+	}{
+		"refused":           {coldHost{p, fmt.Errorf("%w: no range", provider.ErrRunnerForkUnsupported)}, true},
+		"supported":         {coldHost{p, nil}, false},
+		"could not tell":    {coldHost{p, errors.New("the probe failed")}, false},
+		"a backend unasked": {hostOnly{p}, false},
+	} {
+		c := NodeWorkspaceCapability(t.Context(), tc.p, slog.New(slog.DiscardHandler))
+		if c == nil || c.ColdRunners != tc.want {
+			t.Errorf("%s: the capability is %+v, want cold runners %t", name, c, tc.want)
+		}
+	}
+}

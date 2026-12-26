@@ -1887,6 +1887,7 @@ func (p *Plane) register(
 		reg.RunsBrowsers = capability.Browsers
 		reg.OwnAddress = ownAddressSaid(req, capability)
 		reg.WorkspaceVolumeBytes = capability.VolumeBytes
+		reg.ColdRunners = capability.ColdRunners
 		reg.GuestImages, reg.GuestImagesKnown = negotiatedGuestImages(req, negotiated,
 			guestImagesAsked(slices.Collect(maps.Values(p.tiers)), req))
 

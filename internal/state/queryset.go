@@ -988,6 +988,7 @@ type WriteOps interface {
 	SetWorkspaceState(ctx context.Context, arg ledgerdb.SetWorkspaceStateParams) (int64, error)
 	SetWorkspaceViewState(ctx context.Context, arg ledgerdb.SetWorkspaceViewStateParams) (int64, error)
 	UpsertGoldenCopy(ctx context.Context, arg ledgerdb.UpsertGoldenCopyParams) error
+	ForgetGoldenCopy(ctx context.Context, arg ledgerdb.ForgetGoldenCopyParams) (int64, error)
 	UpsertNodeFingerprint(ctx context.Context, arg ledgerdb.UpsertNodeFingerprintParams) error
 	DeleteNodeFingerprintsFor(ctx context.Context, image string) error
 
