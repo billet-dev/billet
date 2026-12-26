@@ -1398,6 +1398,17 @@ func (l *Listener) destroyLost(ctx context.Context, job dispatch.Job, lost *allo
 		return err
 	}
 
+	// THE DESTROY NAMES A REQUEST AND GITHUB ANSWERED FOR A LEASE, so with a second lease open
+	// under the id nothing says whose machine would go.
+	other, err := l.alloc.OtherOpenLeaseOfRequest(ctx, job.RequestID, lost.ID)
+	if err != nil {
+		return err
+	}
+	if other != "" {
+		return fmt.Errorf("server: leases %s and %s are both open for request %d, so its machine "+
+			"cannot be told from the other's", lost.ID, other, job.RequestID)
+	}
+
 	return l.runner.Destroy(ctx, job.RequestID)
 }
 

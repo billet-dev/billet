@@ -293,6 +293,7 @@ type ReadOps interface {
 	ReadLeaseScaleSet(ctx context.Context, id string) (int64, error)
 	ReadLeaseRegistration(ctx context.Context, id string) (ledgerdb.ReadLeaseRegistrationRow, error)
 	ReadLeaseJob(ctx context.Context, id string) (ledgerdb.ReadLeaseJobRow, error)
+	ReadOtherOpenLeaseOfRequest(ctx context.Context, arg ledgerdb.ReadOtherOpenLeaseOfRequestParams) (string, error)
 	ReadLeaseSettlement(ctx context.Context, id string) (ledgerdb.ReadLeaseSettlementRow, error)
 	ReadLeaseTargetSize(ctx context.Context, id string) (ledgerdb.ReadLeaseTargetSizeRow, error)
 	ReadListenerCapacity(ctx context.Context, tier string) (ledgerdb.ListenerCapacity, error)

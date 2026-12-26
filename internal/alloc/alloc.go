@@ -4070,6 +4070,28 @@ func (a *Allocator) JobForLease(ctx context.Context, leaseID string) (LeaseJob, 
 	return job, err
 }
 
+// OtherOpenLeaseOfRequest reports another open lease, on any tier, carrying the request id
+// this lease was launched under, or "" when there is none.
+func (a *Allocator) OtherOpenLeaseOfRequest(ctx context.Context, requestID int64, leaseID string) (string, error) {
+	var other string
+
+	err := a.db.View(ctx, func(tx querier) error {
+		id, err := state.ReadQueries(tx).ReadOtherOpenLeaseOfRequest(ctx,
+			ledgerdb.ReadOtherOpenLeaseOfRequestParams{RequestID: sql.NullInt64{Int64: requestID, Valid: true}, ID: leaseID})
+		if errors.Is(err, sql.ErrNoRows) {
+			return nil
+		}
+		if err != nil {
+			return fmt.Errorf("alloc: read the other leases of request %d: %w", requestID, err)
+		}
+		other = id
+
+		return nil
+	})
+
+	return other, err
+}
+
 // LaunchedLeaseIDs reports the leases on a node that could legitimately have
 // compute running for them.
 //

@@ -1320,6 +1320,26 @@ func (q *Queries) ReadLeaseScaleSet(ctx context.Context, id string) (int64, erro
 	return scale_set_id, err
 }
 
+const readOtherOpenLeaseOfRequest = `-- name: ReadOtherOpenLeaseOfRequest :one
+SELECT id FROM leases
+ WHERE request_id = $1 AND id <> $2 AND phase NOT IN ('done','failed')
+ ORDER BY id LIMIT 1
+`
+
+type ReadOtherOpenLeaseOfRequestParams struct {
+	RequestID sql.NullInt64
+	ID        string
+}
+
+// Another lease still open for the same request, on any tier. A request id is meant to
+// name one lease, and a destroy names only the request.
+func (q *Queries) ReadOtherOpenLeaseOfRequest(ctx context.Context, arg ReadOtherOpenLeaseOfRequestParams) (string, error) {
+	row := q.db.QueryRowContext(ctx, readOtherOpenLeaseOfRequest, arg.RequestID, arg.ID)
+	var id string
+	err := row.Scan(&id)
+	return id, err
+}
+
 const reclaimLease = `-- name: ReclaimLease :exec
 UPDATE leases
    SET phase = $1, epoch = epoch + 1,

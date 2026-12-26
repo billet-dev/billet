@@ -717,12 +717,18 @@ func TestALostLeasesQuestionDoesNotHoldUpAFinishedRunner(t *testing.T) {
 		// The scale-set client's lock, which it takes with no regard for the caller's context.
 		client := make(chan struct{}, 1)
 		registry := removerFunc(func(ctx context.Context, name string) error {
-			client <- struct{}{}
-			defer func() { <-client }()
-
 			if name == provider.InstanceName("finished") {
+				// Looked up, then removed.
+				for range 2 {
+					client <- struct{}{}
+					<-client
+				}
+
 				return nil
 			}
+
+			client <- struct{}{}
+			defer func() { <-client }()
 
 			select {
 			case <-ctx.Done():
@@ -753,9 +759,9 @@ func TestALostLeasesQuestionDoesNotHoldUpAFinishedRunner(t *testing.T) {
 			RunnerName: provider.InstanceName("finished")}) {
 			t.Fatal("the finished job was not parked, so this proves nothing")
 		}
-		if took := time.Since(began); took > lostRemovalTimeout {
+		if took := time.Since(began); took > 2*lostRemovalTimeout {
 			t.Errorf("a finished runner's removal waited %s behind lost leases, want at most %s",
-				took, lostRemovalTimeout)
+				took, 2*lostRemovalTimeout)
 		}
 	})
 }
@@ -791,6 +797,122 @@ func TestALostJobsCompletionWithNoRunnerStillAsksGitHub(t *testing.T) {
 		f.l.attempts.Wait()
 		if !slices.Equal(f.results, []string{"succeeded"}) {
 			t.Errorf("destroyed with results %q once GitHub removed it; want the job's", f.results)
+		}
+	})
+}
+
+// A DESTROY NAMES A REQUEST AND GITHUB ANSWERED FOR A LEASE. With another tier's lease open
+// under the same request nothing says whose machine would go, so none does.
+func TestALostJobsMachineIsKeptWhileItsRequestNamesTwoLeases(t *testing.T) {
+	t.Parallel()
+
+	tiers := []config.Tier{tier("billet-4vcpu-a"), tier("billet-4vcpu-b")}
+	a := newAllocator(t, alloc.Limits{MaxVCPU: 8, MaxMemory: 64 * config.GiB}, tiers)
+
+	var destroyed []int64
+	runner := &fakeRunner{onDestroy: func(id int64) error {
+		destroyed = append(destroyed, id)
+
+		return nil
+	}}
+	l := NewListener(a, tiers[0].Label, &fakeSession{}, WithRunner(runner),
+		WithRunnerRegistry(&fakeRunnerRegistry{}), WithCleanupRetryPacing(0, 0))
+
+	lost := holdRunning(t, l, a, tiers[0].Label, 7)
+	other, err := a.Reserve(t.Context(), tiers[1].Label)
+	if err != nil {
+		t.Fatalf("Reserve: %v", err)
+	}
+	if err := a.Assign(t.Context(), other.ID, other.Epoch, 7, 7); err != nil {
+		t.Fatalf("Assign: %v", err)
+	}
+	l.mu.Lock()
+	delete(l.running, 7)
+	l.cleanup = map[int64]*pendingCleanup{7: {job: dispatch.Job{RequestID: 7}, lost: lost,
+		gone: time.Now().Add(-2 * lostCompletionWait)}}
+	l.mu.Unlock()
+
+	l.retryCleanup(t.Context())
+	if len(destroyed) != 0 || cleanupCount(l) != 1 {
+		t.Fatalf("destroyed %v, %d pending, with two leases open for the request", destroyed, cleanupCount(l))
+	}
+
+	if err := a.Release(t.Context(), other.ID, other.Epoch, alloc.PhaseDone); err != nil {
+		t.Fatalf("Release: %v", err)
+	}
+	l.retryCleanup(t.Context())
+	if !slices.Equal(destroyed, []int64{7}) {
+		t.Errorf("destroyed %v once the other lease ended, want the lost job's machine", destroyed)
+	}
+}
+
+// HANDLING A COMPLETION CAN WAIT FOR ANOTHER RUNNER'S LAUNCH, for longer than the wait for a
+// result. The machine is kept all the while, whichever way the completion names its job.
+func TestALostJobsMachineIsKeptWhileItsCompletionWaitsItsTurn(t *testing.T) {
+	t.Parallel()
+
+	for name, nameless := range map[string]bool{"by its runner": false, "by its request": true} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			synctest.Test(t, func(t *testing.T) {
+				f := newLostJob(t)
+				f.registry.busy[f.name] = false
+				f.l.retryCleanup(t.Context())
+
+				out := &launchFlight{leaseID: "other", runnerName: "billet-other", done: make(chan struct{})}
+				f.l.mu.Lock()
+				f.l.flights = map[string]*launchFlight{"other": out}
+				f.l.mu.Unlock()
+
+				completion := f.finished()
+				if nameless {
+					completion.RunnerID, completion.RunnerName = 0, ""
+				}
+				handled := make(chan error, 1)
+				go func() {
+					handled <- f.l.handle(t.Context(), &Message{MessageID: 11, Completed: []dispatch.Job{completion,
+						{RequestID: 8, RunnerName: "billet-other", Result: "succeeded"}}})
+				}()
+				time.Sleep(10 * lostCompletionWait)
+				f.l.retryCleanup(t.Context())
+				if len(f.destroyed) != 0 {
+					t.Errorf("destroyed %v with results %q while the completion was in hand", f.destroyed, f.results)
+				}
+
+				close(out.done)
+				if err := <-handled; err != nil {
+					t.Fatalf("handle: %v", err)
+				}
+				f.l.retryCleanup(t.Context())
+				if !slices.Contains(f.results, "succeeded") || slices.Contains(f.results, "") {
+					t.Errorf("destroyed with results %q; want the job's", f.results)
+				}
+			})
+		})
+	}
+}
+
+// A COMPLETION THAT COULD NOT BE TAKEN IN leaves the wait to run again from there, and end.
+func TestALostJobsWaitEndsWhenItsCompletionIsNotTakenIn(t *testing.T) {
+	t.Parallel()
+
+	synctest.Test(t, func(t *testing.T) {
+		f := newLostJob(t)
+		f.registry.busy[f.name] = false
+		f.l.retryCleanup(t.Context())
+		time.Sleep(2 * lostCompletionWait)
+
+		f.l.expectLostCompletions(f.finished())
+		f.l.lostCompletionsHandled()
+		f.l.retryCleanup(t.Context())
+		if len(f.destroyed) != 0 {
+			t.Fatalf("destroyed %v as the completion was put back, want a wait for its redelivery", f.destroyed)
+		}
+		time.Sleep(lostCompletionWait)
+		f.l.retryCleanup(t.Context())
+		if !slices.Equal(f.destroyed, []int64{7}) {
+			t.Errorf("destroyed %v after that wait, want the job's machine", f.destroyed)
 		}
 	})
 }

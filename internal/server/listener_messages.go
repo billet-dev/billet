@@ -43,6 +43,9 @@ func (l *Listener) handle(ctx context.Context, msg *Message) error {
 	}
 	l.mu.Unlock()
 
+	l.expectLostCompletions(msg.Completed...)
+	defer l.lostCompletionsHandled()
+
 	// A START OR COMPLETION WAITS FOR THE LAUNCH THAT CREATED ITS SUBJECT, because
 	// everything below assumes that launch has settled: its pool row exists, or its
 	// lease has gone. Only for the launch it names; the others keep running.
@@ -154,7 +157,7 @@ func (l *Listener) handle(ctx context.Context, msg *Message) error {
 
 			continue
 		}
-		l.expectLostCompletion(entry.cleanup.RequestID)
+		l.expectLostCompletions(dispatch.Job{RequestID: entry.cleanup.RequestID})
 		if entry.binding != nil {
 			if err := l.restorePoolLease(ctx, *entry.binding); err != nil {
 				return err

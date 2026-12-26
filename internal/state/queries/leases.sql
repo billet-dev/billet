@@ -301,6 +301,13 @@ SELECT id, tier, node, target_node, macos_slot, guest_os, providers, chosen_prov
 -- The tier and job identity one lease carries.
 SELECT tier, run_id, request_id FROM leases WHERE id = @id;
 
+-- name: ReadOtherOpenLeaseOfRequest :one
+-- Another lease still open for the same request, on any tier. A request id is meant to
+-- name one lease, and a destroy names only the request.
+SELECT id FROM leases
+ WHERE request_id = @request_id AND id <> @id AND phase NOT IN ('done','failed')
+ ORDER BY id LIMIT 1;
+
 -- name: ReadLeaseClosure :one
 -- Whether one lease has finished, and when the ledger closed it.
 --

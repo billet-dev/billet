@@ -7,6 +7,7 @@ import (
 
 	"github.com/billet-dev/billet/internal/alloc"
 	"github.com/billet-dev/billet/internal/dispatch"
+	"github.com/billet-dev/billet/internal/provider"
 )
 
 // pendingCleanup is a completion whose destroy has not succeeded yet.
@@ -24,6 +25,9 @@ type pendingCleanup struct {
 	// gone is when GitHub first confirmed a lost lease's runner gone, which starts the wait
 	// for the job's result (lostCompletionWait).
 	gone time.Time
+	// arriving means the message being handled carries this lost job's completion, so nothing
+	// destroys its machine without the result however long the handling takes.
+	arriving bool
 	// outcome is how the lease should be archived, or empty for the ordinary
 	// completion. A launch that never started must not be recorded as `done`:
 	// "done" for a runner that never ran is a lie the history keeps.
@@ -140,18 +144,43 @@ var (
 
 // lostRemovalTimeout bounds one question to GitHub about a lost lease's runner. A target's
 // requests go out one at a time (the scale-set client holds its lock across each), so one
-// that hangs also holds up a finished runner's removal.
+// that hangs also holds up a finished runner's removal, at each of its two requests.
 const lostRemovalTimeout = 30 * time.Second
 
-// expectLostCompletion starts a lost lease's wait again, its job's completion being in hand:
-// recording it and removing its runner take calls of their own, and a wait that ended
-// meanwhile would destroy the machine without the result.
-func (l *Listener) expectLostCompletion(requestID int64) {
+// expectLostCompletions marks the lost jobs whose completions a message carries, by the
+// lease a runner's name gives, and by request where it names none. Handling the message can
+// wait for another runner's launch, for GitHub and for the ledger.
+func (l *Listener) expectLostCompletions(completed ...dispatch.Job) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 
-	if entry := l.cleanup[requestID]; entry != nil && entry.lost != nil && !entry.gone.IsZero() {
-		entry.gone = time.Now()
+	for id, entry := range l.cleanup {
+		if entry.lost == nil {
+			continue
+		}
+		for i := range completed {
+			name := completed[i].RunnerName
+			if name == provider.InstanceName(entry.lost.ID) || (name == "" && completed[i].RequestID == id) {
+				entry.arriving = true
+			}
+		}
+	}
+}
+
+// lostCompletionsHandled ends what expectLostCompletions began. A job whose completion was
+// not taken in waits for it again from here.
+func (l *Listener) lostCompletionsHandled() {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+
+	for _, entry := range l.cleanup {
+		if !entry.arriving {
+			continue
+		}
+		entry.arriving = false
+		if !entry.gone.IsZero() {
+			entry.gone = time.Now()
+		}
 	}
 }
 
@@ -173,7 +202,7 @@ func (l *Listener) awaitLostCompletion(requestID int64) error {
 		entry.at = entry.gone.Add(lostCompletionWait)
 
 		return errCompletionAwaited
-	case time.Since(entry.gone) < lostCompletionWait:
+	case entry.arriving, time.Since(entry.gone) < lostCompletionWait:
 		return errCompletionAwaited
 	default:
 		return nil
@@ -278,6 +307,8 @@ func (l *Listener) startAttempts(ctx context.Context, pending []dispatch.Job) {
 		if entry := l.cleanup[job.RequestID]; entry != nil {
 			parkedAt = entry.parkedAt
 			lost = entry.lost != nil && entry.job.Result == ""
+			// AS IT IS NOW: a completion can have been taken in since the pass read it.
+			job = entry.job
 		}
 		if lost && l.attemptingLost >= lostConcurrency {
 			l.attemptsWaiting = true

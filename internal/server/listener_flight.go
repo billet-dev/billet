@@ -136,7 +136,13 @@ func (l *Listener) endFlight(flight *launchFlight, lease *alloc.Lease, started b
 	l.mu.Lock()
 	delete(l.flights, lease.ID)
 	asked := flight.withdrawAsked
+	entry := l.cleanup[flight.requestID]
 	l.mu.Unlock()
+
+	// A LOST LEASE'S CLEANUP was passed over while this was out.
+	if entry != nil && entry.lost != nil {
+		l.wakeCleanup()
+	}
 
 	// A WITHDRAWAL THE RUNNER REMEMBERED FOR THIS LAUNCH ENDS WITH IT, refused or
 	// not: it was for this call alone. Asked after the flight is gone, so no
