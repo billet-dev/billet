@@ -565,7 +565,9 @@
 
     # ASKED IN FULL ONLY NOW (#2637), with no guest of the node's for its boot to run beside, and
     # it decides: a candidate that cannot say, or that says images are needed and names none,
-    # fails the transaction here, and the rescue puts the host back as it was.
+    # fails the transaction here, and the rescue puts the host back as it was. NEVER AFTER AN ANSWER
+    # THAT NOTHING IS NEEDED: that node may have handed its guests over, and a refusal then could not
+    # be rolled back, since a recovery requires the drain nobody asked for.
     - name: Prove every configured guest image is compatible with the candidate binary
       ansible.builtin.command:
         argv:
@@ -579,14 +581,14 @@
       register: billet_guest_compatibility
       changed_when: false
       failed_when: billet_guest_compatibility.rc not in [0, 2]
-      when: billet_firecracker_enabled
+      when: billet_guest_images_may_boot
 
     - name: Read the guest images that need a compatible generation
       ansible.builtin.slurp:
         src: "{{ billet_upgrade_recovery_dir }}/guest-images-to-refresh"
       register: billet_guest_refresh_file
       when:
-        - billet_firecracker_enabled
+        - billet_guest_images_may_boot
         - billet_guest_compatibility.rc == 2
 
     - name: Remember every guest image that needs a compatible generation
@@ -600,7 +602,7 @@
         fail_msg: >-
           The candidate said this host's guest images need a generation it can boot, and named none.
       when:
-        - billet_firecracker_enabled
+        - billet_guest_images_may_boot
         - billet_guest_compatibility.rc == 2
 
     - name: Pull, boot-verify, and promote every compatible guest needed

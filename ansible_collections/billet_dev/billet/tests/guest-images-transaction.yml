@@ -99,32 +99,34 @@
         # is not passed over.
         - name: Require the cut to hold every image command services.yml has
           vars:
-            billet_images_command: "(?m)^ *- images$"
+            billet_images_command: '"images"'
           ansible.builtin.assert:
             that:
-              - lookup('ansible.builtin.file', billet_images_role + '/services.yml') | regex_findall(billet_images_command) | length == 4
-              - lookup('ansible.builtin.file', billet_images_work.path + '/tasks/images.yml') | regex_findall(billet_images_command) | length == 4
+              - (lookup('ansible.builtin.file', billet_images_role + '/services.yml') | from_yaml | to_json) is search(billet_images_command)
+              - >-
+                (lookup('ansible.builtin.file', billet_images_role + '/services.yml') | from_yaml | to_json
+                 | regex_findall(billet_images_command) | length)
+                == (lookup('ansible.builtin.file', billet_images_work.path + '/tasks/images.yml') | from_yaml | to_json
+                 | regex_findall(billet_images_command) | length)
 
         - name: Prove each case
           ansible.builtin.include_tasks: guest-images-transaction-case.yml
           loop:
             - name: nothing needed
               no_boot: {rc: 0}
-              boot: {rc: 0}
+              boot: {rc: 1, says: "a question nobody should have asked\n"}
               log:
                 - ask without a boot while the node serves
                 - stop billet-node.service
                 - prove the node stopped
-                - ask with a boot with the node stopped
             - name: nothing needed, on a node that hands over
               no_boot: {rc: 0}
-              boot: {rc: 0}
+              boot: {rc: 1, says: "a question nobody should have asked\n"}
               handoff: true
               log:
                 - ask without a boot while the node serves
                 - stop billet-node.service
                 - prove the node stopped
-                - ask with a boot beside its guests
             - name: only a boot can tell, and it passes
               no_boot: {rc: 1, says: "it takes a boot, and --no-boot was given\n"}
               boot: {rc: 0}
