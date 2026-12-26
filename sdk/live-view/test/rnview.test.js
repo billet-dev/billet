@@ -4,6 +4,7 @@
 
 import assert from "node:assert/strict";
 import { test } from "node:test";
+import vm from "node:vm";
 
 import { readFileSync } from "node:fs";
 
@@ -307,7 +308,14 @@ test("the component hands the token to a page that names its origin alone, and t
     assert.equal(injected.length, 0, "another page's ready");
     say(from, "ready");
     assert.equal(injected.length, 1);
-    assert.ok(injected[0].includes(TOKEN));
+    // THE SCRIPT ITSELF, RUN: in the viewer's own top document it hands the token over once.
+    const got = [];
+    for (const [href, framed] of [[VIEWER, false], [`${VIEWER}#`, false], [VIEWER, true]]) {
+      const window = { billetLiveViewOpen: (token) => got.push(token) };
+      window.top = framed ? {} : window;
+      vm.runInNewContext(injected[0], { window, location: { href } });
+    }
+    assert.deepEqual(got, [TOKEN]);
     say(from, "connected");
     say(from, "input", { held: true });
     assert.deepEqual(events, [{ type: "connected" }, { type: "input", held: true }]);

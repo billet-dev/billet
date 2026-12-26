@@ -251,8 +251,10 @@ The SDK makes an iframe of the viewer, waits for it to say it is ready, posts it
 ```js
 import BilletLiveView from "./billet/BilletLiveView";
 
-<BilletLiveView viewerUrl={session.viewer_url} token={session.token} onEvent={(e) => {}} style={{ flex: 1 }} />;
+<BilletLiveView key={view.id} viewerUrl={view.viewer_url} token={view.token} onEvent={(e) => {}} style={{ flex: 1 }} />;
 ```
+
+`view` is what minting the live view answered. Its `id` as the `key` makes React mount another component for another view: a mounted one goes on showing the view it was mounted with.
 
 The WebView shows the viewer page and nothing else, opens no link in another app, keeps no cache or storage, and hands the page its token by calling the page's own function with injected script once the page has loaded. It ends as the SDK does: after the hand-off the page has its ready deadline again to connect, or the view ends `unavailable`; after the hand-off, a page that loads again, says it is ready again, goes, or is lost to its WebView (a load error or a dead renderer) ends it `lost`, and before it, a WebView that cannot load the page ends it `unavailable`; an ending the component gives itself (`unavailable`, `lost`) removes the WebView as it tells `onEvent`, and an ending the viewer reports (a revocation, the session's end) keeps it showing why. On Android every WebView of an app shares one set of cookies, and `react-native-webview`'s `incognito` clears them all each time the view is mounted, so an application that keeps a sign-in in another WebView loses it. An application that copied the component before v0.92 copies both files again: with react-native-webview 14.0.1 the earlier one does not connect on a current Android ([#2614](https://github.com/billet-dev/billet/issues/2614)).
 

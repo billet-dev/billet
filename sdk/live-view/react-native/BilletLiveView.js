@@ -6,12 +6,12 @@
 // cache or storage; on Android its incognito clears the cookies of every WebView of the app.
 //
 //   import BilletLiveView from "./BilletLiveView";
-//   <BilletLiveView viewerUrl={viewer_url} token={token} onEvent={(e) => ...} style={{flex: 1}} />
+//   <BilletLiveView key={id} viewerUrl={viewer_url} token={token} onEvent={(e) => ...} style={{flex: 1}} />
 //
 // Its peer dependencies are react and react-native-webview. onEvent receives what the
 // JavaScript SDK's onEvent does: connected, input (held) and ended (why, code). The
 // viewer and the token are read when the component mounts: for another session or
-// token, mount another (give it a new React key), so a token never reaches a page it
+// token, mount another (its key, the minted live view's own id, makes React do so), so a token never reaches a page it
 // was not minted for.
 
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";

@@ -341,7 +341,9 @@ test("the React Native wrapper hands the token only through the page's own funct
 
 test("the React Native wrapper shows the viewer page and nothing else, and reads only the page's events", () => {
   assert.equal(viewerURL(VIEWER).origin, "https://edge.example");
-  assert.equal(viewerURL(`${VIEWER}?x=1`), null);
+  for (const more of ["?", "?x=1", "#", "#x"]) {
+    assert.equal(viewerURL(VIEWER + more), null, more);
+  }
   assert.equal(viewerURL("file:///browser/sessions/" + SESSION + "/live"), null);
   assert.equal(viewerURL(`http://edge.example/browser/sessions/${SESSION}/live`), null, "plain HTTP across a network");
   assert.equal(viewerURL(`http://localhost:8099/browser/sessions/${SESSION}/live`).origin, "http://localhost:8099");

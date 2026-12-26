@@ -21,7 +21,7 @@ export function viewerURL(viewerUrl) {
   }
   // HTTPS, OR PLAIN HTTP ON THIS MACHINE ALONE, and a host named: React Native's URL takes text without one.
   const secure = url.protocol === "https:" || (url.protocol === "http:" && LOOPBACK.test(url.hostname));
-  if (!secure || !url.hostname || !VIEWER.test(url.pathname) || url.search || url.hash || url.username || url.password) {
+  if (!secure || !url.hostname || !VIEWER.test(url.pathname) || /[?#]/.test(viewerUrl) || url.username || url.password) {
     return null;
   }
   return url;
@@ -197,8 +197,7 @@ export function step(state, input, now, viewerUrl) {
   }
 
   // THE TOKEN IS HELD WHILE THE VIEW WAITS AND NOWHERE ELSE: a view that leaves waiting by any
-  // way but the hand-off keeps none
-  // either.
+  // way but the hand-off keeps none either.
   if (next.stage !== "waiting") {
     next.token = null;
   }
