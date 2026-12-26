@@ -9,6 +9,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -935,7 +936,7 @@ func TestEveryAnswerFieldIsPlacedForAGrantee(t *testing.T) {
 		"SecretsRefusal": true, "RemovalRefusal": true, "CloneRefusal": true, "Conversation": true,
 		"ConversationResumed": true, "ConversationInHome": true, "HomeUnsettled": true, "HomePersistRefusal": true,
 		"Recovery": true, "SuspendEndHolders": true, "SuspendHolders": true, "SuspendEnded": true, "SuspendRefusal": true,
-		"Shares": true, "StartWaiting": true, "StartWaitingSince": true}
+		"Shares": true, "StartWaiting": true, "StartWaitingSince": true, "HomeStorage": true}
 
 	var full api.WorkspaceResponse
 	v := reflect.ValueOf(&full).Elem()
@@ -1132,5 +1133,110 @@ func TestAGranteesShowCarriesNoStartOutput(t *testing.T) {
 	if code, _, body := getAs(t, a, person(t, ""), wsID(1)); code != http.StatusOK ||
 		!strings.Contains(body, "s3cr3t-sentinel") {
 		t.Errorf("the owner's show: %d %s, want the start's output", code, body)
+	}
+}
+
+// homeCut is a backend whose guest says its owner's home came back from an outage.
+type homeCut struct {
+	*fakeWorkspaces
+	asked *int
+}
+
+func (h homeCut) HomeStorage(context.Context, workspace.Workspace) *api.HomeStorageState {
+	*h.asked++
+
+	return &api.HomeStorageState{Read: apiwire.HomeStorageRead, State: apiwire.HomeStorageReconnected,
+		At: "2026-12-23T15:02:54Z"}
+}
+
+// WHAT A HOME'S STORAGE DID IS ITS OWNER'S TO SEE (#1158), labelled the guest's, and a person the
+// workspace is shared with is shown none of it, its guest never asked for them.
+func TestOnlyItsOwnerIsShownAHomesStorage(t *testing.T) {
+	t.Parallel()
+
+	asked := 0
+	a := workspacesAPI(t, homeCut{sharedBackend(workspace.RoleCollaborator), &asked})
+
+	if code, got, body := getAs(t, a, hubot(t), wsID(1)); code != http.StatusOK || got.HomeStorage != nil ||
+		strings.Contains(body, "home_storage") || asked != 0 {
+		t.Errorf("a collaborator's show: %d %s, its guest asked %d times; want no home storage", code, body, asked)
+	}
+
+	if code, got, body := getAs(t, a, person(t, ""), wsID(1)); code != http.StatusOK || got.HomeStorage == nil ||
+		got.HomeStorage.State != apiwire.HomeStorageReconnected ||
+		got.HomeStorage.ReportedBy != apiwire.AgentReportedByGuest || asked != 1 {
+		t.Errorf("the owner's show: %d %s, want their home's storage, the guest's word", code, body)
+	}
+}
+
+// besideEachOther is a backend whose stack's and home's reads each end only once the other began,
+// and which counts the reads begun before its agent's ended.
+type besideEachOther struct {
+	*fakeWorkspaces
+	stack, home chan struct{}
+	agent       *atomic.Bool
+	early       *atomic.Int64
+}
+
+func (b besideEachOther) meet(mine, theirs chan struct{}) bool {
+	if !b.agent.Load() {
+		b.early.Add(1)
+	}
+
+	close(mine)
+
+	select {
+	case <-theirs:
+		return true
+	case <-time.After(10 * time.Second):
+		return false
+	}
+}
+
+func (b besideEachOther) AgentState(context.Context, workspace.Workspace) api.AgentState {
+	defer b.agent.Store(true)
+
+	// TIME FOR A READ BEGUN BEFORE THIS ONE ENDED to be seen: one that waits for it never is.
+	select {
+	case <-b.home:
+	case <-b.stack:
+	case <-time.After(50 * time.Millisecond):
+	}
+
+	return api.AgentState{Read: apiwire.AgentRead, Session: "up", State: "none"}
+}
+
+func (b besideEachOther) StackState(context.Context, workspace.Workspace) *api.StackState {
+	if !b.meet(b.stack, b.home) {
+		return nil
+	}
+
+	return &api.StackState{Read: "read", State: "healthy"}
+}
+
+func (b besideEachOther) HomeStorage(context.Context, workspace.Workspace) *api.HomeStorageState {
+	if !b.meet(b.home, b.stack) {
+		return nil
+	}
+
+	return &api.HomeStorageState{Read: apiwire.HomeStorageRead, State: apiwire.HomeStorageAnswering}
+}
+
+// A HOME'S STORAGE IS ASKED BESIDE THE STACK AND AFTER THE AGENT (#1158): a guest slow to say both
+// is waited for once, and neither ever takes the agent's place at a guest that answers one at a
+// time.
+func TestAHomesStorageIsAskedBesideTheStack(t *testing.T) {
+	t.Parallel()
+
+	b := besideEachOther{sharedBackend(workspace.RoleCollaborator), make(chan struct{}), make(chan struct{}),
+		new(atomic.Bool), new(atomic.Int64)}
+
+	code, got, body := getAs(t, workspacesAPI(t, b), person(t, ""), wsID(1))
+	if code != http.StatusOK || got.Stack == nil || got.HomeStorage == nil {
+		t.Errorf("a show whose stack and home wait for each other: %d %s, want both", code, body)
+	}
+
+	if early := b.early.Load(); early != 0 {
+		t.Errorf("%d reads began before the agent's ended, want none", early)
 	}
 }

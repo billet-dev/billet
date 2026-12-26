@@ -654,7 +654,7 @@ func (p *Provider) deliverResumedLocked(ctx context.Context, j jail, res *resour
 		given := *home
 
 		if given.Kind == agentauth.HomeKindNFS {
-			served, err := p.serveHomeLocked(ctx, j, held, workspace, given, deliveries.HomeTunnel)
+			served, err := p.serveStartHomeLocked(ctx, j, held, workspace, given, deliveries)
 			if err != nil {
 				return err
 			}

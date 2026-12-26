@@ -35,6 +35,7 @@ import (
 
 	"github.com/billet-dev/billet/internal/config"
 	"github.com/billet-dev/billet/internal/hostsource"
+	"github.com/billet-dev/billet/internal/httptransport"
 )
 
 // Name is this source's kind.
@@ -140,7 +141,7 @@ func New(creds Credentials, shapes []Shape, opts ...Option) (*Source, error) {
 	s := &Source{
 		creds:  creds,
 		shapes: byType,
-		http:   &http.Client{Timeout: 60 * time.Second},
+		http:   &http.Client{Transport: httptransport.Shared(), Timeout: 60 * time.Second},
 		auth:   defaultAuth,
 		api:    defaultAPI,
 		now:    time.Now,

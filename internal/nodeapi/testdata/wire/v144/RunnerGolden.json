@@ -1,0 +1,14 @@
+{
+  "id": "RunnerGolden.id",
+  "snapshot": "RunnerGolden.snapshot",
+  "evidence": {
+    "deployment": "RunnerGolden.evidence.deployment",
+    "builder": "RunnerGolden.evidence.builder",
+    "scope": "RunnerGolden.evidence.scope",
+    "disk": "RunnerGolden.evidence.disk",
+    "fingerprint": "RunnerGolden.evidence.fingerprint",
+    "record": "RunnerGolden.evidence.record",
+    "state": "RunnerGolden.evidence.state",
+    "memory": "RunnerGolden.evidence.memory"
+  }
+}

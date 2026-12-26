@@ -20,9 +20,9 @@ func TestAViewNeverAdmittedLeavesTheInputWhereItWas(t *testing.T) {
 		gone  time.Duration
 	}{
 		"at once":                         {},
-		"as an older edge's wait ends":    {gone: admitWait - time.Millisecond},
-		"long after, told to wait for it": {first: frameBytes(kindHold, nil), gone: 10 * admitWait},
-		"with only half of that said":     {first: frameBytes(kindHold, nil)[:3], gone: 10 * admitWait},
+		"as an older edge's wait ends":    {gone: AdmitWait - time.Millisecond},
+		"long after, told to wait for it": {first: frameBytes(kindHold, nil), gone: 10 * AdmitWait},
+		"with only half of that said":     {first: frameBytes(kindHold, nil)[:3], gone: 10 * AdmitWait},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
@@ -73,7 +73,7 @@ func TestAViewNeverAdmittedLeavesTheInputWhereItWas(t *testing.T) {
 				<-served
 				typed("once-it-went")
 
-				time.Sleep(2 * admitWait)
+				time.Sleep(2 * AdmitWait)
 				synctest.Wait()
 				typed("long-after")
 
@@ -90,7 +90,7 @@ func TestAViewNeverAdmittedLeavesTheInputWhereItWas(t *testing.T) {
 }
 
 // AN ADMITTED VIEW TAKES THE INPUT at the edge's word, at an older edge's viewer's first frame, which
-// is acted on, and otherwise at admitWait and not before.
+// is acted on, and otherwise at AdmitWait and not before.
 func TestAnAdmittedViewTakesTheInput(t *testing.T) {
 	t.Parallel()
 
@@ -107,7 +107,7 @@ func TestAnAdmittedViewTakesTheInput(t *testing.T) {
 		"a word cut in two": {early: frameBytes(kindHold, nil)[:3],
 			first: slices.Concat(frameBytes(kindHold, nil)[3:], frameBytes(kindJoin, nil))},
 		"an older edge's viewer":     {first: frameBytes(kindSelect, []byte(`{"id":"T2"}`)), chosen: "T2"},
-		"an older edge, saying none": {wait: admitWait},
+		"an older edge, saying none": {wait: AdmitWait},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
@@ -150,7 +150,7 @@ func TestAnAdmittedViewTakesTheInput(t *testing.T) {
 						t.Fatal(err)
 					}
 
-					time.Sleep(10 * admitWait)
+					time.Sleep(10 * AdmitWait)
 
 					if took, _ := look(); took {
 						t.Error("a view told to wait took the input before it was admitted")
@@ -182,7 +182,7 @@ func TestAnAdmittedViewTakesTheInput(t *testing.T) {
 				}
 
 				// ITS WAIT'S DEADLINE IS NOT ITS CONNECTION'S.
-				time.Sleep(2 * admitWait)
+				time.Sleep(2 * AdmitWait)
 
 				if took, _ := look(); !took {
 					t.Error("an admitted view was ended by its admission's wait")

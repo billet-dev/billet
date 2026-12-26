@@ -319,7 +319,9 @@ func scanBoundAt(stateDir string) time.Duration {
 // against corrupt capacity data is worse than not starting. Bounded by its
 // caller: an open bounds it with integrityScanBound, and `billet check` waits
 // for it.
-func (*sqliteBackend) integrityCheck(ctx context.Context, w *sql.DB) error {
+func (b *sqliteBackend) integrityCheck(ctx context.Context, w *sql.DB, beside bool) error {
+	newReadAhead(beside).run(ctx, w, ledgerSize(b.path))
+
 	var result string
 	//billet:ignore rawsql // a pragma is not a query; sqlc has no catalogue entry for one
 	if err := w.QueryRowContext(ctx, `PRAGMA quick_check(1)`).Scan(&result); err != nil {
@@ -568,6 +570,14 @@ func (b *sqliteBackend) snapshotInto(ctx context.Context, db *DB, path string) e
 		errBusy  error
 		deadline time.Time
 	)
+
+	// ONLY A STOPPED LEDGER'S COPY IS READ AHEAD, and only it has no readers. A copy that
+	// reads from memory writes as fast as the disk takes it, and a commit beside it waited
+	// 3.9 s for that disk, against 0.8 s beside a copy that reads as it goes (2026-12-23).
+	// A backup keeps nobody waiting.
+	if db.r == nil {
+		newReadAhead(false).run(ctx, db.w, ledgerSize(b.path))
+	}
 
 	if db.admin {
 		deadline = time.Now().Add(adminBusyLimit)

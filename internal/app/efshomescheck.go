@@ -101,8 +101,8 @@ func (h *EFSHomes) Probe(ctx context.Context) (*nodeapi.HomeProbe, error) {
 // showed (own, from its proof) at the check's root under one of this deployment's check
 // client tokens, or, with none, one made under the first of those tokens that names none
 // removed; read back, waited on until available and proved. Two are the operator's to
-// tell apart. Nothing is listed again: at EFS's ten thousand access points a listing is
-// a hundred pages.
+// tell apart. Nothing is listed again for one already made: at EFS's ten thousand access
+// points a listing is a hundred pages.
 func (h *EFSHomes) ensureCheck(ctx context.Context, own []string) (efshome.AccessPoint, error) {
 	for _, id := range own {
 		// A SIGHTING IN A LISTING IS ONE: its absence settle starts again.
@@ -147,6 +147,13 @@ func (h *EFSHomes) ensureCheck(ctx context.Context, own []string) (efshome.Acces
 // is made, so the mint after it lists everything again.
 func (h *EFSHomes) createCheck(ctx context.Context, spec efshome.Spec) (efshome.AccessPoint, error) {
 	defer h.dropProof()
+
+	// WHOSE FILE SYSTEM IT IS, read now: an access point of this deployment's made on one
+	// claimed for another since the proof would refuse that deployment every home it has.
+	if _, err := h.listJudged(ctx); err != nil {
+		return efshome.AccessPoint{}, fmt.Errorf("app: list %s's access points before making billet's check's: %w",
+			h.cfg.FileSystemID, err)
+	}
 
 	for gen := range efshome.MaxTokenGenerations + 1 {
 		token := efshome.CheckClientTokenAt(h.deployment, h.cfg.FileSystemID, gen)

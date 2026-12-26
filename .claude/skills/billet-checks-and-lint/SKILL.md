@@ -46,6 +46,7 @@ Each invariant below is one line here and stated in full, with the incident or m
 - **`tools/lint` is a nested module on purpose.**
 - **`parallelshared` reports state a parallel subtest writes and its parent test owns.**
 - **`rawsql` reports SQL executed from Go rather than named in a query file.**
+- **`defaulthttp` reports a use of net/http's shared client or transport, in billet's own code anywhere and in a test beside `httptest` (#1763, #2590).**
 - **`forksafe` reports a test that writes an executable without holding `syscall.ForkLock` (#995).**
 
 Measured facts for this area, dated: [references/measured-facts.md](references/measured-facts.md).

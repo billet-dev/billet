@@ -6,7 +6,7 @@ Workspace owners' credential homes on EFS ([#1176](https://github.com/billet-dev
 
 | Resource | What it is |
 |---|---|
-| `aws_efs_file_system.homes` | One encrypted file system, elastic throughput, `prevent_destroy`. |
+| `aws_efs_file_system.homes` | One encrypted file system, elastic throughput, `prevent_destroy`, tagged `billet:deployment` with `deployment_id`, the one deployment whose homes it keeps. |
 | `aws_efs_file_system_policy.homes` | billet's deny-only policy: no access without TLS, without an access point, as root, other than through a mount target, or through EFS's own endpoints. |
 | `aws_efs_mount_target.homes`, `aws_security_group.homes`, `aws_vpc_security_group_ingress_rule.homes_nfs` | A mount target in each subnet named, admitting TCP 2049 from `client_cidrs` alone. |
 | `aws_iam_role.client`, `aws_iam_role_policy.client` | The role every workspace's credential is minted from: it trusts the control plane's role alone, and may mount and write only through an access point. |
@@ -30,6 +30,7 @@ module "homes" {
   subnets                = { a = "subnet-0123456789abcdef0" }
   client_cidrs           = { vpc = "10.0.0.0/16" }
   control_plane_role_arn = "arn:aws:iam::123456789012:role/acme-ci-control-plane"
+  deployment_id          = "0123456789abcdef0123456789abcdef" # the control plane's identity
 }
 
 # THE NAMES billet init homes READS, from the root's own outputs.
@@ -51,6 +52,8 @@ output "homes_mount_target_ips" {
 ```
 
 The control plane's role is the only principal the client role trusts, and it carries the homes grant: every host carrying that role can mint any owner's home credential, so it is the controller's alone. On the co-located root it is the fleet's node role, so attach the fleet's instance profile to the controller alone.
+
+`deployment_id` claims the file system for the deployment whose homes it keeps ([#1209](https://github.com/billet-dev/billet/issues/1209)): billet makes no home on one that names another deployment, or names none and holds none of its homes. Adding it to a file system already made updates its tags in place. Set it here and never by hand, since an apply removes a tag it does not know.
 
 ## Reaching the mount targets
 

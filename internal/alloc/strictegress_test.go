@@ -832,3 +832,46 @@ func TestARunningStrictSessionPinsNothing(t *testing.T) {
 		}
 	}
 }
+
+// A STRICT CONTEXT'S LISTED SESSION WAITS ONLY FOR A HOST AT ITS PIN (#2256): one away at another address
+// will not run it when it is back.
+func TestAStrictContextsListedSessionWaitsOnlyForAHostAtItsPin(t *testing.T) {
+	t.Parallel()
+
+	f := newKeepAliveFixtureAt(t, StrictEgressWireVersion)
+	ctx := t.Context()
+
+	if err := f.a.MarkGoldenShared(ctx, f.g.ID); err != nil {
+		t.Fatal(err)
+	}
+
+	c := f.newStrictContext(t, "pinned")
+
+	s, cmp, err := f.a.CreateBrowserSession(ctx, contextSessionRequest(t, f.a, f.app, f.g, c.ID, false))
+	if err != nil {
+		t.Fatalf("CreateBrowserSession: %v", err)
+	}
+
+	if err := f.a.RecordSessionEgress(ctx, probeOf(t, f.a, s.ID), netip.MustParseAddr("8.8.8.8")); err != nil {
+		t.Fatalf("RecordSessionEgress: %v", err)
+	}
+
+	registerBrowserHost(t, f.a, "elsewhere", StrictEgressWireVersion, 8, true)
+
+	req := contextSessionRequest(t, f.a, f.app, f.g, c.ID, false)
+	req.AllowedHosts = []string{"example.com"}
+
+	execRawNodes(t, f.a, `UPDATE nodes SET live = 0 WHERE name = 'elsewhere'`)
+	execRawNodes(t, f.a, `UPDATE nodes SET golden_store = 'another-store' WHERE name = '`+cmp.Node+`'`)
+
+	if _, _, err := f.a.CreateBrowserSession(ctx, req); !errors.Is(err, ErrNoEnforcingHost) ||
+		errors.Is(err, ErrBrowserHostStarting) {
+		t.Errorf("with only a host at another address away: %v, want ErrNoEnforcingHost", err)
+	}
+
+	execRawNodes(t, f.a, `UPDATE nodes SET live = 0, golden_store = '`+wsStore+`' WHERE name = '`+cmp.Node+`'`)
+
+	if _, _, err := f.a.CreateBrowserSession(ctx, req); !errors.Is(err, ErrBrowserHostStarting) {
+		t.Errorf("with the host at its pin away: %v, want ErrBrowserHostStarting", err)
+	}
+}

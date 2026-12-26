@@ -82,6 +82,8 @@ func TestLiveEFSHomeForTunnel(t *testing.T) {
 		t.Fatalf("NewEFSHomes: %v", err)
 	}
 
+	claimLiveFileSystem(t, efs, region, fsID, h.deployment)
+
 	h.efs, h.sts = efs, awssts.New(region, "", creds, nil)
 
 	a, b := agentauth.Owner{Org: 4242, User: 1}, agentauth.Owner{Org: 4242, User: 2}

@@ -814,7 +814,8 @@ func TestInitHybridHomesTurnsOnTheEFSHomes(t *testing.T) {
 
 	tf := readHybrid(t, out, initconfig.HybridTerraformFile)
 	for _, want := range []string{"enable_homes = true", `output "homes_file_system_id"`, `output "homes_region"`,
-		`output "homes_client_role_arn"`, "module.billet.homes_client_role_arn"} {
+		`output "homes_client_role_arn"`, "module.billet.homes_client_role_arn", `variable "homes_deployment_id"`,
+		"homes_deployment_id = var.homes_deployment_id"} {
 		if !strings.Contains(tf, want) {
 			t.Errorf("the root lacks %q", want)
 		}

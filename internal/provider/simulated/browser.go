@@ -61,7 +61,10 @@ func (p *Provider) LaunchBrowser(
 
 	if existing, ok := p.host.instances[spec.Name]; ok && existing.owner == p.owner &&
 		existing.workload == provider.WorkloadBrowser && existing.workspace == session {
-		return p.render(existing), nil
+		inst := p.render(existing)
+		inst.Reused = true
+
+		return inst, nil
 	}
 
 	if _, err := p.golden(snapshot, want); err != nil {

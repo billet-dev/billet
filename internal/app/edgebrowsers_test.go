@@ -147,6 +147,12 @@ func TestAStartsRefusalIsTheAPIsWord(t *testing.T) {
 		t.Errorf("a start one golden of which is stale beside no room = %v, want no room", err)
 	}
 
+	// NO GOLDEN IS NOT NO ROOM: an operator's to mend, never a wait.
+	if err := startRefusal(browserctl.ErrNoGolden); !errors.Is(err, api.ErrNoBrowserGolden) ||
+		errors.Is(err, api.ErrNoBrowserRoom) {
+		t.Errorf("a start with no golden = %v, want ErrNoBrowserGolden", err)
+	}
+
 	// A HOST THAT WILL ENFORCE IT IS STARTING (#2279): its own wait, never the not offered a retry
 	// would not change, nor the generic no room it wraps; across goldens as for one.
 	starting := fmt.Errorf("%w: %w", alloc.ErrNoCapacity, alloc.ErrBrowserHostStarting)
@@ -158,6 +164,12 @@ func TestAStartsRefusalIsTheAPIsWord(t *testing.T) {
 			errors.Is(err, api.ErrAllowedHostsNotEnforced) {
 			t.Errorf("a start (%s) while its host is starting = %v, want ErrBrowserHostStarting", what, err)
 		}
+	}
+
+	// A DEPLOYMENT ADMITTING NOTHING FOR NOW (#2317), as while it is stopped or started again, is a wait,
+	// never the could-not-read its caller would take as an outcome unknown.
+	if err := startRefusal(fmt.Errorf("browserctl: %w", alloc.ErrAdmissionSealed)); !errors.Is(err, api.ErrBrowsersSealed) {
+		t.Errorf("a start while the deployment is sealed = %v, want ErrBrowsersSealed", err)
 	}
 
 	// A QUOTA A LATER GOLDEN MET is still the 429 it is: the wait keeps it beneath.
@@ -530,18 +542,11 @@ type resettableStream struct {
 	mu     sync.Mutex
 	resets []byte
 	closed bool
-	// sent is what was written to it, and stalled, when set, holds each write until its reset.
-	sent    []byte
-	stalled chan struct{}
+	// sent is what was written to it.
+	sent []byte
 }
 
 func (r *resettableStream) Write(p []byte) (int, error) {
-	if r.stalled != nil {
-		<-r.stalled
-
-		return 0, errors.New("the stream was reset")
-	}
-
 	r.mu.Lock()
 	defer r.mu.Unlock()
 
@@ -553,10 +558,6 @@ func (r *resettableStream) Write(p []byte) (int, error) {
 func (r *resettableStream) Reset(code byte) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-
-	if r.stalled != nil && len(r.resets) == 0 {
-		close(r.stalled)
-	}
 
 	r.resets = append(r.resets, code)
 }
@@ -576,15 +577,16 @@ type cdpStreamsFake struct {
 	mu      sync.Mutex
 	err     error
 	during  func()
-	stall   bool
 	streams []*resettableStream
 	kinds   []nodeapi.StreamKind
+	holds   []bool
 }
 
 func (s *cdpStreamsFake) OpenNodeStream(_ context.Context, _ string, open nodeapi.StreamOpen,
 ) (io.ReadWriteCloser, error) {
 	s.mu.Lock()
 	s.kinds = append(s.kinds, open.Kind)
+	s.holds = append(s.holds, open.Hold)
 	s.mu.Unlock()
 
 	if s.during != nil {
@@ -598,9 +600,6 @@ func (s *cdpStreamsFake) OpenNodeStream(_ context.Context, _ string, open nodeap
 	near, _ := net.Pipe()
 
 	st := &resettableStream{ReadWriteCloser: near}
-	if s.stall {
-		st.stalled = make(chan struct{})
-	}
 
 	s.mu.Lock()
 	s.streams = append(s.streams, st)
@@ -1029,12 +1028,12 @@ func TestALiveViewsTokenOpensItsModesStream(t *testing.T) {
 	}
 }
 
-// THE ENGINE IS TOLD TO WAIT FOR A VIEW OF INPUT'S ADMISSION BEFORE IT IS JUDGED (#2500), and is told
-// nothing of a view that takes none.
+// A VIEW OF INPUT'S OPEN ASKS FOR THE HOLD BEFORE THE VIEW IS JUDGED (#2500, #2506), and no other view's
+// does; the edge writes no hold of its own, which its engine would take for the view's admission.
 func TestAnInputStreamIsHeldBeforeItsViewIsAdmitted(t *testing.T) {
 	t.Parallel()
 
-	for hash, want := range map[string]string{"h-view": "", "h-input": edge.HoldInput} {
+	for hash, want := range map[string]bool{"h-view": false, "h-input": true} {
 		l := viewLedger()
 		streams := &cdpStreamsFake{}
 		e := &edgeBrowserCDP{a: l, plane: streams, base: t.Context(), every: time.Minute,
@@ -1049,8 +1048,8 @@ func TestAnInputStreamIsHeldBeforeItsViewIsAdmitted(t *testing.T) {
 		l.openAnswer = func(context.Context) (browser.Session, error) {
 			asked = true
 
-			if got := string(streams.streams[0].sent); got != want {
-				t.Errorf("%s: the engine was sent %q as the view was judged, want %q", hash, got, want)
+			if !slices.Equal(streams.holds, []bool{want}) {
+				t.Errorf("%s: as the view was judged the opens asked for the hold %v, want %t once", hash, streams.holds, want)
 			}
 
 			return browser.Session{}, alloc.ErrBrowserLiveViewNotFound
@@ -1060,28 +1059,9 @@ func TestAnInputStreamIsHeldBeforeItsViewIsAdmitted(t *testing.T) {
 			t.Errorf("%s: OpenView = %+v, %v (judged: %t)", hash, st, refused, asked)
 		}
 
-		if got := string(streams.streams[0].sent); got != want {
-			t.Errorf("%s: the engine of a refused view was sent %q, want %q", hash, got, want)
+		if got := string(streams.streams[0].sent); got != "" {
+			t.Errorf("%s: the edge sent the engine %q itself, want nothing", hash, got)
 		}
-	}
-}
-
-// A RELAY THAT HOLDS THAT WORD HOLDS THE OPEN NO LONGER THAN ITS BOUND, and the view is not judged.
-func TestAnInputStreamWhoseHoldStallsAdmitsNone(t *testing.T) {
-	t.Parallel()
-
-	l := viewLedger()
-	streams := &cdpStreamsFake{stall: true}
-	e := &edgeBrowserCDP{a: l, plane: streams, base: t.Context(), every: time.Minute,
-		openWait: 50 * time.Millisecond, log: slog.New(slog.DiscardHandler)}
-
-	ref, refused := e.ResolveView(t.Context(), "s1", "h-input")
-	if refused != nil {
-		t.Fatalf("ResolveView: %v", refused)
-	}
-
-	if st, refused := e.OpenView(t.Context(), ref); st != nil || refused != refuseCDPUnread || l.opened != 0 {
-		t.Errorf("OpenView = %+v, %v, judged %d times; want could not be read, and never judged", st, refused, l.opened)
 	}
 }
 
@@ -1132,6 +1112,7 @@ func TestAViewItsLastAdmissionRefusesOpensNone(t *testing.T) {
 	}{
 		"the token or its key refused": {alloc.ErrBrowserLiveViewNotFound, refuseViewNotFound},
 		"the session not running":      {alloc.ErrBrowserViewNotRunning, refuseCDPNotRunning},
+		"a golden that takes passkeys": {alloc.ErrPasskeysNotRefused, edge.ErrViewPasskeys},
 		"the ledger not answering":     {context.DeadlineExceeded, refuseCDPUnread},
 	} {
 		l := viewLedger()
@@ -1440,5 +1421,29 @@ func TestAViewOfAStartingSessionWaits(t *testing.T) {
 
 	if over, err := e.ViewedSessionEnded(t.Context(), edge.ViewRef{SessionID: "s1", ApplicationID: "other"}); err != nil || over {
 		t.Errorf("another application's session is over = %t, %v", over, err)
+	}
+}
+
+// A GOLDEN WHOSE CHROME DOES NOT REFUSE PASSKEYS IS NAMED TO THE APPLICATION (#2452), with its
+// Chrome, by a mint and by a start every golden refuses for it; among other reasons a start says it
+// with them.
+func TestAPasskeysRefusalNamesItsGoldenAndChrome(t *testing.T) {
+	t.Parallel()
+
+	refused := fmt.Errorf("x: %w", &alloc.PasskeysNotRefused{GoldenID: "g1", Product: "Chrome/160.0.1.2",
+		Rechecked: true})
+
+	for name, got := range map[string]error{"a mint": mintRefusal(refused), "a start": startRefusal(refused)} {
+		var named *api.PasskeysNotRefused
+		if !errors.As(got, &named) || named.GoldenID != "g1" || named.Product != "Chrome/160.0.1.2" ||
+			!named.Rechecked {
+			t.Errorf("%s refused as %v, want the golden and its Chrome named", name, got)
+		}
+	}
+
+	mixed := noGoldenFitsWords(fmt.Errorf("%w (%w) (%w)", alloc.ErrNoCapacity, alloc.ErrGoldenStale,
+		alloc.ErrPasskeysNotRefused))
+	if !strings.Contains(mixed, "does not refuse passkeys") {
+		t.Errorf("a start no golden fits says %q, want passkeys among its reasons", mixed)
 	}
 }

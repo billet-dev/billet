@@ -149,7 +149,7 @@ func TestCheckConfigOnlyRefusesAFullChecksFlags(t *testing.T) {
 
 		// WITH ITS VALUE ATTACHED, so a flag that takes one cannot swallow
 		// --config: a value of the type its help names, "true" for a bool.
-		value := map[string]string{"": "true", "duration": "1m"}[m[2]]
+		value := map[string]string{"": "true", "duration": "1m", "string": "x"}[m[2]]
 		if value == "" {
 			t.Fatalf("--%s takes a %s, which this test gives no value of", m[1], m[2])
 		}

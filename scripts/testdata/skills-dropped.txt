@@ -241,3 +241,7 @@ ecc89980d248 #2359: the same rule, rewritten where it said the role's transactio
 0625bff67066 parity-network gave its combined and stable scenarios to a section of their own, parity-combined (2026-12-23); the restated sentence lists it.
 c56bd8d51724 The sentence now also says which of CI's groups a new scenario goes to, the one the table in ci.yml shows has room (2026-12-23).
 f89c564c2009 A refresh pays an owed verification first (#2416), through a seam of its own; the restated sentence lists `refreshVerify` too.
+9b42de36a3de Coverage also ignores sqlc's generated ledgerdb now (2026-12-23); the restated sentence names both paths and why.
+83816df3a9c5 A merge now leaves out what does not fit under the fill line and publishes nothing when it added nothing (#2565); the restated sentence says both.
+006e733c5edf A generation goes to the trash too, once nothing reads it, so its data is deleted without the lock (#2583); the paragraph now says what refuses one still read.
+1294cdaa2e46 The purge deletes a trashed generation as it does a volume (#2583); the restated sentence gives both kinds.

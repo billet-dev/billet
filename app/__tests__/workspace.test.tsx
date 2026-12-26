@@ -111,6 +111,38 @@ describe("a workspace's screen", () => {
     );
   });
 
+  it("tells its owner what their home's storage did, as its guest reports it, and nothing otherwise", async () => {
+    const at = "2026-12-23T15:02:54Z";
+
+    await view(aWorkspace({ home_storage: { read: "read", reported_by: "guest", state: "not_answering", at } }));
+    expect(screen.getByText("Home storage (as its guest reports it)")).toBeTruthy();
+    expect(
+      screen.getByText(
+        "Your home storage isn't answering. Work that needs it is paused and will go on when it's back.",
+      ),
+    ).toBeTruthy();
+    await screen.unmount();
+
+    await view(aWorkspace({ home_storage: { read: "read", reported_by: "guest", state: "reconnected", at } }));
+    expect(
+      screen.getByText(
+        `Your home storage reconnected at ${new Date(at).toLocaleString()}. The last few seconds of work may be ` +
+          "missing. If the agent reports file errors, restart it. If it asks you to sign in, do that.",
+      ),
+    ).toBeTruthy();
+    await screen.unmount();
+
+    for (const home_storage of [
+      undefined,
+      { read: "read", reported_by: "guest", state: "answering" } as const,
+      { read: "unknown", reported_by: "guest", why: "node_too_old" } as const,
+    ]) {
+      await view(aWorkspace({ home_storage }));
+      expect(screen.queryByText("Home storage (as its guest reports it)")).toBeNull();
+      await screen.unmount();
+    }
+  });
+
   it("forks under the name and branch given", async () => {
     const a = await view();
 

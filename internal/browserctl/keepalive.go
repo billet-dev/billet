@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"hash/fnv"
 	"math/rand/v2"
 	"net/url"
 	"time"
@@ -62,7 +63,7 @@ func (r *Requests) SetKeepAlive(ctx context.Context, req KeepAliveRequest) (brow
 
 	return r.alloc.SetKeepAlive(ctx, alloc.KeepAliveSet{
 		ApplicationID: req.ApplicationID, ContextID: req.ContextID, Every: req.Every, Probe: req.Probe,
-		NextAt: r.now().Add(req.Every + jitter(set.Window)), By: req.By,
+		NextAt: r.nextSlot(req.ContextID, r.now(), req.Every, set.Window), By: req.By,
 	})
 }
 
@@ -95,6 +96,34 @@ func (r *Requests) KeepAliveOf(ctx context.Context, applicationID, contextID str
 	return r.alloc.KeepAliveOf(ctx, applicationID, contextID)
 }
 
+// nextSlot is a context's next keep-alive slot counted from after: an interval on, spread across
+// the window, or, where slots are shared (WithSharedSlots), its first shared slot past after.
+func (r *Requests) nextSlot(contextID string, after time.Time, every, window time.Duration) time.Time {
+	if r.shareSlots <= 0 {
+		return after.Add(every + jitter(window))
+	}
+
+	return sharedSlot(contextID, after, every, r.shareSlots)
+}
+
+// sharedSlot is the first time past after that is a whole number of intervals since the Unix
+// epoch, and the context's own offset below within on. Contexts on one interval, or on ones that
+// divide each other, so come due within within of each other whenever they were set, and a host
+// woken for one is up for the rest. The offset is the context's for good, drawn from its id, so
+// slots stay apart without drifting. A slot is never more than an interval past after and may be
+// much less: a keep-alive run early costs a run, and one run late may cost the sign-in.
+func sharedSlot(contextID string, after time.Time, every, within time.Duration) time.Time {
+	h := fnv.New64a()
+	_, _ = h.Write([]byte(contextID))
+
+	// IN WHOLE SECONDS, as intervals and stored slots are: a nanosecond count of the clock and a long
+	// interval together pass what an int64 holds.
+	offset, interval := int64(h.Sum64()%uint64(max(within/time.Second, 1))), int64(every/time.Second)
+	past := ((after.Unix()-offset)%interval + interval) % interval
+
+	return time.Unix(after.Unix()-past+interval, 0).UTC()
+}
+
 // jitter is a duration drawn evenly from [0, window): it spreads slots, and decides
 // nothing else.
 func jitter(window time.Duration) time.Duration {
@@ -105,10 +134,40 @@ func jitter(window time.Duration) time.Duration {
 	return rand.N(window) //nolint:gosec // a slot's spread, never a secret
 }
 
-// keepAlivesAPass bounds the slots one pass fires.
-const keepAlivesAPass = 16
+// keepAlivesAPass bounds the slots one pass fires. sharedSlotsAPass is its bound where contexts
+// share a wake: a slot waiting its turn stays at the head of the due ones, so a pass has to reach
+// past every such slot, or one application at its quota holds up another's contexts. Only a
+// deployment of one host whose ledger is a file of its own shares them.
+const (
+	keepAlivesAPass  = 16
+	sharedSlotsAPass = 512
+)
 
-// fireKeepAlives fires the keep-alives that are due, at most keepAlivesAPass a pass, and
+// turnWait is how long a slot due on a shared wake waits in its place for room or a quota, from when
+// either first refused it, before it is skipped and tried again after its back-off as any crowded slot is.
+const turnWait = time.Hour
+
+// waitsItsTurn says a due slot nothing could run now stays due, where contexts share a wake
+// (WithSharedSlots): one wake makes them all due at once, more than its host may have room for, so
+// they run in turn, the most overdue first, and a due slot is what keeps the host up until the last
+// of them has started. It is for room or a quota others give back, never for want of a golden; and
+// for the slot's first try alone, since one that has waited and been skipped may be one no host
+// ever has room for, which must not hold the host up for good.
+func (c *Controller) waitsItsTurn(k browser.KeepAlive, reason browser.RunReason, err error) bool {
+	if c.shareSlots <= 0 || k.Attempts > 0 || errors.Is(err, ErrNoGolden) ||
+		(reason != browser.RunNoCapacity && reason != browser.RunQuota) {
+		return false
+	}
+
+	// FROM ITS FIRST REFUSAL, which is recorded: a control plane begun since, or the same keep-alive set
+	// again, starts no other hour, and one the deployment's cap or a stopped host held first loses none.
+	// ONE THE CLOCK HAS SINCE BEEN SET BACK FROM has had it, rather than wait for the clock to catch up.
+	waited := c.now().Sub(k.RefusedAt)
+
+	return k.RefusedAt.IsZero() || (waited >= 0 && waited < turnWait)
+}
+
+// fireKeepAlives fires the keep-alives that are due, at most a pass's bound of them, and
 // answers what it could not read or record; a slot left due is asked again next pass.
 func (c *Controller) fireKeepAlives(ctx context.Context) error {
 	set, ok := c.keepAliveSettings()
@@ -116,7 +175,12 @@ func (c *Controller) fireKeepAlives(ctx context.Context) error {
 		return nil
 	}
 
-	due, err := c.alloc.DueKeepAlives(ctx, c.now(), keepAlivesAPass)
+	limit := keepAlivesAPass
+	if c.shareSlots > 0 {
+		limit = sharedSlotsAPass
+	}
+
+	due, err := c.alloc.DueKeepAlives(ctx, c.now(), limit)
 	if err != nil {
 		return err
 	}
@@ -147,9 +211,9 @@ func (c *Controller) fireKeepAlives(ctx context.Context) error {
 func (c *Controller) fire(ctx context.Context, k browser.KeepAlive, set config.KeepAliveSettings) error {
 	// THE NEXT SLOT FROM THIS ONE, or from now for a slot long overdue (a control plane that
 	// was down), so one firing never leaves a backlog of slots due at once.
-	next := k.NextAt.Add(k.Every + jitter(set.Window))
+	next := c.nextSlot(k.ContextID, k.NextAt, k.Every, set.Window)
 	if now := c.now(); !next.After(now) {
-		next = now.Add(k.Every + jitter(set.Window))
+		next = c.nextSlot(k.ContextID, now, k.Every, set.Window)
 	}
 
 	view, err := c.alloc.BrowserContextOf(ctx, k.ApplicationID, k.ContextID)
@@ -195,6 +259,15 @@ func (c *Controller) fire(ctx context.Context, k browser.KeepAlive, set config.K
 	}
 
 	reason := skipReason(err)
+	if c.waitsItsTurn(k, reason, err) {
+		c.log.Debug("a browser context's keep-alive waits its turn", "context", k.ContextID, "reason", reason)
+
+		if !k.RefusedAt.IsZero() {
+			return nil
+		}
+
+		return c.alloc.RefuseKeepAliveSlot(ctx, k.ContextID, k.NextAt)
+	}
 
 	switch reason {
 	case browser.RunNoCapacity, browser.RunQuota:

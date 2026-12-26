@@ -8,8 +8,10 @@ import (
 	"strings"
 	"time"
 
+	"github.com/billet-dev/billet/internal/browser"
 	"github.com/billet-dev/billet/internal/state"
 	"github.com/billet-dev/billet/internal/state/ledgerdb"
+	"github.com/billet-dev/billet/internal/workspace"
 )
 
 // ErrNodeNotCordonable means a host cannot be cordoned: never registered, or decommissioned.
@@ -150,6 +152,21 @@ type NodeCompute struct {
 	Phase       string
 }
 
+// NodeRelease is a browser session on a host that ran, whose release was asked and whose compute is not yet
+// proved gone: it ends by itself, once its save, if it makes one, settled and its VMM stopped (#2557).
+type NodeRelease struct {
+	Session     string
+	Context     string
+	RequestedAt time.Time
+	// Saves says its profile is still to be saved, or was and its stop is not proved: a session
+	// that never makes a save, or lost it, says no.
+	Saves bool
+	// SaveBy is the bound its save records, zero before it began, and Node its host's contact,
+	// from which the bound is read again (browser.SaveBy).
+	SaveBy time.Time
+	Node   browser.NodeContact
+}
+
 // NodeDrain is what one host still holds, read for `billet drain --node`.
 type NodeDrain struct {
 	Live        bool
@@ -162,6 +179,9 @@ type NodeDrain struct {
 	// Computes is every workspace compute still charged to the host, which the drain names
 	// rather than waits on.
 	Computes []NodeCompute
+	// Releasing is every session among them that ends by itself, which a drain waits for within
+	// its save's own bound.
+	Releasing []NodeRelease
 	// Proved is the host's own proof that it runs nothing, under its cordon: a continuous
 	// run of empty answers spanning the absence grace under its current epoch and
 	// launch-dispatch generation (RecordCordonClearance). The ledger's word is never it.
@@ -222,10 +242,64 @@ func (a *Allocator) NodeDrainState(ctx context.Context, name string) (NodeDrain,
 				GoldenID: c.GoldenID, Phase: c.Phase})
 		}
 
-		return nil
+		out.Releasing, err = releasingOn(ctx, q, computes)
+
+		return err
 	})
 
 	return out, err
+}
+
+// releasingOn is the sessions of computes that ran and whose release was asked.
+func releasingOn(ctx context.Context, q state.ReadOps, computes []ledgerdb.ListNodeOpenComputesRow,
+) ([]NodeRelease, error) {
+	held := map[string]bool{}
+
+	for _, c := range computes {
+		if workspace.Kind(c.Kind) == workspace.KindBrowserSession {
+			held[c.ID] = true
+		}
+	}
+
+	if len(held) == 0 {
+		return nil, nil
+	}
+
+	rows, err := q.ListOpenBrowserSessions(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("alloc: list the browser sessions a host still ends: %w", err)
+	}
+
+	var out []NodeRelease
+
+	sessions := sessionsFrom(rows)
+	for i := range sessions {
+		s := &sessions[i]
+		if !held[s.ComputeID] || s.Request != browser.RequestRelease || s.StartedAt.IsZero() {
+			continue
+		}
+
+		r := NodeRelease{Session: s.ID, Context: s.ContextID, RequestedAt: s.RequestedAt, Saves: s.Persist}
+
+		// A CONTACT THAT CANNOT BE READ IS ONE OUT OF CONTACT, as the save's own controller takes it:
+		// a cordon's answer never fails for it.
+		if node, err := nodeContactTx(ctx, q, s.ComputeID); err == nil {
+			r.Node = node
+		}
+
+		version, err := q.ReadBrowserContextVersionOfSession(ctx, s.ID)
+
+		switch {
+		case err == nil:
+			r.SaveBy = parseStamp(version.SaveBy)
+		case !errors.Is(err, sql.ErrNoRows):
+			return nil, fmt.Errorf("alloc: read session %s's save: %w", s.ID, err)
+		}
+
+		out = append(out, r)
+	}
+
+	return out, nil
 }
 
 // CordonedNode is one host an operator cordoned, for `billet status`.

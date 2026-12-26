@@ -115,6 +115,8 @@ type idleStopper struct {
 	cfg     config.IdleStopWakeConfig
 	// instance answers this host's EC2 instance id.
 	instance func(ctx context.Context) (string, error)
+	// instanceStarted answers this host's EC2 instance id and when EC2 last started it.
+	instanceStarted func(ctx context.Context) (string, time.Time, error)
 	// bootID answers this boot's id.
 	bootID func() (string, error)
 	// now and started are the controller's clock and when it began to serve.
@@ -236,7 +238,10 @@ func (s *idleStopper) settle(ctx context.Context) (bool, bool) {
 
 	st, found, err := s.ledger.RecordedIdleStop(ctx)
 	if err != nil {
-		s.log.Warn("the idle stop could not read the stop it recorded; the host stays up", "error", err)
+		// A CONTROLLER THAT IS ENDING, as one its own stop shuts down, is not a host that stays up.
+		if ctx.Err() == nil {
+			s.log.Warn("the idle stop could not read the stop it recorded; the host stays up", "error", err)
+		}
 
 		return false, true
 	}
@@ -306,10 +311,15 @@ func (s *idleStopper) settle(ctx context.Context) (bool, bool) {
 		// the ledger says and whichever stop it names: a ledger recovered from before a later stop
 		// records an earlier one, on the same boot as often as not, since one that never asked EC2
 		// left the host running, and the record may be the only word of a stop EC2 was asked for that
-		// may land yet.
-		return false, true
+		// may land yet. UNLESS EC2 STARTED THIS HOST SINCE, which it does only once a stop has
+		// landed: a host its wake started takes work at once, not three minutes on.
+		if !s.startedSince(ctx, st, mark) {
+			return false, true
+		}
+
+		landing = false
 	case !marked:
-		m := idlestopmark.New(st.BootID, st.Instance, beganAt(st, s.now()))
+		m := idlestopmark.New(s.rebuiltBoot(st), st.Instance, beganAt(st, s.now()))
 		s.owedMark = &m
 
 		switch err := s.marks.Write(m); {
@@ -329,17 +339,17 @@ func (s *idleStopper) settle(ctx context.Context) (bool, bool) {
 	}
 
 	switch {
+	case landing:
+		// WHATEVER ITS PHASE, ON THIS BOOT OR AFTER A BOOT: a record short of its ask may be a recovered
+		// ledger's, archived before it or before a later stop, and a reboot of the guest's own proves
+		// nothing of a stop EC2 was asked for, which may land yet. So it lands as an asked one does, its
+		// cordon and its host record held (which keep a converge out, #2329) until the stop has had the
+		// time to.
+		return false, true
 	case st.Phase == alloc.IdleStopCordoned:
 		// THE STOP NEVER WROTE ITS WAKE, so never asked EC2, on this boot or another: a controller
 		// ended mid-way, or the host booted again before the stop went further.
 		s.undo(ctx, st, true, "an idle stop ended before it asked EC2 to stop its host")
-	case landing:
-		// ASKED, OR MAYBE ASKED, BY A CONTROLLER SINCE RESTARTED, ON THIS BOOT OR AFTER A BOOT: a
-		// record with its wake written may be a recovered ledger's, archived before its ask, and a
-		// reboot of the guest's own proves nothing of a stop EC2 was asked for, which may land yet.
-		// So it lands as an asked one does, its cordon and its host record held (which keep a
-		// converge out, #2329) until the stop has had the time to.
-		return false, true
 	default:
 		// ITS TIME TO LAND IS PAST AND THIS HOST RUNS: its cordon is lifted, whatever boot this is, which
 		// only names what happened. Its wake is kept, which starts a running host to no effect, since a
@@ -436,7 +446,23 @@ func (s *idleStopper) stop(ctx context.Context, v idlestop.Verdict) bool {
 	// THE HOST'S RECORD BEFORE THE LEDGER'S (#2329): the converge guard publishes its claim and then
 	// reads this record, and the stop writes it and then reads the claim its node reports, so a
 	// converge and a stop are ordered by one of them seeing the other. No record, no stop.
-	if err := s.marks.Write(idlestopmark.New(boot, instance, since)); err != nil {
+	mark := idlestopmark.New(boot, instance, since)
+
+	// AND WHEN EC2 LAST STARTED THE HOST, so the start its wake makes is told from this one. Unread, the
+	// stop goes on, and the next start waits out its landing.
+	switch on, started, err := s.instanceStarted(ctx); {
+	case err != nil:
+		s.log.Warn("when EC2 last started this host could not be read; the host's next start holds this stop for "+
+			"the time it may take to land", "error", err)
+	case on != instance:
+		// ANOTHER INSTANCE'S START, paired with this one, could pass for an earlier start of its own.
+		s.log.Warn("EC2 named another instance when asked when this host was started; the host's next start holds " +
+			"this stop for the time it may take to land")
+	default:
+		mark = mark.WithStart(started)
+	}
+
+	if err := s.marks.Write(mark); err != nil {
 		s.log.Warn("the idle stop could not write the host's record of it; the host stays up", "error", err)
 
 		return true
@@ -444,6 +470,7 @@ func (s *idleStopper) stop(ctx context.Context, v idlestop.Verdict) bool {
 
 	st, err := s.ledger.BeginIdleStop(ctx, alloc.IdleStopPlan{
 		Node: node, Schedule: name, Group: s.cfg.Group, Instance: instance, BootID: boot, WakeAt: wake,
+		HeldRoom: s.judge.heldRoom,
 	})
 	if err != nil {
 		s.log.Info("the idle stop could not begin; the host stays up", "error", err)
@@ -887,6 +914,42 @@ func (s *idleStopper) flushOwed() bool {
 	s.log.Info("the host's record of an idle stop is removed, its removal made durable")
 
 	return true
+}
+
+// startedSince reports whether EC2 started this host again after the record mark of the ledger's own stop
+// st was written, which proves that stop landed. A boot's change alone does not, since a guest may reboot
+// itself with a stop still to land, and anything unread is no proof.
+func (s *idleStopper) startedSince(ctx context.Context, st alloc.IdleStop, mark idlestopmark.Mark) bool {
+	if mark.EC2StartedAt == "" || !mark.Names(st.BootID, st.Instance) {
+		return false
+	}
+
+	instance, started, err := s.instanceStarted(ctx)
+	if err != nil {
+		s.log.Warn("when EC2 last started this host could not be read; an earlier idle stop is held for the time it "+
+			"may take to land", "error", err)
+
+		return false
+	}
+
+	return mark.StartedSince(instance, started)
+}
+
+// rebuiltBoot is the boot a record rebuilt for st names: THIS ONE, whichever the ledger names. The
+// ledger may be recovered from before a later stop, asked for on this boot, whose record is lost, and
+// the converge guard takes an earlier boot's record for spent once its host has been up a landing, which
+// a controller's restart does not begin again (#2536). Where this boot cannot be read, the ledger's
+// is named, which keeps a converge out only until this host has been up a landing.
+func (s *idleStopper) rebuiltBoot(st alloc.IdleStop) string {
+	boot, err := s.bootID()
+	if err != nil {
+		s.log.Warn("this boot's id could not be read; the host's record of an idle stop names the ledger's, which "+
+			"a converge waits for only until this host has been up "+idlestopmark.LandWithin.String(), "error", err)
+
+		return st.BootID
+	}
+
+	return boot
 }
 
 // beganAt is when the ledger says st began, or else now: the time a rebuilt record names.

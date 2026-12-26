@@ -658,6 +658,55 @@ run "the_homes_plan_on_a_network_this_apply_creates" {
   }
 }
 
+# WHOSE HOMES THEY ARE REACHES THE FILE SYSTEM'S TAG FROM THE ROOT (#1209).
+run "homes_claimed_for_the_deployment_named" {
+  command = plan
+
+  override_resource {
+    target          = module.control_plane.aws_security_group.control_plane
+    override_during = plan
+    values          = { id = "sg-0cp00000000000001" }
+  }
+  override_resource {
+    target          = module.fleet.aws_security_group.runner
+    override_during = plan
+    values          = { id = "sg-0runner0000000001" }
+  }
+
+  variables {
+    name                = "billet-test"
+    enable_homes        = true
+    homes_deployment_id = "0123456789abcdef0123456789abcdef"
+  }
+
+  assert {
+    condition     = module.homes[0].deployment_id == "0123456789abcdef0123456789abcdef"
+    error_message = "homes_deployment_id must reach the file system's billet:deployment tag"
+  }
+}
+
+run "a_homes_claim_that_is_no_identity_is_refused" {
+  command = plan
+
+  override_resource {
+    target          = module.control_plane.aws_security_group.control_plane
+    override_during = plan
+    values          = { id = "sg-0cp00000000000001" }
+  }
+  override_resource {
+    target          = module.fleet.aws_security_group.runner
+    override_during = plan
+    values          = { id = "sg-0runner0000000001" }
+  }
+
+  variables {
+    name                = "billet-test"
+    homes_deployment_id = "ACME"
+  }
+
+  expect_failures = [var.homes_deployment_id]
+}
+
 run "no_homes_unless_asked" {
   command = plan
 

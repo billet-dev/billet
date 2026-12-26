@@ -67,17 +67,39 @@ var (
 func IsBoot(id string) bool { return bootShape.MatchString(id) }
 
 // Mark says an idle stop may be under way on this host, begun at BeganAt on the boot BootID, of
-// the instance Instance.
+// the instance Instance. One rebuilt from the ledger names the boot it was rebuilt on, where that
+// could be read, since the stop it stands for may be a later one than the ledger's (#2536).
 type Mark struct {
 	Schema   int    `json:"schema"`
 	BootID   string `json:"boot_id"`
 	BeganAt  string `json:"began_at"`
 	Instance string `json:"instance"`
+	// EC2StartedAt is when EC2 had last started the instance as the stop began, by EC2's own clock: a
+	// later start proves the stop landed (StartedSince). Absent where it could not be read, in a record
+	// rebuilt from the ledger, and in an earlier release's.
+	EC2StartedAt string `json:"ec2_started_at,omitempty"`
 }
 
 // New is the record of a stop begun at began on boot, of instance.
 func New(boot, instance string, began time.Time) Mark {
 	return Mark{Schema: schema, BootID: boot, BeganAt: began.UTC().Format(time.RFC3339Nano), Instance: instance}
+}
+
+// WithStart is m naming when EC2 had last started the instance.
+func (m Mark) WithStart(started time.Time) Mark {
+	m.EC2StartedAt = started.UTC().Format(time.RFC3339Nano)
+
+	return m
+}
+
+// StartedSince reports whether EC2 started m's instance again after m was written, given what EC2 says
+// of this host now: instance and when it last started it. EC2 starts only an instance that has stopped,
+// so then no stop asked before can be this one's still to land. Both times are EC2's, so no clock of the
+// host's decides it, and a reboot moves neither (measured 2026-12-23).
+func (m Mark) StartedSince(instance string, started time.Time) bool {
+	before, err := time.Parse(time.RFC3339Nano, m.EC2StartedAt)
+
+	return err == nil && instance == m.Instance && started.After(before)
 }
 
 // Names reports whether m is the record of a stop begun on boot, of instance.
@@ -93,12 +115,23 @@ func (m Mark) check() error {
 		return errors.New("idlestopmark: the record names no instance")
 	}
 
-	// THE TIME AS New SPELLS IT, never a form the parser also takes and billet never writes.
-	if t, err := time.Parse(time.RFC3339Nano, m.BeganAt); err != nil || t.UTC().Format(time.RFC3339Nano) != m.BeganAt {
+	if !isTime(m.BeganAt) {
 		return errors.New("idlestopmark: the record names no time it began")
 	}
 
+	if m.EC2StartedAt != "" && !isTime(m.EC2StartedAt) {
+		return errors.New("idlestopmark: the record names no time its instance was started")
+	}
+
 	return nil
+}
+
+// isTime reports whether s is a time AS billet SPELLS IT, never a form the parser also takes and billet
+// never writes, nor the zero time, which any other is later than.
+func isTime(s string) bool {
+	t, err := time.Parse(time.RFC3339Nano, s)
+
+	return err == nil && !t.IsZero() && t.UTC().Format(time.RFC3339Nano) == s
 }
 
 // OnFilesystemOf answers nil only where dir is on root's filesystem: the record is kept on the host's
@@ -300,6 +333,8 @@ func decode(body []byte) (Mark, error) {
 			into = &m.BeganAt
 		case "instance":
 			into = &m.Instance
+		case "ec2_started_at":
+			into = &m.EC2StartedAt
 		default:
 			return Mark{}, errors.New("idlestopmark: the record holds a member billet never writes")
 		}
@@ -309,7 +344,17 @@ func decode(body []byte) (Mark, error) {
 		}
 	}
 
-	if tok, err := dec.Token(); err != nil || tok != json.Delim('}') || len(seen) != 4 {
+	members := 4
+	if seen["ec2_started_at"] {
+		// THERE, IT SAYS A TIME: an empty one is nothing billet writes.
+		if m.EC2StartedAt == "" {
+			return Mark{}, errors.New("idlestopmark: the record names no time its instance was started")
+		}
+
+		members++
+	}
+
+	if tok, err := dec.Token(); err != nil || tok != json.Delim('}') || len(seen) != members {
 		return Mark{}, errors.New("idlestopmark: the record is not whole")
 	}
 

@@ -585,6 +585,60 @@ func (q *Queries) ListGoldenHolderHosts(ctx context.Context) ([]ListGoldenHolder
 	return items, nil
 }
 
+const listGuestHostsNotPlaceable = `-- name: ListGuestHostsNotPlaceable :many
+SELECT name, provider, site, wire_version, golden_store, runs_workspaces, runs_browsers,
+       forks_workspaces
+  FROM nodes
+ WHERE decommissioned_at = '' AND (live = 0 OR drained = 1)
+ ORDER BY name
+`
+
+type ListGuestHostsNotPlaceableRow struct {
+	Name            string
+	Provider        string
+	Site            string
+	WireVersion     int64
+	GoldenStore     string
+	RunsWorkspaces  int64
+	RunsBrowsers    int64
+	ForksWorkspaces int64
+}
+
+// Every host not decommissioned that takes no guest now, with what it last said of itself, one that
+// said it runs none among them, which may have run them a moment ago (#2556): a control plane that has just started has heard from
+// no host yet, so each it knows is here until it registers again (#2256, #2531).
+func (q *Queries) ListGuestHostsNotPlaceable(ctx context.Context) ([]ListGuestHostsNotPlaceableRow, error) {
+	rows, err := q.db.QueryContext(ctx, listGuestHostsNotPlaceable)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ListGuestHostsNotPlaceableRow
+	for rows.Next() {
+		var i ListGuestHostsNotPlaceableRow
+		if err := rows.Scan(
+			&i.Name,
+			&i.Provider,
+			&i.Site,
+			&i.WireVersion,
+			&i.GoldenStore,
+			&i.RunsWorkspaces,
+			&i.RunsBrowsers,
+			&i.ForksWorkspaces,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const listIdleWorkspaces = `-- name: ListIdleWorkspaces :many
 SELECT id, owner, organisation, repository, name, last_activity_at, created_at
   FROM workspaces

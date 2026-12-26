@@ -82,7 +82,8 @@ SELECT v.view_id, v.session_id, v.application_id, v.key_id, v.mode, v.created_at
        v.revoked_by, s.application_id AS session_application_id, s.state AS session_state,
        s.compute_id AS session_compute_id, s.request AS session_request,
        k.application_id AS key_application_id, k.created_at AS key_created_at, k.expires_at AS key_expires_at,
-       k.revoked_at AS key_revoked_at, a.removed_at AS application_removed_at
+       k.revoked_at AS key_revoked_at, a.removed_at AS application_removed_at,
+       s.passkeys_not_refused AS session_passkeys_not_refused
   FROM browser_live_views v
   JOIN browser_sessions s ON s.id = v.session_id
   JOIN application_keys k ON k.key_id = v.key_id

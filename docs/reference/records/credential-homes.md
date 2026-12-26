@@ -591,4 +591,17 @@ A client the MDS evicts reconnects by itself (`recover_session=clean`) and drops
 
 Everything lost was written after the last flush that finished, which in the first run was about 4 s before the cut and in the second just before it. Each run also lost the one fsynced line that was under way. The home reconnected by itself both times, and the command went on running. The next flush then waited its longest, 5 minutes, so a second cut within that time is covered only by the kernel's own write-back.
 
+### What the guest's kernel says of a cut
+
+What the owner is told is read from the guest's kernel log (Linux 6.1.155), whose lines were the same in every run above:
+
+| Line | When | What it means |
+|---|---|---|
+| `ceph: mds0 caps stale` | about 55 s after the cut, with `session_timeout` at 60 | the home stopped answering |
+| `ceph: mds0 caps renewed` | once the link was back, in the run whose session outlived the cut | nothing was lost |
+| `ceph: mds0 reconnect denied`, then `ceph: mds0 session blocklisted` 0.3 s later | once the link was back | the cluster gave up on the client; the home still waits |
+| `ceph: auto reconnect after blocklisted` | 3 s after that | the home is back, what was not written dropped: every waiting operation returned with it |
+
+With blocklisting turned off, `reconnect denied` was the last of them, and the waiting operations returned with it.
+
 Not measured: a real Claude Code or Codex session through a cut; how often two real agents share a home's files closely enough to be evicted at 60 s rather than 300 s; an EFS home, which is mounted with other options and is not flushed; and the suspend's wait for a flush, on a real guest.

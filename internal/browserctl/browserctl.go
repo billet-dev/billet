@@ -59,6 +59,9 @@ type Requests struct {
 	kick chan struct{}
 	// profiles carries a context's profiles (#1023), nil where none are kept.
 	profiles Profiles
+	// shareSlots is how close together contexts' keep-alive slots fall, zero for slots spread
+	// across the window (WithSharedSlots).
+	shareSlots time.Duration
 }
 
 // Option configures Requests and a Controller.
@@ -72,6 +75,7 @@ type options struct {
 	profiles         Profiles
 	deny             []string
 	egressProbe      string
+	shareSlots       time.Duration
 }
 
 // WithClock replaces the clock.
@@ -100,6 +104,11 @@ func WithDeny(deny []string) Option { return func(o *options) { o.deny = slices.
 // its node measures the session's egress address; empty, none is measured.
 func WithEgressProbe(url string) Option { return func(o *options) { o.egressProbe = url } }
 
+// WithSharedSlots puts keep-alive slots at whole intervals of the clock, each within within of the
+// others, instead of an interval from when each was set (#2256): a host that stops when idle is
+// woken for its slots, so contexts set hours apart would otherwise each wake it. Zero spreads them.
+func WithSharedSlots(within time.Duration) Option { return func(o *options) { o.shareSlots = within } }
+
 func resolve(opts []Option) options {
 	o := options{now: time.Now, every: 2 * time.Second, findEvery: 30 * time.Second, grace: 2 * time.Minute}
 	for _, opt := range opts {
@@ -122,7 +131,8 @@ func NewRequests(a *alloc.Allocator, cfg *config.BrowsersConfig, opts ...Option)
 
 	o := resolve(opts)
 
-	return &Requests{alloc: a, cfg: cfg, now: o.now, kick: o.kick, profiles: o.profiles}, nil
+	return &Requests{alloc: a, cfg: cfg, now: o.now, kick: o.kick, profiles: o.profiles,
+		shareSlots: o.shareSlots}, nil
 }
 
 // Configured reports whether this control plane starts sessions.
@@ -247,8 +257,8 @@ func (r *Requests) Start(ctx context.Context, req StartRequest) (browser.Session
 			AllowedHosts: req.AllowedHosts,
 		})
 		if err == nil && i > 0 {
-			slog.Default().Info("a browser session starts from an older golden, since no host can restore a newer "+
-				"one yet", "session", s.ID, "golden", golden, "newest", goldens[0])
+			slog.Default().Info("a browser session starts from an older golden, since a newer one could not "+
+				"take it", "session", s.ID, "golden", golden, "newest", goldens[0])
 		}
 
 		if !errors.Is(err, alloc.ErrNoCapacity) {
@@ -269,7 +279,7 @@ func (r *Requests) Start(ctx context.Context, req StartRequest) (browser.Session
 
 // walkAnswer is a start's answer once its walk of the goldens ended on err, having tried each in
 // tried for room. EVERY GOLDEN TRIED IS SAID: a refusal of an older one after a newer one found no
-// room answers both; and when every golden answered for a reason no moment changes (each stale, a
+// room is the answer, with the newer one's in its words; and when every golden answered for a reason no moment changes (each stale, a
 // list no host that could run it enforces, a lifetime no host that could run it allows), that
 // reason is the answer, never the no room each wrapped.
 func walkAnswer(err error, tried []error) error {
@@ -279,8 +289,11 @@ func walkAnswer(err error, tried []error) error {
 		}
 	}
 
+	// WHAT ENDED THE WALK IS ITS ANSWER, those before it said in its words alone: a write whose outcome
+	// was not read, answered as the no room an older golden met, would tell the caller to ask again. Its
+	// words come last, where a refusal's reason is read from.
 	if !errors.Is(err, alloc.ErrNoCapacity) && len(tried) > 0 {
-		return errors.Join(append(tried, err)...)
+		return fmt.Errorf("after no room for another golden (%s): %w", errors.Join(tried...).Error(), err)
 	} else if len(tried) > 1 {
 		return errors.Join(tried...)
 	}
@@ -291,7 +304,8 @@ func walkAnswer(err error, tried []error) error {
 // ErrNoGoldenFits is a session's start whose every golden refused it for a reason no moment
 // changes, the reasons not all one (#1726): one stale and one too long, say. No retry starts
 // it, so it is never the no room each reason wrapped; it wraps each reason it met
-// (alloc.ErrGoldenStale, alloc.ErrNoEnforcingHost, alloc.ErrPastBackendLife) and nothing else.
+// (alloc.ErrGoldenStale, alloc.ErrNoEnforcingHost, alloc.ErrPastBackendLife,
+// alloc.ErrPasskeysNotRefused) and nothing else.
 var ErrNoGoldenFits = errors.New("browserctl: no golden can run this session, each for a reason no retry changes")
 
 // permanentAnswer is a walk's answer when every golden it tried refused it for a reason no
@@ -308,6 +322,10 @@ func permanentAnswer(tried []error) error {
 
 	if tooLong := lastsPastAll(tried); tooLong != nil {
 		return tooLong
+	}
+
+	if notRefused := passkeysByAll(tried); notRefused != nil {
+		return notRefused
 	}
 
 	return fitsNone(tried)
@@ -333,6 +351,8 @@ func fitsNone(tried []error) error {
 			reason = alloc.ErrNoEnforcingHost
 		case errors.Is(err, alloc.ErrPastBackendLife):
 			reason = alloc.ErrPastBackendLife
+		case errors.Is(err, alloc.ErrPasskeysNotRefused):
+			reason = alloc.ErrPasskeysNotRefused
 		default:
 			return nil
 		}
@@ -548,6 +568,11 @@ type Controller struct {
 	// pushed is, by session, the pack this process pushed to its node (#1187), forgotten once
 	// the session is no longer open; under mu.
 	pushed map[string]nodeapi.BrowserProfile
+	// storeAsked is, by session, when a save whose node is away was last looked for in its
+	// store (#2557); under mu.
+	storeAsked map[string]time.Time
+	// passkeysUntold is when a start asked of its passkeys last could not tell (#2452); under mu.
+	passkeysUntold map[passkeysAsk]time.Time
 	// busySessions is the sessions whose own worker is still carrying a step.
 	busySessions map[string]bool
 	// startingOn counts, by host, the sessions whose own worker is carrying a start, held to
@@ -593,12 +618,14 @@ func New(a *alloc.Allocator, wire workspacectl.Wire, cfg *config.BrowsersConfig,
 	}
 
 	return &Controller{
-		Requests: &Requests{alloc: a, cfg: cfg, now: o.now, kick: o.kick, profiles: o.profiles},
+		Requests: &Requests{alloc: a, cfg: cfg, now: o.now, kick: o.kick, profiles: o.profiles,
+			shareSlots: o.shareSlots},
 		computes: computes, wire: wire, log: log, every: o.every, deny: o.deny, egressProbe: o.egressProbe,
 		busy:         map[string]bool{},
 		busySessions: map[string]bool{}, startingOn: map[string]int{}, startsPerHost: StartsPerHost,
-		pushed:   map[string]nodeapi.BrowserProfile{},
-		heldBack: map[string]bool{}, kicked: map[string]time.Time{},
+		pushed: map[string]nodeapi.BrowserProfile{}, storeAsked: map[string]time.Time{},
+		passkeysUntold: map[passkeysAsk]time.Time{},
+		heldBack:       map[string]bool{}, kicked: map[string]time.Time{},
 	}, nil
 }
 
@@ -681,7 +708,7 @@ func (c *Controller) Pass(ctx context.Context) error {
 		// its host's worker asks its release and stops a compute never delivered without asking the
 		// host anything, however many starts that host holds out.
 		starting := startsNow(s, cmp)
-		if _, due := c.dueWithoutAsking(s, cmp); due {
+		if _, due := c.dueWithoutAsking(s, cmp, browser.NodeContact{}); due {
 			starting = false
 		}
 
@@ -1043,7 +1070,19 @@ func (c *Controller) askForRelease(ctx context.Context, s browser.Session, cmp w
 		return s, nil
 	}
 
-	reason, due := c.dueWithoutAsking(s, cmp)
+	// READ AT EVERY PASS FROM THE LEDGER, never kept: a node or a control plane that restarts again
+	// gives its sessions their idle timeout again (#2318).
+	//
+	// A CONTACT THAT COULD NOT BE READ IS NEVER IDLE, and holds back nothing else due.
+	node, err := c.alloc.SessionNodeContact(ctx, s)
+	if err != nil {
+		c.log.Warn("could not read whether a browser session's node is in contact, so it is not judged idle",
+			"session", s.ID, "error", err)
+
+		node = browser.NodeContact{}
+	}
+
+	reason, due := c.dueWithoutAsking(s, cmp, node)
 
 	if !due {
 		app, err := c.alloc.Application(ctx, s.ApplicationID)
@@ -1055,6 +1094,22 @@ func (c *Controller) askForRelease(ctx context.Context, s browser.Session, cmp w
 			return s, err
 		case !app.Stands():
 			reason, due = browser.ReleaseApplicationRemoved, true
+		}
+	}
+
+	// NO BROWSER IS STARTED FOR A PERSON ON A CHROME FOUND SINCE TO TAKE PASSKEYS (#2452), which the
+	// start's record would release anyway.
+	if !due && s.Interactive && s.State == browser.StateStarting {
+		g, err := c.alloc.Golden(ctx, s.GoldenID)
+		if err != nil {
+			return s, err
+		}
+
+		if g.Passkeys == workspace.GoldenPasskeysNotRefused {
+			c.log.Warn("an interactive session waits on a golden whose Chrome does not refuse passkeys", "session", s.ID,
+				"golden", g.ID, "product", g.PasskeysProduct)
+
+			reason, due = browser.ReleasePasskeysNotRefused, true
 		}
 	}
 
@@ -1071,14 +1126,15 @@ func (c *Controller) askForRelease(ctx context.Context, s browser.Session, cmp w
 	return c.alloc.BrowserSession(ctx, s.ID)
 }
 
-// dueWithoutAsking is the release s is due by its own record and its compute's site, asking
-// the ledger nothing.
-func (c *Controller) dueWithoutAsking(s browser.Session, cmp workspace.Compute) (browser.ReleaseReason, bool) {
+// dueWithoutAsking is the release s is due by its own record, its node's contact (which only a
+// running session's idle timeout reads) and its compute's site, asking the ledger nothing.
+func (c *Controller) dueWithoutAsking(s browser.Session, cmp workspace.Compute, node browser.NodeContact,
+) (browser.ReleaseReason, bool) {
 	if s.Request == browser.RequestRelease {
 		return "", false
 	}
 
-	reason, due := s.Due(c.now())
+	reason, due := s.Due(c.now(), node)
 
 	// A SESSION NOT YET RECORDED RUNNING, AT A SITE THE CONFIGURATION NO LONGER OFFERS, is released
 	// at once, whatever its compute's phase: its start is never delivered there, nor asked again,
@@ -1129,6 +1185,7 @@ func (c *Controller) start(ctx context.Context, s browser.Session, cmp workspace
 
 	record := c.recordsNow(ctx, s, cmp)
 	probe := c.egressProbeOf(ctx, s, cmp)
+	passkeys := c.asksPasskeys(g, cmp, record, s.AllowedHosts != nil)
 
 	// A STRICT SESSION NEVER RUNS UNMEASURED (#1565): where no probe is configured it is released,
 	// unmeasured, before its start is asked; a probe not made now (its host not reached, the ledger
@@ -1145,7 +1202,7 @@ func (c *Controller) start(ctx context.Context, s browser.Session, cmp workspace
 	}
 
 	res, started, err := c.computes.StartAt(ctx, cmp, nodeapi.CommandBrowserLaunch,
-		c.launchBody(s, g, profile, record, probe), recordingWire(launchWireOf(s), record))
+		c.launchBody(s, g, profile, record, passkeys, probe), askingWire(launchWireOf(s), record, passkeys))
 
 	// A NODE THAT HOLDS NO SUCH PACK IS PUSHED IT AGAIN NEXT TIME (#1187), whether or not it says
 	// it attempted the start: one that took it and whose engine has since lost the launch says
@@ -1158,14 +1215,19 @@ func (c *Controller) start(ctx context.Context, s browser.Session, cmp workspace
 		return err
 	}
 
-	return c.markStarted(ctx, s, res)
+	return c.markStarted(ctx, s, g, res, passkeys)
 }
 
-// recordingWire is the wire a start is held to: a recording one's only by a process that records
-// (VersionBrowserRecordHosts, #1587).
-func recordingWire(wire int, record bool) int {
+// askingWire is the wire a start is held to: a recording one's only by a process that records
+// (VersionBrowserRecordHosts, #1587), and one asked of its passkeys only by a process that asks its
+// engine (VersionBrowserPasskeys, #2452).
+func askingWire(wire int, record, passkeys bool) int {
 	if record {
-		return max(wire, nodeapi.VersionBrowserRecordHosts)
+		wire = max(wire, nodeapi.VersionBrowserRecordHosts)
+	}
+
+	if passkeys {
+		wire = max(wire, nodeapi.VersionBrowserPasskeys)
 	}
 
 	return wire
@@ -1199,17 +1261,23 @@ func (c *Controller) egressProbeOf(ctx context.Context, s browser.Session, cmp w
 const startRecordTries = 4
 
 // launchBody is a session's start: the same bytes every time it is asked, its profile
-// the READY version it started from; but for the deny list, which is the configuration's
-// now. A start asked again after the list changed ends its fork, never recorded running,
-// and restores it under the list configured now (#1469).
-func (c *Controller) launchBody(s browser.Session, g workspace.Golden, profile *nodeapi.BrowserProfile, record bool,
-	probe *nodeapi.EgressProbe,
+// the READY version it started from; but for whether its passkeys are asked, which changes
+// nothing it starts, and the deny list, which is the configuration's now. A start asked again
+// after the list changed ends its fork, never recorded running, and restores it under the list
+// configured now (#1469).
+func (c *Controller) launchBody(s browser.Session, g workspace.Golden, profile *nodeapi.BrowserProfile, record,
+	passkeys bool, probe *nodeapi.EgressProbe,
 ) nodeapi.WorkspaceCommand {
+	round := int64(0)
+	if passkeys {
+		round = g.PasskeysRound
+	}
+
 	return nodeapi.WorkspaceCommand{
 		Image: g.Image, VCPU: g.VCPU, Memory: g.Memory, Snapshot: g.Snapshot, Golden: workspacectl.GoldenEvidence(g),
 		Store: g.StoreID,
 		Browser: &nodeapi.BrowserStart{Session: s.ID, Identity: s.Asked, Learn: s.Learn, Profile: profile,
-			RecordHosts: record, EgressProbe: probe, StrictEgress: s.Strict},
+			RecordHosts: record, EgressProbe: probe, StrictEgress: s.Strict, Passkeys: passkeys, PasskeysRound: round},
 		Network: sessionNetwork(s, c.deny),
 	}
 }
@@ -1265,6 +1333,7 @@ func (c *Controller) answeredAgain(ctx context.Context, s browser.Session, cmp w
 
 	record := c.recordsNow(ctx, s, cmp)
 	probe := c.egressProbeOf(ctx, s, cmp)
+	passkeys := c.asksPasskeys(g, cmp, record, s.AllowedHosts != nil)
 
 	// A STRICT SESSION'S START IS ASKED AGAIN ONLY WITH ITS PROBE (#1565), which its node presents
 	// again: one not made now is asked again on a later pass.
@@ -1272,14 +1341,15 @@ func (c *Controller) answeredAgain(ctx context.Context, s browser.Session, cmp w
 		return fmt.Errorf("strict session %s's egress probe could not be made now; its start is asked again", s.ID)
 	}
 
-	body := c.launchBody(s, g, profile, record, probe)
+	body := c.launchBody(s, g, profile, record, passkeys, probe)
 	body.Compute, body.Provider = cmp.ID, cmp.Provider
 
 	// THE PROCESS THAT RUNS THE HOST NOW IS ASKED, whichever took the start: a node
 	// answers a start it took with its first answer, and one a replaced process took by
 	// what its engine runs (#1022).
 	res, _, err := c.computes.Ask(ctx, cmp.Node, nodeapi.CommandBrowserLaunch, body,
-		nodeplane.WorkspaceDispatch{Provider: cmp.Provider, MinWire: recordingWire(launchWireOf(s), record)})
+		nodeplane.WorkspaceDispatch{Provider: cmp.Provider, MinWire: askingWire(launchWireOf(s), record,
+			passkeys)})
 
 	// A PROCESS THAT HOLDS NO SUCH PACK IS PUSHED IT AGAIN NEXT TIME (#1187).
 	if err == nil && !res.OK && res.Workspace != nil && res.Workspace.ProfileAbsent {
@@ -1290,11 +1360,14 @@ func (c *Controller) answeredAgain(ctx context.Context, s browser.Session, cmp w
 		return workspacectl.ResultErr(res, err)
 	}
 
-	return c.markStarted(ctx, s, res.Workspace)
+	return c.markStarted(ctx, s, g, res.Workspace, passkeys)
 }
 
-// markStarted records what a start's answer carries of the browser it started.
-func (c *Controller) markStarted(ctx context.Context, s browser.Session, res *nodeapi.WorkspaceResult) error {
+// markStarted records what a start's answer carries of the browser it started, and, where passkeys
+// was asked, what it said of them.
+func (c *Controller) markStarted(ctx context.Context, s browser.Session, g workspace.Golden,
+	res *nodeapi.WorkspaceResult, passkeys bool,
+) error {
 	// AN ANSWER THAT SAYS NOTHING OF ITS BROWSER IS NO START: the session stays starting,
 	// charged, and is asked again.
 	if res == nil || res.Browser == nil || res.Browser.Launch == "" || res.Browser.Product == "" ||
@@ -1306,6 +1379,10 @@ func (c *Controller) markStarted(ctx context.Context, s browser.Session, res *no
 
 	started := alloc.BrowserStarted{Launch: b.Launch, Product: b.Product, Identity: b.Identity,
 		RestoreMillis: b.RestoreMillis, StartMillis: b.StartMillis}
+
+	if passkeys {
+		started.Passkeys, started.PasskeysRound = c.passkeysSaid(s, g.PasskeysRound, b), g.PasskeysRound
+	}
 
 	// THE SESSION AS IT IS NOW, read again each time a release moved it: the start it
 	// proved is recorded all the same, and the release carried out after it.

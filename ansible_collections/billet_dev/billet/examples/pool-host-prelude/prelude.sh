@@ -519,9 +519,13 @@ pull+=("$image")
 #
 # A BUDGET, NOT A COUNT: a pull's download has no deadline of its own, so the attempts
 # share PRELUDE_BUDGET_SECONDS from the prelude's start, none begins with under a minute
-# left, and each is cut off at forty minutes (a whole pull took seventeen), so a stalled
-# one leaves time for another. The join's token lives two hours from the order, and the
-# host needs time after this to enroll.
+# left, and each is cut off at twenty minutes, so a stalled one leaves time for another: a
+# pull before the node has registered fetches the kernel alone, where an older
+# billet fetches the whole image, which took seventeen. The join's token lives two hours from the
+# order, and the host needs time after this to enroll.
+#
+# EACH FAILURE IS SAID ON THE CONSOLE, in this script's words alone: on 2026-11-30 two hosts
+# said nothing from their storage's start to the lane's end, and nothing could tell why.
 #
 # ONCE: a run again finds the kernel an earlier run installed and pulls nothing. The image
 # unit that run started is then the one pull on this host, and a second beside it would
@@ -554,22 +558,39 @@ room() {
 		return 1
 	}
 }
-if [ ! -s /var/lib/billet/kernels/vmlinux ]; then
-	budget=${PRELUDE_BUDGET_SECONDS:-5400}
-	room
+# pull_kernel pulls until $kernels holds a kernel, named in $kernel, or the budget is spent.
+kernels=/var/lib/billet/kernels
+pull_kernel() {
+	local budget=${PRELUDE_BUDGET_SECONDS:-5400} log=$work/kernel-pull.log n=0 attempt began status from why line
+	local words='answered [0-9]{3}\b|no such artifact|could not reach|the transfer failed|gave no byte|could not download|no usable manifest|not authentic|does not satisfy|hashes to|could not decompress|ran past its budget|no space left'
 	kernel=""
 	while [ $((budget - SECONDS)) -gt 60 ]; do
-		attempt=$((budget - SECONDS))
-		[ "$attempt" -le 2400 ] || attempt=2400
+		n=$((n + 1)) attempt=$((budget - SECONDS)) began=$SECONDS status=0
+		[ "$attempt" -le 1200 ] || attempt=1200
+		echo "attempt $n, $(date -u +%FT%TZ)" >>"$log"
+		from=$(wc -c <"$log")
 		timeout --kill-after=60 "$attempt" billet images pull --config "$work/preview/billet.yaml" \
-			"${pull[@]:5}" >"$work/kernel-pull.log" 2>&1 || true
-		if [ -d /var/lib/billet/kernels ]; then
-			kernel=$(find /var/lib/billet/kernels -maxdepth 1 -type f -name 'vmlinux-*' -printf '%T@ %p\n' |
+			"${pull[@]:5}" >>"$log" 2>&1 || status=$?
+		if [ -d "$kernels" ]; then
+			kernel=$(find "$kernels" -maxdepth 1 -type f -name 'vmlinux-*' -printf '%T@ %p\n' |
 				sort -n | tail -1 | cut -d' ' -f2-)
 		fi
-		[ -z "$kernel" ] || break
-		sleep 30
+		[ -z "$kernel" ] || return 0
+		# ONLY $words LEAVE THE LOG, which quotes what a network answered, and only from the
+		# error the pull ended on, its last "billet: " line: it recovered from any before. A
+		# pull that was cut off wrote none, so it is given the last trouble it had.
+		line='^billet: '
+		case $status in 124 | 137) line=$words ;; esac
+		why=$(tail -c "+$((from + 1))" "$log" | grep -aE "$line" | tail -1 | grep -aoE "$words" |
+			paste -sd, - | cut -c1-160) || true
+		case $status in 124 | 137) why="cut off${why:+, last: $why}" ;; esac
+		echo "prelude: kernel pull attempt $n ended with status $status after $((SECONDS - began))s: ${why:-see $log}" >&2
+		sleep "${pull_retry_pause:-30}"
 	done
+}
+if [ ! -s /var/lib/billet/kernels/vmlinux ]; then
+	room
+	pull_kernel
 	[ -n "$kernel" ] || {
 		echo "prelude: no guest kernel was installed within the budget; see $work/kernel-pull.log" >&2
 		exit 1

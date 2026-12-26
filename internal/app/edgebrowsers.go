@@ -98,6 +98,11 @@ func noGoldenFitsWords(err error) string {
 			"lifetime, which a shorter lifetime mends")
 	}
 
+	if errors.Is(err, alloc.ErrPasskeysNotRefused) {
+		reasons = append(reasons, "one whose Chrome does not refuse passkeys, which an operator rebuilds, and which no "+
+			"interactive session runs on")
+	}
+
 	return "no golden can run this session, each for a reason no retry changes: " + strings.Join(reasons, "; ")
 }
 
@@ -112,6 +117,9 @@ func startRefusal(err error) error {
 	switch {
 	case errors.Is(err, browserctl.ErrNotConfigured):
 		return api.ErrBrowsersNotOffered
+	// A DEPLOYMENT ADMITTING NOTHING FOR NOW is judged before anything of the session is recorded.
+	case errors.Is(err, alloc.ErrAdmissionSealed):
+		return api.ErrBrowsersSealed
 	// AN APPLICATION GONE SINCE ITS KEY WAS READ is one that does not stand, before
 	// anything else is said of what it asked.
 	case errors.Is(err, alloc.ErrApplicationNotFound), errors.Is(err, alloc.ErrApplicationRemoved):
@@ -125,7 +133,7 @@ func startRefusal(err error) error {
 	case errors.Is(err, alloc.ErrContextNotReady):
 		// ITS SAVE'S OWN WAIT, which the API answers as a Retry-After.
 		if notReady, ok := errors.AsType[*alloc.ContextNotReady](err); ok {
-			return &api.ContextNotReady{RetryAfter: notReady.RetryAfter}
+			return &api.ContextNotReady{RetryAfter: notReady.RetryAfter, HostAway: notReady.HostAway}
 		}
 
 		return &api.ContextNotReady{}
@@ -161,7 +169,11 @@ func startRefusal(err error) error {
 		// EVERY GOLDEN TRIED NO HOST CAN RESTORE ANY MORE (#1678): a rebuild, not a retry, and the
 		// deployment's state, never the request's, as a workspace's is.
 		return api.ErrBrowserGoldenStale
-	case errors.Is(err, browserctl.ErrNoGolden), errors.Is(err, alloc.ErrNoCapacity):
+	case errors.Is(err, alloc.ErrPasskeysNotRefused) && !errors.Is(err, alloc.ErrNoCapacity):
+		return passkeysRefusal(err)
+	case errors.Is(err, browserctl.ErrNoGolden):
+		return fmt.Errorf("%w: %w", api.ErrNoBrowserGolden, err)
+	case errors.Is(err, alloc.ErrNoCapacity):
 		return fmt.Errorf("%w: %w", api.ErrNoBrowserRoom, err)
 	case errors.Is(err, alloc.ErrBrowserRefused):
 		// BILLET'S OWN WORDS, after its sentinel's: what the refusal says of the request.
@@ -170,6 +182,16 @@ func startRefusal(err error) error {
 
 	// A QUOTA'S REFUSAL is answered as it is, naming its quota.
 	return err
+}
+
+// passkeysRefusal is err's golden and Chrome in the API's words (#2452).
+func passkeysRefusal(err error) error {
+	out := &api.PasskeysNotRefused{}
+	if notRefused, ok := errors.AsType[*alloc.PasskeysNotRefused](err); ok {
+		out.GoldenID, out.Product, out.Rechecked = notRefused.GoldenID, notRefused.Product, notRefused.Rechecked
+	}
+
+	return out
 }
 
 // allowedHostsWords is an allowed-hosts refusal in billet's own words, without the sentinels
@@ -232,6 +254,8 @@ func mintRefusal(err error) error {
 		return api.ErrLiveViewOfContext
 	case errors.Is(err, alloc.ErrBrowserKeepAliveSession):
 		return api.ErrKeepAliveSession
+	case errors.Is(err, alloc.ErrPasskeysNotRefused):
+		return passkeysRefusal(err)
 	case errors.Is(err, alloc.ErrApplicationNotFound), errors.Is(err, alloc.ErrApplicationRemoved):
 		return api.ErrNoApplication
 	case errors.Is(err, alloc.ErrBrowserRefused):
@@ -529,6 +553,8 @@ func (e *edgeBrowserCDP) OpenView(ctx context.Context, ref edge.ViewRef) (*edge.
 				return browser.Session{}, refuseViewNotFound
 			case errors.Is(err, alloc.ErrBrowserViewNotRunning):
 				return browser.Session{}, refuseCDPNotRunning
+			case errors.Is(err, alloc.ErrPasskeysNotRefused):
+				return browser.Session{}, edge.ErrViewPasskeys
 			case err != nil:
 				return browser.Session{}, refuseCDPUnread
 			}
@@ -748,26 +774,15 @@ func (e *edgeBrowserCDP) openStream(ctx context.Context, applicationID, id strin
 	open, cancel := context.WithDeadline(ctx, openBy)
 	defer cancel()
 
+	// A VIEW OF INPUT TAKES IT FROM NOBODY BEFORE IT IS ADMITTED (#2500), which its open asks be said to
+	// its engine before anything else is (#2506).
 	stream, err := e.plane.OpenNodeStream(open, cmp.Node, nodeapi.StreamOpen{Kind: kind, Compute: cmp.ID,
-		Session: s.ID})
+		Session: s.ID, Hold: kind == nodeapi.StreamBrowserInput})
 	if err != nil {
 		return nil, cdpStreamRefusal(err)
 	}
 
 	abort := abortOf(stream)
-
-	// A VIEW OF INPUT TAKES IT FROM NOBODY BEFORE IT IS ADMITTED (#2500), which its engine is told to
-	// wait for as the stream opens. The open's bound ends a write the relay holds.
-	if kind == nodeapi.StreamBrowserInput {
-		stop := context.AfterFunc(open, abort)
-		_, err := stream.Write([]byte(edge.HoldInput))
-
-		if !stop() || err != nil {
-			abort()
-
-			return nil, refuseCDPUnread
-		}
-	}
 
 	// IN USE FROM ITS OPENING, and while it stays open: an open stream is the session's
 	// activity, which its idle timeout runs from.

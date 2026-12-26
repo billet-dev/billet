@@ -91,7 +91,7 @@ func TestAnAbandonedCandidateGoesWithinTheHourOnlyOnProof(t *testing.T) {
 		t.Fatalf("EvictSuperseded: %v", err)
 	}
 
-	if f.images[abandoned] || !f.ranWith("rm", abandoned) {
+	if f.images[abandoned] || !generationRemoved(f, abandoned) {
 		t.Error("the sweep kept a candidate abandoned on this node over an hour ago")
 	}
 
@@ -104,7 +104,7 @@ func TestAnAbandonedCandidateGoesWithinTheHourOnlyOnProof(t *testing.T) {
 		recorded:        "a candidate a record names",
 		current:         "the key's current generation",
 	} {
-		if !f.images[handle] || f.ranWith("rm", handle) {
+		if !f.images[handle] || generationRemoved(f, handle) {
 			t.Errorf("the sweep removed %s (%s)", why, handle)
 		}
 	}
@@ -131,7 +131,7 @@ func TestUnreadableSessionsKeepEveryUnrecordedCandidate(t *testing.T) {
 		t.Errorf("EvictSuperseded = %v, want the unreadable sessions said", err)
 	}
 
-	if !f.images[candidate] || f.ranWith("rm", candidate) {
+	if !f.images[candidate] || generationRemoved(f, candidate) {
 		t.Error("the sweep removed a candidate though this node's sessions could not be read")
 	}
 }
@@ -155,7 +155,7 @@ func TestAClientWithoutAMapOwnerKeepsUnrecordedCandidates(t *testing.T) {
 		t.Fatalf("Evict: %v", err)
 	}
 
-	if !f.images[candidate] || f.ranWith("rm", candidate) {
+	if !f.images[candidate] || generationRemoved(f, candidate) {
 		t.Error("a client mapping for no node removed an unrecorded candidate within its retention")
 	}
 }
@@ -197,8 +197,8 @@ func TestDiscardCandidateRemovesOnlyWhatNoRecordNames(t *testing.T) {
 		t.Fatalf("DiscardCandidate(unrecorded): %v", err)
 	}
 
-	if f.images[unrecorded] || !f.ranWith("rm", unrecorded) || trashMoved(f, unrecorded) {
-		t.Error("an unrecorded candidate was not removed with rbd rm")
+	if f.images[unrecorded] || !trashMoved(f, unrecorded) {
+		t.Error("an unrecorded candidate was not moved to the trash")
 	}
 
 	// THE INDEX IS READ UNDER THE LOCK EVERY PUBLICATION TAKES, AND THE REMOVAL WAITS
@@ -207,7 +207,7 @@ func TestDiscardCandidateRemovesOnlyWhatNoRecordNames(t *testing.T) {
 	read := slices.IndexFunc(f.calls, func(call []string) bool {
 		return slices.Contains(call, "image-meta") && slices.Contains(call, c.cacheIndex())
 	})
-	if removed := f.callIndex("rm", unrecorded); taken < 0 || read < taken || released < read || removed < released {
+	if removed := f.callIndex("trash", "mv", unrecorded); taken < 0 || read < taken || released < read || removed < released {
 		t.Errorf("the index was read at call %d and the candidate removed at %d, want the read inside the lock "+
 			"(taken %d, released %d) and the removal after it", read, removed, taken, released)
 	}
@@ -216,7 +216,7 @@ func TestDiscardCandidateRemovesOnlyWhatNoRecordNames(t *testing.T) {
 		t.Errorf("DiscardCandidate(recorded) = %v, want a landed publication kept quietly", err)
 	}
 
-	if !f.images[recorded] || f.ranWith("rm", recorded) {
+	if !f.images[recorded] || generationRemoved(f, recorded) {
 		t.Error("a candidate a record names was removed")
 	}
 
@@ -238,7 +238,7 @@ func TestDiscardCandidateRemovesOnlyWhatNoRecordNames(t *testing.T) {
 			t.Errorf("DiscardCandidate(%s) = %v, want %q", handle, err, want)
 		}
 
-		if !f.images[handle] || f.ranWith("rm", handle) {
+		if !f.images[handle] || generationRemoved(f, handle) {
 			t.Errorf("DiscardCandidate removed %s", handle)
 		}
 	}
@@ -361,7 +361,7 @@ func TestAFailedSnapshotNeverRemovesAnImageItsCloneFoundTaken(t *testing.T) {
 				t.Fatalf("the snapshot never asked for the taken name: %v", f.calls)
 			}
 
-			if !f.images[taken] || f.ranWith("rm", taken) || f.ranWith("purge", taken) {
+			if !f.images[taken] || generationRemoved(f, taken) || f.ranWith("purge", taken) {
 				t.Error("the failed snapshot's cleanup removed the image its clone found taken")
 			}
 		})
@@ -557,7 +557,7 @@ func TestTheFullPassTakesAnAbandonedCandidateAfterTheHour(t *testing.T) {
 		t.Fatalf("Evict: %v", err)
 	}
 
-	if f.images[abandoned] || !f.ranWith("rm", abandoned) {
+	if f.images[abandoned] || !generationRemoved(f, abandoned) {
 		t.Error("the full pass kept a candidate abandoned on this node over an hour ago")
 	}
 }

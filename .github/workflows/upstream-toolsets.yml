@@ -1,0 +1,48 @@
+# Hold the vendored toolsets to what GitHub published at the pinned commit, every day, with
+# an answer required.
+#
+# THE SAME TEST RUNS IN CI, where an upstream that will not answer (a 429, a 5xx) leaves it
+# skipped: that says nothing about the pin, and failing on it cost two pull requests a run
+# each on 2026-12-24 (#2601). A skip is on a page nobody reads, so this run asks for longer
+# and fails if it cannot tell, and scheduled-failure.yml opens an issue for it, which the
+# next run that reads all three closes.
+name: Upstream toolsets
+
+on:
+  schedule:
+    - cron: "23 8 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  compare:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-go@v6
+        with:
+          go-version-file: go.mod
+
+      - name: Compare each vendored toolset with upstream
+        env:
+          BILLET_REQUIRE_UPSTREAM: "1"
+        run: |
+          set -euo pipefail
+
+          status=0
+          go test -count=1 -v -run '^TestTheVendoredToolsetsAreUpstreamAtThePinnedCommit$' \
+            ./internal/runnerimages > "$RUNNER_TEMP/upstream.out" 2>&1 || status=$?
+          cat "$RUNNER_TEMP/upstream.out"
+          [ "$status" -eq 0 ] || exit "$status"
+
+          # A RENAMED TEST RUNS NOTHING AND PASSES, so each one's own line is asked for.
+          for name in x64 arm64 windows-2025; do
+            grep -q -- "^    --- PASS: TestTheVendoredToolsetsAreUpstreamAtThePinnedCommit/$name " \
+              "$RUNNER_TEMP/upstream.out" || { echo "$name was not compared"; exit 1; }
+          done

@@ -180,7 +180,10 @@ func tools(ops *api.WorkspaceOps) []tool {
 			"(setup: not asked, none declared, running, ran, or failed with its reason and step), for one from an " +
 			"application's golden what became of its stack as its guest reports it (stack: not started, starting, " +
 			"healthy, unhealthy, failed or timed out, each declared service's state, and its start command's end and " +
-			"last lines), and its " +
+			"last lines), whether your home's storage answers as its guest reports it (home_storage: answering, " +
+			"not answering since a time, when work that needs the home waits and goes on when it is back, or " +
+			"reconnected at a time, when the last few seconds of work may be missing; you may have to restart an " +
+			"agent that reports file errors, which nothing does by itself), and its " +
 			"repository's request for a golden of its own (golden_request), or that one may be asked " +
 			"(request_golden); and, when its repository has a golden newer than the one it was restored from, which " +
 			"a new workspace starts from, that golden (newer_golden).",
@@ -273,7 +276,8 @@ func tools(ops *api.WorkspaceOps) []tool {
 			"Refused while the checkout holds uncommitted changes or commits not on the " +
 			"remote, or while what it holds cannot be read, unless discard is true; suspend_workspace keeps everything. " +
 			"Without discard the checkout is read again, its writes held, when the removal is carried out, and the " +
-			"removal is refused if it changed: get_workspace's removal_refusal then says why, and the workspace runs on.",
+			"removal is refused if it changed, or if what the workspace last wrote to its owner's home cannot be " +
+			"written back: get_workspace's removal_refusal then says why, and the workspace runs on.",
 			Annotations: &sdk.ToolAnnotations{Title: "Remove a workspace", DestructiveHint: boolPtr(true),
 				IdempotentHint: true, OpenWorldHint: boolPtr(false)}},
 			func(ctx context.Context, g *webauth.Grant, in removeArgs) (api.WorkspaceResponse, *api.Refusal) {

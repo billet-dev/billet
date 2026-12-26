@@ -9,6 +9,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/billet-dev/billet/internal/httptransport"
 	"github.com/billet-dev/billet/internal/relay/mux"
 	"github.com/billet-dev/billet/internal/websocket"
 )
@@ -27,7 +28,7 @@ func Dial(ctx context.Context, url string, header http.Header, client *http.Clie
 		return nil, errors.New("microvmbridge: the bridge is reached over wss:// only")
 	}
 
-	held := &http.Client{}
+	held := &http.Client{Transport: httptransport.Shared()}
 	if client != nil {
 		copied := *client
 		held = &copied

@@ -375,7 +375,7 @@ func TestEvictingToAGoalStopsWithinAStepOfIt(t *testing.T) {
 	// THE ORDER THE PLAN SAID, which is the oldest unused first.
 	var removed []string
 	for _, call := range f.calls {
-		if slices.Contains(call, "rm") && !slices.Contains(call, "lock") {
+		if removesGeneration(call) {
 			removed = append(removed, call[len(call)-1])
 		}
 	}
@@ -528,7 +528,7 @@ func TestEveryEvictionStepIsPurgedBeforeThePoolIsRead(t *testing.T) {
 	run := c.run
 	c.run = func(ctx context.Context, bin string, args []string) ([]byte, error) {
 		switch {
-		case slices.Contains(args, "rm") && !slices.Contains(args, "lock"):
+		case removesGeneration(args):
 			removedSince = true
 		case slices.Contains(args, "trash") && slices.Contains(args, "list"):
 			removedSince = false
@@ -562,6 +562,7 @@ func TestAnEvictionWaitsForThePoolsReadingToCountAStep(t *testing.T) {
 	// reading taken right after the purge still falls inside the lag on any host that
 	// purges an empty trash in less than 40 ms.
 	var purged time.Time
+	removed := false
 	stale := ""
 	answer := f.dfAnswer
 	f.dfAnswer = func() string {
@@ -576,8 +577,11 @@ func TestAnEvictionWaitsForThePoolsReadingToCountAStep(t *testing.T) {
 	run := c.run
 	c.run = func(ctx context.Context, bin string, args []string) ([]byte, error) {
 		out, err := run(ctx, bin, args)
-		if slices.Contains(args, "trash") && slices.Contains(args, "list") {
-			purged = time.Now()
+		switch {
+		case removesGeneration(args):
+			removed = true
+		case removed && slices.Contains(args, "trash") && slices.Contains(args, "list"):
+			purged, removed = time.Now(), false
 		}
 
 		return out, err

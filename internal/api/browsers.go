@@ -9,6 +9,7 @@ import (
 	"math"
 	"net/http"
 	"net/netip"
+	"strconv"
 	"time"
 
 	"github.com/billet-dev/billet/internal/api/apiwire"
@@ -27,7 +28,7 @@ import (
 type Browsers interface {
 	// Start records a session for the controller to start. Its refusals are
 	// ErrBrowsersNotOffered, ErrBrowserRefused (the request is not one billet offers),
-	// ErrNoBrowserRoom (no golden, or no host with room, now), ErrNoApplication, and an
+	// ErrNoBrowserRoom (no host with room now), ErrNoBrowserGolden, ErrNoApplication, and an
 	// *application.Exceeded; any other error is could-not-tell.
 	Start(ctx context.Context, req BrowserStart) (BrowserSessionView, error)
 	// Session reads one session: ErrNoBrowserSession for none.
@@ -86,7 +87,10 @@ var (
 	ErrBrowsersNotOffered = errors.New("api: this control plane runs no browser sessions")
 	ErrBrowserRefused     = errors.New("api: the browser session request is refused")
 	ErrNoBrowserRoom      = errors.New("api: no browser session can be started now")
-	ErrNoBrowserSession   = errors.New("api: no such browser session")
+	// ErrNoBrowserGolden is a session no published browser golden offered here could start, or whose
+	// context's is published and not offered: an operator's to mend, so no time to ask again is said.
+	ErrNoBrowserGolden  = errors.New("api: no browser golden can start this session now")
+	ErrNoBrowserSession = errors.New("api: no such browser session")
 	// ErrAllowedHostsNotEnforced is a session that would run under a list of allowed hosts, which
 	// no host that runs browser sessions enforces (#1031): not offered, and no use asking again
 	// until one is upgraded.
@@ -95,6 +99,9 @@ var (
 	// ErrBrowserHostStarting is a session with a list of allowed hosts while the host that will run
 	// and enforce it is starting (#2279): a wait, answered 503.
 	ErrBrowserHostStarting = errors.New("api: the host that runs browser sessions is starting")
+	// ErrBrowsersSealed is a session while the deployment admits no new work (#2317): being drained, or
+	// stopped or started again, or its admission could not be read. A wait, answered 503: nothing was recorded.
+	ErrBrowsersSealed = errors.New("api: this deployment is not accepting new browser sessions now")
 	// ErrBrowserGoldenStale is a session every browser golden of which no host can restore any more
 	// (#1678): built under a host build none has now, which a rebuild, not a retry, changes.
 	ErrBrowserGoldenStale = errors.New("api: every browser golden is one no host can restore any more")
@@ -177,7 +184,8 @@ type BrowserSessionResponse struct {
 	// was not yet recorded when its site left server.browsers.sites), keep_alive (a
 	// keep-alive's session whose probe answered, or could not), egress_mismatch (a strict
 	// context's session seen at its start from an address that is not its context's pin) or
-	// egress_unmeasured (a strict context's session whose address could not be measured).
+	// egress_unmeasured (a strict context's session whose address could not be measured), or
+	// passkeys_not_refused (an interactive session whose golden's Chrome does not refuse passkeys).
 	ReleaseReason browser.ReleaseReason `json:"release_reason,omitempty"`
 	// ContextID is the context it starts from, Persist whether it saves to it at its
 	// release, and FromVersion the context's version it starts from, chosen when it was
@@ -238,8 +246,8 @@ func browserRoutes() []Route {
 			Summary:  "Record a browser session for the application; the control plane starts it",
 			Response: BrowserSessionResponse{}, Status: http.StatusCreated, Request: StartBrowserSessionRequest{},
 			Refusals: []int{http.StatusBadRequest, http.StatusNotFound, http.StatusConflict, http.StatusTooManyRequests,
-				http.StatusNotImplemented}, ApplicationKey: true,
-			RetryAfter: []int{http.StatusConflict, http.StatusTooManyRequests}},
+				http.StatusNotImplemented, http.StatusServiceUnavailable}, ApplicationKey: true,
+			RetryAfter: []int{http.StatusConflict, http.StatusTooManyRequests, http.StatusServiceUnavailable}},
 		{Method: http.MethodGet, Pattern: "/api/v1/browser/sessions", OperationID: "listBrowserSessions",
 			Summary: "The application's browser sessions, newest first", Response: BrowserSessionList{},
 			Parameters: []Parameter{{Name: "all", Description: "true includes released and failed sessions"}},
@@ -263,7 +271,9 @@ var (
 	refuseBrowserUnread   = &Refusal{http.StatusServiceUnavailable, CodeUnavailable,
 		"the browser session could not be read just now; try again"}
 	refuseNoBrowserRoom = &Refusal{http.StatusServiceUnavailable, CodeUnavailable,
-		"no browser session can be started now: no host has room, or no browser golden is published; try again"}
+		"no browser session can be started now: no host that runs them has room; try again"}
+	refuseNoBrowserGolden = &Refusal{http.StatusServiceUnavailable, CodeUnavailable,
+		"no browser golden this session could start from is published and offered now; an operator builds or offers one"}
 	refuseAllowedHostsUnreadable = &Refusal{http.StatusServiceUnavailable, CodeAllowedHostsUnreadable,
 		"a list of allowed hosts it would be held to is not one billet wrote, so what it admits cannot be told: an " +
 			"application's is mended by its operator setting it again, a context's only by deleting the context; " +
@@ -273,12 +283,20 @@ var (
 			"guest kernel or CPU than every host that runs sessions has now; an operator rebuilds them with " +
 			"`billet workspaces goldens build`"}
 	refuseBrowserHostStarting = &Refusal{http.StatusServiceUnavailable, CodeUnavailable,
-		"the host that runs this deployment's browser sessions is starting and has not yet said it can run one; " +
-			"try again"}
+		"the host that runs this deployment's browser sessions is starting, or away, and has not yet said it can " +
+			"run one; try again"}
+	refuseBrowsersSealed = &Refusal{http.StatusServiceUnavailable, CodeUnavailable,
+		"this deployment is not accepting new browser sessions just now, or could not tell whether it is; nothing was " +
+			"started; try again"}
 	refuseAllowedHostsNotEnforced = &Refusal{http.StatusNotImplemented, CodeNotOffered,
 		"a session with a list of allowed hosts is not offered: no host that could run its browser golden " +
 			"enforces one; asking again will not change that until such a host is upgraded or can run it"}
 )
+
+// browserRetrySeconds is how long a start refused for want of a host or of room is told to wait. A host
+// that stopped when idle takes a session about 40 s after its wake (measured 2026-12-19), of which the
+// control plane answers for the last part alone, so a longer wait would be mostly waste.
+const browserRetrySeconds = 5
 
 // browserRoute is a browser session route: offered only where sessions run, to an
 // application's key carrying browser:sessions.
@@ -401,7 +419,16 @@ func (a *API) startBrowserSession(w http.ResponseWriter, r *http.Request, g *web
 
 		return
 	case err != nil:
-		a.writeRefusal(w, browserRefusal(err))
+		refused := browserRefusal(err)
+
+		// WHAT TIME ALONE MAY MEND SAYS WHEN TO ASK AGAIN: a host that is starting, a deployment that
+		// admits nothing for now, or room. Another 503 is a read that failed, or a golden or a list
+		// only a person mends.
+		if refused == refuseBrowserHostStarting || refused == refuseBrowsersSealed || refused == refuseNoBrowserRoom {
+			w.Header().Set("Retry-After", strconv.Itoa(browserRetrySeconds))
+		}
+
+		a.writeRefusal(w, refused)
 
 		return
 	}
@@ -524,6 +551,38 @@ func (e *EgressUnavailable) Error() string {
 	return "api: no host is known at the strict context's pin"
 }
 
+// PasskeysNotRefused is an interactive session, or a live view of any, on a browser golden whose
+// Chrome does not refuse passkeys (#2452), named with that Chrome, empty where it named no build. Rechecked says
+// the golden has been asked again since, and only the session, which began before, is refused.
+type PasskeysNotRefused struct {
+	GoldenID, Product string
+	Rechecked         bool
+}
+
+func (e *PasskeysNotRefused) Error() string {
+	return "api: the browser golden's Chrome does not refuse passkeys"
+}
+
+// refusal is e in billet's words.
+func (e *PasskeysNotRefused) refusal() *Refusal {
+	chrome := "a Chrome"
+	if e.Product != "" {
+		chrome = e.Product + ", a Chrome"
+	}
+
+	if e.Rechecked {
+		return &Refusal{http.StatusConflict, CodeConflict, "this session began while its browser golden " + e.GoldenID +
+			" was found to run " + chrome + " that does not refuse passkeys, so no live view of it opens; the golden " +
+			"is being asked again, or was, so start another session"}
+	}
+
+	return &Refusal{http.StatusConflict, CodeConflict, "browser golden " + e.GoldenID + " runs " + chrome +
+		" that does not refuse passkeys, whose dialog would take a person's clicks and keys where no live view " +
+		"shows it, so no new interactive session and no live view of a new session runs on it; to fix it, an operator " +
+		"builds another browser golden from an image whose Chrome refuses them and retires this one, or has this one " +
+		"asked again with billet workspaces goldens recheck-passkeys"}
+}
+
 // browserRefusal is a Browsers error in billet's words.
 func browserRefusal(err error) *Refusal {
 	if unavailable, ok := errors.AsType[*EgressUnavailable](err); ok {
@@ -532,17 +591,25 @@ func browserRefusal(err error) *Refusal {
 			"another address, clear its pin with DELETE /api/v1/browser/contexts/" + unavailable.ContextID + "/egress"}
 	}
 
+	if notRefused, ok := errors.AsType[*PasskeysNotRefused](err); ok {
+		return notRefused.refusal()
+	}
+
 	switch {
 	case errors.Is(err, ErrBrowsersNotOffered):
 		return refuseBrowsersNotOffered
 	case errors.Is(err, ErrNoBrowserSession):
 		return refuseBrowserNotFound
+	case errors.Is(err, ErrNoBrowserGolden):
+		return refuseNoBrowserGolden
 	case errors.Is(err, ErrNoBrowserRoom):
 		return refuseNoBrowserRoom
 	case errors.Is(err, ErrAllowedHostsNotEnforced):
 		return refuseAllowedHostsNotEnforced
 	case errors.Is(err, ErrBrowserHostStarting):
 		return refuseBrowserHostStarting
+	case errors.Is(err, ErrBrowsersSealed):
+		return refuseBrowsersSealed
 	case errors.Is(err, ErrBrowserGoldenStale):
 		return refuseBrowserGoldenStale
 	case errors.Is(err, ErrAllowedHostsUnreadable):

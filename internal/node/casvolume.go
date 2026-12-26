@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
+	"math"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -894,7 +895,39 @@ func (s *CacheService) storeCASObject(
 }
 
 // casFull reports whether a volume has passed the fraction it may fill.
-func (s *CacheService) casFull(root string) (bool, error) { return filledAbove(root, s.casFill) }
+func (s *CacheService) casFull(root string) (bool, error) {
+	var stat unix.Statfs_t
+	if err := s.statfs(root, &stat); err != nil {
+		return false, err
+	}
+
+	return filledWith(&stat, 0) > s.casFill, nil
+}
+
+// casFits reports whether a merge may add an object of size to root's volume.
+//
+// A MERGE STAYS UNDER THE FILL LINE, by a tenth of the room above it for what the
+// filesystem adds of its own: the next job to clone a generation past the line starts it
+// over unread (casVolume), so an object that crossed it would cost every other one.
+func (s *CacheService) casFits(root string, size int64) (bool, error) {
+	var stat unix.Statfs_t
+	if err := s.statfs(root, &stat); err != nil {
+		return false, err
+	}
+
+	return filledWith(&stat, size) <= s.casFill-(1-s.casFill)/10, nil
+}
+
+// filledWith is the fraction of a filesystem in use once it holds size more, 0 for one
+// that says it has no blocks.
+func filledWith(stat *unix.Statfs_t, size int64) float64 {
+	total := float64(stat.Blocks)
+	if total == 0 {
+		return 0
+	}
+
+	return (total - float64(stat.Bavail) + math.Ceil(float64(size)/float64(stat.Bsize))) / total
+}
 
 // filledAbove reports whether root's filesystem is more than fraction full.
 func filledAbove(root string, fraction float64) (bool, error) {
@@ -902,12 +935,8 @@ func filledAbove(root string, fraction float64) (bool, error) {
 	if err := unix.Statfs(root, &stat); err != nil {
 		return false, err
 	}
-	total := float64(stat.Blocks)
-	if total == 0 {
-		return false, nil
-	}
 
-	return (total-float64(stat.Bavail))/total > fraction, nil
+	return filledWith(&stat, 0) > fraction, nil
 }
 
 // readerFunc is a Read method.
@@ -1064,6 +1093,9 @@ func (s *CacheService) releaseCASVolume(
 
 		return false, s.persistSession(session)
 	}
+	if errors.Is(err, errMergeFull) || errors.Is(err, errMergeUnchanged) {
+		return abandon(err.Error())
+	}
 	if err != nil {
 		return abandon("the merge failed: " + err.Error())
 	}
@@ -1127,6 +1159,10 @@ func lockWithin(ctx context.Context, l *sync.RWMutex, wait time.Duration) bool {
 // action result already there is kept, because either is a valid answer), and
 // that clone is published. Disjoint writes of concurrent jobs therefore both
 // survive, which a whole-volume last-write-wins would lose.
+//
+// A MERGE LEAVES OUT WHAT WOULD FILL THE CLONE (casFits) and publishes the rest; one with
+// room for nothing publishes nothing, so the next job's own volume is the newest state
+// again and its writes may cross the line, which starts the cache over (casVolume).
 //
 // consumed says the session's own clone became the published generation, so
 // there is nothing of it left to discard. Every failure leaves what it made to
@@ -1249,8 +1285,25 @@ func (s *CacheService) mergeCASVolume(
 
 		return candidate.Generation, true, nil
 	}
-	if err := copyMissingObjects(ctx, source, target); err != nil {
+	copied, left, err := copyMissingObjects(ctx, source, target, func(size int64) (bool, error) {
+		return s.casFits(target, size)
+	})
+	if err != nil {
 		return "", false, release(err)
+	}
+	// NOTHING COPIED IS NOTHING PUBLISHED, whichever way: moving the pointer to a copy of
+	// what it names would have a job that started a full cache over merge into that copy,
+	// which has no room, and lose its fresh start.
+	switch {
+	case copied > 0:
+	case left > 0:
+		return "", false, release(errMergeFull)
+	default:
+		return "", false, release(errMergeUnchanged)
+	}
+	if left > 0 {
+		s.log.Info("a cache has no room for everything a job wrote; the rest is not kept",
+			"instance", session.instance, "kind", hv.Kind, "copied", copied, "left_out", left)
 	}
 	// WHAT THE COPY WROTE IS ASKED FOR BEFORE THE UNMOUNT, which writes back without
 	// asking (writeslost.go); any answer but nil ends the publication, as every
@@ -1277,9 +1330,24 @@ func (s *CacheService) mergeCASVolume(
 	return candidate.Generation, false, nil
 }
 
-// copyMissingObjects copies every object and action result in source that
-// target lacks. Only regular files under the two tables are copied.
-func copyMissingObjects(ctx context.Context, source, target string) error {
+// errMergeFull and errMergeUnchanged are merges that added nothing, so nothing is
+// published.
+var (
+	errMergeFull      = errors.New("the newest generation has no room for what this job wrote")
+	errMergeUnchanged = errors.New("the newest generation already holds everything this job wrote")
+)
+
+// copyMissingObjects copies the objects and action results in source that target
+// lacks and fits says it has room for, and answers how many it copied and how many it
+// left out. Only regular files under the two tables are copied.
+//
+// ACTION RESULTS GO FIRST, so whatever of the objects fits is reachable: a result whose
+// object was left out is a miss, and an object without its result is only space.
+func copyMissingObjects(
+	ctx context.Context, source, target string, fits func(size int64) (bool, error),
+) (int, int, error) {
+	copied, left := 0, 0
+
 	for _, table := range []string{"ac", "cas"} {
 		root := filepath.Join(source, table)
 		err := filepath.WalkDir(root, func(path string, entry fs.DirEntry, err error) error {
@@ -1301,18 +1369,36 @@ func copyMissingObjects(ctx context.Context, source, target string) error {
 				return err
 			}
 			destination := filepath.Join(target, relative)
-			if _, err := os.Lstat(destination); err == nil {
-				return nil
+			if _, err := os.Lstat(destination); !errors.Is(err, fs.ErrNotExist) {
+				return err
 			}
 
-			return copyFile(path, destination)
+			info, err := entry.Info()
+			if err != nil {
+				return err
+			}
+			fit, err := fits(info.Size())
+			if err != nil {
+				return fmt.Errorf("read how full the merge is: %w", err)
+			}
+			if !fit {
+				left++
+
+				return nil
+			}
+			if err := copyFile(path, destination); err != nil {
+				return err
+			}
+			copied++
+
+			return nil
 		})
-		if err != nil && !errors.Is(err, fs.SkipDir) {
-			return fmt.Errorf("merge %s: %w", table, err)
+		if err != nil {
+			return copied, left, fmt.Errorf("merge %s: %w", table, err)
 		}
 	}
 
-	return nil
+	return copied, left, nil
 }
 
 func copyFile(from, to string) error {

@@ -19,6 +19,7 @@ import (
 
 	"github.com/billet-dev/billet/internal/cli"
 	"github.com/billet-dev/billet/internal/durablefile"
+	"github.com/billet-dev/billet/internal/httptransport"
 	"github.com/billet-dev/billet/internal/provider/firecracker"
 	"github.com/billet-dev/billet/internal/runnerrelease"
 	"github.com/billet-dev/billet/internal/version"
@@ -99,7 +100,7 @@ func cmdCacheConformance(ctx context.Context, env cli.Env, args []string) error 
 		force:                 *force,
 	}
 
-	identity, err := installCacheConformance(ctx, options, &http.Client{Timeout: 30 * time.Second},
+	identity, err := installCacheConformance(ctx, options, &http.Client{Transport: httptransport.Shared(), Timeout: 30 * time.Second},
 		"https://api.github.com", "https://raw.githubusercontent.com")
 	if err != nil {
 		return err

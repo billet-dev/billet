@@ -316,6 +316,38 @@ A root volume restored from a snapshot reads its blocks lazily on first boot, wh
 
 No timed cycle completed.
 
+## A host that stops itself and is woken, measured for #2256
+
+One throwaway deployment from `terraform/modules/browser-deployment` with `scale_to_zero` on, on 2026-12-23 and 2026-12-24 in the development AWS account, us-west-2: one t4g.small host, converged over SSM, one golden, the waker with two tokens. Each row is one wake, not a median. Times inside the host are a probe unit's, which creates one session at each boot; the client's are the operator's machine's.
+
+| Woken by | Commit | Wake asked → session accepted | → session running |
+|---|---|---|---|
+| the waker | f165f744b | 199.0 s | 219.0 s |
+| the waker | 969ccccac | 17.8 s | 36.8 s |
+| the waker | 969ccccac | 21.3 s | 37.9 s |
+
+**A session's own start, accepted to running, in the same deployment.** The five the probe timed at a boot, each with how long before it the last one had been accepted:
+
+| Accepted (UTC) | Since the one before | Accepted → running |
+|---|---|---|
+| 23:02:33 | minutes, not kept | 9.6 s |
+| 23:21:31 | 19 min | 20.0 s |
+| 00:09:18 | 48 min | 19.0 s |
+| 00:26:59 | 18 min | 21.6 s |
+| 00:44:33 | 18 min | 16.6 s |
+
+That run did not keep how each split between the restore and Chrome. An image left unused for a while would explain them, its snapshot's pages being fetched again as Chrome touches them, but the five fresh instances above took as long minutes apart, so it is not shown to be the cause.
+
+**What the first row found.** f165f744b is the change before its fix, and 969ccccac after it. A host that boots with a stop recorded held its own cordon for the three minutes a stop may take to land, so it refused every session while it was plainly up. billet now records when EC2 last started the host as a stop begins, and settles that stop at once where EC2 names a later start.
+
+**EC2's own start time tells a stop from a reboot.** The instance identity document's `pendingTime` was 21:47:40 at the launch and 22:53:11 after a stop and a start, and still 22:53:11 after a reboot at 23:01:46 (a new boot id). `LaunchTime` read the same.
+
+**The waker.** No token or an unknown one was answered `401`, a `GET` `405`, and both tokens `200` with the host running. Two callers at once were both answered `202` `starting`, and one call while the host was stopping `202` `stopping`. EC2 had stopped the host about 20 seconds after it began to.
+
+**billet's own schedule.** With only its time brought forward, the schedule billet wrote as it stopped started the host with nobody calling: the edge answered 6 seconds after EC2 said the host was running, and a session was running 22 seconds after that.
+
+**A wake that fails.** The schedule's role was denied `ec2:StartInstances`, and the next stop's schedule brought forward with no retries. Its letter was in the dead-letter queue within the minute, naming `SCHEDULE_ARN`, `SCHEDULED_TIME`, `ERROR_CODE` (`UnauthorizedOperation`), `ERROR_MESSAGE`, `RETRY_ATTEMPTS` and `EXHAUSTED_RETRY_CONDITION` as message attributes. The host stayed stopped until the waker started it. 35 seconds after EC2 said it was running, billet had logged the failed wake as an error, and `billet status` showed it with its due time and `UnauthorizedOperation`.
+
 ## Not measured
 
 - **Nested EC2**, measured for #1030 and cited from [the browser sessions record](browser-sessions.md); its cost and idle rows above are derived from its prices, not measured here.
@@ -450,3 +482,28 @@ The run replaced its host as it went on 2026-12-17, each instance terminated as 
 | 14:17 | MicroVM image `billet-<builder>` (the golden, made by billet, not by Terraform) | The teardown's fourth step, by hand |
 | 14:53 | Image `woei282-cs-runb-*` and its snapshot | The teardown's first step |
 | 15:03 to 15:13 | Six instances launched from that image (five for the run, one with hibernation configured) | Five as the next replaced each, 15:06 to 15:13 on 2026-12-17; the last in the teardown's second step |
+
+## What a failed image build logs, and who may read it
+
+Measured 2026-12-24 between 03:10 and 03:18 UTC in the development AWS account, us-west-2, for [#2459](https://github.com/billet-dev/billet/issues/2459): five images that each failed on purpose, their log groups, two roles and one bucket, all named and tagged for the run. No host, VPC, connector or MicroVM. Four failed in a Dockerfile step (55 to 57 s after their create) and one was refused by its own `/validate` hook (103 s).
+
+| Question | What happened |
+|---|---|
+| Does Lambda write a build's log to a group made beforehand, by a build role that may make none? | Yes. The failing step's output and the refused hook's last line both arrived, in one stream for the first and three for the second |
+| With no group, does Lambda make one? | No, not under that role: none existed after the build |
+| How soon is the reason readable? | The failing step's lines were there at the first read after the failure; the refused hook's last three arrived within 2.6 s of the version reading failed |
+| What may hostile output hold? | Everything it printed, as printed: escape sequences, NUL, bell, backspaces, bidirectional overrides, a line of 40,026 characters, and strings shaped like credentials. Bytes that were not UTF-8 arrived replaced |
+
+The tag conditions were measured by real calls with each role, on a group with this run's `sh.billet.owner` tag, one with another's and one with none:
+
+| Call | Own tag | Another's | None |
+|---|---|---|---|
+| Build role: `CreateLogStream`, `PutLogEvents` | allowed | denied | denied |
+| Build role: `CreateLogGroup`, `GetLogEvents` | denied | denied | denied |
+| Node: `DescribeLogStreams`, `GetLogEvents`, `PutRetentionPolicy` | allowed | denied | denied |
+| Node: `CreateLogGroup` asking for the tag | allowed | denied | denied |
+| Node: `DeleteLogGroup` | allowed | denied | denied |
+
+Two facts shape the grant. `logs:TagResource` held only to the tag it asks for (`aws:RequestTag`) let the node retag another deployment's group as its own, and then delete it, so the grant also requires the group to carry the tag already (`aws:ResourceTag`); a group being made with the tag satisfies that. And `DeleteLogGroup` on a group that is not there answered `AccessDenied`, not `ResourceNotFoundException`, since a missing group carries no tag, so a refusal never says whether a group exists.
+
+The images whose groups carried another's tag or none have no log to show, which agrees with the roles' calls; Lambda's own refused writes were not seen in CloudTrail when it was read minutes later. Everything was deleted by 03:18 UTC and read back as gone. The cost was estimated at under $1 and not read from a bill.

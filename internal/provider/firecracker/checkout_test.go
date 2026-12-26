@@ -251,7 +251,7 @@ func TestASavedCheckoutsVMMIsStoppedWhileItsWritesAreHeld(t *testing.T) {
 	}
 	vmm.v.mu.Unlock()
 
-	teardown, err := h.p.DestroySaved(t.Context(), theInstance)
+	teardown, err := h.p.DestroySaved(t.Context(), theInstance, time.Time{})
 	if err != nil || teardown != provider.TeardownStopped {
 		t.Fatalf("DestroySaved answered %v, %v", teardown, err)
 	}
@@ -312,7 +312,7 @@ func TestAnythingButASavedCheckoutLeavesItsVMMRunning(t *testing.T) {
 			h, g, vmm := checkoutGuestHarness(t, tc.rep)
 			g.refuse, g.dialErr = tc.refuse, tc.dialErr
 
-			teardown, err := h.p.DestroySaved(t.Context(), theInstance)
+			teardown, err := h.p.DestroySaved(t.Context(), theInstance, time.Time{})
 			if !errors.Is(err, tc.want) || teardown != provider.TeardownRequested {
 				t.Fatalf("DestroySaved answered %v, %v; want %v", teardown, err, tc.want)
 			}
@@ -388,7 +388,7 @@ func TestAFreezeNotProvedHeldToThePauseResumesTheVMM(t *testing.T) {
 			}
 			vmm.v.mu.Unlock()
 
-			teardown, err := h.p.DestroySaved(t.Context(), theInstance)
+			teardown, err := h.p.DestroySaved(t.Context(), theInstance, time.Time{})
 			if !errors.Is(err, provider.ErrCheckoutUnread) || !strings.Contains(err.Error(), tc.why) ||
 				teardown == provider.TeardownStopped {
 				t.Fatalf("DestroySaved answered %v, %v; want unread saying %q", teardown, err, tc.why)
@@ -427,7 +427,7 @@ func TestAVMMAResumeLeftPausedIsResumedByTheNextAsk(t *testing.T) {
 	vmm.v.onPatch = func() { time.Sleep(150 * time.Millisecond) }
 	vmm.v.mu.Unlock()
 
-	teardown, err := h.p.DestroySaved(t.Context(), theInstance)
+	teardown, err := h.p.DestroySaved(t.Context(), theInstance, time.Time{})
 	if err == nil || errors.Is(err, provider.ErrCheckoutUnread) || errors.Is(err, provider.ErrCheckoutUnsaved) ||
 		teardown == provider.TeardownStopped {
 		t.Fatalf("a resume that did not take answered %v, %v; want could-not-tell", teardown, err)
@@ -449,7 +449,7 @@ func TestAVMMAResumeLeftPausedIsResumedByTheNextAsk(t *testing.T) {
 	g.report = guestcheckout.Report{State: guestcheckout.Unsaved, Uncommitted: []string{"a.txt"}}
 	g.mu.Unlock()
 
-	if _, err := h.p.DestroySaved(t.Context(), theInstance); !errors.Is(err, provider.ErrCheckoutUnsaved) {
+	if _, err := h.p.DestroySaved(t.Context(), theInstance, time.Time{}); !errors.Is(err, provider.ErrCheckoutUnsaved) {
 		t.Fatalf("the next ask answered %v, want unsaved", err)
 	}
 
@@ -468,7 +468,7 @@ func TestARemovalProvedOnceIsFinishedWithoutItsGuest(t *testing.T) {
 	h, g, vmm := checkoutGuestHarness(t, guestcheckout.Report{State: guestcheckout.Saved})
 	h.disk.discardErr = errors.New("rbd: timed out")
 
-	teardown, err := h.p.DestroySaved(t.Context(), theInstance)
+	teardown, err := h.p.DestroySaved(t.Context(), theInstance, time.Time{})
 	if err == nil || teardown != provider.TeardownStopped || errors.Is(err, provider.ErrCheckoutUnread) {
 		t.Fatalf("a removal whose cleanup failed answered %v, %v; want stopped with its failure", teardown, err)
 	}
@@ -481,7 +481,7 @@ func TestARemovalProvedOnceIsFinishedWithoutItsGuest(t *testing.T) {
 
 	h.disk.discardErr = nil
 
-	teardown, err = h.p.DestroySaved(t.Context(), theInstance)
+	teardown, err = h.p.DestroySaved(t.Context(), theInstance, time.Time{})
 	if err != nil || teardown != provider.TeardownStopped {
 		t.Fatalf("the removal asked again answered %v, %v; want stopped", teardown, err)
 	}
@@ -511,7 +511,7 @@ func TestAMarkOnARunningVMMIsNoProof(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	teardown, err := h.p.DestroySaved(t.Context(), theInstance)
+	teardown, err := h.p.DestroySaved(t.Context(), theInstance, time.Time{})
 	if !errors.Is(err, provider.ErrCheckoutUnsaved) || teardown == provider.TeardownStopped {
 		t.Fatalf("a mark on a running VMM answered %v, %v; want its guest's unsaved", teardown, err)
 	}
@@ -539,7 +539,7 @@ func TestAPauseARemovalDidNotRecordIsNotResumed(t *testing.T) {
 	g.paused = nil
 	g.mu.Unlock()
 
-	if _, err := h.p.DestroySaved(t.Context(), theInstance); !errors.Is(err, provider.ErrCheckoutUnread) {
+	if _, err := h.p.DestroySaved(t.Context(), theInstance, time.Time{}); !errors.Is(err, provider.ErrCheckoutUnread) {
 		t.Fatalf("a removal of a VMM it did not pause answered %v, want unread", err)
 	}
 
@@ -559,7 +559,7 @@ func TestNoMicroVMToAskIsUnread(t *testing.T) {
 
 	h, _ := checkoutHarness(t)
 
-	teardown, err := h.p.DestroySaved(t.Context(), theInstance)
+	teardown, err := h.p.DestroySaved(t.Context(), theInstance, time.Time{})
 	if !errors.Is(err, provider.ErrCheckoutUnread) || teardown == provider.TeardownStopped {
 		t.Fatalf("DestroySaved of nothing answered %v, %v; want unread", teardown, err)
 	}
@@ -700,7 +700,7 @@ func TestWhatARemovalCannotProveItLeavesAlone(t *testing.T) {
 			tc.prepare(t, h, vmm.v)
 			vmm.v.mu.Unlock()
 
-			teardown, err := h.p.DestroySaved(t.Context(), theInstance)
+			teardown, err := h.p.DestroySaved(t.Context(), theInstance, time.Time{})
 			if couldNotTell := err != nil && teardown == provider.TeardownRequested &&
 				!errors.Is(err, provider.ErrCheckoutUnread) && !errors.Is(err, provider.ErrCheckoutUnsaved); !couldNotTell {
 				t.Fatalf("answered %v, %v; want could-not-tell", teardown, err)
@@ -736,7 +736,7 @@ func TestAnotherVMMAnsweringAfterThePauseIsAskedNothing(t *testing.T) {
 	}
 	vmm.v.mu.Unlock()
 
-	teardown, err := h.p.DestroySaved(t.Context(), theInstance)
+	teardown, err := h.p.DestroySaved(t.Context(), theInstance, time.Time{})
 	if couldNotTell := err != nil && teardown == provider.TeardownRequested &&
 		!errors.Is(err, provider.ErrCheckoutUnread) && !errors.Is(err, provider.ErrCheckoutUnsaved); !couldNotTell {
 		t.Fatalf("answered %v, %v; want could-not-tell", teardown, err)
@@ -800,7 +800,7 @@ func TestAFailedPauseKeepsItsIntent(t *testing.T) {
 			tc.configure(vmm.v)
 			vmm.v.mu.Unlock()
 
-			teardown, err := h.p.DestroySaved(t.Context(), theInstance)
+			teardown, err := h.p.DestroySaved(t.Context(), theInstance, time.Time{})
 			if err == nil || teardown != provider.TeardownRequested || errors.Is(err, provider.ErrCheckoutUnsaved) ||
 				errors.Is(err, provider.ErrCheckoutUnread) != tc.unread {
 				t.Fatalf("answered %v, %v; want unread %v", teardown, err, tc.unread)
@@ -836,7 +836,7 @@ func TestAVMMInAStateUnknownIsNeverResumed(t *testing.T) {
 	}
 	vmm.v.mu.Unlock()
 
-	teardown, err := h.p.DestroySaved(t.Context(), theInstance)
+	teardown, err := h.p.DestroySaved(t.Context(), theInstance, time.Time{})
 	if couldNotTell := err != nil && teardown == provider.TeardownRequested &&
 		!errors.Is(err, provider.ErrCheckoutUnread) && !errors.Is(err, provider.ErrCheckoutUnsaved); !couldNotTell {
 		t.Fatalf("answered %v, %v; want could-not-tell", teardown, err)
@@ -862,7 +862,7 @@ func TestAPauseRefusedWhileItRanOnIsUnread(t *testing.T) {
 	vmm.v.refuse = map[string]string{"/vm": "the VMM is busy"}
 	vmm.v.mu.Unlock()
 
-	teardown, err := h.p.DestroySaved(t.Context(), theInstance)
+	teardown, err := h.p.DestroySaved(t.Context(), theInstance, time.Time{})
 	if !errors.Is(err, provider.ErrCheckoutUnread) || teardown == provider.TeardownStopped {
 		t.Fatalf("answered %v, %v; want unread", teardown, err)
 	}
@@ -887,7 +887,7 @@ func TestARefusedPauseWhoseResumeDidNotTakeIsCouldNotTell(t *testing.T) {
 	vmm.v.losePauseAnswer, vmm.v.stayPausedOnResume = true, true
 	vmm.v.mu.Unlock()
 
-	teardown, err := h.p.DestroySaved(t.Context(), theInstance)
+	teardown, err := h.p.DestroySaved(t.Context(), theInstance, time.Time{})
 	if err == nil || teardown != provider.TeardownRequested || errors.Is(err, provider.ErrCheckoutUnread) ||
 		errors.Is(err, provider.ErrCheckoutUnsaved) {
 		t.Fatalf("answered %v, %v; want could-not-tell", teardown, err)
@@ -970,4 +970,113 @@ func (s *takingStream) Close() error {
 	s.closed = true
 
 	return nil
+}
+
+// A VMM AN EARLIER REMOVAL LEFT PAUSED IS RESUMED BEFORE ITS GUEST IS ASKED ANYTHING (#1182), and one
+// left alone is asked nothing.
+func TestSettlingAnEarlierRemovalResumesTheVMMItLeftPaused(t *testing.T) {
+	t.Parallel()
+
+	for name, paused := range map[string]bool{"left paused": true, "left alone": false} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			h, g, vmm := checkoutGuestHarness(t, guestcheckout.Report{State: guestcheckout.Saved})
+
+			var want []string
+
+			if paused {
+				if err := installEmpty(h.p.jailFor(theInstance).dir(), savedPauseFile); err != nil {
+					t.Fatal(err)
+				}
+
+				vmm.v.mu.Lock()
+				vmm.v.state = "Paused"
+				vmm.v.mu.Unlock()
+
+				want = []string{"Resumed"}
+			}
+
+			if proved, err := h.p.SettleSaved(t.Context(), theInstance); proved || err != nil {
+				t.Fatalf("answered %t, %v, want a VMM that runs", proved, err)
+			}
+
+			if states := vmm.since(); !slices.Equal(states, want) {
+				t.Fatalf("the VMM was asked %v, want %v", states, want)
+			}
+
+			if requests, _ := g.asked(); len(requests) != 0 || recorded(t, h.p.jailFor(theInstance), savedPauseFile) {
+				t.Fatalf("the guest was asked %q, its pause recorded still or not, want nothing of either", requests)
+			}
+		})
+	}
+}
+
+// A REMOVAL WHOSE SETTLE LAPSES BEFORE ITS VMM CAN BE PAUSED STOPS NOTHING (#1182): its agent may write
+// to its home again by then, so nothing is even asked of its guest.
+func TestARemovalPastItsSettleStopsNothing(t *testing.T) {
+	t.Parallel()
+
+	for name, tc := range map[string]struct {
+		left   time.Duration
+		lapsed bool
+	}{
+		"time enough":   {left: time.Hour},
+		"not enough":    {left: guestcheckout.StopWithin - time.Second, lapsed: true},
+		"lapsed before": {left: -time.Second, lapsed: true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			h, g, vmm := checkoutGuestHarness(t, guestcheckout.Report{State: guestcheckout.Saved})
+
+			teardown, err := h.p.DestroySaved(t.Context(), theInstance, time.Now().Add(tc.left))
+			if errors.Is(err, provider.ErrSettleLapsed) != tc.lapsed || (teardown == provider.TeardownStopped) == tc.lapsed {
+				t.Fatalf("answered %v, %v, want lapsed %t", teardown, err, tc.lapsed)
+			}
+
+			if requests, _ := g.asked(); tc.lapsed && (len(requests) != 0 || len(vmm.since()) != 0) {
+				t.Fatalf("the guest was asked %q and the VMM %v, want nothing", requests, vmm.since())
+			}
+		})
+	}
+}
+
+// THE TIME TAKEN TO REACH THE GUEST COUNTS TOO (#1182): the pause is bounded from when the freeze was
+// asked, so a dial that used up what the settle had left stops nothing.
+func TestARemovalWhoseSettleLapsesReachingItsGuestStopsNothing(t *testing.T) {
+	t.Parallel()
+
+	h, g, vmm := checkoutGuestHarness(t, guestcheckout.Report{State: guestcheckout.Saved})
+
+	// LONG ENOUGH that a stalled scheduler does not use it up before the dial.
+	const left = 3 * time.Second
+
+	reach := h.p.checkoutDialer
+	h.p.checkoutDialer = func(ctx context.Context, id string) (io.ReadWriteCloser, error) {
+		time.Sleep(left)
+
+		return reach(ctx, id)
+	}
+
+	teardown, err := h.p.DestroySaved(t.Context(), theInstance, time.Now().Add(guestcheckout.StopWithin+left))
+	if !errors.Is(err, provider.ErrSettleLapsed) || teardown == provider.TeardownStopped {
+		t.Fatalf("answered %v, %v, want lapsed", teardown, err)
+	}
+
+	if requests, _ := g.asked(); len(requests) != 1 || len(vmm.since()) != 0 {
+		t.Fatalf("the guest was asked %q and the VMM %v, want its freeze alone", requests, vmm.since())
+	}
+
+	// AND THE FREEZE LET GO OF, long before its own bound would.
+	select {
+	case jailThere := <-g.thawed:
+		if !jailThere {
+			t.Fatal("the jail was gone when the guest let go")
+		}
+	case <-time.After(guestcheckout.FreezeBound / 2):
+		t.Fatal("the guest's checkout is held still")
+	}
+
+	stillRunning(t, h)
 }

@@ -1732,6 +1732,17 @@ func TestTheNeverReleasedJudgementSeesWhatIsOnTheHost(t *testing.T) {
 
 	failed := errors.New("the restore failed")
 
+	olderCgroup := func(events string) func(*testing.T, *harness) func() {
+		return func(t *testing.T, h *harness) func() {
+			t.Helper()
+
+			h.p.cgroupStateFn = h.p.cgroupStateOf
+			cgroupSaying(t, filepath.Join(cgroupBaseOf(t, h), "firecracker-v0.0.1", theInstance), events)
+
+			return func() {}
+		}
+	}
+
 	for name, tc := range map[string]struct {
 		arrange func(*testing.T, *harness) func()
 		err     error
@@ -1758,6 +1769,9 @@ func TestTheNeverReleasedJudgementSeesWhatIsOnTheHost(t *testing.T) {
 
 			return func() {}
 		}},
+		// ITS JAIL TAKEN FROM UNDER IT (#1212), so only the hierarchy still names it.
+		"a process under another version's cgroup": {err: failed, arrange: olderCgroup("populated 1\n")},
+		"another version's emptied cgroup":         {err: failed, want: true, arrange: olderCgroup("populated 0\n")},
 		"a lock someone else holds": {err: failed, arrange: func(t *testing.T, h *harness) func() {
 			t.Helper()
 

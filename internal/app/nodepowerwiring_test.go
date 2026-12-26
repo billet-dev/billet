@@ -60,12 +60,20 @@ func TestNodeRunWiresTheIdlePowerPolicy(t *testing.T) {
 		"closePower := func() {}",
 		"if powerCtl != nil { closePower = sync.OnceFunc(func() { closeNodePower(ctx, powerCtl) }); defer closePower() }",
 		"cacheService, serveCache, stopCache, err := startNodeCache(",
+		// WHEN EACH BROWSER IMAGE LAST STARTED IS KEPT UNDER THE NODE'S STATE, across its processes:
+		// without it every start's line says it does not know.
+		"runnerOpts := []node.Option{node.WithMaxCustody(maxCustody), " +
+			"node.WithUsageCheckpoints(filepath.Join(cfg.Node.StateDir, usageCheckpointDir)), " +
+			"node.WithBrowserProfiles(filepath.Join(cfg.Node.StateDir, browserProfilesDir)), " +
+			"node.WithBrowserImageStarts(filepath.Join(cfg.Node.StateDir, browserImageStartsFile))}",
 		// A GENERATION SEALED UNDER ITS WORKSPACE'S KEY (#514): without it, a real node
 		// suspends and resumes nothing, and no test that builds its own runner would say so.
 		"runnerOpts = append(runnerOpts, node.WithHomes(homes, NodeHomeRecords(cfg)), " +
 			"node.WithGenerationSealers(NodeGenerationSealers(n.deployment)))",
 		"if powerCtl != nil { runnerOpts = append(runnerOpts, node.WithPower(powerCtl)) }",
 		"runner := NewNodeRunner(n.client, cfg.Node.Name, p, slog.Default(), runnerOpts...)",
+		// THE INVENTORY'S GAUGES READ THIS RUNNER (#2574), or they are absent for ever.
+		"n.runner.Store(runner)",
 		"if powerCtl != nil { stopPower := runNodePower(ctx, powerCtl, runner.Idle, closePower); defer stopPower() }",
 		// THE LOOP RUNS THE RUNNER THE POLICY ASKS, or Idle never sees a recovery.
 		"err = RunNodeLoop(ctx, n.client, runner,",

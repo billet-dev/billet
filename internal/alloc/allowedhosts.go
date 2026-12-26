@@ -5,8 +5,10 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"maps"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/billet-dev/billet/internal/application"
@@ -36,10 +38,12 @@ var ErrSessionTooLong = errors.New("alloc: no host that could run this session l
 var ErrAllowedHostsNotEnforced = errors.New("alloc: no host that runs browser sessions enforces a list of " +
 	"allowed hosts")
 
-// ErrBrowserHostStarting is a listed session where no host says it runs browser sessions yet but
-// a host whose compute is browser sessions alone (lambda-microvm, dev-docker) is live, enforces a
-// list and has not yet said it can start one, as it does once its gateway and its backend answer
-// (#2279): a wait, which it wraps with ErrNoCapacity, never ErrAllowedHostsNotEnforced, since that
+// ErrBrowserHostStarting is a listed session where no host that takes sessions now enforces a list but
+// one will: a host whose compute is browser sessions alone (lambda-microvm, dev-docker) is live,
+// enforces a list and has not yet said it can start one, as it does once its gateway and its backend
+// answer (#2279), or a host of any kind that ran them until it registered again, a moment ago (#2556), or
+// one that said it runs them is not in contact, as none is until it registers
+// with a control plane that has just started (#2256), or is held out of placement: a wait, which it wraps with ErrNoCapacity, never ErrAllowedHostsNotEnforced, since that
 // host's next registration changes the answer.
 var ErrBrowserHostStarting = errors.New("alloc: the host that would run this session has not yet said it runs " +
 	"browser sessions")
@@ -249,7 +253,7 @@ func (a *Allocator) JudgeSessionAllowedHosts(ctx context.Context, req BrowserSes
 		}
 
 		enforced, err := a.allowedHostsEnforcedTx(ctx, db)
-		if err == nil && !enforced.yes {
+		if err == nil && !enforced.perhaps() {
 			err = enforced.refusal()
 		}
 
@@ -258,10 +262,15 @@ func (a *Allocator) JudgeSessionAllowedHosts(ctx context.Context, req BrowserSes
 }
 
 // listEnforced is whether a host enforces a session's list: yes, or, when none does, whether one
-// that will once it has started is live (#2279).
+// that will once it has started is live (#2279), or one that said it does takes no session now, whose
+// golden's own placement says whether it is one to wait for.
 type listEnforced struct {
-	yes, starting bool
+	yes, starting, away bool
 }
+
+// perhaps says whether the answer is a golden's to give: a host enforces the list, or one that is
+// away does.
+func (e listEnforced) perhaps() bool { return e.yes || (e.away && !e.starting) }
 
 // refusal is the answer of a list no host enforces now: a wait while a host that will is starting,
 // else ErrAllowedHostsNotEnforced.
@@ -315,8 +324,9 @@ func fitsBackendLife(provider config.ProviderKind, req BrowserSessionRequest) bo
 
 // allowedHostsEnforcedTx says whether any live host that runs browser sessions, at a site that
 // offers them, enforces a list of allowed hosts (BrowserHostsWireVersion), whatever room it has;
-// and, where none does, whether a live one that enforces lists and whose compute is browser
-// sessions alone has not yet said it runs them, which it does once it has started (#2279).
+// and, where none does, whether a live one that enforces lists has not yet said it runs them and
+// will once it has started (browsersStarting), or one
+// that said so takes none now (enforcingHostAwayTx).
 func (a *Allocator) allowedHostsEnforcedTx(ctx context.Context, tx querier) (listEnforced, error) {
 	var out listEnforced
 
@@ -339,13 +349,127 @@ func (a *Allocator) allowedHostsEnforcedTx(ctx context.Context, tx querier) (lis
 			return listEnforced{yes: true}, nil
 		}
 
-		// A HOST THAT RUNS NOTHING ELSE says it runs browser sessions once its gateway and its
-		// backend answer, at a registration soon after its first: until then it is starting.
-		// One of a kind that runs other work may never say so, and is no reason to wait.
-		if !n.provider.RunsJobs() {
+		if _, starting := a.browsersStarting(n, caps[n.name].store); starting {
 			out.starting = true
 		}
 	}
 
-	return out, nil
+	if !out.starting {
+		out.away, err = a.enforcingHostAwayTx(ctx, tx, func(ledgerdb.ListGuestHostsNotPlaceableRow) bool { return true })
+	}
+
+	return out, err
+}
+
+// restartWithin is how long a host that ran browser sessions is read as starting after a registration
+// that says it runs none: past the second of a node's sweeps, five minutes apart and each begun once the
+// last is done, after which it reads again what the host can run (#2556).
+const restartWithin = 15 * time.Minute
+
+// restartedHosts is each host that ran browser sessions and registered again saying it runs none, and
+// when it first did. IN MEMORY: a control plane that restarts meanwhile forgets it, and answers as it did
+// before #2556 until the host says more.
+type restartedHosts struct {
+	mu    sync.Mutex
+	hosts map[string]restartedHost
+}
+
+type restartedHost struct {
+	at    time.Time
+	store string
+}
+
+// remember records that name ran its sessions from store until a registration, now, that says it runs none.
+// ONE THAT SAYS NONE AGAIN IS NOT RECORDED, so the wait is bounded from the first.
+func (r *restartedHosts) remember(name, store string, now time.Time) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+
+	maps.DeleteFunc(r.hosts, func(_ string, h restartedHost) bool { return now.Sub(h.at) >= restartWithin })
+
+	if r.hosts == nil {
+		r.hosts = map[string]restartedHost{}
+	}
+
+	r.hosts[name] = restartedHost{at: now, store: store}
+}
+
+// forget drops what is remembered of name.
+func (r *restartedHosts) forget(name string) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+
+	delete(r.hosts, name)
+}
+
+// before is the golden store name's sessions ran from, where it ran them until a registration less than
+// restartWithin ago.
+func (r *restartedHosts) before(name string, now time.Time) (string, bool) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+
+	h, ok := r.hosts[name]
+	if !ok || now.Sub(h.at) >= restartWithin {
+		return "", false
+	}
+
+	return h.store, true
+}
+
+// browsersStarting says whether n, a live host that says it runs no browser session, is one to wait for,
+// and the golden store it will run them from, "" where it has not said. A HOST THAT RUNS NOTHING ELSE says
+// it runs them once its gateway and its backend answer, at a registration soon after its first: until then
+// it is starting. ONE THAT RUNS OTHER WORK may never say so, and is waited for only where it did before it
+// registered again, for restartWithin: it reads what it can run as it starts, and what it needs may not
+// answer yet (#2556).
+func (a *Allocator) browsersStarting(n nodeRow, said string) (string, bool) {
+	store, before := a.restarted.before(n.name, a.now())
+	if said != "" {
+		store = said
+	}
+
+	return store, before || !n.provider.RunsJobs()
+}
+
+// guestHostsNotPlaceable is every host that runs guests and takes none now, on what it last said. ONE THAT
+// RAN BROWSER SESSIONS UNTIL A MOMENT AGO is judged on what it said then (browsersStarting): cordoned or out
+// of contact as it starts, it is waited for as one that never registered again would be.
+func (a *Allocator) guestHostsNotPlaceable(ctx context.Context, tx querier) ([]ledgerdb.ListGuestHostsNotPlaceableRow, error) {
+	rows, err := state.ReadQueries(tx).ListGuestHostsNotPlaceable(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("alloc: list the hosts that run guests and take none now: %w", err)
+	}
+
+	for i := range rows {
+		store, before := a.restarted.before(rows[i].Name, a.now())
+		if rows[i].RunsBrowsers == 1 || !before {
+			continue
+		}
+
+		rows[i].RunsBrowsers = 1
+		if rows[i].GoldenStore == "" {
+			rows[i].GoldenStore = store
+		}
+	}
+
+	return slices.DeleteFunc(rows, func(n ledgerdb.ListGuestHostsNotPlaceableRow) bool {
+		return n.RunsWorkspaces != 1 && n.RunsBrowsers != 1
+	}), nil
+}
+
+// enforcingHostAwayTx says whether a host that last said it runs browser sessions, enforces a list,
+// is at a site that offers them and is one could admits takes no session now: not in contact, draining
+// or cordoned. NOT IN CONTACT IS NOT NOT ENFORCED: only its return can say it no longer does.
+func (a *Allocator) enforcingHostAwayTx(ctx context.Context, tx querier,
+	could func(ledgerdb.ListGuestHostsNotPlaceableRow) bool,
+) (bool, error) {
+	away, err := a.guestHostsNotPlaceable(ctx, tx)
+	if err != nil {
+		return false, err
+	}
+
+	return slices.ContainsFunc(away, func(n ledgerdb.ListGuestHostsNotPlaceableRow) bool {
+		return n.RunsBrowsers == 1 && n.WireVersion >= BrowserHostsWireVersion && a.enforces(config.ProviderKind(n.Provider)) &&
+			a.browserSiteOffered(n.Site) && could(n)
+	}), nil
 }

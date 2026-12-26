@@ -42,54 +42,14 @@ var recoveryTempName = regexp.MustCompile(`^upgrade-\d+$`)
 // their journals' own last update, and the journal is the last thing a removal
 // unlinks, so a removal cut short is judged again and finished by the next pass.
 func pruneRecoveries(root *os.File) ([]string, error) {
-	active, claimed, err := claimedDir(root)
+	found, _, err := decidedRecoveries(root)
 	if err != nil {
 		return nil, err
-	}
-
-	entries, err := listDir(root)
-	if err != nil {
-		return nil, err
-	}
-
-	type decided struct {
-		name   string
-		at     time.Time
-		judged os.FileInfo
-	}
-
-	var found []decided
-
-	for _, e := range entries {
-		if !recoveryTempName.MatchString(e.Name()) {
-			continue
-		}
-
-		var journal *hostupgrade.Journal
-
-		judged, ok := judgedDirAt(root, e.Name(), func() bool {
-			j, err := readJournalUnder(root, filepath.Join(upgradeRoot, e.Name()))
-			journal = j
-
-			return err == nil && j.Step.Decided()
-		})
-		if !ok || (claimed && os.SameFile(active, judged)) {
-			continue
-		}
-
-		at, err := time.Parse(time.RFC3339Nano, journal.UpdatedAt)
-		if err != nil {
-			continue
-		}
-
-		found = append(found, decided{name: e.Name(), at: at, judged: judged})
 	}
 
 	if len(found) <= keepRecoveries {
 		return nil, nil
 	}
-
-	sort.Slice(found, func(i, j int) bool { return found[i].at.After(found[j].at) })
 
 	var (
 		removed []string
@@ -334,4 +294,76 @@ func requireSameMount(parent *os.File, name, path string) error {
 	}
 
 	return nil
+}
+
+// decidedRecovery is a finished transaction's recovery directory.
+type decidedRecovery struct {
+	name    string
+	at      time.Time
+	judged  os.FileInfo
+	journal *hostupgrade.Journal
+}
+
+// decidedRecoveries is every recovery directory under root whose own journal records
+// a decision, the newest first, but the one the claim names; and how many it could not
+// judge, which are there and could not be read.
+func decidedRecoveries(root *os.File) ([]decidedRecovery, int, error) {
+	active, claimed, err := claimedDir(root)
+	if err != nil {
+		return nil, 0, err
+	}
+
+	entries, err := listDir(root)
+	if err != nil {
+		return nil, 0, err
+	}
+
+	var (
+		found  []decidedRecovery
+		unread int
+	)
+
+	for _, e := range entries {
+		if !recoveryTempName.MatchString(e.Name()) {
+			continue
+		}
+
+		// A NAME THAT IS NO DIRECTORY IS NO UPGRADE; one that could not be opened may be.
+		if _, err := dirInfoAt(root, e.Name()); err != nil {
+			if !errors.Is(err, unix.ENOENT) && !errors.Is(err, unix.ENOTDIR) && !errors.Is(err, unix.ELOOP) {
+				unread++
+			}
+
+			continue
+		}
+
+		var journal *hostupgrade.Journal
+
+		judged, ok := judgedDirAt(root, e.Name(), func() bool {
+			j, err := readJournalUnder(root, filepath.Join(upgradeRoot, e.Name()))
+			journal = j
+
+			if err != nil && !errors.Is(err, hostupgrade.ErrNoJournal) && !errors.Is(err, errRoleJournal) {
+				unread++
+			}
+
+			return err == nil && j.Step.Decided()
+		})
+		if !ok || (claimed && os.SameFile(active, judged)) {
+			continue
+		}
+
+		at, err := time.Parse(time.RFC3339Nano, journal.UpdatedAt)
+		if err != nil {
+			unread++
+
+			continue
+		}
+
+		found = append(found, decidedRecovery{name: e.Name(), at: at, judged: judged, journal: journal})
+	}
+
+	sort.Slice(found, func(i, j int) bool { return found[i].at.After(found[j].at) })
+
+	return found, unread, nil
 }

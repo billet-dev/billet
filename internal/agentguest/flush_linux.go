@@ -72,6 +72,17 @@ func flushHome(target string, k flushKernel) error {
 	return nil
 }
 
+// CephHomeMounted says a CephFS home is mounted at target, as the mount table says: nothing
+// there is opened, so a home whose cluster is gone holds up no asker.
+func CephHomeMounted(target string) (bool, error) {
+	raw, err := os.ReadFile(mountInfo)
+	if err != nil {
+		return false, fmt.Errorf("agentguest: read the mount table: %w", err)
+	}
+
+	return cephMountedAt(raw, filepath.Clean(target)), nil
+}
+
 // cephMountedAt says the last mount the table lists at target is CephFS: a mount over
 // another is listed after it.
 func cephMountedAt(raw []byte, target string) bool {

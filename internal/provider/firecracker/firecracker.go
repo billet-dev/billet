@@ -3118,7 +3118,8 @@ func (p *Provider) destroyGuardedBy(ctx context.Context, id string, guard func(j
 		return err
 	}
 	if !authorized {
-		return nil
+		// NEITHER JAIL NOR RECORD IS NOT YET NO VMM (#1212): both are files beneath the chroot base.
+		return p.vmmGoneWithJail(id)
 	}
 
 	if !found {
@@ -3910,7 +3911,8 @@ func (p *Provider) unwind(
 	return p.releaseLifecycle(spec.Name)
 }
 
-// Find reports the microVM with that name, and whether there was one.
+// Find reports the microVM with that name, and whether there was one: none only where it has neither
+// a jail nor a cgroup holding a process (vmmGoneWithJail), since a caller releases on a miss.
 func (p *Provider) Find(ctx context.Context, name string) (*Instance, bool, error) {
 	if _, ours := provider.LeaseOf(name); !ours {
 		return nil, false, nil
@@ -3922,7 +3924,7 @@ func (p *Provider) Find(ctx context.Context, name string) (*Instance, bool, erro
 	}
 
 	if !found {
-		return nil, false, nil
+		return nil, false, p.vmmGoneWithJail(name)
 	}
 
 	owner, err := ownerOf(j)
@@ -4121,8 +4123,15 @@ func (p *Provider) List(ctx context.Context) ([]*Instance, error) {
 		}
 	}
 
-	if err := p.reconcileLifecycleOnly(ctx, jails); err != nil {
+	unproved, err := p.reconcileLifecycleOnly(ctx, jails)
+	if err != nil {
 		return nil, err
+	}
+
+	// WITH WHAT WAS READ, NOT INSTEAD OF IT: one microVM whose jail is gone fails no sweep (#2574), and a
+	// caller that does not ask what was passed over reads a failed List.
+	if len(unproved) > 0 {
+		return instances, &provider.UnprovedError{Why: unproved}
 	}
 
 	return instances, nil

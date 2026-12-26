@@ -501,3 +501,50 @@ run "an_ipv6_only_subnet_is_refused" {
 
   expect_failures = [aws_efs_mount_target.homes]
 }
+
+# WHOSE HOMES IT KEEPS (#1209): the tag names the deployment given, and is absent, never
+# empty, where none is, since billet reads an empty one as another's claim.
+run "the_file_system_is_claimed_for_the_deployment_named" {
+  command = plan
+
+  module {
+    source = "./modules/homes-efs"
+  }
+
+  variables {
+    deployment_id = "0123456789abcdef0123456789abcdef"
+    tags          = { "billet:deployment" = "somebody-elses" }
+  }
+
+  assert {
+    condition     = aws_efs_file_system.homes.tags["billet:deployment"] == "0123456789abcdef0123456789abcdef"
+    error_message = "the file system must carry the deployment it is claimed for"
+  }
+}
+
+run "a_file_system_claimed_for_nobody_carries_no_claim" {
+  command = plan
+
+  module {
+    source = "./modules/homes-efs"
+  }
+
+  assert {
+    condition     = !contains(keys(aws_efs_file_system.homes.tags), "billet:deployment")
+    error_message = "with no deployment named the claim must be absent, never empty"
+  }
+}
+
+run "a_claim_that_is_no_identity_is_refused" {
+  command = plan
+
+  module {
+    source = "./modules/homes-efs"
+  }
+
+  variables {
+    deployment_id = "ACME"
+  }
+
+  expect_failures = [var.deployment_id]
+}

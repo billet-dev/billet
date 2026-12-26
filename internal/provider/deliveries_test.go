@@ -1,8 +1,10 @@
 package provider
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
+	"net"
 	"net/netip"
 	"strings"
 	"testing"
@@ -12,6 +14,15 @@ import (
 	"github.com/billet-dev/billet/internal/guestsecrets"
 	"github.com/billet-dev/billet/internal/workspacesecret"
 )
+
+// noTunnel is a home's tunnel that carries nothing.
+type noTunnel struct{}
+
+func (noTunnel) Carry(context.Context, net.Listener) error { return nil }
+
+func (noTunnel) Carrying(net.Listener) bool { return false }
+
+func (noTunnel) Drop(net.Listener) {}
 
 func deliveries() WorkspaceDeliveries {
 	return WorkspaceDeliveries{
@@ -53,8 +64,13 @@ func TestARestoreIsHandedNoSecret(t *testing.T) {
 	t.Parallel()
 
 	original := deliveries()
+	original.HomeTunnel, original.HomeServed = noTunnel{}, func() error { return nil }
 
 	withheld := original.Withheld()
+	if withheld.HomeTunnel != nil || withheld.HomeServed != nil {
+		t.Error("a restore's deliveries carry the home's tunnel, or the way to give it a credential")
+	}
+
 	if withheld.Secrets != nil {
 		t.Error("a restore's deliveries carry the set")
 	}

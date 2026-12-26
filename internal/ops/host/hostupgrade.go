@@ -950,6 +950,13 @@ func actOnResolved(ctx context.Context, env cli.Env, cfg *config.Config, cfgPath
 		PID:            os.Getpid(),
 		Step:           hostupgrade.StepClaimed,
 		StartedAt:      time.Now().UTC().Format(time.RFC3339Nano),
+		ControlPlane:   cfg.Server != nil,
+	}
+
+	// refuseShortOfRoom has just read it, so a failure here is of a file that changed
+	// since, and leaves only the size unsaid.
+	if size, err := sqliteLedgerBytes(cfg); err == nil {
+		journal.LedgerBytes = size
 	}
 
 	// THE JOURNAL IS ON THE DISK BEFORE THE POINTER EXISTS, so no reader can ever
@@ -1043,6 +1050,7 @@ func actOnResolved(ctx context.Context, env cli.Env, cfg *config.Config, cfgPath
 	fmt.Fprintf(env.Stdout, "  candidate %s\n\n", staged)
 	fmt.Fprintf(env.Stdout, "The node stops first. Unless it hands over (node.stop: handoff), its compute drains,\n")
 	fmt.Fprintf(env.Stdout, "and that wait is unbounded: a job may run for days and nothing here ends one.\n\n")
+	sayHowLong(env, tx.dir, journal)
 
 	host, err := newHostFor(env, cfg, cfgPath, staged, journal)
 	if err != nil {
@@ -1154,6 +1162,8 @@ func resumeHostUpgrade(ctx context.Context, env cli.Env, cfg *config.Config, cfg
 	if journal.Step == hostupgrade.StepClaimed {
 		return abandonUnstaged(env, tx.dir, journal)
 	}
+
+	journal.Resumed = true
 
 	fmt.Fprintf(env.Stdout, "Resuming the upgrade %s -> %s, which reached %s.\n",
 		journal.FromVersion, journal.ToVersion, journal.Step)
@@ -1274,6 +1284,13 @@ func finishHostUpgrade(ctx context.Context, env cli.Env, root *os.File, journal 
 
 	if claimErr := releaseClaim(root, journal.Dir); claimErr != nil {
 		return errors.Join(err, claimErr)
+	}
+
+	// AFTER THE CLAIM'S RELEASE, since a reader of this output that has gone ends the
+	// process, and a good host would be left claimed.
+	if took, ok := journal.StopToStart(); ok {
+		fmt.Fprintf(env.Stdout, "\nIt took %s from stopping the control plane to its services being started.\n",
+			took.Round(time.Second))
 	}
 
 	pruneRecoveriesSaying(env, root)
@@ -2181,6 +2198,14 @@ func readImageResults(path string) ([]string, error) {
 	return names, nil
 }
 
+// stagedOutputGrace is how long a staged candidate's output is waited for once it has gone,
+// and aheadQuestionBound how long the question asked before the stop may take. Variables so
+// a test need not wait them out.
+var (
+	stagedOutputGrace  = 10 * time.Second
+	aheadQuestionBound = 5 * time.Minute
+)
+
 // runStaged runs the staged candidate, before it is installed.
 //
 // THE EXIT STATUS SURVIVES THE WRAP, because `images compatible` answers with
@@ -2193,6 +2218,9 @@ func (h *systemdHost) runStaged(ctx context.Context, args ...string) error {
 	// here arrives from a manifest, a node or a guest.
 	//nolint:gosec // the candidate was verified against the signed manifest and the arguments are this file's literals; see above
 	cmd := exec.CommandContext(ctx, h.staged, args...)
+	// ONLY THE CANDIDATE IS KILLED when ctx ends, and an rbd it started that stays, with
+	// its output still open, is not waited for past this.
+	cmd.WaitDelay = stagedOutputGrace
 
 	out, err := cmd.CombinedOutput()
 	if err != nil {
@@ -2305,6 +2333,18 @@ func (h *ledgerHost) ClearFence(_ context.Context, reason string) error {
 	}
 
 	return state.ClearMaintenanceFence(h.cfg.Server.IdentityDir, reason)
+}
+
+// ReadLedgerAhead reads the ledger into memory, and says what became of it (#2514).
+func (h *ledgerHost) ReadLedgerAhead(ctx context.Context) {
+	if h.cfg == nil || h.cfg.Server == nil || h.external {
+		return
+	}
+
+	began := time.Now()
+	how := state.ReadLedgerAhead(ctx, h.cfg.Server.IdentityDir)
+	fmt.Fprintf(h.env.Stdout, "  the ledger, before the control plane stops: %s (%s)\n",
+		how, time.Since(began).Round(time.Second))
 }
 
 // SnapshotLedger writes a complete copy of the ledger.
@@ -2558,27 +2598,7 @@ var lowerReleaseWatermark = func(ctx context.Context, cfg *config.Config, extern
 // promoted under the same rules, by the candidate that will boot it. This is
 // the Go half of what the Ansible host role's transaction already did.
 func (h *systemdHost) PrepareImages(ctx context.Context) error {
-	if h.cfg.Node == nil || h.cfg.Node.Provider != config.ProviderFirecracker ||
-		h.cfg.Node.Ceph == nil {
-		return nil
-	}
-
-	result := filepath.Join(filepath.Dir(h.staged), "guest-images-to-refresh")
-
-	err := h.runStaged(ctx, "images", "compatible", "--config", h.configPath(),
-		"--result-file", result)
-	if err == nil {
-		fmt.Fprintf(h.env.Stdout, "  the candidate has nothing to prepare among this host's guest images\n")
-
-		return nil
-	}
-
-	if subprocessExit(err) != 2 {
-		return fmt.Errorf("the candidate could not say whether this host's guest images are "+
-			"compatible with it: %w", err)
-	}
-
-	names, err := readImageResults(result)
+	names, err := h.imagesToRefresh(ctx, "images", "compatible")
 	if err != nil {
 		return err
 	}
@@ -2593,6 +2613,83 @@ func (h *systemdHost) PrepareImages(ctx context.Context) error {
 	}
 
 	return nil
+}
+
+// DownloadImages has the candidate fetch and verify the image PrepareImages will pull,
+// into the parts its pull takes from (#2558). A candidate from before --no-boot or
+// --download-only refuses the flag, and every failure is only said: PrepareImages asks
+// again and downloads what is missing.
+//
+// NOTHING IS BOOTED HERE, since a compatibility boot runs beside the node's jobs and
+// promotes what passes. And ONE DOWNLOAD SERVES THEM ALL: a release publishes one image a
+// machine, whatever name a tier gives it, and the first pull to import it removes the parts.
+func (h *systemdHost) DownloadImages(ctx context.Context) {
+	// BOUNDED, since it reads the image store and boots nothing, and a store that does not
+	// answer must not hold back an upgrade that needs nothing of it yet.
+	asking, answered := context.WithTimeout(ctx, aheadQuestionBound)
+	names, err := h.imagesToRefresh(asking, "images", "compatible", "--no-boot")
+	answered()
+
+	if err != nil {
+		fmt.Fprintf(h.env.Stdout, "  no guest image was downloaded ahead of the stop: %v\n", err)
+
+		return
+	}
+
+	if len(names) == 0 {
+		return
+	}
+
+	fmt.Fprintf(h.env.Stdout, "  downloading %s while this host still serves\n", names[0])
+
+	began := time.Now()
+
+	if err := h.runStaged(ctx, "images", "pull", "--download-only", "--config", h.configPath(),
+		names[0]); err != nil {
+		fmt.Fprintf(h.env.Stdout, "  %s was not downloaded ahead of the stop, so its pull downloads "+
+			"what is missing with the services stopped: %v\n", names[0], err)
+
+		return
+	}
+
+	fmt.Fprintf(h.env.Stdout, "  %s was downloaded before the services stop (%s)\n", names[0],
+		time.Since(began).Round(time.Second))
+
+	if len(names) > 1 {
+		fmt.Fprintf(h.env.Stdout, "  its pull uses that download up, so %s will be downloaded with the "+
+			"services stopped\n", strings.Join(names[1:], ", "))
+	}
+}
+
+// imagesToRefresh is each image this host boots that needs a generation the candidate
+// accepts, as the candidate says when it is asked.
+func (h *systemdHost) imagesToRefresh(ctx context.Context, ask ...string) ([]string, error) {
+	if h.cfg.Node == nil || h.cfg.Node.Provider != config.ProviderFirecracker ||
+		h.cfg.Node.Ceph == nil {
+		return nil, nil
+	}
+
+	result := filepath.Join(filepath.Dir(h.staged), "guest-images-to-refresh")
+
+	// THE LAST QUESTION'S ANSWER GOES FIRST: a candidate that dies with this status before
+	// it writes its own must not be read as having given that one.
+	if err := os.Remove(result); err != nil && !errors.Is(err, os.ErrNotExist) {
+		return nil, fmt.Errorf("remove the last list of guest images to refresh: %w", err)
+	}
+
+	err := h.runStaged(ctx, append(ask, "--config", h.configPath(), "--result-file", result)...)
+	if err == nil {
+		fmt.Fprintf(h.env.Stdout, "  the candidate has nothing to prepare among this host's guest images\n")
+
+		return nil, nil
+	}
+
+	if subprocessExit(err) != 2 {
+		return nil, fmt.Errorf("the candidate could not say whether this host's guest images are "+
+			"compatible with it: %w", err)
+	}
+
+	return readImageResults(result)
 }
 
 // ProbeReady starts the candidate under units that poll nothing.

@@ -36,6 +36,12 @@ ignore:
   # it atomically, validating what `billet check` will accept — sits in
   # internal/ops/setup/githubapp.go for that reason, where its coverage counts.
   - "cmd/billet/main.go"
+  # sqlc's generated queries, in a package with no tests of its own. CI runs `go test`
+  # without -coverpkg, so the other packages' tests that run them count for nothing
+  # here, and every line of a new query reads as untested whatever tests it.
+  # `sqlc diff` and internal/state's query tests hold this
+  # code; the callers in internal/alloc and internal/rollout still count.
+  - "internal/state/ledgerdb"
 
 comment:
   layout: "reach, diff, files"

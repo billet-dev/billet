@@ -1,6 +1,7 @@
 package alloc
 
 import (
+	"cmp"
 	"context"
 	"database/sql"
 	"errors"
@@ -74,6 +75,10 @@ type BrowserSessionRequest struct {
 type BrowserStarted struct {
 	Launch, Product, Identity  string
 	RestoreMillis, StartMillis int64
+	// Passkeys is what the start found of its Chrome's passkeys (#2452), empty for could-not-tell,
+	// asked for in round PasskeysRound of its golden's.
+	Passkeys      workspace.GoldenPasskeys
+	PasskeysRound int64
 }
 
 // CreateBrowserSession admits a session against its application's quotas, places and
@@ -143,7 +148,7 @@ func (a *Allocator) createSessionTx(ctx context.Context, tx *sql.Tx, req Browser
 				return err
 			}
 
-			if !enforced.yes {
+			if !enforced.perhaps() {
 				return enforced.refusal()
 			}
 		}
@@ -181,6 +186,14 @@ func (a *Allocator) createSessionTx(ctx context.Context, tx *sql.Tx, req Browser
 			// what its repository's workspaces were admitted for.
 			return fmt.Errorf("%w: golden %s is a repository's, and a session starts only from a browser golden",
 				ErrBrowserRefused, golden.ID)
+		}
+
+		// A PERSON'S SESSION ONLY WHERE ITS CHROME REFUSES PASSKEYS (#2452), as far as is known: no
+		// room for it on this golden, so its caller tries another before it answers.
+		if req.Interactive {
+			if err := goldenTakesPeople(golden); err != nil {
+				return fmt.Errorf("%w (%w)", ErrNoCapacity, err)
+			}
 		}
 
 		matching, other, err := goldenFingerprintHosts(ctx, q, golden)
@@ -239,14 +252,20 @@ func (a *Allocator) createSessionTx(ctx context.Context, tx *sql.Tx, req Browser
 		enforcing := false
 
 		// starting says a host that will run this golden and enforce a list once it has started is
-		// live (#2279), at the enforcing wire, at an offered site, of the golden's provider: one whose
-		// compute is browser sessions alone that has not yet said it runs them (its store, unsaid
+		// live (#2279), at the enforcing wire, at an offered site, of the golden's provider: one that
+		// has not yet said it runs them and is starting (browsersStarting; its store, unsaid
 		// until then, may be the golden's), or one that says so, on the golden's store, not yet asked
 		// its fingerprint for the golden since it registered. A listed session's golden that no
 		// enforcing host could run waits for it, never answering ErrNoEnforcingHost, which a walk of
 		// goldens turns into a 501; a host asked that answered another fingerprint is the stale
 		// golden's answer, never a wait.
 		starting := false
+
+		// comingBack says a host that ran sessions from the golden's store until it registered again, and did
+		// not answer another fingerprint, is starting: the golden may be its own, so it is not stale for that
+		// long (restartWithin), whether or not the session has a list. A host that has yet to run its first
+		// session keeps no golden from stale, since nothing bounds how long it may take.
+		comingBack := false
 
 		// couldOn says a host of fingerprints could run this golden, room, its own address and its
 		// wire aside.
@@ -279,9 +298,17 @@ func (a *Allocator) createSessionTx(ctx context.Context, tx *sql.Tx, req Browser
 			func(n nodeRow, c workspaceCaps) bool {
 				could := couldOn(func(node string) bool { return matching[node] }, n, c)
 				enforcing = enforcing || (could && a.enforces(n.provider) && n.wire >= BrowserHostsWireVersion)
+
+				if store, before := a.restarted.before(n.name, a.now()); before && !c.browsers && !other[n.name] {
+					// ON WHAT IT RAN BEFORE, but for the store where it names one now.
+					c := workspaceCaps{browsers: true, store: cmp.Or(c.store, store)}
+					comingBack = comingBack || couldOn(func(string) bool { return true }, n, c)
+				}
+
 				if !could && a.enforces(n.provider) && n.wire >= BrowserHostsWireVersion && a.browserSiteOffered(n.site) &&
 					n.provider == golden.Provider && (golden.Shared || present[n.name]) {
-					unready := !c.browsers && !n.provider.RunsJobs() && (c.store == "" || c.store == golden.StoreID)
+					store, coming := a.browsersStarting(n, c.store)
+					unready := !c.browsers && coming && (store == "" || store == golden.StoreID)
 					// ASKED ONLY WHERE IT WILL BE: an alias golden's fingerprint is asked of a host at
 					// GoldenFingerprintWireVersion or newer, a pinned one's of any, as the workspace
 					// controller asks them, so a host never asked is no wait.
@@ -313,13 +340,46 @@ func (a *Allocator) createSessionTx(ctx context.Context, tx *sql.Tx, req Browser
 		// listed session's want of a host that enforces its list: a stale golden is one no host of
 		// its fingerprint could run, whatever wire it is at.
 		anyFingerprint := func(string) bool { return true }
-		if !ok && a.goldenStale(ctx, tx, golden, other, func(n nodeRow, c workspaceCaps) bool {
-			return couldOn(anyFingerprint, n, c)
-		}, func(n nodeRow, c workspaceCaps) bool {
-			return couldOn(anyFingerprint, n, c) && a.guestAdmits(c) && n.wire >= minWire
-		}) {
+
+		stale := false
+		if !ok && !comingBack {
+			stale, err = a.goldenStale(ctx, tx, golden, other, func(n nodeRow, c workspaceCaps) bool {
+				return couldOn(anyFingerprint, n, c)
+			}, func(n nodeRow, c workspaceCaps) bool {
+				return couldOn(anyFingerprint, n, c) && a.guestAdmits(c) && n.wire >= minWire
+			})
+			if err != nil {
+				return err
+			}
+		}
+
+		if stale {
 			return fmt.Errorf("%w (%w) for a browser session of golden %s: %s", ErrNoCapacity, ErrGoldenStale,
 				golden.ID, staleGoldenWords(golden))
+		}
+
+		if !ok && hosts != nil && !enforcing && !starting {
+			// OR ONE THAT RUNS THEM AND TAKES NONE NOW (#2256), held to what the placement would hold it
+			// to and its return cannot change; its fingerprint is asked when it is back, where it will be.
+			starting, err = a.enforcingHostAwayTx(ctx, tx, func(n ledgerdb.ListGuestHostsNotPlaceableRow) bool {
+				kind := config.ProviderKind(n.Provider)
+				if kind != golden.Provider || n.GoldenStore != golden.StoreID || (!golden.Shared && !present[n.Name]) ||
+					int(n.WireVersion) < minWire || !strict.admits(n.Name) || !a.allowsGuestOS(n.Name, config.GuestLinux) ||
+					(!golden.PinnedImage() && n.WireVersion < GoldenFingerprintWireVersion) {
+					return false
+				}
+
+				if !fitsBackendLife(kind, req) {
+					tooLong = true
+
+					return false
+				}
+
+				return true
+			})
+			if err != nil {
+				return err
+			}
 		}
 
 		if !ok && tooLong {
@@ -504,8 +564,12 @@ func (a *Allocator) admitSessionTx(ctx context.Context, q state.WriteOps, applic
 	return app.Quotas.AdmitSession(int(open), starts, now)
 }
 
+// passkeysReleasedBy is who asks the release of a session its golden's Chrome refuses a person.
+const passkeysReleasedBy = "billet browser session controller"
+
 // MarkBrowserStarted records what a session's start proved, once its compute is
-// recorded running: the session runs, and its CDP endpoint may be reached.
+// recorded running: the session runs, and its CDP endpoint may be reached; or, an
+// interactive one whose Chrome does not refuse passkeys, its release is asked instead.
 func (a *Allocator) MarkBrowserStarted(ctx context.Context, id string, epoch int64, started BrowserStarted) error {
 	return a.moveSession(ctx, id, epoch, func(q state.WriteOps, s *browser.Session) error {
 		if s.State != browser.StateStarting {
@@ -519,6 +583,23 @@ func (a *Allocator) MarkBrowserStarted(ctx context.Context, id string, epoch int
 
 		if c.Phase != workspace.PhaseRunning {
 			return fmt.Errorf("%w: session %s's compute is %s, not running", ErrBadTransition, id, c.Phase)
+		}
+
+		// AN INTERACTIVE SESSION WHOSE CHROME DOES NOT REFUSE PASSKEYS NEVER RUNS (#2452): it stays
+		// starting and is released, which ends it failed on its compute's proof, saying why.
+		err = recordGoldenPasskeysTx(ctx, q, s, started)
+		if notRefused, ok := errors.AsType[*PasskeysNotRefused](err); ok {
+			if s.Request != browser.RequestRelease {
+				s.Request, s.Reason = browser.RequestRelease, browser.ReleasePasskeysNotRefused
+				s.RequestedBy, s.RequestedAt = passkeysReleasedBy, a.now()
+				s.Detail = strings.TrimPrefix(notRefused.Error(), "alloc: ")
+			}
+
+			return nil
+		}
+
+		if err != nil {
+			return err
 		}
 
 		at := a.now()
@@ -569,7 +650,12 @@ func (a *Allocator) RequestBrowserRelease(ctx context.Context, id string, reason
 			// activity committed since the caller read the session moves it on, and the
 			// timeout recorded is the one due now, which may have changed meanwhile.
 			if timeoutReason(reason) {
-				due, ok := s.Due(a.now())
+				node, err := nodeContactTx(ctx, q, s.ComputeID)
+				if err != nil {
+					return err
+				}
+
+				due, ok := s.Due(a.now(), node)
 				if !ok {
 					return errNoLongerDue
 				}
@@ -624,6 +710,40 @@ var errNoLongerDue = errors.New("alloc: the timeout is no longer due")
 func timeoutReason(reason browser.ReleaseReason) bool {
 	return reason == browser.ReleaseIdleTimeout || reason == browser.ReleaseAbsoluteTimeout ||
 		reason == browser.ReleaseFailedStart
+}
+
+// SessionNodeContact is whether s's node is in contact, and since when, as this ledger holds it.
+func (a *Allocator) SessionNodeContact(ctx context.Context, s browser.Session) (browser.NodeContact, error) {
+	var out browser.NodeContact
+
+	err := a.db.View(ctx, func(q querier) error {
+		var err error
+		out, err = nodeContactTx(ctx, state.ReadQueries(q), s.ComputeID)
+
+		return err
+	})
+
+	return out, err
+}
+
+// nodeContactTx reads the contact of the node a compute was placed on. A node the ledger does
+// not hold is out of contact.
+func nodeContactTx(ctx context.Context, q state.ReadOps, compute string) (browser.NodeContact, error) {
+	row, err := q.ReadComputeNodeContact(ctx, compute)
+	if errors.Is(err, sql.ErrNoRows) {
+		return browser.NodeContact{}, nil
+	}
+
+	if err != nil {
+		return browser.NodeContact{}, fmt.Errorf("alloc: read the contact of compute %s's node: %w", compute, err)
+	}
+
+	since, err := time.Parse(timestampFormat, row.LastSeenAt)
+	if err != nil {
+		return browser.NodeContact{}, fmt.Errorf("alloc: read when compute %s's node last registered: %w", compute, err)
+	}
+
+	return browser.NodeContact{Live: row.Live == 1, Since: since}, nil
 }
 
 // RecordBrowserActivity moves a session's last activity forward to at, while it is
@@ -748,6 +868,7 @@ func setSessionTx(ctx context.Context, q state.WriteOps, s browser.Session) erro
 		ReleaseReason: string(s.Reason), RequestedBy: s.RequestedBy, RequestedAt: stampOrEmpty(s.RequestedAt),
 		RestoreMs: s.RestoreMillis, StartMs: s.StartMillis, StartedAt: stampOrEmpty(s.StartedAt),
 		EndedAt: stampOrEmpty(s.EndedAt), Detail: boundDetail(s.Detail),
+		PasskeysNotRefused: boolInt(s.PasskeysNotRefused),
 	})
 	if err != nil {
 		return fmt.Errorf("alloc: write browser session %s: %w", s.ID, err)
@@ -876,7 +997,8 @@ func sessionFrom(r *ledgerdb.BrowserSession) browser.Session {
 	s := browser.Session{
 		ID: r.ID, ApplicationID: r.ApplicationID, KeyID: r.KeyID, ContextID: r.ContextID,
 		Persist: r.Persist == 1, FromVersion: r.FromVersion, KeepAliveRun: r.KeepAliveRun, Strict: r.StrictEgress == 1,
-		Interactive: r.Interactive == 1, GoldenID: r.GoldenID, State: browser.State(r.State), Epoch: r.Epoch,
+		PasskeysNotRefused: r.PasskeysNotRefused == 1,
+		Interactive:        r.Interactive == 1, GoldenID: r.GoldenID, State: browser.State(r.State), Epoch: r.Epoch,
 		ComputeID: r.ComputeID, Asked: r.Asked, Learn: r.Learn == 1, Identity: r.Identity, Launch: r.Launch,
 		Product: r.Product, IdleTimeout: time.Duration(r.IdleTimeoutS) * time.Second,
 		Deadline: parseStamp(r.Deadline), StartBy: parseStamp(r.StartBy),

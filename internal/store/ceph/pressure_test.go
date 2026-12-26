@@ -97,7 +97,7 @@ func TestUnderPressureTheGenerationsUnusedLongestGoFirst(t *testing.T) {
 		recent: "a generation used inside pressureIdle",
 		held:   "a generation an active record names",
 	} {
-		if !f.images[g.handle] || f.ranWith("rm", g.handle) {
+		if !f.images[g.handle] || generationRemoved(f, g.handle) {
 			t.Errorf("pressure removed %s (%s)", why, g.handle)
 		}
 		if _, ok := f.metadata[c.cacheIndex()][pointerKey(g.key)]; !ok {
@@ -105,8 +105,8 @@ func TestUnderPressureTheGenerationsUnusedLongestGoFirst(t *testing.T) {
 		}
 	}
 
-	order := []int{f.callIndex("rm", oldest.handle), f.callIndex("rm", older.handle),
-		f.callIndex("rm", restored.handle)}
+	order := []int{f.callIndex("trash", "mv", oldest.handle), f.callIndex("trash", "mv", older.handle),
+		f.callIndex("trash", "mv", restored.handle)}
 	if order[0] < 0 || order[1] < 0 || order[2] < 0 || order[0] > order[1] || order[1] > order[2] {
 		t.Errorf("pressure removed the generations last used three days, two hours and ninety minutes ago "+
 			"at calls %v: least recently used first, by the latest of any record's use", order)
@@ -212,8 +212,10 @@ func TestAGenerationPressureDidNotRemoveWaitsItsTurn(t *testing.T) {
 	t.Parallel()
 
 	for name, tc := range map[string]struct {
-		verb    string
-		answer  error
+		verb   string
+		answer error
+		// held says a clone reads the generation.
+		held    bool
 		wantErr string
 	}{
 		"its removal fails": {
@@ -222,8 +224,7 @@ func TestAGenerationPressureDidNotRemoveWaitsItsTurn(t *testing.T) {
 			wantErr: "Input/output",
 		},
 		"a child still reads it": {
-			verb:   "rm",
-			answer: cacheExitError{code: 39, message: "exit status 39: rbd: image has children: (39) Directory not empty"},
+			held: true,
 		},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -237,7 +238,12 @@ func TestAGenerationPressureDidNotRemoveWaitsItsTurn(t *testing.T) {
 			stuck := expiredGeneration(threeDays, 'a')
 			attempts := 0
 			run := func(ctx context.Context, bin string, args []string) ([]byte, error) {
-				if slices.Contains(args, tc.verb) && slices.Contains(args, stuck) {
+				if tc.held && slices.Contains(args, "children") && slices.Contains(args, stuck) {
+					attempts++
+
+					return []byte(`[{"pool":"billet-cache","image":"cache-v-1","id":"3f4f","trash":true}]`), nil
+				}
+				if !tc.held && slices.Contains(args, tc.verb) && slices.Contains(args, stuck) {
 					attempts++
 
 					return nil, tc.answer
@@ -469,7 +475,7 @@ func TestPressureLeavesACandidateWhosePublicationMayComplete(t *testing.T) {
 			if !report.Pressed() || report.Evicted != evicted {
 				t.Errorf("report = %+v, want the pool pressed and %d evicted", report, evicted)
 			}
-			if !f.images[candidate] || f.ranWith("rm", candidate) {
+			if !f.images[candidate] || generationRemoved(f, candidate) {
 				t.Errorf("pressure removed a candidate whose publication may complete: %+v", report)
 			}
 		})
@@ -520,7 +526,7 @@ func TestPressureTakesOnlyTheLineageItProvedPublished(t *testing.T) {
 	if f.images[behind] || report.Evicted != 1 {
 		t.Errorf("pressure kept a generation of the lineage it proved published: %+v", report)
 	}
-	if !f.images[forgotten] || f.ranWith("rm", forgotten) {
+	if !f.images[forgotten] || generationRemoved(f, forgotten) {
 		t.Error("pressure took a generation it proved published longer ago than it remembers")
 	}
 
@@ -642,7 +648,7 @@ func TestAPoolFillThatCannotBeReadEvictsNothing(t *testing.T) {
 			if err == nil || !strings.Contains(err.Error(), tc.want) {
 				t.Fatalf("EvictUnderPressure = %v, want an error saying %q", err, tc.want)
 			}
-			if report.Evicted != 0 || !f.images[handle] || f.ranWith("rm", handle) {
+			if report.Evicted != 0 || !f.images[handle] || generationRemoved(f, handle) {
 				t.Errorf("a fill that could not be read removed a generation: %+v", report)
 			}
 		})
