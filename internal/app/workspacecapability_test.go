@@ -309,3 +309,27 @@ func TestANodeSaysItsRunnersStartColdOnlyOnProof(t *testing.T) {
 		}
 	}
 }
+
+// storeless is a backend whose golden store cannot say what it is.
+type storeless struct{ coldHost }
+
+func (storeless) StoreID(context.Context) (string, error) {
+	return "", errors.New("ceph fsid timed out")
+}
+
+// A NODE WHOSE STORE CANNOT SAY WHAT IT IS SAYS NOTHING, its cold runners included (#2498): a capability that names no
+// store is refused for good where the node declares its cluster, and never takes up the store it finds later.
+func TestANodeWhoseStoreIsUnreadSaysNothingOfItsRunnersEither(t *testing.T) {
+	t.Parallel()
+
+	p, err := simulated.New("deployment-a")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	for name, gate := range map[string]error{"cold": provider.ErrRunnerForkUnsupported, "ordinary": nil} {
+		if c := NodeWorkspaceCapability(t.Context(), storeless{coldHost{p, gate}}, slog.New(slog.DiscardHandler)); c != nil {
+			t.Errorf("a %s node whose store is unread says %+v, want nothing", name, c)
+		}
+	}
+}

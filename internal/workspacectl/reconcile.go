@@ -522,9 +522,9 @@ func (c *Controller) remove(ctx context.Context, g workspace.Golden) error {
 		}
 
 		res, _, err := c.Ask(ctx, node, nodeapi.CommandGoldenRemove, nodeapi.WorkspaceCommand{
-			Snapshot: g.Snapshot, Golden: goldenEvidence(g),
-			// ONLY TO A PROCESS ON THE GOLDEN'S OWN PROVIDER: one registered on another since it was read above
-			// may answer done having removed nothing.
+			// ONLY A PROCESS ON THE GOLDEN'S OWN PROVIDER REMOVES IT, and the node is asked for it by name too: one
+			// on another may answer done having removed nothing.
+			Snapshot: g.Snapshot, Golden: goldenEvidence(g), Provider: g.Provider,
 		}, nodeplane.WorkspaceDispatch{Incarnation: target.Incarnation, Provider: g.Provider})
 		if err != nil {
 			errs = append(errs, fmt.Errorf("remove the copy on %s: %w", node, err))

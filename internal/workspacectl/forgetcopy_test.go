@@ -4,6 +4,7 @@ import (
 	"errors"
 	"log/slog"
 	"maps"
+	"slices"
 	"strings"
 	"testing"
 
@@ -105,6 +106,10 @@ func TestAGoldensCopyOnAMovedHostGoesOnAnOperatorsWord(t *testing.T) {
 	if want := map[string]nodeplane.WorkspaceDispatch{netHost: fence, other: fence}; g.Provider != fence.Provider ||
 		!maps.Equal(wire.removals, want) {
 		t.Fatalf("asked to remove a copy: %v, want %v", wire.removals, want)
+	}
+
+	if want := []config.ProviderKind{g.Provider, g.Provider}; !slices.Equal(wire.removalOf, want) {
+		t.Fatalf("the removals named %v to their nodes, want %v", wire.removalOf, want)
 	}
 
 	copies, err := a.GoldenCopies(ctx, g.ID)
