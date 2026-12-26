@@ -1255,7 +1255,7 @@ func (h *hub) dispatch(ctx context.Context, v *viewer, ev inputTarget, method st
 	p, _ := params.(map[string]any) //nolint:errcheck // text is no gesture's, and is none here
 
 	if !h.settleGestures(v, ev, method, p, func(g gesture) bool {
-		wrote, _ := send(g.method, g.end) //nolint:errcheck // one not written is owed still
+		wrote, _ := send(g.method, notBefore(g.end, g.at)) //nolint:errcheck // one not written is owed still
 
 		return wrote
 	}) {
@@ -1270,7 +1270,7 @@ func (h *hub) dispatch(ctx context.Context, v *viewer, ev inputTarget, method st
 	}
 
 	if p != nil {
-		params = h.masked(ev, method, p)
+		params = h.masked(ev, method, notBefore(p, h.lastAt(ev, method, p)))
 	}
 
 	wrote, err := send(method, params)
@@ -1499,8 +1499,32 @@ func writeViewer(conn net.Conn, v *viewer) {
 
 // readViewer reads v's frames until the connection ends or v does, acting on what v may
 // send. An ended v's reader is woken by a deadline, never a close, so its writer can
-// still send what must arrive.
+// still send what must arrive. What v sends is acted on in the order it came, beside the
+// reading, and all of it is over when readViewer returns.
 func readViewer(ctx context.Context, conn net.Conn, h *hub, v *viewer) {
+	queue, acted := newInputQueue(v.done), make(chan struct{})
+	began, touches := time.Now(), touchClock{}
+
+	go func() {
+		defer close(acted)
+
+		for in, ok := queue.take(); ok; in, ok = queue.take() {
+			if in.act != nil {
+				in.act()
+			} else {
+				h.dispatch(ctx, v, in.target, in.method, in.params)
+			}
+		}
+	}()
+
+	// WHAT CAME BEFORE THE CONNECTION'S END is still acted on, as what a person typed last before
+	// closing the view is; what an ended viewer left waiting is not, but for
+	// the lifts of keys its queue keeps.
+	defer func() {
+		queue.close()
+		<-acted
+	}()
+
 	go func() {
 		<-v.done
 
@@ -1532,14 +1556,14 @@ func readViewer(ctx context.Context, conn net.Conn, h *hub, v *viewer) {
 			}
 
 			if decodeStrict(payload, &s) == nil {
-				h.choose(v, s.ID)
+				queue.put(queuedInput{act: func() { h.choose(v, s.ID) }})
 			}
 
 			continue
 		}
 
 		if kind == kindAnswer {
-			h.answerDialog(ctx, v, payload)
+			queue.put(queuedInput{act: func() { h.answerDialog(ctx, v, payload) }})
 
 			continue
 		}
@@ -1549,8 +1573,39 @@ func readViewer(ctx context.Context, conn net.Conn, h *hub, v *viewer) {
 			continue
 		}
 
-		h.dispatch(ctx, v, target, method, params)
+		// WHEN IT CAME, not when its turn does: Chrome reads a flick's speed from its moves' times, and
+		// those that waited are sent at none of the finger's (#2600).
+		if p, ok := params.(map[string]any); ok && kind == kindTouch {
+			p["timestamp"] = float64(touches.at(p, time.Now(), time.Since(began)).UnixMicro()) / 1e6
+		}
+
+		queue.put(queuedInput{target: target, method: method, params: params})
 	}
+}
+
+// touchClock says when each of a touch's events came: by the wall clock at its first finger, and by what
+// has passed since for the rest, as the clock may be set while a finger is down.
+type touchClock struct {
+	wall time.Time
+	up   time.Duration
+}
+
+// at is the time of touch, an event that came at wall, up after its viewer.
+func (c *touchClock) at(touch map[string]any, wall time.Time, up time.Duration) time.Time {
+	points, _ := touch["touchPoints"].([]map[string]any) //nolint:errcheck // none is no first finger
+
+	if c.wall.IsZero() {
+		c.wall, c.up = wall, up
+	}
+
+	at := c.wall.Add(up - c.up)
+
+	// THE LAST FINGER IS UP, and the next touch may begin with two.
+	if len(points) == 0 {
+		c.wall = time.Time{}
+	}
+
+	return at
 }
 
 // connSet is a server's accepted connections: closed with its listener when its

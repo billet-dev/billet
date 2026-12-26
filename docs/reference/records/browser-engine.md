@@ -60,6 +60,8 @@ After signing in to a site on `127.0.0.1`, storing local storage, IndexedDB and 
 - **A pack.** After a sign-in, a password offer and an address offer whose answer the site recorded, Login Data's `logins` and Web Data's `autofill` and `addresses` hold no rows, read before the pack is made; the pack, 29 KB of 34 entries, holds only allowlisted files and no Login Data or Web Data; a second save answers the same pack; and a new engine restores it, signed in with both cookies, local storage and IndexedDB back.
 - **On another host.** The same pack, written to a file by one container and restored by a second with another host name, is signed in with its stores back.
 
+And on 2026-12-24, in a container with four processors, `realscroll_test.go` (#2600), which CI does not run: 180 turns of a wheel at 60 a second, a slider's drag, a drag and drop, a drawn path and a flick, on a page that keeps up and on one busy for 90 ms of every frame. The last turn was handled 42 ms and 443 ms after it was sent. With nothing joined it was 2.9 s, and on the busy page 126 of the 180 turns had been handled when the test stopped waiting at 30 s. The path had 60 points of 60 moves on the page that keeps up and 12 on the busy one, ending at the same place. Over nine flicks on the page that keeps up, a finger's 300 px scrolled 613 to 809 px, and 538 to 710 px with nothing joined.
+
 The engine's other tests run on every platform in CI, and its vsock listener's on the shared host's loopback transport (`vsock_loopback`).
 
 The pack's listing:

@@ -152,6 +152,8 @@ Measured on 2026-12-23 with a 1280x800 window and 2 processors, which is what a 
 
 So 1.5 costs pictures: about half as many a second while the whole page moves, as in a fast scroll or a video, and about 25 ms more on a key. These times are the browser's alone, without the network. They were taken in a container: no real MicroVM was measured, whose processor falls to its baseline once its burst is spent.
 
+On one processor the pictures are fewer still: on a page of photographs scrolled at 1280x800 on 2026-12-24, 12 to 14 a second at scale 1 and 3 to 4 at scale 2, against 28 and 7 to 8 on two ([#2600](https://github.com/billet-dev/billet/issues/2600)). A page that cannot keep up with a scroll moves in fewer, larger steps, and in those runs it stopped within two seconds of the person.
+
 - **More than 1.5 is worse at this window**: the picture is no larger, and the browser draws more to make it. For another window, keep the longer side of the page's own area, in CSS pixels, times the scale to about 1920.
 - **Sites see it**, as `devicePixelRatio`.
 
