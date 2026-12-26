@@ -56,8 +56,9 @@ type Host interface {
 	// cannot enter through either version while the swap is underway.
 	HideBinary(ctx context.Context) error
 
-	// BinaryHidden reports whether the installed executable is proved gone.
-	BinaryHidden() bool
+	// BinaryHidden reports whether the installed executable is gone, and an error where that
+	// cannot be told.
+	BinaryHidden() (bool, error)
 
 	// PrepareImages puts a guest generation the candidate's contract accepts in
 	// the cluster for every image this host's microVM tiers boot, or does nothing
@@ -646,8 +647,19 @@ func rollBack(ctx context.Context, req Request, log *slog.Logger, cause error) e
 
 	// HIDDEN BEFORE ITS STEP IS RECORDED, so a run that died between the two left a journal
 	// that says nothing was stopped about a host with no billet to start.
-	// An upgrade that touched nothing restores nothing.
-	if j.Reached(StepStopped) || !j.Untouched && host.BinaryHidden() {
+	// An upgrade that touched nothing restores nothing. ONE THAT CANNOT TELL DECIDES NOTHING:
+	// a rollback recorded without the binary is never tried again.
+	restore := j.Reached(StepStopped)
+	if !restore && !j.Untouched {
+		hidden, err := host.BinaryHidden()
+		if err != nil {
+			return cordon("reading whether the previous binary was hidden", err)
+		}
+
+		restore = hidden
+	}
+
+	if restore {
 		if err := host.RestorePreserved(ctx, j.Dir); err != nil {
 			return cordon("restoring the previous binary, units and configuration", err)
 		}

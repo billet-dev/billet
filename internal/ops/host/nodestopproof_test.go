@@ -2,12 +2,16 @@ package host
 
 import (
 	"context"
+	"errors"
+	"io/fs"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
 	"github.com/billet-dev/billet/internal/config"
+	"github.com/billet-dev/billet/internal/durablefile"
 	"github.com/billet-dev/billet/internal/hostupgrade"
 	"github.com/billet-dev/billet/internal/lifeops"
 	"github.com/billet-dev/billet/internal/nodeending"
@@ -266,6 +270,62 @@ func TestTheUpgradeWithdrawsOnlyItsOwnDrainRequest(t *testing.T) {
 	}
 }
 
+// A REQUEST IS THERE WHOLE OR NOT AT ALL, and only a small regular file is read back as one.
+func TestADrainRequestIsPublishedWholeAndReadBounded(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "drain")
+	full := errors.New("no space left on device")
+	disk := durablefile.Installer{SyncFile: func(*os.File) error { return full }}
+
+	if err := publishNodeDrain(disk, path, "ours\n"); !errors.Is(err, full) {
+		t.Errorf("publishNodeDrain = %v, want the disk's refusal", err)
+	}
+	if _, err := os.Lstat(path); !errors.Is(err, fs.ErrNotExist) {
+		t.Errorf("a request that was never whole is there: %v", err)
+	}
+
+	large := strings.Repeat("x", maxNodeDrainRequest+1)
+	writeFile(t, path, large, 0o644)
+	if err := withdrawNodeDrain(path, large); err == nil {
+		t.Error("a request larger than any was read whole")
+	}
+
+	link := filepath.Join(t.TempDir(), "drain")
+	writeFile(t, path, "ours\n", 0o644)
+	if err := os.Symlink(path, link); err != nil {
+		t.Fatal(err)
+	}
+	if err := withdrawNodeDrain(link, "ours\n"); err == nil {
+		t.Error("a request was read through a link")
+	}
+}
+
+// THE BINARY IS HIDDEN ONLY ONCE THE DISK HAS IT SO, whether it is there or gone already.
+func TestTheBinaryIsHiddenOnTheDisk(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "billet")
+	writeFile(t, path, "a billet", 0o755)
+
+	var synced []string
+	fail := errors.New("input/output error")
+	disk := durablefile.Installer{SyncDir: func(dir string) error {
+		synced = append(synced, dir)
+
+		return fail
+	}}
+
+	for range 2 {
+		if err := hideBinary(disk, path); !errors.Is(err, fail) {
+			t.Errorf("hideBinary = %v, want the disk's refusal", err)
+		}
+	}
+
+	if want := []string{filepath.Dir(path), filepath.Dir(path)}; !slices.Equal(synced, want) {
+		t.Errorf("it flushed %v, want %v", synced, want)
+	}
+	if _, err := os.Lstat(path); !errors.Is(err, fs.ErrNotExist) {
+		t.Errorf("the binary is still there: %v", err)
+	}
+}
+
 // A HOST THAT BOOTS NO GUEST IMAGES IS NOT DRAINED FOR ONE: a run that carries on a journal from
 // before the question was asked still lets a node with remote compute hand over.
 func TestAnUpgradeDrainsNoNodeWithoutGuestImages(t *testing.T) {
@@ -362,8 +422,12 @@ func TestACarriedOnUpgradeAsksForNoDrainWithItsServerStopped(t *testing.T) {
 			if stopped := h.verbs(t) != ""; stopped == tc.wantErr {
 				t.Errorf("systemctl was asked %q", h.verbs(t))
 			}
-			if _, err := os.Stat(nodeDrainRequestFile); (err == nil) != tc.anothers {
-				t.Errorf("after the stop, another's request is there: %v (%v)", err == nil, err)
+			body, err = os.ReadFile(nodeDrainRequestFile)
+			if tc.anothers && (err != nil || string(body) != "drain\n") {
+				t.Errorf("another operation's request is %q, %v, want it kept", body, err)
+			}
+			if !tc.anothers && !errors.Is(err, fs.ErrNotExist) {
+				t.Errorf("a drain request was left: %q, %v", body, err)
 			}
 		})
 	}

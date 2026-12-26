@@ -2400,31 +2400,34 @@ func preservedPaths() []string {
 }
 
 // HideBinary removes the installed executable.
-func (h *systemdHost) HideBinary(_ context.Context) error { return hideInstalledBinary() }
+func (h *systemdHost) HideBinary(_ context.Context) error {
+	return hideBinary(durablefile.Installer{}, installedBinary)
+}
 
-// hideInstalledBinary removes the installed executable, on the disk before the journal says so:
-// after a power loss that brought it back, a node could start behind a step that says none can.
-func hideInstalledBinary() error {
-	if err := os.Remove(installedBinary); err != nil && !os.IsNotExist(err) {
-		return fmt.Errorf("hide %s: %w", installedBinary, err)
+// hideBinary removes an executable, on the disk before the journal says so: after a power loss
+// that brought it back, a node could start behind a step that says none can.
+func hideBinary(disk durablefile.Installer, path string) error {
+	if err := os.Remove(path); err != nil && !os.IsNotExist(err) {
+		return fmt.Errorf("hide %s: %w", path, err)
 	}
 
-	if err := (durablefile.Installer{}).SyncDirectory(filepath.Dir(installedBinary)); err != nil {
-		return fmt.Errorf("hide %s: %w", installedBinary, err)
+	if err := disk.SyncDirectory(filepath.Dir(path)); err != nil {
+		return fmt.Errorf("hide %s: %w", path, err)
 	}
 
 	return nil
 }
 
 // BinaryHidden reports whether the installed executable is gone.
-func (h *systemdHost) BinaryHidden() bool { return installedBinaryGone() }
+func (h *systemdHost) BinaryHidden() (bool, error) { return installedBinaryGone() }
 
-// installedBinaryGone is true only of a file proved absent: what follows overwrites the host's
-// files with the preserved ones.
-func installedBinaryGone() bool {
+func installedBinaryGone() (bool, error) {
 	_, err := os.Lstat(installedBinary)
+	if errors.Is(err, os.ErrNotExist) {
+		return true, nil
+	}
 
-	return errors.Is(err, os.ErrNotExist)
+	return false, err
 }
 
 // Fence makes already-open operator handles refuse transactions.

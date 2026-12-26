@@ -12,6 +12,7 @@ import (
 	"github.com/billet-dev/billet/internal/cli"
 
 	"github.com/billet-dev/billet/internal/config"
+	"github.com/billet-dev/billet/internal/durablefile"
 	"github.com/billet-dev/billet/internal/hostupgrade"
 	"github.com/billet-dev/billet/internal/lifeops"
 	"github.com/billet-dev/billet/internal/lifeops/launchd"
@@ -171,10 +172,12 @@ func (h *launchdHost) preservedPaths() []string {
 // REMOVING THE FILE THIS PROCESS IS RUNNING FROM IS FINE ON macOS: the inode
 // lives until the last process holding it exits, which is this updater, after
 // it has put a replacement under the same name.
-func (h *launchdHost) HideBinary(_ context.Context) error { return hideInstalledBinary() }
+func (h *launchdHost) HideBinary(_ context.Context) error {
+	return hideBinary(durablefile.Installer{}, installedBinary)
+}
 
 // BinaryHidden reports whether the installed executable is gone.
-func (h *launchdHost) BinaryHidden() bool { return installedBinaryGone() }
+func (h *launchdHost) BinaryHidden() (bool, error) { return installedBinaryGone() }
 
 // ProveDrained has nothing to ask: a tart pull boots nothing.
 func (h *launchdHost) ProveDrained(context.Context, bool) error { return nil }

@@ -42,6 +42,7 @@ type fakeHost struct {
 	// byRecord is what each ProveDrained was told, and hidden what BinaryHidden answers.
 	byRecord []bool
 	hidden   bool
+	lookup   error
 	// onStopNode runs as the node is stopped.
 	onStopNode func()
 	// takes is how long an operation sleeps before it answers.
@@ -106,7 +107,7 @@ func (h *fakeHost) ProveDrained(_ context.Context, byRecord bool) error {
 	return h.record("prove-drained")
 }
 
-func (h *fakeHost) BinaryHidden() bool { return h.hidden }
+func (h *fakeHost) BinaryHidden() (bool, error) { return h.hidden, h.lookup }
 
 func (h *fakeHost) StopServer(context.Context) error { return h.record("stop-server") }
 func (h *fakeHost) HideBinary(context.Context) error { return h.record("hide-binary") }
@@ -934,5 +935,26 @@ func TestARollbackPutsBackABinaryItsJournalNeverSaidWasHidden(t *testing.T) {
 				t.Errorf("the rollback did %v, want the binary restored first: %v", h.did, hidden)
 			}
 		})
+	}
+}
+
+// A ROLLBACK THAT CANNOT TELL WHETHER THE BINARY WAS HIDDEN DECIDES NOTHING, and the run after
+// it, which can, puts the binary back.
+func TestARollbackIsNotRecordedUntilTheBinaryIsReadable(t *testing.T) {
+	j := newJournal(t)
+	h := &fakeHost{lookup: errors.New("input/output error"), failAt: "stop-node"}
+
+	if err := run(t, j, h); !errors.Is(err, ErrCordoned) {
+		t.Fatalf("Run = %v, want the host cordoned", err)
+	}
+
+	kept, err := ReadJournal(j.Dir)
+	if err != nil || kept.Step == StepRolledBack || slices.Contains(h.did, "restore-preserved") {
+		t.Fatalf("the journal holds %+v (%v) after %v, want no decision", kept, err, h.did)
+	}
+
+	h = &fakeHost{hidden: true}
+	if err := run(t, kept, h); !errors.Is(err, ErrRolledBack) || !slices.Contains(h.did, "restore-preserved") {
+		t.Errorf("the next run answered %v and did %v, want the binary restored", err, h.did)
 	}
 }

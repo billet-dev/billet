@@ -73,7 +73,11 @@ func requestNodeDrain(path string) error {
 // it from another operation's, and leaves a request that is there already. WHOLE OR NOT AT ALL,
 // since a part of it is one nobody would ever withdraw.
 func requestNodeDrainAs(path, words string) error {
-	_, err := durablefile.Installer{}.InstallNew(filepath.Dir(path), filepath.Base(path), 0o644,
+	return publishNodeDrain(durablefile.Installer{}, path, words)
+}
+
+func publishNodeDrain(disk durablefile.Installer, path, words string) error {
+	_, err := disk.InstallNew(filepath.Dir(path), filepath.Base(path), 0o644,
 		func(w io.Writer) error {
 			_, err := io.WriteString(w, words)
 
