@@ -465,6 +465,32 @@ func TestAWithdrawalThatWasNeverMadeIsNotRenewed(t *testing.T) {
 	}
 }
 
+// NOT AVAILABLE YET IN BILLET'S OWN REPOSITORY: neither the preview nor the signing job goes
+// on there, confirmed and approved or not, and nothing is asked of GitHub or signed.
+func TestNoReleaseOfBilletsIsWithdrawnYet(t *testing.T) {
+	t.Parallel()
+
+	for _, repo := range []string{"billet-dev/billet", "Billet-Dev/Billet"} {
+		f := newWithdrawal(t)
+		before := f.tip(t)
+
+		for _, env := range [][]string{nil, {"CONFIRM=" + f.token(t)}, {"CONFIRM=" + f.token(t), "WITHDRAW=yes"}} {
+			out, err := f.withdraw(t, append(env, "GITHUB_REPOSITORY="+repo)...)
+			if err == nil || out != "withdraw-release: withdrawing a release isn't available yet (#2611)\n" {
+				t.Errorf("%s %v: err = %v, want only that it is not available yet:\n%s", repo, env, err, out)
+			}
+		}
+
+		if f.tip(t) != before {
+			t.Errorf("%s: the channel moved", repo)
+		}
+
+		if calls, err := os.ReadFile(f.calls); err == nil && len(calls) > 0 {
+			t.Errorf("%s: it asked something first:\n%s", repo, calls)
+		}
+	}
+}
+
 // EVERY REFUSAL LEAVES THE CHANNEL WHERE IT WAS, whichever half asked.
 func TestAWithdrawalIsRefusedUnlessEverythingAboutItHolds(t *testing.T) {
 	t.Parallel()

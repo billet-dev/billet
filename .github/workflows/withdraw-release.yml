@@ -5,6 +5,8 @@ name: Withdraw Release
 # changes nothing; the second takes the line the preview ended with. Run again for the
 # same two releases, it renews the statement for ten more days.
 #
+# NOT AVAILABLE YET: scripts/withdraw-release.sh refuses in this repository.
+#
 # release.yml does the signing, because every deployed billet accepts a channel
 # statement from that workflow alone. scripts/withdraw-release.sh holds the rules.
 on:

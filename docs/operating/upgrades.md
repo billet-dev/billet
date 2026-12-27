@@ -55,9 +55,11 @@ A node checks at startup that its absolute `node.state_dir` path leaves room for
 
 ## Withdrawing a release
 
-A published release cannot be changed or taken back, but the `stable` channel can stop naming it ([#2611](https://github.com/billet-dev/billet/issues/2611)). billet's maintainers do that by hand with the `Withdraw Release` workflow, which points the channel back at an earlier published release and marks that one as GitHub's latest. The workflow previews first and then waits for a reviewer to approve it, which stops a withdrawal made by mistake or by something automatic. It does not stop anyone who holds a reviewer's credentials: GitHub cannot tell a reviewer's click from a program signed in as them.
+A published release cannot be changed or taken back, but the `stable` channel can stop naming it ([#2611](https://github.com/billet-dev/billet/issues/2611)). **Withdrawing a release isn't available yet**: the `Withdraw Release` workflow refuses and says so. This section describes what it will do.
 
-**No release is withdrawn with it yet.** The signed statement names the release to go back to, not the one withdrawn. If an older release has been put back on the channel after a newer one, withdrawing the older one would read as a withdrawal of the newer one too, and the workflow does not check for that. The maintainers make no real withdrawal until it refuses that case, at the preview and again right before it signs ([#2619](https://github.com/billet-dev/billet/issues/2619)).
+billet's maintainers will start that workflow by hand. It points the channel back at an earlier published release and marks that one as GitHub's latest. The workflow previews first and then waits for a reviewer to approve it, which stops a withdrawal made by mistake or by something automatic. It does not stop anyone who holds a reviewer's credentials: GitHub cannot tell a reviewer's click from a program signed in as them.
+
+**Why it isn't available yet.** The signed statement names the release to go back to, not the one withdrawn. If an older release has been put back on the channel after a newer one, withdrawing the older one would read as a withdrawal of the newer one too, and the workflow does not check for that. It stays switched off until it refuses that case, at the preview and again right before it signs.
 
 What a withdrawal means depends on where a deployment is:
 

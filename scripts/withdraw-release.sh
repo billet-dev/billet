@@ -49,6 +49,13 @@ fail() {
 	exit 1
 }
 
+# NOT YET FOR BILLET'S OWN CHANNEL, the preview included, whoever starts it: what a
+# withdrawal covers is not checked against everything the channel has named, so one release's
+# could be read as a newer one's. BY THE REPOSITORY'S NAME, which GitHub sets, and never by a
+# setting somebody could leave on.
+[ "$(tr '[:upper:]' '[:lower:]' <<<"$repo")" != billet-dev/billet ] ||
+	fail "withdrawing a release isn't available yet (#2611)"
+
 # A dispatch from another branch would be signed under that branch, which every
 # deployment refuses, and would run that branch's copy of these checks.
 [ "${GITHUB_REF-}" = refs/heads/main ] || fail "run this from main, not '${GITHUB_REF-}'"
