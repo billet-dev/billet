@@ -1,6 +1,8 @@
 package scripts_test
 
 import (
+	"encoding/json"
+	"maps"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -40,8 +42,8 @@ func readCancelWorkflow(t *testing.T) cancelWorkflow {
 		t.Fatalf("parse the workflow: %v", err)
 	}
 
-	if len(w.Jobs["merged"].Steps) != 1 || len(w.Jobs["cancel"].Steps) != 1 {
-		t.Fatal("the workflow's two jobs do not have one step each")
+	if len(w.Jobs) != 2 || len(w.Jobs["merged"].Steps) != 1 || len(w.Jobs["cancel"].Steps) != 1 {
+		t.Fatal("the workflow is not its two jobs of one step each")
 	}
 
 	return w
@@ -65,12 +67,27 @@ func TestOnlyAMergeIntoATestedBranchCancelsItsOwnRun(t *testing.T) {
 		t.Errorf("a merge cancels its run if %q, want %q", w.Jobs["merged"].If, want)
 	}
 
-	if !strings.HasPrefix(w.Jobs["cancel"].If, "github.event.action != 'closed' && ") {
-		t.Errorf("a close also cancels as a push does: %q", w.Jobs["cancel"].If)
+	if want := "github.event.action != 'closed' && " + pr + "head.repo.full_name == github.repository"; w.Jobs["cancel"].If != want {
+		t.Errorf("a push cancels older runs if %q, want %q", w.Jobs["cancel"].If, want)
 	}
 
-	if w.Permissions["pull-requests"] != "read" || w.Permissions["actions"] != "write" {
-		t.Errorf("its token may %q", w.Permissions)
+	env := map[string]string{
+		"GH_TOKEN": "${{ github.token }}",
+		"REPO":     "${{ github.repository }}",
+		"BRANCH":   "${{ " + pr + "head.ref }}",
+		"HEAD_SHA": "${{ " + pr + "head.sha }}",
+	}
+	if got := w.Jobs["cancel"].Steps[0].Env; !maps.Equal(got, env) {
+		t.Errorf("the push's script is given %q, want %q", got, env)
+	}
+
+	env["OWNER"], env["NUMBER"] = "${{ github.repository_owner }}", "${{ "+pr+"number }}"
+	if got := w.Jobs["merged"].Steps[0].Env; !maps.Equal(got, env) {
+		t.Errorf("the merge's script is given %q, want %q", got, env)
+	}
+
+	if want := map[string]string{"actions": "write", "pull-requests": "read"}; !maps.Equal(w.Permissions, want) {
+		t.Errorf("its token may %q, want %q", w.Permissions, want)
 	}
 
 	body, err := os.ReadFile("../.github/workflows/ci.yml")
@@ -95,29 +112,76 @@ func TestOnlyAMergeIntoATestedBranchCancelsItsOwnRun(t *testing.T) {
 }
 
 // fakeCancelGH answers the two lists from files through the caller's own --jq, refuses one
-// whose file is absent, and records each cancel.
+// whose file is absent, and records each cancel. It takes the branch only as a field of its
+// own, which gh encodes.
 const fakeCancelGH = `#!/usr/bin/env bash
 case "$*" in
 "api --paginate -X GET repos/o/r/pulls -f state=open -f head=o:$BRANCH -f per_page=100 --jq "*) f=pulls ;;
-"api --paginate repos/o/r/actions/workflows/ci.yml/runs?branch=$BRANCH&event=pull_request&per_page=100 --jq "*) f=runs ;;
+"api --paginate -X GET repos/o/r/actions/workflows/ci.yml/runs -f branch=$BRANCH -f event=pull_request -f per_page=100 --jq "*) f=runs ;;
 "api --paginate -X GET repos/o/r/actions/workflows/ci.yml/runs -f branch=$BRANCH -f event=pull_request -f head_sha=abc -f per_page=100 --jq "*) f=runs ;;
 "api -X POST repos/o/r/actions/runs/"*"/force-cancel")
-	echo "$4" >>"$FAKE/cancelled"
-	[ ! -f "$FAKE/finished" ]
+	id=${4%/force-cancel}
+	echo "${id##*/}" >>"$FAKE/cancelled"
+	[ ! -f "$FAKE/refused" ]
 	exit
 	;;
+"api repos/o/r/actions/runs/"*" --jq .status") cat "$FAKE/refused"; exit ;;
 *) echo "the fake gh was asked $*" >&2; exit 2 ;;
 esac
 [ -f "$FAKE/$f" ] || { echo "gh: HTTP 502" >&2; exit 1; }
 jq -r "${!#}" "$FAKE/$f"
 `
 
-// runCancelScript runs one job's own script against the fake and answers what it cancelled.
-func runCancelScript(t *testing.T, script, branch, pulls, runs string, finished bool) (string, []byte, error) {
+// ciRun is one run as GitHub lists it: by default an unfinished run of this pull request.
+type ciRun struct {
+	id                        int
+	event, status, sha, owner string
+}
+
+func listRuns(t *testing.T, branch string, runs ...ciRun) string {
+	t.Helper()
+
+	or := func(value, otherwise string) string {
+		if value == "" {
+			return otherwise
+		}
+
+		return value
+	}
+
+	listed := []map[string]any{}
+	for _, r := range runs {
+		listed = append(listed, map[string]any{
+			"id": r.id, "event": or(r.event, "pull_request"), "status": or(r.status, "queued"),
+			"head_sha": or(r.sha, "abc"), "head_branch": branch,
+			"head_repository": map[string]any{"full_name": or(r.owner, "o") + "/r"},
+		})
+	}
+
+	body, err := json.Marshal(map[string]any{"workflow_runs": listed})
+	if err != nil {
+		t.Fatalf("write the runs: %v", err)
+	}
+
+	return string(body)
+}
+
+// cancelCase is one run of a job's own script against the fake. An empty list is one that
+// cannot be read, and refused is the status of a run whose cancel GitHub refuses.
+type cancelCase struct {
+	branch, pulls, runs, refused string
+}
+
+func (c cancelCase) run(t *testing.T, job string) (string, []byte, error) {
 	t.Helper()
 
 	dir := t.TempDir()
-	write := func(file, body string) {
+
+	for file, body := range map[string]string{"pulls": c.pulls, "runs": c.runs, "refused": c.refused} {
+		if body == "" {
+			continue
+		}
+
 		if err := os.WriteFile(filepath.Join(dir, file), []byte(body), 0o600); err != nil {
 			t.Fatalf("write %s: %v", file, err)
 		}
@@ -125,21 +189,9 @@ func runCancelScript(t *testing.T, script, branch, pulls, runs string, finished 
 
 	writeExecutable(t, filepath.Join(dir, "gh"), fakeCancelGH)
 
-	if pulls != "" {
-		write("pulls", pulls)
-	}
-
-	if runs != "" {
-		write("runs", runs)
-	}
-
-	if finished {
-		write("finished", "")
-	}
-
-	cmd := exec.CommandContext(t.Context(), "bash", "-c", script)
+	cmd := exec.CommandContext(t.Context(), "bash", "-c", readCancelWorkflow(t).Jobs[job].Steps[0].Run)
 	cmd.Env = append(os.Environ(), "PATH="+dir+":"+os.Getenv("PATH"), "FAKE="+dir, "REPO=o/r", "OWNER=o",
-		"BRANCH="+branch, "HEAD_SHA=abc", "NUMBER=7", "EVENT=pull_request")
+		"BRANCH="+c.branch, "HEAD_SHA=abc", "NUMBER=7")
 
 	out, runErr := cmd.CombinedOutput()
 
@@ -148,15 +200,13 @@ func runCancelScript(t *testing.T, script, branch, pulls, runs string, finished 
 		t.Fatalf("read what was cancelled: %v", err)
 	}
 
-	return string(got), out, runErr
+	return strings.Join(strings.Fields(string(got)), " "), out, runErr
 }
 
-// A RUN ON MAIN OR A RELEASE BRANCH IS NEVER CANCELLED, by a merge or by a push to a pull
-// request, though GitHub's list held one that was not asked for.
+// A RUN ON MAIN OR A RELEASE BRANCH IS NEVER CANCELLED, whichever event started it, by a
+// merge or by a push to a pull request, though GitHub's list held one not asked for.
 func TestARunOfMainOrAReleaseBranchIsNeverCancelled(t *testing.T) {
 	t.Parallel()
-
-	w := readCancelWorkflow(t)
 
 	for _, job := range []string{"merged", "cancel"} {
 		for _, branch := range []string{"main", "release/v0.92", "topic"} {
@@ -164,93 +214,88 @@ func TestARunOfMainOrAReleaseBranchIsNeverCancelled(t *testing.T) {
 				t.Parallel()
 
 				// At this commit and at another: one job looks for each.
-				runs := `{"workflow_runs":[
-{"id":1,"event":"push","status":"queued","head_sha":"abc","head_branch":"` + branch + `"},
-{"id":2,"event":"push","status":"in_progress","head_sha":"def","head_branch":"` + branch + `"}]}`
+				runs := []ciRun{{id: 1, event: "push"}, {id: 2, event: "push", sha: "def"}}
+				if branch != "topic" {
+					runs = append(runs, ciRun{id: 3}, ciRun{id: 4, sha: "def"})
+				}
 
-				got, out, err := runCancelScript(t, w.Jobs[job].Steps[0].Run, branch, "[]", runs, false)
+				got, out, err := cancelCase{branch: branch, pulls: "[]", runs: listRuns(t, branch, runs...)}.run(t, job)
 				if err != nil {
 					t.Fatalf("it ended %v:\n%s", err, out)
 				}
 
 				if got != "" {
-					t.Errorf("it cancelled %q, a push's run on %s:\n%s", got, branch, out)
+					t.Errorf("it cancelled %q on %s:\n%s", got, branch, out)
 				}
 			})
 		}
 	}
-
-	// A pull request FROM such a branch has runs that carry its name.
-	for _, branch := range []string{"main", "release/v0.92"} {
-		runs := `{"workflow_runs":[{"id":1,"event":"pull_request","status":"queued","head_sha":"abc","head_branch":"` + branch + `"}]}`
-
-		got, out, err := runCancelScript(t, w.Jobs["merged"].Steps[0].Run, branch, "[]", runs, false)
-		if err != nil || got != "" {
-			t.Errorf("a merge from %s cancelled %q (%v):\n%s", branch, got, err, out)
-		}
-	}
 }
 
-// A PUSH TO A PULL REQUEST cancels its older commits' unfinished runs and no others.
-func TestAPushCancelsItsPullRequestsOlderRuns(t *testing.T) {
+// A BRANCH'S NAME CHOOSES NOTHING, whatever it spells.
+func TestABranchsNameCannotChooseTheRunToCancel(t *testing.T) {
 	t.Parallel()
 
-	got, out, err := runCancelScript(t, readCancelWorkflow(t).Jobs["cancel"].Steps[0].Run, "topic", "", `{"workflow_runs":[
-{"id":1,"event":"pull_request","status":"queued","head_sha":"abc","head_branch":"topic"},
-{"id":2,"event":"pull_request","status":"queued","head_sha":"def","head_branch":"topic"},
-{"id":3,"event":"pull_request","status":"completed","head_sha":"def","head_branch":"topic"}]}`, false)
-	if err != nil {
-		t.Fatalf("it ended %v:\n%s", err, out)
-	}
+	for _, branch := range []string{`x"or(1==1))|12345#`, `a#b`, `a&b`, `a+b`, `a%20b`, `a"b`, `a'b`, `$(echo${IFS}x)`} {
+		t.Run(branch, func(t *testing.T) {
+			t.Parallel()
 
-	if want := "repos/o/r/actions/runs/2/force-cancel\n"; got != want {
-		t.Errorf("it cancelled %q, want %q:\n%s", got, want, out)
+			c := cancelCase{branch: branch, pulls: "[]", runs: listRuns(t, branch, ciRun{id: 1}, ciRun{id: 2, sha: "def"})}
+
+			for job, want := range map[string]string{"merged": "1", "cancel": "2"} {
+				got, out, err := c.run(t, job)
+				if err != nil || got != want {
+					t.Errorf("%s cancelled %q (%v), want %q:\n%s", job, got, err, want, out)
+				}
+			}
+		})
 	}
 }
 
-func TestAMergedPullRequestsRunIsCancelled(t *testing.T) {
+func TestEachJobCancelsItsOwnRunsAlone(t *testing.T) {
 	t.Parallel()
 
 	const (
 		mine  = `{"number":7,"head":{"sha":"abc"}}`
 		other = `{"number":8,"head":{"sha":"abc"}}`
 		moved = `{"number":9,"head":{"sha":"def"}}`
-		runs  = `{"workflow_runs":[
-{"id":1,"event":"pull_request","status":"queued","head_sha":"abc","head_branch":"topic"},
-{"id":2,"event":"pull_request","status":"in_progress","head_sha":"abc","head_branch":"topic"},
-{"id":3,"event":"pull_request","status":"completed","head_sha":"abc","head_branch":"topic"},
-{"id":4,"event":"pull_request","status":"queued","head_sha":"def","head_branch":"topic"},
-{"id":5,"event":"pull_request","status":"queued","head_sha":"abc","head_branch":"another"}]}`
-		both = "repos/o/r/actions/runs/1/force-cancel\nrepos/o/r/actions/runs/2/force-cancel\n"
 	)
 
-	script := readCancelWorkflow(t).Jobs["merged"].Steps[0].Run
+	all := listRuns(t, "topic", ciRun{id: 1}, ciRun{id: 2, status: "in_progress"}, ciRun{id: 3, status: "completed"},
+		ciRun{id: 4, sha: "def"}, ciRun{id: 5, sha: "def", status: "completed"},
+		ciRun{id: 6, owner: "fork"}, ciRun{id: 7, owner: "fork", sha: "def"})
+	another := listRuns(t, "another", ciRun{id: 1}, ciRun{id: 2, sha: "def"})
 
 	for name, tc := range map[string]struct {
-		pulls, runs string
-		finished    bool
-		want        string
-		fails       bool
+		job   string
+		c     cancelCase
+		want  string
+		fails bool
 	}{
-		"its unfinished runs alone":            {pulls: "[]", runs: runs, want: both},
-		"a list that still shows it open":      {pulls: "[" + mine + "]", runs: runs, want: both},
-		"another open one at another commit":   {pulls: "[" + moved + "]", runs: runs, want: both},
-		"another open one at the same commit":  {pulls: "[" + mine + "," + other + "]", runs: runs},
-		"a run that finished in the meantime":  {pulls: "[]", runs: runs, finished: true, want: both},
-		"no run":                               {pulls: "[]", runs: `{"workflow_runs":[]}`},
-		"pull requests that could not be read": {runs: runs, fails: true},
-		"runs that could not be read":          {pulls: "[]", fails: true},
+		"a merge: its unfinished runs":           {job: "merged", c: cancelCase{pulls: "[]", runs: all}, want: "1 2"},
+		"a merge: a list still showing it open":  {job: "merged", c: cancelCase{pulls: "[" + mine + "]", runs: all}, want: "1 2"},
+		"a merge: another open, another commit":  {job: "merged", c: cancelCase{pulls: "[" + moved + "]", runs: all}, want: "1 2"},
+		"a merge: another open, the same commit": {job: "merged", c: cancelCase{pulls: "[" + mine + "," + other + "]", runs: all}},
+		"a merge: another branch's runs":         {job: "merged", c: cancelCase{pulls: "[]", runs: another}},
+		"a merge: no run":                        {job: "merged", c: cancelCase{pulls: "[]", runs: listRuns(t, "topic")}},
+		"a merge: a run that finished since":     {job: "merged", c: cancelCase{pulls: "[]", runs: all, refused: "completed"}, want: "1 2"},
+		"a merge: a cancel refused":              {job: "merged", c: cancelCase{pulls: "[]", runs: all, refused: "queued"}, want: "1 2", fails: true},
+		"a merge: pull requests not read":        {job: "merged", c: cancelCase{runs: all}, fails: true},
+		"a merge: runs not read":                 {job: "merged", c: cancelCase{pulls: "[]"}, fails: true},
+		"a push: its older unfinished runs":      {job: "cancel", c: cancelCase{runs: all}, want: "4"},
+		"a push: another branch's runs":          {job: "cancel", c: cancelCase{runs: another}},
+		"a push: a run that finished since":      {job: "cancel", c: cancelCase{runs: all, refused: "completed"}, want: "4"},
+		"a push: a cancel refused":               {job: "cancel", c: cancelCase{runs: all, refused: "queued"}, want: "4", fails: true},
+		"a push: runs not read":                  {job: "cancel", c: cancelCase{}, fails: true},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 
-			got, out, err := runCancelScript(t, script, "topic", tc.pulls, tc.runs, tc.finished)
-			if (err != nil) != tc.fails {
-				t.Fatalf("it ended %v, want a failure %v:\n%s", err, tc.fails, out)
-			}
+			tc.c.branch = "topic"
 
-			if got != tc.want {
-				t.Errorf("it cancelled %q, want %q:\n%s", got, tc.want, out)
+			got, out, err := tc.c.run(t, tc.job)
+			if (err != nil) != tc.fails || got != tc.want {
+				t.Errorf("it cancelled %q and ended %v, want %q and a failure %v:\n%s", got, err, tc.want, tc.fails, out)
 			}
 		})
 	}

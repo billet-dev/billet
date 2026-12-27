@@ -7,18 +7,22 @@ name: Cancel superseded CI
 # stale run had to be force-cancelled by hand. This force-cancels every unfinished
 # CI run on the same branch whose head is not the commit just pushed.
 #
-# PULL REQUESTS' RUNS ONLY, read from each run and not only asked for. A main run is the check on what merged, and cancelling it
-# for the next merge left main with no completed run all day (see ci.yml).
+# PULL REQUESTS' RUNS ONLY, never one on main or a release branch, and read from each
+# run, not only asked for. A main run is the check on what merged, and cancelling it for
+# the next merge left main with no completed run all day (see ci.yml).
 #
 # A MERGE CANCELS ITS OWN PULL REQUEST'S RUN, whose answer nothing waits for any more:
 # on 2026-12-25 two merged pull requests held 47 jobs that open ones were queued behind.
-# The merged code is still tested. The push to main gets a run, or a newer push's run
-# replaces it while it is pending and includes the code, and a release branch gets a
-# complete run of its own before anything is published. That holds only where ci.yml runs
-# on a push, so a merge into any other branch keeps its run. A pull request closed
-# without merging keeps its run too. Nothing reads a pull request's run after its merge:
-# the caches other runs restore are saved on a push alone, and main's coverage comes
-# from main's run.
+# The merged code is still tested by the run its push starts, on main or on a release
+# branch, or on main by a newer push's, which includes the code. That holds only where
+# ci.yml runs on a push, so a merge into any other branch keeps its run. A pull request
+# closed without merging keeps its run too. Nothing reads a pull request's run after its
+# merge: the caches other runs restore are saved on a push alone, and main's coverage
+# comes from main's run.
+#
+# A BRANCH'S NAME IS ITS AUTHOR'S TEXT: it reaches a query only as a field gh encodes and
+# a filter only through the environment. Pasted in, a name could close the filter and
+# choose the run to cancel, one on main included.
 #
 # ON A GITHUB-HOSTED RUNNER, because a job queued behind the very fleet it is
 # trying to free would start after the runs it should have cancelled.
@@ -43,22 +47,34 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           REPO: ${{ github.repository }}
-          BRANCH: ${{ github.head_ref }}
+          BRANCH: ${{ github.event.pull_request.head.ref }}
           HEAD_SHA: ${{ github.event.pull_request.head.sha }}
-          EVENT: ${{ github.event_name }}
         run: |
           set -euo pipefail
-          ids=$(gh api --paginate "repos/$REPO/actions/workflows/ci.yml/runs?branch=$BRANCH&event=$EVENT&per_page=100" \
-            --jq ".workflow_runs[] | select(.status != \"completed\" and .event == \"$EVENT\" and .head_sha != \"$HEAD_SHA\") | .id")
+          # A pull request from main or a release branch names that branch as its runs' own.
+          case "$BRANCH" in
+          main | release/*)
+            echo "kept: $BRANCH is a branch whose runs are never cancelled"
+            exit 0
+            ;;
+          esac
+          ids=$(gh api --paginate -X GET "repos/$REPO/actions/workflows/ci.yml/runs" \
+            -f branch="$BRANCH" -f event=pull_request -f per_page=100 \
+            --jq '.workflow_runs[] | select(.status != "completed" and .event == "pull_request"
+              and .head_repository.full_name == env.REPO and .head_branch == env.BRANCH
+              and .head_sha != env.HEAD_SHA) | .id')
           if [ -z "$ids" ]; then
             echo "no superseded CI runs on $BRANCH"
             exit 0
           fi
+          failed=0
           for id in $ids; do
-            echo "force-cancelling superseded CI run $id on $BRANCH"
-            # A run that finished in the meantime answers 409; that is not a failure.
-            gh api -X POST "repos/$REPO/actions/runs/$id/force-cancel" >/dev/null || echo "run $id could not be cancelled (probably finished)"
+            echo "force-cancelling CI run $id"
+            gh api -X POST "repos/$REPO/actions/runs/$id/force-cancel" >/dev/null && continue
+            # A run that finished in the meantime refuses, which is not a failure.
+            [ "$(gh api "repos/$REPO/actions/runs/$id" --jq .status)" = completed ] || failed=1
           done
+          exit "$failed"
 
   merged:
     if: >-
@@ -88,20 +104,25 @@ jobs:
           # Another open pull request from this branch at this commit may be waiting for the
           # same run. A list that cannot be read ends the job with nothing cancelled.
           others=$(gh api --paginate -X GET "repos/$REPO/pulls" -f state=open -f head="$OWNER:$BRANCH" -f per_page=100 \
-            --jq ".[] | select(.head.sha == \"$HEAD_SHA\" and .number != $NUMBER) | .number")
+            --jq '.[] | select(.head.sha == env.HEAD_SHA and (.number | tostring) != env.NUMBER) | .number')
           if [ -n "$others" ]; then
             echo "kept: open pull request ${others//$'\n'/, } has the same head"
             exit 0
           fi
           ids=$(gh api --paginate -X GET "repos/$REPO/actions/workflows/ci.yml/runs" \
             -f branch="$BRANCH" -f event=pull_request -f head_sha="$HEAD_SHA" -f per_page=100 \
-            --jq ".workflow_runs[] | select(.status != \"completed\" and .event == \"pull_request\" and .head_sha == \"$HEAD_SHA\" and .head_branch == \"$BRANCH\") | .id")
+            --jq '.workflow_runs[] | select(.status != "completed" and .event == "pull_request"
+              and .head_repository.full_name == env.REPO and .head_branch == env.BRANCH
+              and .head_sha == env.HEAD_SHA) | .id')
           if [ -z "$ids" ]; then
             echo "no unfinished CI run at $HEAD_SHA"
             exit 0
           fi
+          failed=0
           for id in $ids; do
-            echo "force-cancelling CI run $id of merged pull request $NUMBER"
-            # A run that finished in the meantime answers 409; that is not a failure.
-            gh api -X POST "repos/$REPO/actions/runs/$id/force-cancel" >/dev/null || echo "run $id could not be cancelled (probably finished)"
+            echo "force-cancelling CI run $id"
+            gh api -X POST "repos/$REPO/actions/runs/$id/force-cancel" >/dev/null && continue
+            # A run that finished in the meantime refuses, which is not a failure.
+            [ "$(gh api "repos/$REPO/actions/runs/$id" --jq .status)" = completed ] || failed=1
           done
+          exit "$failed"
