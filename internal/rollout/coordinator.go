@@ -622,7 +622,9 @@ func (c *Coordinator) settleNode(ctx context.Context, current *Rollout, n *Node,
 		return c.settleAtTarget(ctx, current, n, host)
 	}
 
-	if n.Phase == PhaseDraining {
+	// OR PARTWAY THROUGH THE WALK it came back by, where the control plane was replaced between
+	// two of its steps and the host went back to another release since: it is in flight still.
+	if inFlight, _ := tally([]Node{*n}); inFlight > 0 {
 		return c.settleDrainingHost(ctx, current, n, host)
 	}
 
