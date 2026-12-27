@@ -136,3 +136,24 @@ func TestAClosedSessionsRecordOfAnotherShapeIsRefused(t *testing.T) {
 		})
 	}
 }
+
+// A CLOSE WITH NO UPTIME OF ITS OWN HAS NO TIME, soon after a boot too, when none would look short.
+func TestACloseWithNoUptimeIsNotDated(t *testing.T) {
+	t.Parallel()
+
+	for _, up := range []string{"0", "-1000000000"} {
+		dir := t.TempDir()
+		body := `{"schema":1,"boot":"one","sessions":[{"tier":"a","scale_set_id":1,"closed_uptime":` + up + `}]}`
+		if err := os.WriteFile(filepath.Join(dir, sessionsClosedName), []byte(body), 0o600); err != nil {
+			t.Fatal(err)
+		}
+
+		got, err := (sessionsClosed{dir: dir, uptime: upFor("one", 20*time.Second)}).LastClosed()
+		if err != nil || len(got) != 1 {
+			t.Fatalf("read %v, %v, want the one close", got, err)
+		}
+		if !got[0].ClosedAt.IsZero() {
+			t.Errorf("dated a close at uptime %s, %s ago", up, time.Since(got[0].ClosedAt))
+		}
+	}
+}
