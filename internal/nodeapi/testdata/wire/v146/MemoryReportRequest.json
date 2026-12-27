@@ -1,0 +1,10 @@
+{
+  "available_bytes": 1763572658,
+  "full_pressure": 17456.375,
+  "running_leases": [
+    "MemoryReportRequest.running_leases[0]"
+  ],
+  "adopted_memory": {
+    "MemoryReportRequest.adopted_memory.key": 635464535
+  }
+}
