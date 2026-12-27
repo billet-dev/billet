@@ -86,7 +86,7 @@ jobs:
           signer=$(curl -fsS --retry 3 -H "Authorization: bearer ${ACTIONS_ID_TOKEN_REQUEST_TOKEN}" \
             "${ACTIONS_ID_TOKEN_REQUEST_URL}&audience=billet-release" \
             | jq -er '.value | split(".")[1] | gsub("-"; "+") | gsub("_"; "/") | @base64d | fromjson | .job_workflow_ref')
-          if [[ $signer != "${GITHUB_REPOSITORY}/.github/workflows/release.yml@${GITHUB_REF}" ]]; then
+          if [[ $GITHUB_REF != refs/tags/v* || $signer != "${GITHUB_REPOSITORY}/.github/workflows/release.yml@${GITHUB_REF}" ]]; then
             printf 'this run of %s would sign as %s\n' "$GITHUB_REF" "$signer" >&2
             exit 1
           fi
@@ -96,8 +96,8 @@ jobs:
           # The TAG, whichever way we got here. When called, the caller has just
           # created it on a release branch and the workflow files come from the
           # calling commit — so the ref has to be named explicitly or this builds
-          # the caller's branch instead.
-          ref: ${{ inputs.tag || github.ref }}
+          # the caller's branch instead. WHOLE, since a branch can have a tag's name.
+          ref: ${{ inputs.tag && format('refs/tags/{0}', inputs.tag) || github.ref }}
           # GoReleaser reads the tag history to work out the version and the
           # changelog. A shallow clone gives it neither.
           fetch-depth: 0
@@ -140,12 +140,11 @@ jobs:
         run: |
           set -euo pipefail
 
-          # `|| true` ON THE PIPELINE, not on grep alone: grep exits 1 when the
-          # only tag is this one, and under pipefail that aborts the step with no
-          # message rather than yielding the empty answer that case means.
-          rollback_to=$(git tag --list 'v*' --sort=-v:refname \
-            | grep -vFx "${RELEASE_TAG}" \
-            | head -n 1 || true)
+          # RELEASES ALONE: a manifest that names a prerelease is refused. awk answers
+          # nothing, and succeeds, when the only release is this one; a listing that
+          # failed still ends the step.
+          rollback_to=$(git tag --list 'v*' --sort=-v:refname | awk -v tag="${RELEASE_TAG}" \
+            '/^v[0-9]+\.[0-9]+\.[0-9]+$/ && $0 != tag && !found { found = 1; print }')
 
           printf 'BILLET_ROLLBACK_TO=%s\n' "${rollback_to}" >> "$GITHUB_ENV"
           printf 'rollback target: %s\n' "${rollback_to:-<none: this is the first release>}"
@@ -204,6 +203,28 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           RELEASE_TAG: ${{ inputs.tag || github.ref_name }}
         run: .billet-release-tools/scripts/advance-release-channel.sh
+
+  # A JOB OF ITS OWN, so one that GitHub refused is run again by itself: the build's job
+  # stops at the assets the release already has, and what follows a release waits for both.
+  latest:
+    name: Show the channel's release as the latest
+    needs: release
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          ref: ${{ github.workflow_sha }}
+
+      - name: Install cosign
+        uses: sigstore/cosign-installer@v3
+
+      - name: Mark it
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: scripts/mark-latest-release.sh
 
   withdraw:
     name: Point the stable channel back

@@ -58,11 +58,13 @@ func newWithdrawal(t *testing.T) withdrawal {
 	writeExecutable(t, filepath.Join(f.tools, "cosign"), `#!/bin/sh
 printf 'cosign %s\n' "$*" >> "$CALLS"
 case "$1" in
-sign-blob) shift; [ -z "${ON_SIGN:-}" ] || sh -c "$ON_SIGN" || exit 1; while [ $# -gt 0 ]; do [ "$1" != --bundle ] || printf 'signed\n' > "$2"; shift; done ;;
+sign-blob) shift; [ -z "${ON_SIGN:-}" ] || sh -c "$ON_SIGN" || exit 1; while [ $# -gt 0 ]; do [ "$1" != --bundle ] || bundle=$2; last=$1; shift; done
+	printf 'signs %s\n' "$(sha256sum < "$last")" > "$bundle" ;;
 verify-blob)
 	bundle=
 	for a in "$@"; do [ "$last" != --bundle ] || bundle=$a; last=$a; done
-	[ -s "$bundle" ] || exit 1
+	[ "$(cat "$bundle")" = "signs $(sha256sum < "$last")" ] || exit 1
+	case "$*" in *"--certificate-oidc-issuer https://token.actions.githubusercontent.com "*) ;; *) exit 1 ;; esac
 	case "$*" in
 	*--certificate-identity-regexp*--certificate-github-workflow-repository\ acme/billet\ *) [ "${REFUSE_MANIFEST:-}" != yes ] ;;
 	*--certificate-identity-regexp*) exit 1 ;;
@@ -97,7 +99,7 @@ case "$1 $2" in
 	case "$patterns" in *" release-manifest.json "*)
 		if [ -n "${MANIFEST:-}" ]; then printf '%s\n' "$MANIFEST"; else sed "s/v9\\.9\\.9/$tag/" "$FIXTURE"; fi > "$dir/release-manifest.json" ;;
 	esac
-	case "$patterns" in *" release-manifest.sigstore.json "*) printf 'signed\n' > "$dir/release-manifest.sigstore.json" ;; esac ;;
+	case "$patterns" in *" release-manifest.sigstore.json "*) printf 'signs %s\n' "$(sha256sum < "$dir/release-manifest.json")" > "$dir/release-manifest.sigstore.json" ;; esac ;;
 *) exit 9 ;;
 esac
 `)
@@ -143,12 +145,27 @@ func (f withdrawal) publishAt(t *testing.T, tag, withdrawn string, at time.Time)
 		t.Fatalf("render the channel statement: %v", err)
 	}
 
-	dir := newRepo(t)
-	files := map[string]string{"stable.json": string(body), "stable.sigstore.json": "old\n"}
+	files := map[string]string{"stable.json": string(body), "stable.sigstore.json": signs(string(body))}
 
 	if withdrawn != "" {
 		files["withdrawn.tsv"] = withdrawn
 	}
+
+	return f.put(t, files)
+}
+
+// signs is the bundle the fake cosign makes for body, and takes for nothing else.
+func signs(body string) string {
+	sum := sha256.Sum256([]byte(body))
+
+	return "signs " + hex.EncodeToString(sum[:]) + "  -\n"
+}
+
+// put makes the remote's channel branch one commit of files, and returns it.
+func (f withdrawal) put(t *testing.T, files map[string]string) string {
+	t.Helper()
+
+	dir := newRepo(t)
 
 	for name, content := range files {
 		if err := os.WriteFile(filepath.Join(dir, name), []byte(content), 0o600); err != nil {
@@ -157,7 +174,7 @@ func (f withdrawal) publishAt(t *testing.T, tag, withdrawn string, at time.Time)
 	}
 
 	fixtureGit(t, dir, "add", "-A")
-	commit(t, dir, "stable -> "+tag)
+	commit(t, dir, "the channel")
 	fixtureGit(t, dir, "push", "--quiet", "--force", f.remote, "HEAD:refs/heads/release-channel")
 
 	return f.tip(t)
@@ -273,7 +290,7 @@ func TestAWithdrawalMovesTheChannelBackAndNothingElse(t *testing.T) {
 		t.Errorf("the channel names %s with %s", statement.Tag, statement.ManifestSHA256)
 	}
 
-	if got := gitOutput(t, f.remote, "show", "release-channel:stable.sigstore.json"); got != "signed\n" {
+	if got := gitOutput(t, f.remote, "show", "release-channel:stable.sigstore.json"); got != signs(body) {
 		t.Errorf("the statement's signature did not move with it: %q", got)
 	}
 
@@ -473,6 +490,10 @@ func TestAWithdrawalIsRefusedUnlessEverythingAboutItHolds(t *testing.T) {
 			"not a published, immutable release"},
 		{"a prerelease",
 			[]string{`RELEASE_STATE={"isImmutable":true,"isPrerelease":true,"isDraft":false}`},
+			"not a published, immutable release"},
+		{"a state GitHub left unsaid", []string{`RELEASE_STATE={"isImmutable":true,"isDraft":false}`},
+			"not a published, immutable release"},
+		{"a state that is no answer", []string{`RELEASE_STATE={"isImmutable":"no","isPrerelease":false,"isDraft":false}`},
 			"not a published, immutable release"},
 		{"an attestation of another release", []string{"ATTESTED=v0.1.0"}, "names v0.1.0"},
 		{"a signature deployments would refuse", []string{"REFUSE_SIGNATURE=yes"}, ""},
@@ -1021,7 +1042,11 @@ func TestAReleaseThatTookTheChannelIsTheLatest(t *testing.T) {
 			env = append(env, "REFUSE_LATEST=yes")
 		}
 
-		out, err := f.run(t, "advance-release-channel.sh", env...)
+		if out, err := f.run(t, "advance-release-channel.sh", env...); err != nil {
+			t.Fatalf("advance: %v\n%s", err, out)
+		}
+
+		out, err := f.run(t, "mark-latest-release.sh", env...)
 		if (err != nil) != refused || strings.Contains(out, "mark v0.92.1 as the latest") != refused {
 			t.Errorf("with GitHub refusing = %v: %v\n%s", refused, err, out)
 		}
@@ -1134,9 +1159,13 @@ func TestAReleaseSlowToMarkItselfLeavesAWithdrawalStanding(t *testing.T) {
 	other.publish(t, earlierRelease, "stable\t"+next+"\t"+earlierRelease+"\t2026-12-24\twhy\n")
 	fixtureGit(t, f.repo, "tag", "-a", next, "-m", next)
 
-	if out, err := f.run(t, "advance-release-channel.sh", "RELEASE_TAG="+next, "LATEST_OF="+next,
-		"ON_LATEST=git -C '"+f.remote+"' fetch --quiet '"+other.remote+"' +release-channel:release-channel"); err != nil {
+	if out, err := f.run(t, "advance-release-channel.sh", "RELEASE_TAG="+next); err != nil {
 		t.Fatalf("advance: %v\n%s", err, out)
+	}
+
+	if out, err := f.run(t, "mark-latest-release.sh", "LATEST_OF="+next,
+		"ON_LATEST=git -C '"+f.remote+"' fetch --quiet '"+other.remote+"' +release-channel:release-channel"); err != nil {
+		t.Fatalf("mark: %v\n%s", err, out)
 	}
 
 	calls, err := os.ReadFile(f.calls)
@@ -1197,7 +1226,8 @@ func TestATagsRunNeverSignsAsMain(t *testing.T) {
 		ok     bool
 	}{
 		"main itself":   {ref: "refs/heads/main", ok: true},
-		"Main":          {claims: `{"job_workflow_ref":"` + file + `heads/main"}`, ref: "refs/heads/Main"},
+		"Main":          {claims: `{"job_workflow_ref":"` + file + `heads/Main"}`, ref: "refs/heads/Main"},
+		"Main as main":  {claims: `{"job_workflow_ref":"` + file + `heads/main"}`, ref: "refs/heads/Main"},
 		"its own":       {claims: `{"job_workflow_ref":"` + file + `tags/v0.92.1","note":"~~~???"}`, ok: true},
 		"main's":        {claims: `{"job_workflow_ref":"` + file + `heads/main"}`},
 		"another tag's": {claims: `{"job_workflow_ref":"` + file + `tags/v0.92.10"}`},
@@ -1278,6 +1308,10 @@ func TestAHotfixIsNotLeftAsTheLatest(t *testing.T) {
 		t.Fatalf("err = %v, want the channel left alone:\n%s", err, out)
 	}
 
+	if out, err := f.run(t, "mark-latest-release.sh"); err != nil {
+		t.Fatalf("mark: %v\n%s", err, out)
+	}
+
 	if calls, err := os.ReadFile(f.calls); err != nil ||
 		!strings.Contains(string(calls), "gh release edit "+withdrawnRelease+" --repo acme/billet --latest") {
 		t.Errorf("GitHub's latest release was not put back (err %v):\n%s", err, calls)
@@ -1345,8 +1379,10 @@ func TestAReleaseRefusesABranchWithNoStatement(t *testing.T) {
 func TestTheLatestIsMarkedOnlyFromAChannelThatIsProved(t *testing.T) {
 	t.Parallel()
 
-	for _, tc := range []struct{ name, withdrawn, env, says string }{
+	for _, tc := range []struct{ name, withdrawn, env, was, is, says string }{
 		{name: "proved"},
+		{name: "another statement's bundle", was: `"v0.92.0"`, is: `"v0.92.9"`, says: "could not be read and proved"},
+		{name: "another channel's", was: `"stable"`, is: `"candidate"`, says: "could not be read and proved"},
 		{name: "another release was withdrawn", withdrawn: "stable\tv0.93.0\t" + withdrawnRelease + "\t2026-12-24\twhy\n"},
 		{name: "not signed", env: "REFUSE_MANIFEST=yes", says: "could not be read and proved"},
 		{name: "withdrawn", withdrawn: "stable\t" + withdrawnRelease + "\t" + earlierRelease + "\t2026-12-24\twhy\n",
@@ -1357,6 +1393,22 @@ func TestTheLatestIsMarkedOnlyFromAChannelThatIsProved(t *testing.T) {
 
 			f := newWithdrawal(t)
 			f.publish(t, withdrawnRelease, tc.withdrawn)
+
+			if tc.was != "" {
+				body := gitOutput(t, f.remote, "show", "release-channel:stable.json")
+				bundle := gitOutput(t, f.remote, "show", "release-channel:stable.sigstore.json")
+				changed := strings.Replace(body, tc.was, tc.is, 1)
+
+				if changed == body {
+					t.Fatalf("the statement does not hold %s:\n%s", tc.was, body)
+				}
+
+				if tc.is == `"candidate"` {
+					bundle = signs(changed)
+				}
+
+				f.put(t, map[string]string{"stable.json": changed, "stable.sigstore.json": bundle})
+			}
 
 			out, err := f.run(t, "mark-latest-release.sh", tc.env)
 			if (err != nil) != (tc.says != "") || !strings.Contains(out, tc.says) {
@@ -1398,38 +1450,110 @@ func TestPublishingMarksNoReleaseAsTheLatest(t *testing.T) {
 	}
 }
 
-// A CUT FROM ANOTHER BRANCH STOPS BEFORE IT MAKES A BRANCH OR A TAG, which nothing would build.
-func TestACutStartsFromMainAlone(t *testing.T) {
+// WHAT A FAILED UPDATE GOES BACK TO is the newest other release: never a prerelease, which a
+// manifest may not name, nothing where there is none, and no answer where git gave none.
+func TestARollbackTargetIsAnotherRelease(t *testing.T) {
 	t.Parallel()
-
-	body, err := os.ReadFile(filepath.Join("..", ".github", "workflows", "cut-release.yml"))
-	if err != nil {
-		t.Fatalf("read the workflow: %v", err)
-	}
 
 	var workflow struct {
 		Jobs map[string]struct {
 			Steps []struct {
-				If  string `yaml:"if"`
-				Run string `yaml:"run"`
+				Name string `yaml:"name"`
+				Run  string `yaml:"run"`
 			} `yaml:"steps"`
 		} `yaml:"jobs"`
 	}
+
+	body, err := os.ReadFile(filepath.Join("..", ".github", "workflows", "release.yml"))
+	if err != nil {
+		t.Fatalf("read the workflow: %v", err)
+	}
+
 	if err := yaml.Unmarshal(body, &workflow); err != nil {
 		t.Fatalf("parse the workflow: %v", err)
 	}
 
-	first := workflow.Jobs["cut"].Steps[0]
-	if first.If != "" || first.Run == "" {
-		t.Fatalf("a cut begins with %+v, before it knows it is on main", first)
+	script := ""
+
+	for _, step := range workflow.Jobs["release"].Steps {
+		if step.Name == "Work out the rollback target" {
+			script = step.Run
+		}
 	}
 
-	for ref, ok := range map[string]bool{"refs/heads/main": true, "refs/heads/Main": false, "refs/heads/fix": false} {
-		cmd := exec.CommandContext(t.Context(), "bash", "-e", "-c", first.Run)
-		cmd.Env = append(os.Environ(), "GITHUB_REF="+ref)
+	if script == "" {
+		t.Fatal("no step works out the rollback target")
+	}
 
-		if out, err := cmd.CombinedOutput(); (err == nil) != ok {
-			t.Errorf("a cut from %s: err = %v, want it to go on = %v:\n%s", ref, err, ok, out)
+	for _, tc := range []struct {
+		name, want string
+		tags       []string
+		broken     bool
+	}{
+		{name: "a prerelease is newer", tags: []string{"v0", "v0.9.0", "v0.10.0", "v0.92.1", "v0.93.0-rc.1"}, want: "v0.10.0"},
+		{name: "the first release", tags: []string{"v0.92.1"}},
+		{name: "no repository", broken: true},
+	} {
+		dir := t.TempDir()
+		if !tc.broken {
+			dir = newRepo(t)
+			commit(t, dir, "a release")
 		}
+
+		for _, tag := range tc.tags {
+			fixtureGit(t, dir, "tag", tag)
+		}
+
+		said := filepath.Join(t.TempDir(), "env")
+		cmd := exec.CommandContext(t.Context(), "bash", "-e", "-c", script)
+		cmd.Dir = dir
+		cmd.Env = append(fixtureGitEnv(), "RELEASE_TAG=v0.92.1", "GITHUB_ENV="+said)
+
+		out, err := cmd.CombinedOutput()
+		if (err != nil) != tc.broken {
+			t.Errorf("%s: err = %v:\n%s", tc.name, err, out)
+		}
+
+		if tc.broken {
+			continue
+		}
+
+		if got, err := os.ReadFile(said); err != nil || string(got) != "BILLET_ROLLBACK_TO="+tc.want+"\n" {
+			t.Errorf("%s: it said %q (%v), want %q", tc.name, got, err, tc.want)
+		}
+	}
+}
+
+// THE LATEST IS MARKED IN A JOB OF ITS OWN, by main's rules and with nothing to sign with, so
+// one GitHub refused is run again without the build.
+func TestTheLatestIsMarkedApartFromTheBuild(t *testing.T) {
+	t.Parallel()
+
+	var workflow struct {
+		Jobs map[string]struct {
+			Needs       string            `yaml:"needs"`
+			If          string            `yaml:"if"`
+			Permissions map[string]string `yaml:"permissions"`
+			Steps       []struct {
+				Run  string            `yaml:"run"`
+				With map[string]string `yaml:"with"`
+			} `yaml:"steps"`
+		} `yaml:"jobs"`
+	}
+
+	body, err := os.ReadFile(filepath.Join("..", ".github", "workflows", "release.yml"))
+	if err != nil {
+		t.Fatalf("read the workflow: %v", err)
+	}
+
+	if err := yaml.Unmarshal(body, &workflow); err != nil {
+		t.Fatalf("parse the workflow: %v", err)
+	}
+
+	mark := workflow.Jobs["latest"]
+	if mark.Needs != "release" || mark.If != "" || len(mark.Permissions) != 1 || mark.Permissions["contents"] != "write" ||
+		len(mark.Steps) == 0 || mark.Steps[0].With["ref"] != "${{ github.workflow_sha }}" ||
+		mark.Steps[len(mark.Steps)-1].Run != "scripts/mark-latest-release.sh" {
+		t.Errorf("the latest release is marked by %+v", mark)
 	}
 }

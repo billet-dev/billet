@@ -614,7 +614,7 @@ func TestAnActionsTagIsNeverTakenForARelease(t *testing.T) {
 	}
 
 	plan := filepath.Join(t.TempDir(), "plan")
-	run("plan-release.sh", "GITHUB_OUTPUT="+plan, "BILLET_CUT_PROTOCOL=preview-confirm")
+	run("plan-release.sh", "GITHUB_OUTPUT="+plan, "BILLET_CUT_PROTOCOL=preview-confirm", "GITHUB_REF=refs/heads/main")
 
 	planned, err := os.ReadFile(plan)
 	if err != nil {

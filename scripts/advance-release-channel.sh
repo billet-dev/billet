@@ -52,11 +52,8 @@ leave_to_newer() {
 		{ grep -E "$semver" || true; } | sort -V | tail -n 1)
 	[[ $newest != "$tag" ]] || return 0
 
-	printf 'not advancing the %s channel: %s is newer than %s, so this release is a hotfix on an older series\n' \
-		"$channel" "$newest" "$tag"
-	# A MAINTAINED BRANCH'S OLDER .goreleaser.yaml marked this one as the latest, which the
-	# channel's is.
-	"$here/mark-latest-release.sh" >/dev/null
+	printf 'not advancing the %s channel: %s is newer than %s. If %s was never published, cut the next release\n' \
+		"$channel" "$newest" "$tag" "$newest"
 	exit 0
 }
 leave_to_newer
@@ -124,7 +121,6 @@ for attempt in 1 2 3 4 5; do
 			if [[ $named != "$tag" && $(printf '%s\n%s\n' "$named" "$tag" | sort -V | tail -n 1) == "$named" ]]; then
 				printf 'not advancing the %s channel: it already names %s, which is newer than %s\n' \
 					"$channel" "$named" "$tag"
-				"$here/mark-latest-release.sh" >/dev/null
 				exit 0
 			fi
 		fi
@@ -162,7 +158,6 @@ for attempt in 1 2 3 4 5; do
 	# ONLY ONTO WHAT WAS JUDGED. No commit named means the branch must not exist, so one
 	# that was deleted is not made again without its record of withdrawals.
 	if git push --quiet --force-with-lease="refs/heads/$branch:$tip" origin "$commit:refs/heads/$branch"; then
-		"$here/mark-latest-release.sh" >/dev/null
 		printf 'the %s channel now names %s (manifest %s)\n' "$channel" "$tag" "$digest"
 		exit 0
 	fi

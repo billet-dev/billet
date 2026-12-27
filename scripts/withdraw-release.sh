@@ -1,7 +1,7 @@
 #!/bin/bash
 #
 # Withdraw a published release (#2611): point the signed `stable` channel back at an
-# earlier one, so no deployment that has not started the bad release starts it.
+# earlier one, so no deployment that reads it before starting the bad release starts it.
 #
 # IT MOVES TWO POINTERS: the channel, then the release GitHub shows as the latest, which
 # install.sh takes when it cannot read the channel. No release's bytes, no tag and no
@@ -123,7 +123,7 @@ grep -qxF "$bad" "$work/passed" || fail "could not work out what is between $goo
 # the statement below asserts that it is immutable, so it is proved again now.
 state=$(gh release view "$good" --repo "$repo" --json isImmutable,isPrerelease,isDraft) ||
 	fail "could not read the release $good"
-[ "$(jq -r '.isImmutable and (.isPrerelease | not) and (.isDraft | not)' <<<"$state")" = true ] ||
+[ "$(jq -r '.isImmutable == true and .isPrerelease == false and .isDraft == false' <<<"$state")" = true ] ||
 	fail "$good is not a published, immutable release"
 RELEASE_TAG=$good "$here/verify-release-attestation.sh" >&2
 
@@ -185,9 +185,9 @@ else
 			printf '> [!WARNING]\n> This also withdraws every release between them: %s\n\n' \
 				"$(grep -vxF "$bad" "$work/passed" | paste -sd ' ' -)"
 		fi
-		printf 'What each deployment that follows `%s` does, within an hour or so:\n\n' "$channel"
+		printf 'What each deployment that follows `%s` does, once it reads the channel, which it does hourly inside its maintenance window:\n\n' "$channel"
 		printf '| The deployment | What happens |\n| --- | --- |\n'
-		printf '| Runs %s or older, and has not begun %s | Never starts %s. One older than %s updates to %s |\n' \
+		printf '| Runs %s or older, and has not begun %s | Does not start %s. One older than %s updates to %s |\n' \
 			"$good" "$bad" "$bad" "$good" "$good"
 		printf '| Is partway through a rollout to %s | **It goes on, and until it ends no other release starts**. Somebody there has to run `billet rollout abort --reason withdrawn`. What has moved stays on %s |\n' "$bad" "$bad"
 		printf '| Runs %s | Stays on it, and says so in its log. Only a newer release moves it, so the fix has to be newer than %s |\n\n' "$bad" "$bad"
@@ -282,10 +282,10 @@ git push --quiet --force-with-lease="refs/heads/$branch:$tip" origin "$commit:re
 # withdrawn the release, and says so rather than reading as one that did nothing. A RELEASE
 # A PUSHED TAG STARTED DOES NOT WAIT FOR THIS RUN, so the channel may name another by now.
 now=$("$here/mark-latest-release.sh") ||
-	fail "$channel named $good, but GitHub may still show another release as the latest; run this again with the same two releases to finish"
+	fail "$channel named $good, but GitHub may still show another release as the latest; run this again with the same two releases to finish, or if $channel names a newer release by then, run that release's own \"latest\" job again"
 [ "$now" = "$good" ] ||
 	printf '> [!NOTE]\n> `%s` has moved on to %s since, so GitHub shows that as the latest release.\n\n' "$channel" "$now"
 
 cat "$work/report"
-printf '**Done.** `%s` names %s since commit `%s`. GitHub may serve the old file for a few minutes.\n' \
-	"$channel" "$good" "$commit"
+printf '**Done.** Commit `%s` points `%s` at %s. GitHub may serve the old file for a few minutes.\n' \
+	"$commit" "$channel" "$good"

@@ -59,11 +59,11 @@ A published release cannot be changed or taken back, but the `stable` channel ca
 
 | Your deployment | What happens |
 | --- | --- |
-| Has not started the withdrawn release | It never starts it. One older than the release the channel went back to updates to that one. |
-| Is partway through a rollout to it | **The rollout goes on until somebody ends it**: run `billet rollout abort --reason withdrawn` on the control plane. billet does not yet notice a withdrawal in the middle of a rollout ([#2619](https://github.com/billet-dev/billet/issues/2619)), and while the rollout is open no other release starts, the fix included. A host already upgraded stays upgraded. |
-| Already runs it | It stays there. The control plane logs that the channel names an older release, and the next newer release moves it. |
+| Has not started the withdrawn release | It does not start it once it has read the channel again, which it does hourly inside its maintenance window. One older than the release the channel went back to updates to that one. |
+| Is partway through a rollout to it | **The rollout goes on until somebody ends it**: check with `billet rollout status` that the open rollout is to the withdrawn release, then run `billet rollout abort --reason withdrawn` on the control plane. The abort ends whichever rollout is open, and a host already installing finishes. billet does not yet notice a withdrawal in the middle of a rollout ([#2619](https://github.com/billet-dev/billet/issues/2619)), and while the rollout is open no other release starts, the fix included. A host already upgraded stays upgraded. |
+| Already runs it | It stays there, and a standby that missed that rollout still moves to it. The control plane logs that the channel names an older release, and the next newer release moves it. |
 
-**What the released versions do when they read it.** Every version up to v0.92 reads a withdrawal as what it is on the channel, a signed statement that names an older release, and none knows that a newer one was withdrawn. The automatic starter reads the channel once an hour while no rollout is open. It updates a deployment that is older than the release named, does nothing where the fleet already runs it, and never moves one back. With a rollout open it does not read the channel at all, which is why that rollout has to be ended by hand. After the abort the withdrawn release does not start again by itself, and the fix starts once the channel names it.
+**What the released versions do when they read it.** Every version up to v0.92 that [accepts the channel's signature](#the-repositorys-move-to-billet-devbillet) reads a withdrawal as what it is on the channel, a signed statement that names an older release, and none knows that a newer one was withdrawn. The automatic starter reads the channel once an hour, inside its maintenance window, while no rollout is open. It updates a deployment that is older than the release named, does nothing where the fleet already runs it, and never moves one back: it logs that the release is older, or that its control plane cannot open this deployment's ledger. With a rollout open it does not read the channel at all, which is why that rollout has to be ended by hand. After the abort the withdrawn release does not start again by itself, and the fix starts once the channel names it.
 
 The statement that withdraws a release lasts ten days, as every one does. The fix replaces it, and until there is one the maintainers run the same withdrawal again, which renews the statement and names nothing new. If it does run out, nothing stops: a deployment goes on running what it has and a rollout already under way goes on, but no update starts by itself, a rollout or a host upgrade that names the channel is refused until the channel can be read again, and one that names a version still works.
 
@@ -572,8 +572,8 @@ A maintenance window bounds when a rollout may **begin**. It never stops one —
 
 ```
 curl -fsSL .../install.sh | sh                       # stable
-BILLET_CHANNEL=candidate curl -fsSL .../install.sh | sh
-BILLET_VERSION=v0.4.0 curl -fsSL .../install.sh | sh  # exact, consults no channel
+curl -fsSL .../install.sh | BILLET_CHANNEL=candidate sh
+curl -fsSL .../install.sh | BILLET_VERSION=v0.4.0 sh  # exact, consults no channel
 ```
 
 If it cannot read the channel it falls back to GitHub's `releases/latest`, which a withdrawal moves back too, and says so. Refusing to install at all over a pointer would be worse on a machine that has no billet yet and so no way to be told why; the integrity check is the checksum, which is unchanged either way.

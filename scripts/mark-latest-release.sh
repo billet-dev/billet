@@ -8,7 +8,10 @@
 # after it, so a job that was slow to mark its own release does not leave a withdrawn one
 # as the latest (#2611).
 #
-# ONLY FROM A STATEMENT A DEPLOYMENT WOULD TAKE: a branch somebody put back by hand can hold
+# RUN AFTER EVERY RELEASE, one that left the channel alone included: a maintained branch's
+# older .goreleaser.yaml marks its own.
+#
+# ONLY FROM A STATEMENT OF THIS CHANNEL WHOSE SIGNATURE HOLDS, run out or not: a branch somebody put back by hand can hold
 # one that is not the bundle's, or names a release its own record says was withdrawn.
 #
 # BILLET_CHANNEL (`stable` if unset), GITHUB_REPOSITORY and GH_TOKEN come from the
@@ -34,7 +37,7 @@ read_named() {
 		--certificate-oidc-issuer https://token.actions.githubusercontent.com \
 		--certificate-github-workflow-repository "$repo" \
 		"$work/latest.json" >&2 || return 1
-	named=$(jq -er '.tag | strings' "$work/latest.json") || return 1
+	named=$(jq -er --arg c "$channel" 'select(.channel == $c) | .tag | strings' "$work/latest.json") || return 1
 
 	listing=$(git ls-tree --name-only "$tip") || return 1
 	if grep -qx withdrawn.tsv <<<"$listing"; then
