@@ -327,6 +327,10 @@ type Listener struct {
 	borrowedFor int // runners of another tier that cover some of it since a runs_on swap
 	demandKnown bool
 	demandAt    time.Time
+	// countedAt is when GitHub gave the statistics waitingFor was counted from, guarded by
+	// mu, and statisticsAt when it gave those in hand, the loop's own. Reported alone.
+	countedAt    time.Time
+	statisticsAt time.Time
 	// answeredAt is when GitHub last answered this tier's poll with nothing new
 	// (dateEmptyAnswer). Guarded by mu; reported, never scheduled on.
 	answeredAt time.Time
@@ -903,7 +907,7 @@ func (l *Listener) Run(ctx context.Context) error {
 
 	// A restart does not replay messages for work already assigned, so a listener
 	// that waits to be told about a backlog sits idle in front of one.
-	l.observed, l.observedStale = l.session.Statistics(), false
+	l.observed, l.observedStale, l.statisticsAt = l.session.Statistics(), false, l.clock()
 	l.reportOrphanedBacklog()
 	if l.observed != nil {
 		if err := l.reconcilePool(ctx, l.observed.TotalAssignedJobs); err != nil {

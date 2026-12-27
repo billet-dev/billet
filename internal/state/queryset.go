@@ -151,6 +151,7 @@ type ReadOps interface {
 	ListRevokedCerts(ctx context.Context) ([]ledgerdb.RevokedCert, error)
 	ListRolloutHistory(ctx context.Context, maxRows int64) ([]ledgerdb.Rollout, error)
 	ReadNewestRolloutForTarget(ctx context.Context, targetDigest string) (ledgerdb.Rollout, error)
+	ListRolloutNodeSteps(ctx context.Context, rolloutID string) ([]ledgerdb.ListRolloutNodeStepsRow, error)
 	ListRolloutNodePhases(ctx context.Context, rolloutID string) ([]ledgerdb.ListRolloutNodePhasesRow, error)
 	ListJobOutcomesByMinute(ctx context.Context, arg ledgerdb.ListJobOutcomesByMinuteParams) ([]ledgerdb.ListJobOutcomesByMinuteRow, error)
 	ListRolloutNodes(ctx context.Context, rolloutID string) ([]ledgerdb.ListRolloutNodesRow, error)

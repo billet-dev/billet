@@ -663,14 +663,55 @@ func printRolloutNodes(env cli.Env, nodes []rollout.Node) {
 // printWatch says what the release watch makes of the rollout just printed (#2611). It never
 // fails the command: the report is of what already happened, and holds nothing.
 func printWatch(ctx context.Context, env cli.Env, store *rollout.Store, r *rollout.Rollout) {
-	steps, err := store.NewWatcher().Watch(ctx, r, nil)
-	if err != nil {
-		fmt.Fprintf(env.Stdout, "\nrelease watch unavailable: %v\n", err)
+	ctx, cancel := context.WithTimeout(ctx, watchPrintWithin)
+	defer cancel()
 
-		return
-	}
+	watcher := store.NewWatcher()
+	steps, err := everyWatchStep(func(decided func(host string) bool) ([]rollout.WatchStep, error) {
+		return watcher.Watch(ctx, r, decided)
+	})
 
 	printWatchSteps(env, steps)
+
+	if err != nil {
+		fmt.Fprintf(env.Stdout, "\nrelease watch: not all of it could be read: %v\n", err)
+	}
+}
+
+// watchPrintWithin bounds the watch's part of a report.
+const watchPrintWithin = 10 * time.Second
+
+// everyWatchStep looks until each step was judged or was once the one that could not be
+// read, so one of them hides no other. The error is the last look's.
+func everyWatchStep(look func(decided func(host string) bool) ([]rollout.WatchStep, error)) ([]rollout.WatchStep, error) {
+	var known []rollout.WatchStep
+
+	judged := map[string]rollout.WatchStep{}
+
+	for looks := 1; ; looks++ {
+		steps, err := look(func(host string) bool {
+			_, ok := judged[host]
+
+			return ok
+		})
+
+		for i := range steps {
+			if was, ok := judged[steps[i].Host]; ok {
+				steps[i] = was
+			} else if steps[i].Verdict != rollout.WatchUnknown {
+				judged[steps[i].Host] = steps[i]
+			}
+		}
+
+		// A LOOK THAT READ NO STEP AT ALL takes back none that an earlier one did.
+		if len(steps) > 0 {
+			known = steps
+		}
+
+		if err == nil || looks > len(steps) {
+			return known, err
+		}
+	}
 }
 
 func printWatchSteps(env cli.Env, steps []rollout.WatchStep) {
@@ -717,6 +758,10 @@ func describeWatch(s *rollout.WatchStep) string {
 	case rollout.WatchWaiting:
 		return fmt.Sprintf("would still wait: %d jobs are enough", s.Need)
 	case rollout.WatchUnknown:
+		if !s.From.IsZero() {
+			return "could not be read"
+		}
+
 		return "cannot tell when it moved"
 	}
 

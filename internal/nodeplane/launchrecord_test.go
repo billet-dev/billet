@@ -5,6 +5,7 @@ import (
 	"errors"
 	"maps"
 	"slices"
+	"sync"
 	"testing"
 	"time"
 
@@ -27,7 +28,7 @@ func TestALaunchsEndIsRecordedAgainstItsHost(t *testing.T) {
 		"carried out":            {&nodeapi.CommandResult{OK: true}, true, func(l HostLaunches) time.Time { return l.Carried }},
 		"refused":                {&nodeapi.CommandResult{Error: "no room"}, true, func(l HostLaunches) time.Time { return l.Refused }},
 		"held in custody":        {&nodeapi.CommandResult{Error: "unsure", Custody: true}, true, func(l HostLaunches) time.Time { return l.Refused }},
-		"draining":               {&nodeapi.CommandResult{Error: "draining", Draining: true}, true, nil},
+		"draining":               {&nodeapi.CommandResult{Error: "draining", Draining: true}, true, func(l HostLaunches) time.Time { return l.Heard }},
 		"taken and not answered": {nil, true, func(l HostLaunches) time.Time { return l.Silent }},
 		"never taken":            {nil, false, func(l HostLaunches) time.Time { return l.Silent }},
 	} {
@@ -86,22 +87,18 @@ func TestALaunchsEndIsRecordedAgainstItsHost(t *testing.T) {
 			}
 
 			got := p.Launches(tier)["n1"]
-			if tc.want == nil {
-				if got != (HostLaunches{}) {
-					t.Errorf("recorded %+v, want nothing", got)
-				}
-
-				return
-			}
-
+			// A HOST THAT ANSWERED IS HEARD, and only one that did.
 			said := 0
+			if name == "draining" {
+				said++
+			}
 			for _, at := range []time.Time{got.Carried, got.Refused, got.Silent} {
 				if !at.IsZero() {
 					said++
 				}
 			}
 
-			if got.Open != 0 || said != 1 || tc.want(got).IsZero() {
+			if got.Open != 0 || got.Heard.IsZero() != (tc.answer == nil) || said != 1 || tc.want(got).IsZero() {
 				t.Errorf("recorded %+v", got)
 			}
 		})
@@ -145,7 +142,9 @@ func TestALaunchNeverQueuedIsNotRecorded(t *testing.T) {
 func TestALateAnswerIsRecorded(t *testing.T) {
 	t.Parallel()
 
-	for name, ok := range map[string]bool{"carried out": true, "refused": false} {
+	for name, late := range map[string]nodeapi.CommandResult{
+		"carried out": {OK: true}, "refused": {}, "draining": {Draining: true},
+	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 
@@ -171,21 +170,98 @@ func TestALateAnswerIsRecorded(t *testing.T) {
 			tier := p.launchTiersForTest()[0]
 			silent := p.Launches(tier)["n1"].Silent
 
-			if err := p.Result("n1", "n1-1", nodeapi.CommandResult{ID: cmd.ID, OK: ok}); err != nil &&
-				!errors.Is(err, ErrTakeCustody) {
+			late.ID = cmd.ID
+			if err := p.Result("n1", "n1-1", late); err != nil && !errors.Is(err, ErrTakeCustody) {
 				t.Fatalf("result: %v", err)
 			}
 
 			got := p.Launches(tier)["n1"]
-			answered := got.Refused
-			if ok {
-				answered = got.Carried
-			}
-
-			if silent.IsZero() || !answered.After(silent) || got.Open != 0 || got.Carried.IsZero() == ok {
+			if silent.IsZero() || !got.Heard.After(silent) || !got.Silent.Equal(silent) || got.Open != 0 ||
+				got.Carried.IsZero() == late.OK || got.Refused.IsZero() != (late.OK || late.Draining) {
 				t.Errorf("recorded %+v", got)
 			}
 		})
+	}
+}
+
+// A SILENCE IS SAID UNDER THE LOCK THE HOST'S ANSWER WAITS FOR, so an answer that came just
+// after it is the later word, whenever the launch's own caller runs again.
+func TestASilenceIsRecordedBeforeItsLateAnswer(t *testing.T) {
+	t.Parallel()
+
+	p := testPlane(t, WithRegistrar(&recordingRegistrar{}))
+	if _, err := p.Register(t.Context(), archNode("n1-1", config.ArchARM64)); err != nil {
+		t.Fatalf("register: %v", err)
+	}
+
+	lease, tier := testLease(), &nodeapi.TierSpec{Label: "linux"}
+	pend := &pending{cmd: nodeapi.Command{ID: "c1", Kind: nodeapi.CommandLaunch, Lease: lease, Tier: tier, RequestID: 7},
+		done: make(chan nodeapi.CommandResult, 1), timedOut: true, delivered: true, incarnation: "n1-1",
+		answered: p.launchSent(tier.Label, "n1")}
+
+	p.mu.Lock()
+	n := p.nodes["n1"]
+	n.inflight[pend.cmd.ID] = pend
+	p.mu.Unlock()
+
+	// ITS CALLER HAS NOT RUN AGAIN when the host answers.
+	if _, err := p.settle(n, pend, errors.New("no answer")); !errors.Is(err, dispatch.ErrCustody) {
+		t.Fatalf("settle = %v, want custody", err)
+	}
+	if err := p.Result("n1", "n1-1", nodeapi.CommandResult{ID: "c1", OK: true}); err != nil &&
+		!errors.Is(err, ErrTakeCustody) {
+		t.Fatalf("result: %v", err)
+	}
+	pend.told(launchUntaken)
+
+	if got := p.Launches("linux")["n1"]; got.Silent.IsZero() || !got.Carried.After(got.Silent) || got.Open != 0 {
+		t.Errorf("recorded %+v, want the answer after the silence", got)
+	}
+}
+
+// WHAT THE PLANE SAYS FOR A HOST IT HAS FORGOTTEN is not that host's answer: it took no
+// command and was silent.
+func TestAHostForgottenWithALaunchQueuedWasSilent(t *testing.T) {
+	t.Parallel()
+
+	var clock struct {
+		sync.Mutex
+		at time.Time
+	}
+
+	clock.at = time.Date(2026, 12, 27, 0, 0, 0, 0, time.UTC)
+
+	p := testPlane(t, WithRegistrar(&recordingRegistrar{}))
+	p.now = func() time.Time {
+		clock.Lock()
+		defer clock.Unlock()
+
+		return clock.at
+	}
+
+	if _, err := p.Register(t.Context(), archNode("n1-1", config.ArchARM64)); err != nil {
+		t.Fatalf("register: %v", err)
+	}
+
+	launched := make(chan error, 1)
+	go func() { launched <- p.NewRunner().Launch(t.Context(), testLease(), dispatch.Job{RequestID: 7}) }()
+	waitForQueued(t, p, "n1")
+
+	clock.Lock()
+	clock.at = clock.at.Add(p.staleAfter() + time.Minute)
+	clock.Unlock()
+
+	p.mu.Lock()
+	p.expireStaleLocked()
+	p.mu.Unlock()
+
+	if err := <-launched; err == nil {
+		t.Fatal("a launch no host took succeeded")
+	}
+
+	got := p.Launches(p.launchTiersForTest()[0])["n1"]
+	if got.Silent.IsZero() || !got.Heard.IsZero() || got.Open != 0 {
+		t.Errorf("recorded %+v, want silence alone", got)
 	}
 }
 
@@ -201,10 +277,10 @@ func TestAHostLongSilentIsForgotten(t *testing.T) {
 	open := p.launchSent("linux", "open")
 
 	at = at.Add(launchesKeptFor + time.Second)
-	p.launchSent("linux", "new")
 
-	if got := p.Launches("linux"); len(got) != 2 || got["open"].Open != 1 || got["new"].Open != 1 {
-		t.Errorf("the record holds %+v, want the open one and the new", got)
+	// THOUGH NOTHING MORE IS LAUNCHED.
+	if got := p.Launches("linux"); len(got) != 1 || got["open"].Open != 1 {
+		t.Errorf("the record holds %+v, want the open one alone", got)
 	}
 
 	open(launchCarried)

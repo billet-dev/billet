@@ -3985,6 +3985,7 @@ func (p *Plane) Result(nodeName, incarnation string, res nodeapi.CommandResult) 
 		delete(p.owners, pend.cmd.Lease.ID)
 	}
 
+	pend.told(launchAnswerOf(&res))
 	p.answerLocked(pend, res)
 
 	return nil
@@ -4355,8 +4356,8 @@ func (p *Plane) rememberLateLocked(key lateResult, entry abandonedCmd) {
 func (p *Plane) settleAbandonedLocked(
 	nodeName string, entry abandonedCmd, res nodeapi.CommandResult,
 ) error {
-	if entry.kind == nodeapi.CommandLaunch && !res.Draining {
-		p.launchAnsweredLate(entry.tier, nodeName, res.OK)
+	if entry.kind == nodeapi.CommandLaunch {
+		p.launchAnsweredLate(entry.tier, nodeName, launchAnswerOf(&res))
 	}
 
 	switch {
@@ -4471,6 +4472,8 @@ func (p *Plane) expireStaleLocked() {
 		// Queued commands never reached it, so they are unambiguous: nothing
 		// started, and the caller may act on that certainty.
 		for _, pend := range n.queue {
+			// THE PLANE'S WORDS AND NOT THE HOST'S, which never answered.
+			pend.told(launchSilent)
 			p.answerLocked(pend, nodeapi.CommandResult{
 				ID: pend.cmd.ID,
 				Error: fmt.Sprintf("node %q went silent before taking this command, so nothing "+

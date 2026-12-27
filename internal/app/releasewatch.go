@@ -49,6 +49,8 @@ type releaseWatch struct {
 	release string
 	now     func() time.Time
 	log     *slog.Logger
+	// tiers are those of the last look that could read them.
+	tiers []string
 	// looks counts the looks at the queues, so two in a row are known from two apart.
 	looks int
 
@@ -81,24 +83,27 @@ func newReleaseWatch(a *alloc.Allocator, launches func(tier string) map[string]n
 	store *rollout.Store, order config.AdmissionOrder, release string, log *slog.Logger,
 ) *releaseWatch {
 	return &releaseWatch{holds: order == config.AdmissionHold, queues: a.TierQueues, room: a.MeasuredRooms,
-		launches: launches, steps: newestSteps(store), release: release, now: time.Now, log: log,
+		launches: launches, steps: newestSteps(store.History, store.NewWatcher().Watch), release: release, now: time.Now, log: log,
 		idle: map[tierHost]*idleSpell{}, decided: map[string]bool{}}
 }
 
 // newestSteps judges the newest rollout's steps but those decided names, or answers no
 // rollout where there has been none.
-func newestSteps(store *rollout.Store) func(context.Context, func(id, host string) bool,
-) (*rollout.Rollout, []rollout.WatchStep, error) {
-	watcher := store.NewWatcher()
-
+func newestSteps(history func(context.Context, int) ([]rollout.Rollout, error),
+	watch func(context.Context, *rollout.Rollout, func(host string) bool) ([]rollout.WatchStep, error),
+) func(context.Context, func(id, host string) bool) (*rollout.Rollout, []rollout.WatchStep, error) {
 	return func(ctx context.Context, decided func(id, host string) bool) (*rollout.Rollout, []rollout.WatchStep, error) {
-		newest, err := store.History(ctx, 1)
+		// BOUNDED LIKE EVERY OTHER READ, since it may hold the one connection there is.
+		read, cancel := context.WithTimeout(ctx, lookReadWithin)
+		newest, err := history(read, 1)
+		cancel()
+
 		if err != nil || len(newest) == 0 {
 			return nil, nil, err
 		}
 
 		r := &newest[0]
-		steps, err := watcher.Watch(ctx, r, func(host string) bool { return decided(r.ID, host) })
+		steps, err := watch(ctx, r, func(host string) bool { return decided(r.ID, host) })
 
 		return r, steps, err
 	}
@@ -145,7 +150,16 @@ func (w *releaseWatch) lookQueues(ctx context.Context) {
 	if err != nil {
 		w.unread(ctx, "the tiers' queues", err)
 
-		return
+		// WHAT A HOST WAS SENT IS KNOWN WITHOUT THE LEDGER, and what waits is not.
+		queues = nil
+		for _, tier := range w.tiers {
+			queues = append(queues, alloc.TierQueue{Tier: tier, Unreadable: true})
+		}
+	} else {
+		w.tiers = w.tiers[:0]
+		for i := range queues {
+			w.tiers = append(w.tiers, queues[i].Tier)
+		}
 	}
 
 	// A QUEUE NOBODY PUBLISHES ANY MORE waits for nothing, and would hide every host for good.
@@ -198,7 +212,9 @@ func (w *releaseWatch) lookQueue(ctx context.Context, q *alloc.TierQueue, kept b
 
 	// WORK HELD BEHIND ANOTHER TIER IS THE ADMISSION ORDER'S DOING, and the tier it waits for
 	// is looked at itself: room is no evidence then, of a host's fault or of its end.
-	silent := due > 0 && (kept || q.Listener.HeldBy != "")
+	// NOR IS IT WHILE THE TIER HAS AS MANY LAUNCHES UNDER WAY AS IT MAY: a slow one on another
+	// host leaves this one unasked.
+	silent := due > 0 && (kept || q.Listener.HeldBy != "" || q.Listener.LaunchesFull)
 
 	launches := w.launches(q.Tier)
 
@@ -256,10 +272,10 @@ func (w *releaseWatch) lookQueue(ctx context.Context, q *alloc.TierQueue, kept b
 
 // dueOf is how much of a tier's work waits for a runner of its own, less what another tier's
 // runners cover, and whether that is known. A listener publishes its last count again and
-// again, so the count is dated by GitHub's last answer beside it.
+// again, so the count is dated by when GitHub gave it, or last answered that nothing was new.
 func dueOf(q *alloc.TierQueue, now time.Time) (int, bool) {
 	if q.Unreadable || q.Listener.Unstarted == nil || !freshQueue(q.ObservedAt, now) ||
-		!freshQueue(q.Listener.AnsweredAt, now) {
+		(!freshQueue(q.Listener.AnsweredAt, now) && !freshQueue(q.Listener.CountedAt, now)) {
 		return 0, false
 	}
 
@@ -310,7 +326,7 @@ func (w *releaseWatch) expected(ctx context.Context, q *alloc.TierQueue, byRoom 
 
 	for host, l := range launches {
 		if l.Open > 0 || lately(l.Refused, now, givenBackFor) ||
-			(lately(l.Silent, now, silentFor) && l.Silent.After(l.Carried) && l.Silent.After(l.Refused)) {
+			(lately(l.Silent, now, silentFor) && l.Silent.After(l.Heard)) {
 			out[host] = idleAsked
 		}
 	}

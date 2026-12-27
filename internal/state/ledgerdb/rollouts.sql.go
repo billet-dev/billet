@@ -235,14 +235,15 @@ SELECT node, provider, CAST(queued_minute AS TEXT) AS queued_minute,
        CAST(SUM(unregistered) AS BIGINT) AS unregistered, CAST(SUM(lost) AS BIGINT) AS lost
   FROM (
     SELECT COALESCE(s.node, '') AS node,
-           s.chosen_provider AS provider,
+           COALESCE(NULLIF(s.chosen_provider, ''), o.chosen_provider, '') AS provider,
            CAST(substr(s.queued_at, 1, 16) AS TEXT) AS queued_minute,
            CAST(substr(s.started_at, 1, 16) AS TEXT) AS at_minute, 1 AS started, 0 AS launch_failed, 0 AS unregistered, 0 AS lost
       FROM job_history s
+      LEFT JOIN leases o ON o.id = s.lease_id
      WHERE s.queued_at >= $1 AND s.queued_at < $2 AND COALESCE(s.started_at, '') <> ''
     UNION ALL
     SELECT COALESCE(f.node, '') AS node,
-           f.chosen_provider AS provider,
+           COALESCE(NULLIF(f.chosen_provider, ''), l.chosen_provider, '') AS provider,
            CAST(substr(f.queued_at, 1, 16) AS TEXT) AS queued_minute,
            CAST(substr(CASE WHEN 'billet:launch-failed' IN (f.failure_reason, COALESCE(l.failure_reason, ''))
                             THEN COALESCE(NULLIF(f.custody_at, ''), NULLIF(f.teardown_at, ''), f.finished_at)
@@ -259,14 +260,15 @@ SELECT node, provider, CAST(queued_minute AS TEXT) AS queued_minute,
                 AND COALESCE(f.finished_at, '') <> ''))
     UNION ALL
     SELECT COALESCE(d.node, '') AS node,
-           d.chosen_provider AS provider,
+           COALESCE(NULLIF(d.chosen_provider, ''), o.chosen_provider, '') AS provider,
            CAST(substr(d.queued_at, 1, 16) AS TEXT) AS queued_minute,
            CAST(substr(CASE WHEN d.disruption = 'node-forgotten' AND d.result_at > d.disrupted_at
                             THEN d.result_at ELSE d.disrupted_at END, 1, 16) AS TEXT) AS at_minute,
            0 AS started, 0 AS launch_failed, 0 AS unregistered, 1 AS lost
       FROM job_history d
+      LEFT JOIN leases o ON o.id = d.lease_id
      WHERE d.queued_at >= $1 AND d.queued_at < $2 AND COALESCE(d.started_at, '') <> ''
-       AND d.disrupted_at <> ''
+       AND d.disrupted_at <> '' AND LOWER(d.result) <> 'succeeded'
        AND (d.disruption IN ('guest-absent', 'root-pool-full', 'egress-unrestored')
             OR (d.disruption = 'node-forgotten' AND LOWER(d.result) = 'failed'))
   ) AS outcomes
@@ -301,7 +303,10 @@ type ListJobOutcomesByMinuteRow struct {
 // AN OPEN LEASE ANSWERS FOR A FAILURE THE HISTORY DOES NOT HOLD YET: a job's row is given
 // its failure only when its lease closes, and a launch that failed keeps its lease until
 // its compute is proved gone, which may be never. It is dated by when its host gave up on
-// it, before and after the lease closes alike. The provider is empty until it closes.
+// it, before and after the lease closes alike. THE PROVIDER IS THE LEASE'S UNTIL THEN, as
+// binding wrote it, or a host's own failures would be missing from what is usual of its kind.
+//
+// A JOB GITHUB SAYS SUCCEEDED was lost by nobody, whatever was found of its guest meanwhile.
 //
 // A FAILED LAUNCH IS ONE ITS HOST BEGAN (launched_at). A launch GitHub cancelled before
 // any host took it, and one a draining host refused, end with the same reason, which
@@ -415,6 +420,50 @@ func (q *Queries) ListRolloutNodePhases(ctx context.Context, rolloutID string) (
 	for rows.Next() {
 		var i ListRolloutNodePhasesRow
 		if err := rows.Scan(&i.Node, &i.Phase); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listRolloutNodeSteps = `-- name: ListRolloutNodeSteps :many
+SELECT r.node, r.phase, r.updated_at, COALESCE(n.provider, '') AS provider
+  FROM rollout_nodes r LEFT JOIN nodes n ON n.name = r.node
+ WHERE r.rollout_id = $1 ORDER BY r.node
+`
+
+type ListRolloutNodeStepsRow struct {
+	Node      string
+	Phase     string
+	UpdatedAt string
+	Provider  string
+}
+
+// Where every host in one rollout has got to and since when, and the backend each last
+// registered, empty for one whose registration is gone. ONE READ for the report, which has
+// a second for it whatever the size of the fleet.
+func (q *Queries) ListRolloutNodeSteps(ctx context.Context, rolloutID string) ([]ListRolloutNodeStepsRow, error) {
+	rows, err := q.db.QueryContext(ctx, listRolloutNodeSteps, rolloutID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ListRolloutNodeStepsRow
+	for rows.Next() {
+		var i ListRolloutNodeStepsRow
+		if err := rows.Scan(
+			&i.Node,
+			&i.Phase,
+			&i.UpdatedAt,
+			&i.Provider,
+		); err != nil {
 			return nil, err
 		}
 		items = append(items, i)

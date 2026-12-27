@@ -3,6 +3,8 @@ package nodeplane
 import (
 	"sync"
 	"time"
+
+	"github.com/billet-dev/billet/internal/nodeapi"
 )
 
 // HostLaunches is how one host has answered this plane's launches of one tier. The ledger
@@ -15,6 +17,9 @@ type HostLaunches struct {
 	// could not, and last let one's time pass without an answer; each zero for never.
 	// SILENT IS NOT AN ANSWER: such a launch may be running, or its host may be frozen.
 	Carried, Refused, Silent time.Time
+	// Heard is when it last answered one at all, a draining host's refusal included, which
+	// says nothing against it and that it has not stopped.
+	Heard time.Time
 }
 
 // launchRecord is what each host answered. It decides nothing, and a plane that has just
@@ -34,21 +39,24 @@ type launchAnswer int
 
 const (
 	// launchUntaken is one that says nothing of its host: withdrawn before the host took it,
-	// turned away because the host drains, or given up on before its time was out.
+	// ended by the plane, or given up on before its time was out.
 	launchUntaken launchAnswer = iota
+	// launchTurnedAway is one a draining host answered, whose drain is no failure.
+	launchTurnedAway
 	launchCarried
 	launchRefused
 	launchSilent
 )
 
-// launchSent records a launch as it is queued, and returns what its end is told to.
+// launchSent records a launch as it is queued, and returns what its end is told to. THE
+// FIRST END TOLD IS THE ONE KEPT, so each is told where it happens, under the plane's own
+// lock, and a late answer comes after the silence it corrects. CONSTANT WORK, since that
+// lock holds up every poll.
 func (p *Plane) launchSent(tier, host string) func(launchAnswer) {
 	r := &p.launches
 
 	r.mu.Lock()
 	defer r.mu.Unlock()
-
-	r.forgetLocked(p.now().Add(-launchesKeptFor))
 
 	if r.at == nil {
 		r.at = map[string]map[string]*HostLaunches{}
@@ -63,6 +71,7 @@ func (p *Plane) launchSent(tier, host string) func(launchAnswer) {
 	// KEPT WHILE IT IS OPEN, so its end is told to the record its beginning was.
 	h := r.at[tier][host]
 	h.Open++
+	ended := false
 
 	return func(answer launchAnswer) {
 		now := p.now()
@@ -70,24 +79,58 @@ func (p *Plane) launchSent(tier, host string) func(launchAnswer) {
 		r.mu.Lock()
 		defer r.mu.Unlock()
 
-		h.Open--
-
-		switch answer {
-		case launchCarried:
-			h.Carried = now
-		case launchRefused:
-			h.Refused = now
-		case launchSilent:
-			h.Silent = now
-		case launchUntaken:
+		if ended {
+			return
 		}
+
+		ended = true
+		h.Open--
+		h.say(answer, now)
 	}
 }
 
-// Launches is how each host has answered this plane's launches of a tier.
+// say dates one answer.
+func (h *HostLaunches) say(answer launchAnswer, now time.Time) {
+	switch answer {
+	case launchCarried:
+		h.Carried, h.Heard = now, now
+	case launchRefused:
+		h.Refused, h.Heard = now, now
+	case launchTurnedAway:
+		h.Heard = now
+	case launchSilent:
+		h.Silent = now
+	case launchUntaken:
+	}
+}
+
+// launchAnswerOf is what a host's own answer to a launch says of it.
+func launchAnswerOf(res *nodeapi.CommandResult) launchAnswer {
+	switch {
+	case res.OK:
+		return launchCarried
+	case res.Draining && !res.Custody:
+		return launchTurnedAway
+	default:
+		return launchRefused
+	}
+}
+
+// told tells a launch's end to the record, and is nothing for any other command.
+func (pend *pending) told(answer launchAnswer) {
+	if pend.answered != nil {
+		pend.answered(answer)
+	}
+}
+
+// Launches is how each host has answered this plane's launches of a tier. IT FORGETS THE
+// HOSTS LONG GONE, here rather than where a launch is sent: that waits on nothing, and a
+// tier that launches nothing more is still read.
 func (p *Plane) Launches(tier string) map[string]HostLaunches {
 	p.launches.mu.Lock()
 	defer p.launches.mu.Unlock()
+
+	p.launches.forgetLocked(tier, p.now().Add(-launchesKeptFor))
 
 	out := map[string]HostLaunches{}
 
@@ -100,35 +143,23 @@ func (p *Plane) Launches(tier string) map[string]HostLaunches {
 
 // launchAnsweredLate records what a host said of a launch the plane had stopped waiting for,
 // which it had counted as silent: a host that answers has not stopped.
-func (p *Plane) launchAnsweredLate(tier, host string, carried bool) {
+func (p *Plane) launchAnsweredLate(tier, host string, answer launchAnswer) {
 	now := p.now()
 
 	p.launches.mu.Lock()
 	defer p.launches.mu.Unlock()
 
-	h := p.launches.at[tier][host]
-
-	switch {
-	case h == nil:
-	case carried:
-		h.Carried = now
-	default:
-		h.Refused = now
+	if h := p.launches.at[tier][host]; h != nil {
+		h.say(answer, now)
 	}
 }
 
-// forgetLocked drops every host with nothing open whose last answer is from before before.
-// Caller holds r.mu.
-func (r *launchRecord) forgetLocked(before time.Time) {
-	for tier, hosts := range r.at {
-		for host, h := range hosts {
-			if h.Open == 0 && h.Carried.Before(before) && h.Refused.Before(before) && h.Silent.Before(before) {
-				delete(hosts, host)
-			}
-		}
-
-		if len(hosts) == 0 {
-			delete(r.at, tier)
+// forgetLocked drops a tier's every host with nothing open that was last heard from, or last
+// silent, before before. Caller holds r.mu.
+func (r *launchRecord) forgetLocked(tier string, before time.Time) {
+	for host, h := range r.at[tier] {
+		if h.Open == 0 && h.Heard.Before(before) && h.Silent.Before(before) {
+			delete(r.at[tier], host)
 		}
 	}
 }

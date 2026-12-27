@@ -258,9 +258,8 @@ func (r *Runner) Launch(ctx context.Context, lease *alloc.Lease, job dispatch.Jo
 	}
 
 	res, err := r.plane.dispatch(ctx, n, pend)
-	if pend.answered != nil {
-		pend.answered(r.plane.launchAnswerOf(pend, res, err))
-	}
+	// WHAT NEITHER ITS HOST NOR ITS TIME ENDED says nothing of the host.
+	pend.told(launchUntaken)
 
 	if err != nil {
 		return err
@@ -295,23 +294,6 @@ func (r *Runner) Launch(ctx context.Context, lease *alloc.Lease, job dispatch.Jo
 	}
 
 	return fmt.Errorf("node %s could not launch lease %s: %s", n.name, lease.ID, res.Error)
-}
-
-// launchAnswerOf is what a launch's end says of the host it was sent to. ONE LEFT UNTAKEN
-// FOR ITS WHOLE TIME is silence too: a host that has stopped takes no command.
-func (p *Plane) launchAnswerOf(pend *pending, res nodeapi.CommandResult, err error) launchAnswer {
-	switch {
-	case err != nil && pend.timedOut:
-		return launchSilent
-	case err != nil:
-		return launchUntaken
-	case res.OK:
-		return launchCarried
-	case !res.Custody && (res.Draining || p.wasWithdrawn(pend)):
-		return launchUntaken
-	default:
-		return launchRefused
-	}
 }
 
 // deliveredGolden is the runner golden pend's launch names now, none once its delivery dropped it.
@@ -1098,6 +1080,12 @@ func (p *Plane) settle(n *node, pend *pending, cause error) (nodeapi.CommandResu
 	case res := <-pend.done:
 		return res, nil
 	default:
+	}
+
+	// SAID BEFORE THE LOCK IS LET GO, so the host's late answer is the later word. One left
+	// untaken for its whole time is silence too: a host that has stopped takes no command.
+	if pend.timedOut {
+		pend.told(launchSilent)
 	}
 
 	return nodeapi.CommandResult{}, p.abandonLocked(n, pend, cause)

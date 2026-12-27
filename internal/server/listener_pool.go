@@ -185,7 +185,7 @@ func (l *Listener) reconcilePool(ctx context.Context, desired int) error {
 	// be counted as none under a date after it (observedAt).
 	l.mu.Lock()
 	l.waitingFor, l.demandKnown, l.demandAt = max(desired-active, 0), demandCounted, l.observedAt
-	l.borrowedFor = borrowed
+	l.borrowedFor, l.countedAt = borrowed, l.statisticsAt
 	l.demandReleases = releases
 	l.mu.Unlock()
 

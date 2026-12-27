@@ -12,6 +12,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"sort"
 	"strings"
 	"syscall"
@@ -1387,6 +1388,7 @@ func TestRolloutStatusSaysWhatTheWatchWouldDo(t *testing.T) {
 			{Host: "new", From: at, Jobs: 3, Need: 20, Verdict: rollout.WatchWaiting},
 			{Host: "good", From: at, Jobs: 50, Verdict: rollout.WatchGoesOn},
 			{Host: "quiet", From: at, Jobs: 1, Verdict: rollout.WatchTooFew},
+			{Host: "unread", From: at, Verdict: rollout.WatchUnknown},
 		})
 	})
 
@@ -1396,6 +1398,7 @@ func TestRolloutStatusSaysWhatTheWatchWouldDo(t *testing.T) {
 		"new":     "new 2026-12-24T12:05:00Z 3 0 0 - would still wait: 20 jobs are enough",
 		"good":    "good 2026-12-24T12:05:00Z 50 0 0 - would go on",
 		"quiet":   "quiet 2026-12-24T12:05:00Z 1 0 0 - would go on: too few jobs to compare",
+		"unread":  "unread 2026-12-24T12:05:00Z 0 0 0 - could not be read",
 	} {
 		if got := strings.Join(strings.Fields(lineFor(t, out, host)), " "); got != want {
 			t.Errorf("the line reads %q, want %q", got, want)
@@ -1408,6 +1411,62 @@ func TestRolloutStatusSaysWhatTheWatchWouldDo(t *testing.T) {
 
 	if out := capture(t, func() { printWatchSteps(processEnv(), nil) }); out != "" {
 		t.Errorf("a rollout that moved nothing prints %q", out)
+	}
+}
+
+// A STEP THAT CANNOT BE READ HIDES NO OTHER, and a look that reads none takes back nothing.
+func TestAnUnreadStepHidesNoOtherOfTheReport(t *testing.T) {
+	t.Parallel()
+
+	failed := errors.New("no answer")
+
+	for name, tc := range map[string]struct {
+		unread string
+		// ends is after how many looks every one reads nothing, zero for never.
+		ends int
+		want []rollout.WatchVerdict
+	}{
+		"the first":     {"", 0, []rollout.WatchVerdict{rollout.WatchUnknown, rollout.WatchHolds, rollout.WatchHolds}},
+		"the last":      {"b", 0, []rollout.WatchVerdict{rollout.WatchHolds, rollout.WatchHolds, rollout.WatchUnknown}},
+		"then no reads": {"b", 1, []rollout.WatchVerdict{rollout.WatchHolds, rollout.WatchHolds, rollout.WatchUnknown}},
+		"none":          {"no such step", 0, []rollout.WatchVerdict{rollout.WatchHolds, rollout.WatchHolds, rollout.WatchHolds}},
+	} {
+		looks, next := 0, 0
+
+		// AS Watch ANSWERS: it stops at the first it cannot read and begins past it the next time.
+		steps, err := everyWatchStep(func(decided func(string) bool) ([]rollout.WatchStep, error) {
+			looks++
+			if tc.ends > 0 && looks > tc.ends {
+				return nil, failed
+			}
+
+			out := []rollout.WatchStep{{Verdict: rollout.WatchUnknown}, {Host: "a", Verdict: rollout.WatchUnknown},
+				{Host: "b", Verdict: rollout.WatchUnknown}}
+			for i := range out {
+				at := (next + i) % len(out)
+				if decided(out[at].Host) {
+					continue
+				}
+				if out[at].Host == tc.unread {
+					next = at + 1
+
+					return out, failed
+				}
+
+				out[at].Verdict = rollout.WatchHolds
+			}
+
+			return out, nil
+		})
+
+		var got []rollout.WatchVerdict
+		for i := range steps {
+			got = append(got, steps[i].Verdict)
+		}
+
+		if !slices.Equal(got, tc.want) || (err != nil) != (name != "none") || looks > 4 {
+			t.Errorf("%s: %v, %v after %d looks, want %v", name, got, err, looks, tc.want)
+		}
 	}
 }
 

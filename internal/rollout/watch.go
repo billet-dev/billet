@@ -253,7 +253,7 @@ func watchSteps(ctx context.Context, q state.ReadOps, r *Rollout, began time.Tim
 		steps = append(steps, step)
 	}
 
-	nodes, err := q.ListRolloutNodes(ctx, r.ID)
+	nodes, err := q.ListRolloutNodeSteps(ctx, r.ID)
 	if err != nil {
 		return nil, fmt.Errorf("rollout: read the hosts of %s: %w", r.ID, err)
 	}
@@ -265,12 +265,7 @@ func watchSteps(ctx context.Context, q state.ReadOps, r *Rollout, began time.Tim
 			continue
 		}
 
-		provider, err := q.ReadNodeProvider(ctx, nodes[i].Node)
-		if err != nil && !errors.Is(err, sql.ErrNoRows) {
-			return nil, fmt.Errorf("rollout: read what %s runs: %w", nodes[i].Node, err)
-		}
-
-		step := WatchStep{Host: nodes[i].Node, Verdict: WatchUnknown, provider: provider}
+		step := WatchStep{Host: nodes[i].Node, Verdict: WatchUnknown, provider: nodes[i].Provider}
 		if at, err := time.Parse(time.RFC3339Nano, nodes[i].UpdatedAt); err == nil {
 			step.From = countedFrom(at)
 		}
@@ -388,12 +383,13 @@ func (s *WatchStep) worse() bool {
 // usualDay is one day's jobs and failures by provider, nil until it is read.
 type usualDay map[string]struct{ jobs, failures int }
 
-// usualOf counts a day's outcomes, those known before the rollout began.
+// usualOf counts a day's outcomes, those known before the rollout began. THE MINUTE IT BEGAN
+// IN IS LEFT OUT, since an outcome's minute does not say which side of the moment it was.
 func usualOf(before []outcome, began time.Time) usualDay {
 	out := usualDay{}
 
 	for i := range before {
-		if o := &before[i]; o.at.Before(began) {
+		if o := &before[i]; !o.at.Add(time.Minute).After(began) {
 			day := out[o.provider]
 			day.jobs += o.started + o.failed
 			day.failures += o.failed + o.lost

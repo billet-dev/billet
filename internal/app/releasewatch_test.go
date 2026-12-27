@@ -40,9 +40,13 @@ type watching struct {
 	// uncounted is a listener that cannot say what GitHub has waiting.
 	uncounted bool
 	err       error
-	rollout   string
-	steps     []rollout.WatchStep
-	stepsErr  error
+	queuesErr error
+	// full is that the tier has as many launches under way as it may, and counted that GitHub
+	// gave its count now.
+	full, counted bool
+	rollout       string
+	steps         []rollout.WatchStep
+	stepsErr      error
 	// skipped is how many steps the last look did not ask about again.
 	skipped int
 }
@@ -52,6 +56,10 @@ func newWatching() *watching {
 		measured: []alloc.MeasuredRoom{{Host: "epyc-1"}}}
 	w.releaseWatch = &releaseWatch{
 		queues: func(context.Context) ([]alloc.TierQueue, error) {
+			if w.queuesErr != nil {
+				return nil, w.queuesErr
+			}
+
 			at := w.clock
 			if w.stale {
 				at = at.Add(-queueFresh - time.Second)
@@ -65,6 +73,10 @@ func newWatching() *watching {
 			queues := []alloc.TierQueue{{Tier: "linux", ObservedAt: at.Format(time.RFC3339Nano),
 				Listener: alloc.ListenerCapacity{Unstarted: &w.waiting, Borrowed: w.borrowed, HeldBy: w.heldBy,
 					AnsweredAt: answered.Format(time.RFC3339Nano)}}}
+			queues[0].Listener.LaunchesFull = w.full
+			if w.counted {
+				queues[0].Listener.CountedAt = at.Format(time.RFC3339Nano)
+			}
 			if w.uncounted {
 				queues[0].Listener.Unstarted = nil
 			}
@@ -184,6 +196,7 @@ func TestWorkThatWaitsForAReasonIsNotSaid(t *testing.T) {
 		"an old count":                    func(w *watching) { w.stale = true },
 		"an old count published again":    func(w *watching) { w.polled = true },
 		"another tier's runners cover it": func(w *watching) { w.borrowed = w.waiting },
+		"its launches are all under way":  func(w *watching) { w.full = true },
 		"it gave no reading": func(w *watching) {
 			w.measured = []alloc.MeasuredRoom{{Host: "epyc-1", Unread: true}}
 		},
@@ -486,10 +499,13 @@ func TestAnOldAnswerSaysNothing(t *testing.T) {
 		"silent":          {20 * time.Minute, func(at time.Time) nodeplane.HostLaunches { return nodeplane.HostLaunches{Silent: at} }, true},
 		"silent long ago": {silentFor + time.Second, func(at time.Time) nodeplane.HostLaunches { return nodeplane.HostLaunches{Silent: at} }, false},
 		"silent, then not": {time.Minute, func(at time.Time) nodeplane.HostLaunches {
-			return nodeplane.HostLaunches{Silent: at, Carried: at.Add(time.Second)}
+			return nodeplane.HostLaunches{Silent: at, Carried: at.Add(time.Second), Heard: at.Add(time.Second)}
 		}, false},
 		"silent, then refused": {givenBackFor + time.Minute, func(at time.Time) nodeplane.HostLaunches {
-			return nodeplane.HostLaunches{Silent: at, Refused: at.Add(time.Second)}
+			return nodeplane.HostLaunches{Silent: at, Refused: at.Add(time.Second), Heard: at.Add(time.Second)}
+		}, false},
+		"silent, then draining": {time.Minute, func(at time.Time) nodeplane.HostLaunches {
+			return nodeplane.HostLaunches{Silent: at, Heard: at.Add(time.Second)}
 		}, false},
 		"nothing was ever sent": {0, func(time.Time) nodeplane.HostLaunches { return nodeplane.HostLaunches{} }, false},
 	} {
@@ -563,5 +579,72 @@ func TestAVerdictIsSaidBesideAnUnreadStep(t *testing.T) {
 
 	if got := w.log.String(); !strings.Contains(got, "step=epyc-1 verdict=holds") || !strings.Contains(got, "could not read") {
 		t.Errorf("want the verdict and what could not be read:\n%s", got)
+	}
+}
+
+// A TIER THAT IS ALWAYS BUSY gets no empty answer, and its count is as new as the message
+// that brought it.
+func TestABusyTiersCountSpeaksForNow(t *testing.T) {
+	t.Parallel()
+
+	w := newWatching()
+	w.polled, w.counted = true, true
+	w.pass(t.Context(), 6*time.Minute)
+
+	if !strings.Contains(w.log.String(), stuckSaid) {
+		t.Errorf("a count GitHub had just given said nothing:\n%s", &w.log)
+	}
+}
+
+// A HOST THAT WAS SENT WORK IS NAMED though no tier's queue can be read, and no other is.
+func TestQueuesThatCannotBeReadHideNoLaunch(t *testing.T) {
+	t.Parallel()
+
+	for name, sentTo := range map[string][]string{"sent": {"epyc-1"}, "sent nothing": nil} {
+		w := newWatching()
+		w.waiting = 0
+		w.look(t.Context())
+
+		w.waiting, w.queuesErr, w.answers = 2, errors.New("no answer"), sent(sentTo...)
+		w.pass(t.Context(), 6*time.Minute)
+
+		if got := strings.Contains(w.log.String(), stuckSaid); got != (sentTo != nil) {
+			t.Errorf("%s: it was said = %v:\n%s", name, got, &w.log)
+		}
+	}
+}
+
+// THE NEWEST ROLLOUT IS ASKED FOR WITHIN ONE READ'S TIME, and its steps within the look's.
+func TestTheNewestRolloutIsReadWithinItsBound(t *testing.T) {
+	t.Parallel()
+
+	within := func(ctx context.Context) time.Duration {
+		deadline, ok := ctx.Deadline()
+		if !ok {
+			t.Fatal("a read has no bound")
+		}
+
+		return time.Until(deadline)
+	}
+
+	look := newestSteps(func(ctx context.Context, _ int) ([]rollout.Rollout, error) {
+		if left := within(ctx); left > lookReadWithin {
+			t.Errorf("the newest rollout is read for up to %s, want %s", left, lookReadWithin)
+		}
+
+		return []rollout.Rollout{{ID: "r1"}}, nil
+	}, func(ctx context.Context, r *rollout.Rollout, _ func(string) bool) ([]rollout.WatchStep, error) {
+		if left := within(ctx); left <= lookReadWithin || r.ID != "r1" {
+			t.Errorf("%s's steps are given %s, want the look's own time", r.ID, left)
+		}
+
+		return []rollout.WatchStep{{}}, nil
+	})
+
+	ctx, cancel := context.WithTimeout(t.Context(), lookStepsWithin)
+	defer cancel()
+
+	if _, steps, err := look(ctx, func(string, string) bool { return false }); err != nil || len(steps) != 1 {
+		t.Errorf("the look answered %v, %v", steps, err)
 	}
 }

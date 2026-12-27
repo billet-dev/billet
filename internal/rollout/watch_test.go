@@ -419,11 +419,54 @@ func TestUsualIsOfBeforeTheRolloutAlone(t *testing.T) {
 
 	day := usualOf([]outcome{
 		{at: noon.Add(-time.Minute), provider: "tart", started: 10},
+		// THE MINUTE IT BEGAN IN, whose outcome may have come after it.
+		{at: noon.Add(30 * time.Second).Truncate(time.Minute), provider: "tart", failed: 10},
 		{at: noon, provider: "tart", started: 10, lost: 10},
 		{at: noon.Add(time.Minute), provider: "tart", failed: 10},
-	}, noon)
+	}, noon.Add(45*time.Second))
 
 	if got := day["tart"]; got.jobs != 10 || got.failures != 0 {
 		t.Errorf("the day holds %+v, want the ten jobs from before alone", got)
+	}
+}
+
+// A JOB GITHUB SAYS SUCCEEDED is no loss, though its guest was found gone before the word came.
+func TestAJobThatSucceededWasNotLost(t *testing.T) {
+	t.Parallel()
+
+	settled := noon.Add(watchSettle)
+
+	for result, want := range map[string]int{"succeeded": 0, "Succeeded": 0, "failed": 5, "": 5} {
+		w := newWatched(t)
+		w.add(5, settled, "epyc-1", "firecracker", lost)
+		w.exec(`UPDATE job_history SET result = $1`, result)
+
+		if got := w.look(settled.Add(2 * time.Minute))[1]; got.Lost != want || got.Jobs != 5 {
+			t.Errorf("%q: %+v, want %d lost of 5", result, got, want)
+		}
+	}
+}
+
+// A LAUNCH STILL HELD IN CUSTODY COUNTS FOR ITS OWN KIND of host, by what its lease was bound
+// to: the history is given the provider only when the lease closes.
+func TestAnOpenLeaseCountsForItsProvider(t *testing.T) {
+	t.Parallel()
+
+	w := newWatched(t)
+	at := noon.Add(-time.Hour)
+	w.add(3, at, "epyc-1", "", `launched_at = $1, custody_at = $1`)
+	w.add(1, at, "epyc-1", "", ran)
+	w.exec(`INSERT INTO leases (id, tier, phase, vcpu, memory, created_at, heartbeat_at, expires_at, chosen_provider,
+		failure_reason) SELECT lease_id, tier, 'custody', 1, 1, queued_at, queued_at, queued_at, 'firecracker',
+		CASE WHEN custody_at <> '' THEN 'billet:launch-failed' ELSE '' END FROM job_history`)
+
+	got, err := w.s.outcomes(t.Context(), at.Add(-time.Minute), noon)
+	if err != nil {
+		t.Fatalf("outcomes: %v", err)
+	}
+
+	day := usualOf(got, noon)["firecracker"]
+	if day.jobs != 4 || day.failures != 3 {
+		t.Errorf("firecracker's day holds %+v of %+v, want 3 failures of 4", day, got)
 	}
 }
