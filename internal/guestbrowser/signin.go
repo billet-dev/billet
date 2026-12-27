@@ -77,8 +77,10 @@ type signIn struct {
 	// main is a page's own, already cancelled, and shown once the 401 page it left has committed;
 	// a frame's is held as request on session. address is the document it was asked for, and loader
 	// the 401 page's.
-	main    bool
-	shown   bool
+	main  bool
+	shown bool
+	// giving is a page's own that a kept answer is on its way to, asked of nobody unless that is not given.
+	giving  bool
 	address string
 	loader  string
 	session string
@@ -110,9 +112,10 @@ type signInCall struct {
 	// of is the page whose session holds a request until this is delivered.
 	of *signIns
 	// still is asked as this is written, when it is not nil: a person's answer is theirs until then.
-	// otherwise is what is sent when it says no, if anything is.
+	// written is called once it was, and otherwise answers what is sent instead when it was not.
 	still     func() bool
-	otherwise func() (signInCall, bool)
+	written   func()
+	otherwise func() signInCall
 }
 
 // signInsOfLocked is the page session is of: its own session, or one of the engine's on it.
@@ -329,14 +332,23 @@ func (h *hub) deliver(ctx context.Context, c signInCall) error {
 		}
 	}()
 
-	var err error
+	var (
+		err     error
+		written bool
+	)
 
 	for range signInTries {
-		turn := false
+		turn, holds := false, false
 		cctx, cancel := context.WithTimeout(ctx, inputCallBound)
-		err = h.cdp.CallIf(cctx, func() bool { turn = true; return c.still == nil || c.still() }, c.session, c.method, c.params, nil)
+		err = h.cdp.CallIf(cctx, func() bool {
+			turn, holds = true, c.still == nil || c.still()
+
+			return holds
+		}, c.session, c.method, c.params, nil)
 
 		cancel()
+
+		written = holds && !errors.Is(err, errCDPClosed)
 
 		// NOTHING OF IT IS WRITTEN by a call whose turn never came, nor by a write that failed: one cut
 		// short closes the connection, and what follows with it.
@@ -345,13 +357,31 @@ func (h *hub) deliver(ctx context.Context, c signInCall) error {
 		}
 	}
 
-	if errors.Is(err, errCDPNotSent) && c.otherwise != nil {
-		if next, ok := c.otherwise(); ok {
-			return h.deliver(ctx, next)
-		}
+	switch {
+	case written && c.written != nil:
+		c.written()
+	case !written && c.otherwise != nil:
+		return h.deliver(ctx, c.otherwise())
 	}
 
 	return err
+}
+
+// lastsLocked says whether v is still a viewer here.
+func (h *hub) lastsLocked(v *viewer) bool {
+	_, here := h.viewers[v]
+
+	return here && !h.closed && !v.over()
+}
+
+// asksLocked says whether ask still waits on the page s is of.
+func (h *hub) asksLocked(s *signIns, ask *signIn) bool {
+	return h.signIns[s.target] == s && slices.Contains(s.asks, ask)
+}
+
+// askedLocked takes ask from s: it was answered.
+func (h *hub) askedLocked(s *signIns, ask *signIn) {
+	h.dropAsksLocked(s, func(a *signIn) bool { return a == ask })
 }
 
 // forgetSignInsLocked forgets what v typed and no challenge has been given.
@@ -457,50 +487,72 @@ func (h *hub) challenged(session string, params json.RawMessage) (signInCall, bo
 	})
 	again := s.tried == p.RequestID
 
-	// asked has a person asked, and answers the command the request needs meanwhile, if one.
-	asked := func() (signInCall, bool) {
-		h.dropAsksLocked(s, func(a *signIn) bool { return a.frame == p.FrameID })
-
-		if len(s.asks) >= maxSignIns {
-			return answer(cancel)
-		}
-
-		h.dialogs++
-		s.asks = append(s.asks, &signIn{id: h.dialogs, origin: p.Challenge.Origin, realm: p.Challenge.Realm,
-			frame: p.FrameID, again: again, main: main, shown: !main, session: session, request: p.RequestID,
-			address: withoutFragment(p.Request.URL)})
-
-		if main {
-			return answer(cancel)
-		}
-
-		h.tellDialogLocked()
-
-		return signInCall{}, false
-	}
+	ask := &signIn{origin: p.Challenge.Origin, realm: p.Challenge.Realm, frame: p.FrameID, again: again,
+		main: main, shown: !main, session: session, request: p.RequestID, address: withoutFragment(p.Request.URL)}
 
 	if g := s.given; main && g != nil {
 		s.given = nil
 
-		if !again && g.origin == p.Challenge.Origin && g.realm == p.Challenge.Realm && time.Now().Before(g.until) && !g.by.over() {
-			s.tried = p.RequestID
-			with := provide(g.user, g.password)
-			g.user, g.password, g.spent = "", "", true
-
-			call := s.reply(session, p.RequestID, with)
-			call.still = func() bool { return !g.by.over() }
-			call.otherwise = func() (signInCall, bool) {
-				h.mu.Lock()
-				defer h.mu.Unlock()
-
-				return asked()
-			}
-
-			return call, true
+		if !again && g.origin == ask.origin && g.realm == ask.realm && time.Now().Before(g.until) {
+			return h.giveLocked(s, ask, g), true
 		}
 	}
 
-	return asked()
+	h.dropAsksLocked(s, func(a *signIn) bool { return a.frame == p.FrameID })
+
+	if len(s.asks) >= maxSignIns {
+		return answer(cancel)
+	}
+
+	h.dialogs++
+	ask.id = h.dialogs
+	s.asks = append(s.asks, ask)
+
+	if main {
+		return answer(cancel)
+	}
+
+	h.tellDialogLocked()
+
+	return signInCall{}, false
+}
+
+// giveLocked is the command that gives ask, a page's own, what was kept for it. IT IS ITS VIEWER'S AND
+// IN ITS TIME AS IT IS WRITTEN: one not given is asked of a person, if the page still waits on it.
+func (h *hub) giveLocked(s *signIns, ask *signIn, g *credential) signInCall {
+	ask.giving = true
+	s.tried = ask.request
+	h.dropAsksLocked(s, func(a *signIn) bool { return a.frame == ask.frame })
+	s.asks = append(s.asks, ask)
+
+	call := s.reply(ask.session, ask.request, provide(g.user, g.password))
+	g.user, g.password, g.spent = "", "", true
+
+	call.still = func() bool {
+		h.mu.Lock()
+		defer h.mu.Unlock()
+
+		return h.lastsLocked(g.by) && time.Now().Before(g.until) && h.asksLocked(s, ask)
+	}
+	call.written = func() {
+		h.mu.Lock()
+		defer h.mu.Unlock()
+
+		h.askedLocked(s, ask)
+	}
+	call.otherwise = func() signInCall {
+		h.mu.Lock()
+		defer h.mu.Unlock()
+
+		if h.asksLocked(s, ask) {
+			h.dialogs++
+			ask.id, ask.giving = h.dialogs, false
+		}
+
+		return s.reply(ask.session, ask.request, map[string]any{"response": "CancelAuth"})
+	}
+
+	return call
 }
 
 // reply is the command that answers request on session with with, on its way until it is delivered.
@@ -546,7 +598,7 @@ func (h *hub) frameCommitted(session, frame string, main bool, address, loader s
 	}
 
 	h.dropAsksLocked(s, func(a *signIn) bool {
-		if main && a.main && !a.shown && address != "" && a.address == withoutFragment(address) {
+		if main && a.main && !a.shown && !a.giving && address != "" && a.address == withoutFragment(address) {
 			a.shown, a.loader = true, loader
 
 			return false
@@ -594,8 +646,9 @@ func (h *hub) answerSignIn(ctx context.Context, v *viewer, a dialogAnswer) bool 
 		return false
 	}
 
+	// THE ASK STAYS OPEN UNTIL ITS ANSWER IS WRITTEN, so one whose viewer went first is asked of whoever
+	// holds the input next; written, it was answered once, whatever becomes of it.
 	s := h.signIns[p.target]
-	take := h.taking(v, s, ask)
 
 	switch {
 	case !ask.main:
@@ -610,7 +663,7 @@ func (h *hub) answerSignIn(ctx context.Context, v *viewer, a dialogAnswer) bool 
 			h.mu.Lock()
 			defer h.mu.Unlock()
 
-			if !take() {
+			if !h.lastsLocked(v) || !h.asksLocked(s, ask) {
 				return false
 			}
 
@@ -620,6 +673,12 @@ func (h *hub) answerSignIn(ctx context.Context, v *viewer, a dialogAnswer) bool 
 
 			return true
 		}
+		call.written = func() {
+			h.mu.Lock()
+			defer h.mu.Unlock()
+
+			h.askedLocked(s, ask)
+		}
 		h.mu.Unlock()
 
 		if h.deliver(ctx, call) != nil {
@@ -627,33 +686,13 @@ func (h *hub) answerSignIn(ctx context.Context, v *viewer, a dialogAnswer) bool 
 		}
 	case *a.Accept:
 		h.mu.Unlock()
-		h.reloadSignedIn(ctx, p.session, s, ask, given(v, ask, a), take)
+		h.reloadSignedIn(ctx, p.session, s, ask, given(v, ask, a))
 	default:
-		_ = take()
+		h.askedLocked(s, ask)
 		h.mu.Unlock()
 	}
 
 	return true
-}
-
-// taking is asked under the hub's lock as v's answer to ask is written, and says whether it may be. THE
-// ASK STAYS OPEN UNTIL THEN, so one whose viewer went first is asked of whoever holds the input next;
-// written, it was answered once, whatever becomes of it.
-func (h *hub) taking(v *viewer, s *signIns, ask *signIn) func() bool {
-	taken := false
-
-	return func() bool {
-		if v.over() || h.holder != v || !taken && !slices.Contains(s.asks, ask) {
-			return false
-		}
-
-		if !taken {
-			taken = true
-			h.dropAsksLocked(s, func(o *signIn) bool { return o == ask })
-		}
-
-		return true
-	}
 }
 
 // given is what v answered ask with, for its reload's challenge.
@@ -665,10 +704,8 @@ func given(v *viewer, ask *signIn, a dialogAnswer) *credential {
 func (h *hub) signInNotDelivered() { h.log.Info("a sign-in's answer was not delivered") }
 
 // reloadSignedIn loads the 401 page ask was asked over again, in session, and has given for the
-// challenge that makes, once take says so. THAT PAGE ALONE IS RELOADED, never one that took its place.
-func (h *hub) reloadSignedIn(ctx context.Context, session string, s *signIns, ask *signIn, given *credential,
-	take func() bool,
-) {
+// challenge that makes. THAT PAGE ALONE IS RELOADED, never one that took its place.
+func (h *hub) reloadSignedIn(ctx context.Context, session string, s *signIns, ask *signIn, given *credential) {
 	forget := func() {
 		h.mu.Lock()
 		defer h.mu.Unlock()
@@ -687,7 +724,7 @@ func (h *hub) reloadSignedIn(ctx context.Context, session string, s *signIns, as
 		if given.spent || !slices.ContainsFunc(h.pages, func(q livePage) bool {
 			// A PAGE COMMITTED BEFORE IT WAS LISTED has no document named: Chrome's own check decides.
 			return q.session == session && (q.loader == ask.loader || q.loader == "")
-		}) || !take() {
+		}) || !h.lastsLocked(given.by) || !h.asksLocked(s, ask) {
 			return false
 		}
 
@@ -714,6 +751,18 @@ func (h *hub) reloadSignedIn(ctx context.Context, session string, s *signIns, as
 	}
 
 	var err error
+
+	// ANSWERED ONCE IT WAS WRITTEN, as a frame's is, and still open if the last try was not.
+	defer func() {
+		if !written || errors.Is(err, errCDPClosed) {
+			return
+		}
+
+		h.mu.Lock()
+		defer h.mu.Unlock()
+
+		h.askedLocked(s, ask)
+	}()
 
 	// A PAGE READ AS COMMITTED IS NOT YET CHROME'S OWN CURRENT ONE for a moment, and a reload naming it
 	// is refused (measured 2026-12-22, 85 µs after): asked again while it is still the page's.
