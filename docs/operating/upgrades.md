@@ -434,7 +434,7 @@ If it really is gone — the machine was decommissioned, the disk failed, it is 
 billet nodes decommission <node>
 ```
 
-This refuses while the host still holds any lease — that one is not overridable, because a decommissioned host is excluded from what every tier's floor believes is already met while its capacity stays charged either way. `billet leases release --force` is how an operator settles a lease for a machine that is never coming back.
+This refuses while the host still holds any lease — that one is not overridable, because a decommissioned host is excluded from what every tier's floor believes is already met while its capacity stays charged either way. `billet leases release --force` is how an operator settles a lease for a machine that is never coming back, once [the machine that ran the job has ended](troubleshooting.md#before-you-force-a-release).
 
 Reachability is different. It refuses a host billet can still talk to, and `--force` overrides that — but the exclusion is then recorded as **UNPROVEN**, permanently, and every later drain and `billet status` say so rather than reporting the fleet clear. That is the difference between billet knowing a machine is idle and an operator asserting it.
 
