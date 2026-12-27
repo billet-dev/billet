@@ -7,7 +7,7 @@ import { readFileSync } from "node:fs";
 import { test } from "node:test";
 import vm from "node:vm";
 
-import { isViewer, openScript, parseEvent, viewerURL } from "../react-native/protocol.js";
+import { fromViewer, isViewer, openScript, parseEvent, viewerURL } from "../react-native/protocol.js";
 
 const SESSION = "0123456789abcdef0123456789abcdef";
 const VIEWER = `https://edge.example/browser/sessions/${SESSION}/live`;
@@ -325,12 +325,15 @@ test("the React Native wrapper hands the token only through the page's own funct
     window.top = top === undefined ? window : top;
     vm.runInNewContext(script, { window, location });
   };
-  const viewerAt = { origin: "https://edge.example", pathname: `/browser/sessions/${SESSION}/live` };
+  const viewerAt = { href: `https://edge.example/browser/sessions/${SESSION}/live` };
   const got = [];
   run(viewerAt, undefined, (t) => got.push(t));
   assert.deepEqual(got, [TOKEN]);
-  run({ origin: "https://evil.example", pathname: viewerAt.pathname }, undefined, (t) => got.push(t));
-  run({ origin: viewerAt.origin, pathname: "/elsewhere" }, undefined, (t) => got.push(t));
+  run({ href: viewerAt.href.replace("edge", "evil") }, undefined, (t) => got.push(t));
+  run({ href: "https://edge.example/elsewhere" }, undefined, (t) => got.push(t));
+  for (const more of ["?", "?x=1", "#", "#x"]) {
+    run({ href: viewerAt.href + more }, undefined, (t) => got.push(t));
+  }
   run(viewerAt, {}, (t) => got.push(t));
   assert.deepEqual(got, [TOKEN], "another document, or a framed one, is given nothing");
   run(viewerAt, undefined, undefined);
@@ -338,7 +341,9 @@ test("the React Native wrapper hands the token only through the page's own funct
 
 test("the React Native wrapper shows the viewer page and nothing else, and reads only the page's events", () => {
   assert.equal(viewerURL(VIEWER).origin, "https://edge.example");
-  assert.equal(viewerURL(`${VIEWER}?x=1`), null);
+  for (const more of ["?", "?x=1", "#", "#x"]) {
+    assert.equal(viewerURL(VIEWER + more), null, more);
+  }
   assert.equal(viewerURL("file:///browser/sessions/" + SESSION + "/live"), null);
   assert.equal(viewerURL(`http://edge.example/browser/sessions/${SESSION}/live`), null, "plain HTTP across a network");
   assert.equal(viewerURL(`http://localhost:8099/browser/sessions/${SESSION}/live`).origin, "http://localhost:8099");
@@ -347,6 +352,15 @@ test("the React Native wrapper shows the viewer page and nothing else, and reads
   assert.ok(!isViewer("https://evil.example/browser/sessions/" + SESSION + "/live", VIEWER));
   assert.ok(!isViewer(`https://edge.example/browser/sessions/${"1".repeat(32)}/live`, VIEWER));
   assert.ok(!isViewer(`${VIEWER}?next=1`, VIEWER));
+  assert.ok(!isViewer("https://edge.example", VIEWER), "nothing is navigated to on its origin alone");
+
+  assert.ok(fromViewer(VIEWER, VIEWER));
+  assert.ok(fromViewer("https://edge.example", VIEWER), "an Android WebView names the origin alone");
+  for (const from of ["https://edge.example/", "https://edge.example/other", "https://edge.example:8443", "http://edge.example",
+    "https://evil.example", "https://edge.example.evil.example", "null", "", undefined, `${VIEWER}?next=1`, `${VIEWER}#next`]) {
+    assert.ok(!fromViewer(from, VIEWER), String(from));
+  }
+  assert.ok(!fromViewer("https://edge.example", "https://edge.example/elsewhere"), "no viewer's address is no viewer");
 
   assert.deepEqual(parseEvent(JSON.stringify({ type: "billet.live-view.ready" })), { type: "ready" });
   assert.deepEqual(parseEvent(JSON.stringify({ type: "billet.live-view.session", records_hosts: true })),
