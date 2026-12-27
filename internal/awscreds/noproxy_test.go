@@ -2,6 +2,8 @@ package awscreds
 
 import (
 	"context"
+	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -17,6 +19,48 @@ import (
 
 const noProxyChild = "BILLET_TEST_IMDS_NO_PROXY_CHILD"
 
+// answerDirectly has the metadata service's own transport reach a stand-in where it dials the
+// service. A request that takes the proxy is answered there with nothing a reader accepts.
+func answerDirectly(t *testing.T) {
+	t.Helper()
+
+	there := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, path, _ := strings.Cut(r.URL.Path, "/latest/")
+
+		answers := map[string]string{
+			"api/token":                           "session",
+			"meta-data/iam/security-credentials/": "role",
+			"meta-data/public-ipv4":               "198.51.100.7",
+			"dynamic/instance-identity/document":  "{}",
+			"dynamic/instance-identity/signature": "c2lnbmF0dXJl",
+			"meta-data/iam/security-credentials/role": `{"Code":"Success","AccessKeyId":"ASIAFROMROLEEXAMP001",` +
+				`"SecretAccessKey":"secret","Token":"token","Expiration":"` +
+				time.Now().Add(6*time.Hour).UTC().Format(time.RFC3339) + `"}`,
+		}
+
+		answer, known := answers[path]
+		if !known || (path != "api/token" && r.Header.Get("X-Aws-Ec2-Metadata-Token") != "session") {
+			http.Error(w, path, http.StatusNotFound)
+
+			return
+		}
+
+		if _, err := io.WriteString(w, answer); err != nil {
+			t.Errorf("answer %s: %v", path, err)
+		}
+	}))
+	t.Cleanup(there.Close)
+
+	imdsTransport.DialContext = func(ctx context.Context, network, addr string) (net.Conn, error) {
+		// ONLY THE SERVICE'S OWN ADDRESS: a dial of the proxy has to reach the proxy.
+		if addr == "192.0.2.1:80" {
+			addr = there.Listener.Addr().String()
+		}
+
+		return (&net.Dialer{}).DialContext(ctx, network, addr)
+	}
+}
+
 // THE METADATA SERVICE IS NEVER ASKED THROUGH A PROXY (#2618), by any of the package's
 // readers. In a process of its own, since net/http reads the proxy's environment once; and
 // the control request proves that process does proxy.
@@ -25,7 +69,8 @@ func TestTheMetadataServiceIsNeverAskedThroughAProxy(t *testing.T) {
 	const nowhere = "http://192.0.2.1"
 
 	if os.Getenv(noProxyChild) != "" {
-		// A BOUND EACH: one they shared would be spent by the first, and the rest never sent.
+		answerDirectly(t)
+
 		for name, ask := range map[string]func(context.Context) error{
 			"the role's credentials": func(ctx context.Context) error {
 				_, err := (&IMDS{Endpoint: nowhere + "/role"}).Credentials(ctx)
@@ -40,12 +85,10 @@ func TestTheMetadataServiceIsNeverAskedThroughAProxy(t *testing.T) {
 				return err
 			},
 		} {
-			ctx, cancel := context.WithTimeout(t.Context(), 300*time.Millisecond)
-			if ask(ctx) == nil {
-				t.Errorf("%s: answered", name)
+			// ANSWERED WHOLE, so every request a reader makes was sent and none by the proxy.
+			if err := ask(t.Context()); err != nil {
+				t.Errorf("%s: %v", name, err)
 			}
-
-			cancel()
 		}
 
 		req, err := http.NewRequestWithContext(t.Context(), http.MethodGet, nowhere+"/control", http.NoBody)

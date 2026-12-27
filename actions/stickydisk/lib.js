@@ -80,6 +80,11 @@ function run(command, args, options = {}) {
   return result;
 }
 
+// AN AGENT OF OUR OWN for plain HTTP, which reads no proxy from the job's environment as Node's
+// global one does under NODE_USE_ENV_PROXY: these requests get, carry or answer with a token, and
+// go to this machine's own address or its node's, which a proxy cannot answer for and would read.
+const direct = new http.Agent();
+
 function request(url, options = {}, body) {
   return new Promise((resolve, reject) => {
     const parsed = new URL(url);
@@ -93,10 +98,7 @@ function request(url, options = {}, body) {
       method: options.method || "GET",
       headers: options.headers || {},
       timeout: options.timeout || 10000,
-      // AN AGENT OF ITS OWN for plain HTTP, which reads no proxy from the job's environment as
-      // Node's global one does under NODE_USE_ENV_PROXY: every such request carries a token, to
-      // this machine's own address or its node's, which a proxy cannot answer for and would read.
-      ...(secure ? { ca: trustedCAs() } : { agent: new http.Agent() }),
+      ...(secure ? { ca: trustedCAs() } : { agent: direct }),
     }, (res) => {
       let response = "";
       res.setEncoding("utf8");
