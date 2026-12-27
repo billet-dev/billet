@@ -1812,7 +1812,9 @@ func TestWhichTierTakesThePlace(t *testing.T) {
 	if !r.claims("c") {
 		t.Fatal("the tier asked could not claim its ask")
 	}
-	if r.buys("c", "ours"); r.placed("c") {
+	r.buys("c", "ours")
+
+	if r.placed("c") {
 		t.Error("a tier that bought still waits for a runner")
 	}
 }
