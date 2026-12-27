@@ -450,10 +450,14 @@ func TestATierRetiresItsIdleRunnerOfTheTargetItLeft(t *testing.T) {
 			}
 
 			bought := slices.ContainsFunc(runners, func(r alloc.PoolRunner) bool { return r.LeaseID != st.runner.LeaseID })
-			_, err = st.a.PoolRunnerByName(t.Context(), st.runner.RunnerName)
+			member, err := st.a.PoolRunnerByName(t.Context(), st.runner.RunnerName)
 
 			if retired := errors.Is(err, alloc.ErrLeaseNotFound); bought != tc.left || retired != tc.left {
 				t.Errorf("bought %t and retired %t (%v), want both %t", bought, retired, err, tc.left)
+			}
+
+			if !tc.left && (err != nil || member.Status != alloc.PoolRunnerIdle) {
+				t.Errorf("the runner that serves the tier is %+v, %v; want it idle", member, err)
 			}
 
 			// WITHDRAWN WHERE IT IS REGISTERED, never from the target the tier serves now.
@@ -461,6 +465,134 @@ func TestATierRetiresItsIdleRunnerOfTheTargetItLeft(t *testing.T) {
 				t.Errorf("asked its old target %d times and the new %d", there.asked, here.asked)
 			}
 		})
+	}
+}
+
+// record puts a runner's lease on set under owner, as the node plane does once it is minted.
+func (st *swapStage) record(t *testing.T, leaseID string, set int64, owner string) {
+	t.Helper()
+
+	lease, err := st.a.Lease(t.Context(), leaseID)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if err := st.a.RecordLeaseGitHubTarget(t.Context(), lease.ID, lease.Epoch, owner); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := st.a.RecordLeaseScaleSet(t.Context(), lease.ID, lease.Epoch, set); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// AND ONLY THAT ONE: an idle runner recorded on the target the tier serves now is looked at in the
+// same pass, and stays.
+func TestAMovedTierRetiresNoneOfItsNewTargetsIdleRunners(t *testing.T) {
+	t.Parallel()
+
+	st := stageSwapAs(t, setY, "old-org", "", setX)
+
+	// BOUGHT BEFORE THE LISTENER NAMES ITS TARGET, so both are there when the pass begins.
+	if err := st.after.reconcilePool(t.Context(), 2); err != nil {
+		t.Fatal(err)
+	}
+
+	st.after.waitForLaunches(t)
+
+	runners, err := st.a.PoolRunners(t.Context(), swapA)
+	if err != nil || len(runners) != 2 {
+		t.Fatalf("tier A's pool is %+v, %v; want two idle runners", runners, err)
+	}
+
+	serving := runners[0]
+	if serving.LeaseID == st.runner.LeaseID {
+		serving = runners[1]
+	}
+
+	st.record(t, serving.LeaseID, setY, "New-Org")
+	WithGitHubTarget("new-org")(st.after)
+
+	here, there := &targetRegistry{}, &targetRegistry{}
+	WithRunnerRegistry(here)(st.after)
+	withRegistries(func(path string) RunnerRegistry {
+		if path == "old-org" {
+			return there
+		}
+
+		return nil
+	})(st.after)
+
+	if err := st.after.reconcilePool(t.Context(), 1); err != nil {
+		t.Fatal(err)
+	}
+
+	st.after.waitForLaunches(t)
+
+	if member, err := st.a.PoolRunnerByName(t.Context(), st.runner.RunnerName); !errors.Is(err, alloc.ErrLeaseNotFound) {
+		t.Errorf("the old target's idle runner is %+v, %v; want it retired and forgotten", member, err)
+	}
+
+	if member, err := st.a.PoolRunnerByName(t.Context(), serving.RunnerName); err != nil ||
+		member.Status != alloc.PoolRunnerIdle {
+		t.Errorf("this target's idle runner is %+v, %v; want it idle", member, err)
+	}
+
+	if here.asked != 0 || there.asked != 1 {
+		t.Errorf("asked this target %d times and the old one %d, want 0 and 1", here.asked, there.asked)
+	}
+}
+
+// EVERY COUNT THE LISTENER MAKES OF WHAT SERVES IT leaves the old target's busy runner out: the one
+// after a launch, the one a retirement asks for, and the one an assignment is bought against. A drain
+// reads the first two, and would take a waiting job for one that runs.
+func TestAMovedTiersDemandCountsNoneOfItsOldTargetsRunners(t *testing.T) {
+	t.Parallel()
+
+	const desired = 6
+
+	st := stageSwapAs(t, setY, "old-org", "", setX)
+	WithGitHubTarget("new-org")(st.after)
+	st.bind(t)
+
+	waiting := func() int {
+		st.after.mu.Lock()
+		defer st.after.mu.Unlock()
+
+		if !st.after.demandKnown {
+			t.Error("the tier's demand is unknown")
+		}
+
+		return st.after.waitingFor
+	}
+
+	if err := st.after.reconcilePool(t.Context(), desired); err != nil {
+		t.Fatal(err)
+	}
+
+	published := waiting()
+
+	st.after.waitForLaunches(t)
+
+	runners, err := st.a.PoolRunners(t.Context(), swapA)
+	if err != nil || len(runners) < 2 || len(runners) > desired {
+		t.Fatalf("tier A's pool is %+v, %v; want its busy runner, some bought, and demand left", runners, err)
+	}
+
+	bought := len(runners) - 1
+
+	if published != desired-bought {
+		t.Errorf("published %d waiting after buying %d of %d", published, bought, desired)
+	}
+
+	st.after.recountDemand(t.Context(), desired)
+
+	if again := waiting(); again != desired-bought {
+		t.Errorf("recounted %d waiting beside %d of %d", again, bought, desired)
+	}
+
+	if active, err := st.after.activePoolMembers(t.Context()); err != nil || active != bought {
+		t.Errorf("an assignment is bought against %d runners, %v; want %d", active, err, bought)
 	}
 }
 

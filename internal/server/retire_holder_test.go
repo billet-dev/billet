@@ -267,6 +267,52 @@ func TestARetirementAsksTheTargetItsLeaseRecords(t *testing.T) {
 	}
 }
 
+// AND WHERE THAT CANNOT BE WRITTEN DOWN NOBODY IS ASKED, and its retirement is tried again.
+func TestARetirementWhoseTargetIsNotRecordedAsksNobody(t *testing.T) {
+	t.Parallel()
+
+	here, there := &targetRegistry{}, &targetRegistry{}
+	r := &holderRunner{}
+	l := holderListener(t, r, WithRunnerRegistry(here), WithGitHubTarget("acme"),
+		withRegistries(func(path string) RunnerRegistry {
+			if path == "old" {
+				return there
+			}
+
+			return nil
+		}))
+	member := retiredMember(t, l, r.a)
+
+	lease, err := r.a.Lease(t.Context(), member.LeaseID)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if err := r.a.RecordLeaseGitHubTarget(t.Context(), lease.ID, lease.Epoch, "old"); err != nil {
+		t.Fatal(err)
+	}
+
+	// ANOTHER NAME THAN ITS ROW HAS, which the ledger refuses to write over it.
+	refused := member
+	refused.RunnerName += "-other"
+
+	if _, err := l.fillMemberTarget(t.Context(), refused); !errors.Is(err, alloc.ErrConflict) {
+		t.Fatalf("recording its target: %v, want ErrConflict, so this stages nothing", err)
+	}
+
+	l.retirePoolMember(t.Context(), refused)
+
+	if here.asked != 0 || there.asked != 0 || len(r.asked) != 0 {
+		t.Errorf("asked its tier's target %d, its own %d and its node %d, want nobody",
+			here.asked, there.asked, len(r.asked))
+	}
+
+	if now, err := r.a.PoolRunnerByLease(t.Context(), member.LeaseID); err != nil ||
+		now.Status != alloc.PoolRunnerRetiring || now.GitHubTarget != "" {
+		t.Errorf("the member is %+v, %v, want it retiring still, with no target", now, err)
+	}
+}
+
 // A COMPLETION ASKS ITS OWN REGISTRY where its runner's target is served no more: the job is over.
 func TestACompletionOfATargetNoLongerServedIsSettled(t *testing.T) {
 	t.Parallel()

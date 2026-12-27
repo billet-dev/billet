@@ -98,6 +98,8 @@ func TestServingRunnersCountTheSetAfterARunsOnSwap(t *testing.T) {
 		"its own, on the target it left, set not recorded":    {tier: "linux", owner: "else", read: onSet, elsewhere: 1},
 		"its own, on the target it left, retiring":            {tier: "linux", set: 7, owner: "else", retire: true, read: onSet},
 		"its own, its target spelled otherwise":               {tier: "linux", set: 7, owner: "Acme", read: onSet, serving: 1},
+		"a reader's target spelled otherwise":                 {tier: "linux", set: 7, owner: "acme", read: KeptSet{Target: "Acme", ScaleSetID: 7}, serving: 1},
+		"a reader naming its target but no set":               {tier: "linux", set: 7, owner: "else", read: KeptSet{Target: "acme"}, serving: 1},
 		"its own, on its set, its target not recorded":        {tier: "linux", set: 7, read: onSet, serving: 1},
 		"a reader naming no owner, its own on this set":       {tier: "linux", set: 7, owner: "else", read: KeptSet{ScaleSetID: 7}, serving: 1},
 		"its own, of a set it left, retiring":                 {tier: "linux", set: 8, owner: "acme", retire: true, read: onSet},
