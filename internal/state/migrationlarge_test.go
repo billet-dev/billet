@@ -87,8 +87,8 @@ var smallTables = map[string][]string{
 	"one row, or a few, for the whole deployment": {
 		"admission", "compute_barrier", "compute_barrier_nodes", "controller_claim", "controller_retirement",
 		"credential_sweeps", "deployment_binding", "force_destroy", "idle_missed", "idle_missed_reads",
-		"idle_stop", "listener_capacity", "push_vapid_keys", "release_watermark", "scale_set",
-		"schema_migrations", "tier_releases", "usage_sequence",
+		"idle_stop", "job_history_trims", "listener_capacity", "push_vapid_keys", "release_watermark",
+		"scale_set", "schema_migrations", "tier_releases", "usage_confirmed", "usage_sequence",
 	},
 	"a row for each host or release, or for what an operator did": {
 		"alert_rules", "cache_blocks", "force_destroy_target",
