@@ -7,7 +7,7 @@ name: Cancel superseded CI
 # stale run had to be force-cancelled by hand. This force-cancels every unfinished
 # CI run on the same branch whose head is not the commit just pushed.
 #
-# PULL REQUESTS ONLY. A main run is the check on what merged, and cancelling it
+# PULL REQUESTS' RUNS ONLY, read from each run and not only asked for. A main run is the check on what merged, and cancelling it
 # for the next merge left main with no completed run all day (see ci.yml).
 #
 # A MERGE CANCELS ITS OWN PULL REQUEST'S RUN, whose answer nothing waits for any more:
@@ -49,7 +49,7 @@ jobs:
         run: |
           set -euo pipefail
           ids=$(gh api --paginate "repos/$REPO/actions/workflows/ci.yml/runs?branch=$BRANCH&event=$EVENT&per_page=100" \
-            --jq ".workflow_runs[] | select(.status != \"completed\" and .head_sha != \"$HEAD_SHA\") | .id")
+            --jq ".workflow_runs[] | select(.status != \"completed\" and .event == \"$EVENT\" and .head_sha != \"$HEAD_SHA\") | .id")
           if [ -z "$ids" ]; then
             echo "no superseded CI runs on $BRANCH"
             exit 0
@@ -78,6 +78,13 @@ jobs:
           NUMBER: ${{ github.event.pull_request.number }}
         run: |
           set -euo pipefail
+          # A pull request from main or a release branch names that branch as its runs' own.
+          case "$BRANCH" in
+          main | release/*)
+            echo "kept: $BRANCH is a branch whose runs are never cancelled"
+            exit 0
+            ;;
+          esac
           # Another open pull request from this branch at this commit may be waiting for the
           # same run. A list that cannot be read ends the job with nothing cancelled.
           others=$(gh api --paginate -X GET "repos/$REPO/pulls" -f state=open -f head="$OWNER:$BRANCH" -f per_page=100 \
@@ -88,7 +95,7 @@ jobs:
           fi
           ids=$(gh api --paginate -X GET "repos/$REPO/actions/workflows/ci.yml/runs" \
             -f branch="$BRANCH" -f event=pull_request -f head_sha="$HEAD_SHA" -f per_page=100 \
-            --jq ".workflow_runs[] | select(.status != \"completed\" and .head_sha == \"$HEAD_SHA\" and .head_branch == \"$BRANCH\") | .id")
+            --jq ".workflow_runs[] | select(.status != \"completed\" and .event == \"pull_request\" and .head_sha == \"$HEAD_SHA\" and .head_branch == \"$BRANCH\") | .id")
           if [ -z "$ids" ]; then
             echo "no unfinished CI run at $HEAD_SHA"
             exit 0

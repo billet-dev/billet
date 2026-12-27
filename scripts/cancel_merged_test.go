@@ -98,8 +98,9 @@ func TestOnlyAMergeIntoATestedBranchCancelsItsOwnRun(t *testing.T) {
 // whose file is absent, and records each cancel.
 const fakeCancelGH = `#!/usr/bin/env bash
 case "$*" in
-"api --paginate -X GET repos/o/r/pulls -f state=open -f head=o:topic -f per_page=100 --jq "*) f=pulls ;;
-"api --paginate -X GET repos/o/r/actions/workflows/ci.yml/runs -f branch=topic -f event=pull_request -f head_sha=abc -f per_page=100 --jq "*) f=runs ;;
+"api --paginate -X GET repos/o/r/pulls -f state=open -f head=o:$BRANCH -f per_page=100 --jq "*) f=pulls ;;
+"api --paginate repos/o/r/actions/workflows/ci.yml/runs?branch=$BRANCH&event=pull_request&per_page=100 --jq "*) f=runs ;;
+"api --paginate -X GET repos/o/r/actions/workflows/ci.yml/runs -f branch=$BRANCH -f event=pull_request -f head_sha=abc -f per_page=100 --jq "*) f=runs ;;
 "api -X POST repos/o/r/actions/runs/"*"/force-cancel")
 	echo "$4" >>"$FAKE/cancelled"
 	[ ! -f "$FAKE/finished" ]
@@ -111,6 +112,102 @@ esac
 jq -r "${!#}" "$FAKE/$f"
 `
 
+// runCancelScript runs one job's own script against the fake and answers what it cancelled.
+func runCancelScript(t *testing.T, script, branch, pulls, runs string, finished bool) (string, []byte, error) {
+	t.Helper()
+
+	dir := t.TempDir()
+	write := func(file, body string) {
+		if err := os.WriteFile(filepath.Join(dir, file), []byte(body), 0o600); err != nil {
+			t.Fatalf("write %s: %v", file, err)
+		}
+	}
+
+	writeExecutable(t, filepath.Join(dir, "gh"), fakeCancelGH)
+
+	if pulls != "" {
+		write("pulls", pulls)
+	}
+
+	if runs != "" {
+		write("runs", runs)
+	}
+
+	if finished {
+		write("finished", "")
+	}
+
+	cmd := exec.CommandContext(t.Context(), "bash", "-c", script)
+	cmd.Env = append(os.Environ(), "PATH="+dir+":"+os.Getenv("PATH"), "FAKE="+dir, "REPO=o/r", "OWNER=o",
+		"BRANCH="+branch, "HEAD_SHA=abc", "NUMBER=7", "EVENT=pull_request")
+
+	out, runErr := cmd.CombinedOutput()
+
+	got, err := os.ReadFile(filepath.Join(dir, "cancelled"))
+	if err != nil && !os.IsNotExist(err) {
+		t.Fatalf("read what was cancelled: %v", err)
+	}
+
+	return string(got), out, runErr
+}
+
+// A RUN ON MAIN OR A RELEASE BRANCH IS NEVER CANCELLED, by a merge or by a push to a pull
+// request, though GitHub's list held one that was not asked for.
+func TestARunOfMainOrAReleaseBranchIsNeverCancelled(t *testing.T) {
+	t.Parallel()
+
+	w := readCancelWorkflow(t)
+
+	for _, job := range []string{"merged", "cancel"} {
+		for _, branch := range []string{"main", "release/v0.92", "topic"} {
+			t.Run(job+" "+branch, func(t *testing.T) {
+				t.Parallel()
+
+				// At this commit and at another: one job looks for each.
+				runs := `{"workflow_runs":[
+{"id":1,"event":"push","status":"queued","head_sha":"abc","head_branch":"` + branch + `"},
+{"id":2,"event":"push","status":"in_progress","head_sha":"def","head_branch":"` + branch + `"}]}`
+
+				got, out, err := runCancelScript(t, w.Jobs[job].Steps[0].Run, branch, "[]", runs, false)
+				if err != nil {
+					t.Fatalf("it ended %v:\n%s", err, out)
+				}
+
+				if got != "" {
+					t.Errorf("it cancelled %q, a push's run on %s:\n%s", got, branch, out)
+				}
+			})
+		}
+	}
+
+	// A pull request FROM such a branch has runs that carry its name.
+	for _, branch := range []string{"main", "release/v0.92"} {
+		runs := `{"workflow_runs":[{"id":1,"event":"pull_request","status":"queued","head_sha":"abc","head_branch":"` + branch + `"}]}`
+
+		got, out, err := runCancelScript(t, w.Jobs["merged"].Steps[0].Run, branch, "[]", runs, false)
+		if err != nil || got != "" {
+			t.Errorf("a merge from %s cancelled %q (%v):\n%s", branch, got, err, out)
+		}
+	}
+}
+
+// A PUSH TO A PULL REQUEST cancels its older commits' unfinished runs and no others.
+func TestAPushCancelsItsPullRequestsOlderRuns(t *testing.T) {
+	t.Parallel()
+
+	got, out, err := runCancelScript(t, readCancelWorkflow(t).Jobs["cancel"].Steps[0].Run, "topic", "", `{"workflow_runs":[
+{"id":1,"event":"pull_request","status":"queued","head_sha":"abc","head_branch":"topic"},
+{"id":2,"event":"pull_request","status":"queued","head_sha":"def","head_branch":"topic"},
+{"id":3,"event":"pull_request","status":"completed","head_sha":"def","head_branch":"topic"}]}`, false)
+	if err != nil {
+		t.Fatalf("it ended %v:\n%s", err, out)
+	}
+
+	if want := "repos/o/r/actions/runs/2/force-cancel\n"; got != want {
+		t.Errorf("it cancelled %q, want %q:\n%s", got, want, out)
+	}
+}
+
 func TestAMergedPullRequestsRunIsCancelled(t *testing.T) {
 	t.Parallel()
 
@@ -119,11 +216,11 @@ func TestAMergedPullRequestsRunIsCancelled(t *testing.T) {
 		other = `{"number":8,"head":{"sha":"abc"}}`
 		moved = `{"number":9,"head":{"sha":"def"}}`
 		runs  = `{"workflow_runs":[
-{"id":1,"status":"queued","head_sha":"abc","head_branch":"topic"},
-{"id":2,"status":"in_progress","head_sha":"abc","head_branch":"topic"},
-{"id":3,"status":"completed","head_sha":"abc","head_branch":"topic"},
-{"id":4,"status":"queued","head_sha":"def","head_branch":"topic"},
-{"id":5,"status":"queued","head_sha":"abc","head_branch":"another"}]}`
+{"id":1,"event":"pull_request","status":"queued","head_sha":"abc","head_branch":"topic"},
+{"id":2,"event":"pull_request","status":"in_progress","head_sha":"abc","head_branch":"topic"},
+{"id":3,"event":"pull_request","status":"completed","head_sha":"abc","head_branch":"topic"},
+{"id":4,"event":"pull_request","status":"queued","head_sha":"def","head_branch":"topic"},
+{"id":5,"event":"pull_request","status":"queued","head_sha":"abc","head_branch":"another"}]}`
 		both = "repos/o/r/actions/runs/1/force-cancel\nrepos/o/r/actions/runs/2/force-cancel\n"
 	)
 
@@ -147,42 +244,12 @@ func TestAMergedPullRequestsRunIsCancelled(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 
-			dir := t.TempDir()
-			write := func(file, body string) {
-				if err := os.WriteFile(filepath.Join(dir, file), []byte(body), 0o600); err != nil {
-					t.Fatalf("write %s: %v", file, err)
-				}
-			}
-
-			writeExecutable(t, filepath.Join(dir, "gh"), fakeCancelGH)
-
-			if tc.pulls != "" {
-				write("pulls", tc.pulls)
-			}
-
-			if tc.runs != "" {
-				write("runs", tc.runs)
-			}
-
-			if tc.finished {
-				write("finished", "")
-			}
-
-			cmd := exec.CommandContext(t.Context(), "bash", "-c", script)
-			cmd.Env = append(os.Environ(), "PATH="+dir+":"+os.Getenv("PATH"), "FAKE="+dir,
-				"REPO=o/r", "OWNER=o", "BRANCH=topic", "HEAD_SHA=abc", "NUMBER=7")
-
-			out, err := cmd.CombinedOutput()
+			got, out, err := runCancelScript(t, script, "topic", tc.pulls, tc.runs, tc.finished)
 			if (err != nil) != tc.fails {
 				t.Fatalf("it ended %v, want a failure %v:\n%s", err, tc.fails, out)
 			}
 
-			got, err := os.ReadFile(filepath.Join(dir, "cancelled"))
-			if err != nil && !os.IsNotExist(err) {
-				t.Fatalf("read what was cancelled: %v", err)
-			}
-
-			if string(got) != tc.want {
+			if got != tc.want {
 				t.Errorf("it cancelled %q, want %q:\n%s", got, tc.want, out)
 			}
 		})
