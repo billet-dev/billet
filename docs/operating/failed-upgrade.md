@@ -8,11 +8,33 @@ This page gets a host working again after a release fails on it: on a control pl
 
 Its jobs run on while billet is stopped, so read this before you touch the host. A node without that setting waits for its jobs before it stops, and none of this applies to it.
 
-- **How long you have: aim to have a node process running again within 10 minutes.** The control plane sets no limit. It holds the job's place until a node answers for it, however long that takes, and the next node process takes the job over. The limit is what the job itself needs from the node. A `git fetch` from GitHub that starts while the node is down waits up to 10 minutes and then fails, and so does a Bazel fetch. The Actions cache and the Go build cache carry on without the node.
-- **A job on a tier with an egress list cannot look up any name until a node runs again**, so it is likely to fail much sooner. Any other job keeps its DNS after a clean stop. If the new node crashed instead, and `node.monitoring.flows` is on, those jobs have no DNS either until a node runs again.
-- **What would kill running jobs: rebooting the host, or putting an old ledger back on the control plane.** The old ledger does not know the jobs that started after it was copied, and their nodes destroy them. Stopping `billet-node` and replacing `/usr/bin/billet` do not touch a running VM.
-- **Stop the node while the control plane is up.** The node hands its jobs over only once the control plane has recorded that it left. Otherwise `systemctl stop billet-node` waits for the jobs to finish. If it hangs, let it wait or bring the control plane back. Do not kill it.
-- **Do not run `billet local down`.** It waits for every job, whatever `node.stop` says.
+**First, on a node whose new release crashes or does not start, put the old release back.** It is the quickest safe way out, and a node has no ledger, so nothing is lost. Do not stop the node first: put the old binary in place, then restart. The old release takes the running jobs over within seconds:
+
+```
+R=$(ls -dt /var/lib/billet/upgrades/upgrade-* | head -1)
+grep -E 'from_version|to_version|step' "$R/journal.json"        # from_version is the release you go back to
+install -m 0755 -o root -g root "$R/preserved/billet" /usr/bin/billet && systemctl restart billet-node
+billet version && systemctl is-active billet-node
+```
+
+Then abort the rollout on the control plane. If `billet host-upgrade --status --config /etc/billet/billet.yaml` says an upgrade still holds this host, follow [Going back on a node](#going-back-on-a-node) from the start: now that the old release is running, its stop hands the jobs over cleanly. If no upgrade holds it, do only that section's last step, which records the release. If the control plane failed as well, recover it first, because no node can take a job over without it.
+
+**How long you have:**
+
+- **Act at once if `node.monitoring.flows` is on, or a running job's tier has an egress list.** With `flows` on, a node that crashes leaves its jobs unable to look up any name until a node runs again. A tier with an egress list is in that state whenever no node is running, even after a clean stop.
+- **Otherwise, aim for 10 minutes.** A `git fetch` from GitHub that starts while the node is down waits that long and then fails, and so does a Bazel fetch. The Actions cache and the Go build cache carry on without the node.
+- **The control plane sets no limit.** It holds the job's place until a node answers for it, and the next node process takes the job over.
+
+**What you see when the new node crashes.** systemd starts it again 5 seconds later and does not give up, so `systemctl is-active billet-node` changes between `active` and `activating`, and each new process takes the jobs over again until it crashes. That keeps the gaps short. Stopping the unit makes the gap last until you start a node, which is why the steps above replace the binary first. After a crash, billet's own commands (`billet local up`, `billet host-upgrade --resume`) refuse to start the node until you [acknowledge it](#when-the-node-is-refused-a-start). systemd's restart does not ask.
+
+**What would kill or hold up running jobs:**
+
+- **Rebooting the host kills them.**
+- **Putting an old ledger back on the control plane kills the jobs that started after it was copied.** The old ledger does not know them, so their nodes destroy them.
+- **Stopping the node while the control plane is down waits for the jobs to finish.** The node hands its jobs over only once the control plane has recorded that it left. If the stop hangs, bring the control plane back or let it wait. Do not kill it.
+- **`billet local down` waits for every job**, whatever `node.stop` says.
+
+Stopping `billet-node` and replacing `/usr/bin/billet` do not touch a running VM.
 
 ## Which case is it
 
@@ -39,7 +61,7 @@ The commit is the moment billet stops being able to undo the upgrade by itself. 
 
 ```
 systemctl stop billet-upgrade.timer
-sudo -u billet billet rollout abort --reason "v0.92.0 does not start" --config /etc/billet/billet.yaml
+sudo -u billet billet rollout abort --reason "<failed release> does not start" --config /etc/billet/billet.yaml
 ```
 
 The abort ends the decision, not the machines: a host already on the new release stays there. Nothing automatic starts that release again. The timer comes back when you start it, when the host boots, and when you run `billet local up --config /etc/billet/billet.yaml`, so abort the rollout too and do not rely on the timer alone. On PostgreSQL in case B, read [Going back on PostgreSQL](#going-back-on-postgresql) before you abort, because in that case the abort migrates the database as well.
@@ -60,7 +82,7 @@ Go forward if a release that fixes the problem is out. It keeps everything the l
 
 ### Going forward
 
-These steps are the same on a control plane, on a node and on a host with both. Replace `v0.92.1` with the release that has the fix, which must be newer than the one that failed.
+These steps are the same on a control plane, on a node and on a host with both. `<fixed release>` is the one that has the fix, written as its tag (`vX.Y.Z`). It must be newer than the one that failed.
 
 1. Stop billet:
 
@@ -72,15 +94,15 @@ These steps are the same on a control plane, on a node and on a host with both. 
 2. On a control plane with a SQLite ledger, copy the ledger, since these steps take no snapshot of their own. On PostgreSQL, back the database up with your own tool instead:
 
    ```
-   install -d -m 0700 /root/before-recovery
-   cp -a /var/lib/billet/server /root/before-recovery/
+   df -h /root && du -sh /var/lib/billet/server        # room for one more copy?
+   install -d -m 0700 /root/before-recovery && cp -a /var/lib/billet/server /root/before-recovery/ && echo copied
    ```
 
 3. Install the newer release over the one that failed:
 
    ```
    curl -fsSL https://raw.githubusercontent.com/billet-dev/billet/main/scripts/install.sh -o /root/install.sh
-   BILLET_VERSION=v0.92.1 BILLET_INSTALL_DIR=/usr/bin sh /root/install.sh
+   BILLET_VERSION=<fixed release> BILLET_INSTALL_DIR=/usr/bin sh /root/install.sh
    billet version
    ```
 
@@ -101,7 +123,7 @@ These steps are the same on a control plane, on a node and on a host with both. 
 5. Run the installer a second time. `--resume` recorded the release that failed as the one installed here, and the installer records the right one:
 
    ```
-   BILLET_VERSION=v0.92.1 BILLET_INSTALL_DIR=/usr/bin sh /root/install.sh
+   BILLET_VERSION=<fixed release> BILLET_INSTALL_DIR=/usr/bin sh /root/install.sh
    ```
 
 6. [Check the host](#check-the-host).
@@ -135,7 +157,7 @@ A node has no ledger, so nothing is lost. Its recovery directory holds the old b
 
    ```
    curl -fsSL https://raw.githubusercontent.com/billet-dev/billet/main/scripts/install.sh -o /root/install.sh
-   BILLET_VERSION=v0.91.0 BILLET_INSTALL_DIR=/usr/bin sh /root/install.sh
+   BILLET_VERSION=<old release> BILLET_INSTALL_DIR=/usr/bin sh /root/install.sh
    ```
 
 ### When the node is refused a start
@@ -168,30 +190,45 @@ billet copied the ledger while the control plane was stopped, just before it ins
    ls -l "$R/ledger.db" "$R/preserved/billet"
    ```
 
-2. Keep the ledger as it is now, then put the copy and the old binary back. The first two files belong to the ledger you are replacing, and must not be left beside the copy:
+2. Check that the disk has room. The next step writes two more copies of the ledger, so `Avail` must be well above twice the size of `/var/lib/billet/server`:
 
    ```
-   install -d -m 0700 /root/before-recovery
-   cp -a /var/lib/billet/server /root/before-recovery/
-   rm -f /var/lib/billet/server/billet.db-wal /var/lib/billet/server/billet.db-shm
-   install -m 0600 -o billet -g billet "$R/ledger.db" /var/lib/billet/server/billet.db
-   install -m 0755 -o root -g root "$R/preserved/billet" /usr/bin/billet
+   du -sh /var/lib/billet/server
+   df -h /root /var/lib/billet/server
+   ```
+
+3. Keep the ledger as it is now, then put the copy and the old binary back. The block stops at the first command that fails, so nothing is removed unless the copy before it is whole. Go on only if it prints `done`:
+
+   ```
+   (
+     set -eu
+     install -d -m 0700 /root/before-recovery
+     cp -a /var/lib/billet/server /root/before-recovery/
+     cmp /var/lib/billet/server/billet.db /root/before-recovery/server/billet.db
+     install -m 0600 -o billet -g billet "$R/ledger.db" /var/lib/billet/server/billet.db.restored
+     rm -f /var/lib/billet/server/billet.db-wal /var/lib/billet/server/billet.db-shm
+     mv /var/lib/billet/server/billet.db.restored /var/lib/billet/server/billet.db
+     install -m 0755 -o root -g root "$R/preserved/billet" /usr/bin/billet
+     echo done
+   )
    billet version
    ```
 
-3. **Abort the rollout again.** The copy was taken while the rollout was open, so the old ledger still asks for the release that failed:
+   The `-wal` and `-shm` files belong to the ledger you are replacing, and must not be left beside the copy.
+
+4. **Abort the rollout again.** The copy was taken while the rollout was open, so the old ledger still asks for the release that failed:
 
    ```
-   sudo -u billet billet rollout abort --reason "v0.92.0 does not start" --config /etc/billet/billet.yaml
+   sudo -u billet billet rollout abort --reason "<failed release> does not start" --config /etc/billet/billet.yaml
    ```
 
-4. In case B, run `billet host-upgrade --resume --config /etc/billet/billet.yaml`. In case C, run `billet local up --config /etc/billet/billet.yaml`.
+5. In case B, run `billet host-upgrade --resume --config /etc/billet/billet.yaml`. In case C, run `billet local up --config /etc/billet/billet.yaml`.
 
-5. Record the release, naming the one you went back to, then [check the host](#check-the-host):
+6. Record the release, naming the one you went back to, then [check the host](#check-the-host):
 
    ```
    curl -fsSL https://raw.githubusercontent.com/billet-dev/billet/main/scripts/install.sh -o /root/install.sh
-   BILLET_VERSION=v0.91.0 BILLET_INSTALL_DIR=/usr/bin sh /root/install.sh
+   BILLET_VERSION=<old release> BILLET_INSTALL_DIR=/usr/bin sh /root/install.sh
    ```
 
 ### Going back on PostgreSQL
@@ -203,7 +240,7 @@ systemctl stop billet-upgrade.timer billet-server
 sudo -u postgres psql -d billet -tAc 'select max(version) from public.schema_migrations'
 ```
 
-Compare the answer with `ledger_schema` in the old release's `release-manifest.json`. v0.91.0's is 183.
+Compare the answer with `ledger_schema` in `release-manifest.json` on the old release's GitHub page.
 
 **If the number is still the old release's, nothing is lost.** Put the old binary back **before** you run any other billet command, since the new one migrates the database when it opens it. Then abort the rollout and finish the upgrade:
 
@@ -212,7 +249,7 @@ set -a; . /etc/billet/server.env; set +a
 R=$(ls -dt /var/lib/billet/upgrades/upgrade-* | head -1)
 grep -E 'from_version|to_version|step' "$R/journal.json"
 install -m 0755 -o root -g root "$R/preserved/billet" /usr/bin/billet
-sudo -u billet --preserve-env=BILLET_STATE_DSN billet rollout abort --reason "v0.92.0 does not start" --config /etc/billet/billet.yaml
+sudo -u billet --preserve-env=BILLET_STATE_DSN billet rollout abort --reason "<failed release> does not start" --config /etc/billet/billet.yaml
 billet host-upgrade --resume --config /etc/billet/billet.yaml
 ```
 
@@ -279,6 +316,7 @@ On 2026-12-27, on throwaway hosts running Ubuntu 24.04 under systemd, from the p
 
 - A node with a job running. By default an upgrade waits until its jobs have finished, so a failure after the commit finds none. A node with `node.stop: handoff` leaves its jobs running across the upgrade, and these steps have not been tried on one.
 - A Firecracker, Tart, EC2 or CodeBuild node. A Mac's services are launch agents, so these commands do not apply to it.
+- Going back on a node with a job that the new release itself started. The old release has only been seen taking over jobs it started.
 - A PostgreSQL deployment with a standby.
 - An upgrade the control plane sent to its node. The node's upgrades above were run on the node with `billet host-upgrade`, which is the program the control plane starts there.
 - Release signatures. The test builds are not signed, so the upgrades ran with `--skip-signature-verification`.
