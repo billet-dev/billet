@@ -604,4 +604,19 @@ What the owner is told is read from the guest's kernel log (Linux 6.1.155), whos
 
 With blocklisting turned off, `reconnect denied` was the last of them, and the waiting operations returned with it.
 
-Not measured: a real Claude Code or Codex session through a cut; how often two real agents share a home's files closely enough to be evicted at 60 s rather than 300 s; an EFS home, which is mounted with other options and is not flushed; and the suspend's wait for a flush, on a real guest.
+Not measured: a signed-in Claude Code or Codex session through a cut; how often two real agents share a home's files closely enough to be evicted at 60 s rather than 300 s; an EFS home, which is mounted with other options and is not flushed; and the suspend's wait for a flush, on a real guest.
+
+### On the real host, 2026-12-27
+
+`TestRealFirecrackerAHomeCutIsSaidAndSurvived` on ubuntu-01, in 17 minutes: real workspaces under Firecracker with guest kernel 6.1.155, restored from a golden built from the published image with this billet laid over it, their owner's home on a separate Ceph 20.2.3 test cluster, and billet's own control plane, node, flusher and removal. The writer is a program that appends a line five times a second in three ways: opening the file for each line, holding it open, and opening it and calling `fsync` for each line. Claude Code ran beside it as billet starts it, signed out, so **the files and the message are proved, a signed-in agent is not**. Each row is one run.
+
+| Cut | Second workspace | Lines reported saved and lost, not synced | When those lines were saved | Synced lines lost |
+|---|---|---|---|---|
+| 90 s | yes, reading what the lost one wrote | 25 a file | from 1.4 s before the cut to 3.4 s after it began | 1 |
+| 360 s | no | 25 a file | from 1.4 s before the cut to 3.4 s after it began | 1 |
+
+- **The one synced line had been reported saved.** Its `fsync` answered success once the home was back, 114.9 s and 476.2 s after the cut began, and the line was not in the file. The run recorded no more of it than that, so it does not say whether that was the line under way through the outage, as in the runs of 2026-12-23, or the next one; the test now prints which. No line whose `fsync` had finished before a cut was lost.
+- **What an owner was told:** not answering, 64 s and 60 s into the two cuts; reconnected, 30 s after the short cut's end and about 2 minutes after the long one's. Restarting the agent as the message says cleared it.
+- **The agent's process was the same one** before and after both cuts, never restarted. All three files were saved to again afterwards, each of the two that were not synced after a single failed write.
+- **The second workspace waited** 62.9 s for the first of the lost one's files, and not at all for the other two after it.
+- **A removal while the home was cut off** was refused after 31 s, as `home_unreachable`, with the workspace and its agent left running. With discard it was destroyed in 10 s, its key revoked and its checkout gone, and its home recorded as unsettled (`sync`), which a later resume is refused on.

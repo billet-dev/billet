@@ -61,7 +61,8 @@ def judge(where, at, lasts, kept):
         held = set(there)
         saved = [r for r in rows if r[3] == "ok"]
         # BY WHEN ITS SAVE ANSWERED: until then nothing told the writer it was saved.
-        lost = [float(r[2]) - at for r in saved if "%s %s" % (way, r[0]) not in held]
+        gone = [r for r in saved if "%s %s" % (way, r[0]) not in held]
+        lost = [float(r[2]) - at for r in gone]
         said[way] = {
             "saved": len(saved),
             "saved_before": sum(1 for r in saved if float(r[2]) - at < -kept),
@@ -75,6 +76,11 @@ def judge(where, at, lasts, kept):
                 1 for r in saved if float(r[1]) - at > lasts and "%s %s" % (way, r[0]) in held
             ),
             "duplicate": len(there) - len(held),
+            # WHICH THEY WERE, [line, begun, answered]: a line under way through the cut, or the
+            # next one, which the times above cannot tell apart.
+            "missing_lines": [
+                [int(r[0]), round(float(r[1]) - at, 3), round(float(r[2]) - at, 3)] for r in gone[:3]
+            ],
         }
     print(json.dumps(said))
 
