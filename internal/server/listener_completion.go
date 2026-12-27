@@ -1366,9 +1366,12 @@ func (l *Listener) registryOf(target string) (RunnerRegistry, bool) {
 // destroyRetired withdraws and destroys a pool member no job completed on, through the node its
 // lease names. ASKED BY REQUEST ALONE, a control plane that has just started knows no holder, and
 // with that node not back yet would take the machine for gone (#2629).
+//
+// ONE ALREADY PROVED GONE is asked by request, since the plane keeps no holder for it and would
+// answer that it cannot be asked.
 func (l *Listener) destroyRetired(ctx context.Context, job dispatch.Job, lease *alloc.Lease) error {
 	runner, ok := l.runner.(dispatch.BoundCompletionAwareRunner)
-	if !ok || lease == nil || lease.ID == "" || lease.Node == "" {
+	if !ok || lease == nil || lease.ID == "" || lease.Node == "" || l.isProvedGone(lease.ID) {
 		return l.destroyCompleted(ctx, job, lease, alloc.PhaseDone)
 	}
 

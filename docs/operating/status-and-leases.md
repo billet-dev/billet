@@ -113,8 +113,9 @@ billet withdraws an idle runner from GitHub before it ends its machine. If the n
 
 - **Docker:** the runner exits by itself about a minute after it was withdrawn (36 and 61 seconds, measured 2026-12-27 with runner 2.338.2), and the node then removes the container at its next look and gives the capacity back.
 - **Firecracker:** the runner exits the same way, but its VM runs on. End that one guest with the commands under [A finished job still held](#a-finished-job-still-held). There is no job on GitHub to check first: a runner that has one is refused its withdrawal.
+- **Any other backend:** stop that one instance with the backend's own tool.
 
-After ten minutes the control plane's log says so once, naming the `lease` and the `instance`. If the node itself is down, bring it back first; there may be nothing left to end. Do not use `billet leases release --force`, which gives the capacity back while the guest still runs.
+After ten minutes the control plane's log says so once, naming the `lease` and the `instance`. If the node itself is down, bring it back first; there may be nothing left to end. Do not use `billet leases release --force` while the guest may still run, because it gives the capacity back at once; it is for a host that is gone for good.
 
 ## Reading many jobs back
 

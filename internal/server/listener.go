@@ -488,8 +488,11 @@ type Listener struct {
 	// registries finds the registry of another target this control plane serves, or nil.
 	registries func(target string) RunnerRegistry
 	// outOfReach is since when a retiring member's node could not be asked, by lease; zero once that
-	// was said.
+	// was said. Under mu.
 	outOfReach map[string]time.Time
+	// gone is the leases of retiring members whose machine is proved gone, until their rows are
+	// forgotten. Under mu.
+	gone       map[string]bool
 	handingOff bool
 	// gap is this tier's target's recovery from a time without sessions, and gapClosed what a
 	// handoff's proved close is told to (sessiongap.go); nil recovers nothing.

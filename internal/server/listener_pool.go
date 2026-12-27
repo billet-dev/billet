@@ -741,14 +741,6 @@ func (l *Listener) assignPoolSlot(ctx context.Context) (*alloc.Lease, dispatch.J
 // The retiring row is the crash-recovery journal: any failed phase is retried on
 // the next scale-set message before another idle member is selected.
 func (l *Listener) retirePoolMember(ctx context.Context, member alloc.PoolRunner) {
-	l.retireThrough(ctx, member, l.destroyRetired)
-}
-
-// retireThrough is retirePoolMember with destroy to withdraw the runner and end its machine.
-func (l *Listener) retireThrough(
-	ctx context.Context, member alloc.PoolRunner,
-	destroy func(context.Context, dispatch.Job, *alloc.Lease) error,
-) {
 	if l.retirementHeld(ctx, member) {
 		return
 	}
@@ -793,7 +785,7 @@ func (l *Listener) retireThrough(
 	}
 	job := dispatch.Job{RequestID: member.LaunchRequestID, RunnerID: member.RunnerID,
 		RunnerName: member.RunnerName}
-	if err := destroy(ctx, job, lease); err != nil {
+	if err := l.destroyRetired(ctx, job, lease); err != nil {
 		// ITS NODE CANNOT BE ASKED YET, so nothing says the machine is gone. It is retried from its
 		// row, and renewed no more: one whose node never returns is quarantined, still charged, as a
 		// completion's is (parkUnreachable).
@@ -806,12 +798,12 @@ func (l *Listener) retireThrough(
 
 			return
 		}
-		delete(l.outOfReach, member.LeaseID)
 		if errors.Is(err, dispatch.ErrCustody) {
 			// KEPT UNTIL CUSTODY SETTLES. A recovery tombstone is the fence that
 			// stops a delayed JobStarted recreating a busy binding after the node
 			// was already told to tear this guest down. The next reconciliation
 			// retries and forgets it only after custody no longer owns compute.
+			l.answered(member.LeaseID)
 			l.dropPoolMember(member)
 			return
 		}
@@ -832,6 +824,7 @@ func (l *Listener) retireThrough(
 				l.reinstated = map[string]time.Time{}
 			}
 			l.reinstated[member.LeaseID] = l.clock()
+			delete(l.outOfReach, member.LeaseID)
 			l.mu.Unlock()
 			l.log.Warn("GitHub refused to remove an idle pool member because it is running a job billet has "+
 				"not heard of yet; keeping it busy until that job's start and completion settle it",
@@ -842,9 +835,9 @@ func (l *Listener) retireThrough(
 			"runner", member.RunnerName, "error", err)
 		return
 	}
-	delete(l.outOfReach, member.LeaseID)
 
 	if lease != nil {
+		l.provedGone(member.LeaseID)
 		if err := l.releaseAbsent(ctx, member.LaunchRequestID, lease, alloc.PhaseDone, ""); !releaseSettled(err) {
 			l.log.Error("could not release a retired pool member; its capacity stays held", "tier", l.tier,
 				"runner", member.RunnerName, "lease", lease.ID, "error", err)
@@ -857,6 +850,38 @@ func (l *Listener) retireThrough(
 		return
 	}
 	l.dropPoolMember(member)
+
+	l.mu.Lock()
+	delete(l.gone, member.LeaseID)
+	delete(l.outOfReach, member.LeaseID)
+	l.mu.Unlock()
+}
+
+// provedGone records that nothing runs for a lease any more, so a retirement whose next step failed
+// does not wait for a holder the plane has forgotten.
+func (l *Listener) provedGone(leaseID string) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+
+	if l.gone == nil {
+		l.gone = make(map[string]bool)
+	}
+	l.gone[leaseID] = true
+}
+
+func (l *Listener) isProvedGone(leaseID string) bool {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+
+	return l.gone[leaseID]
+}
+
+// answered ends a member's time out of reach.
+func (l *Listener) answered(leaseID string) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+
+	delete(l.outOfReach, leaseID)
 }
 
 // undate forgets GitHub's word on the statistics in hand: the count made from
@@ -946,25 +971,37 @@ const outOfReachReport = 10 * time.Minute
 // that crashed after a control-plane restart leaves its successor holding a machine billet will not
 // ask it to end; a container ends with its withdrawn runner, a VM does not.
 func (l *Listener) sayOutOfReach(member alloc.PoolRunner) {
-	since, known := l.outOfReach[member.LeaseID]
-	if !known {
-		if l.outOfReach == nil {
-			l.outOfReach = make(map[string]time.Time)
-		}
-		l.outOfReach[member.LeaseID] = l.clock()
-
+	if !l.longOutOfReach(member.LeaseID) {
 		return
 	}
-	if since.IsZero() || l.clock().Sub(since) < outOfReachReport {
-		return
-	}
-	l.outOfReach[member.LeaseID] = time.Time{}
 
 	l.log.Error("an idle runner was withdrawn from GitHub, and the process that held its machine cannot be asked to "+
 		"end it; its capacity stays held until that machine ends. If its node is up, end that one machine by the "+
 		"steps under \"A retired runner still held\" in "+
 		"https://billet.readthedocs.io/en/latest/operating/status-and-leases.html", "tier", l.tier,
 		"runner", member.RunnerName, "lease", member.LeaseID, "instance", provider.InstanceName(member.LeaseID))
+}
+
+// longOutOfReach answers true once, when a lease has been out of reach for outOfReachReport.
+func (l *Listener) longOutOfReach(leaseID string) bool {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+
+	since, known := l.outOfReach[leaseID]
+	if !known {
+		if l.outOfReach == nil {
+			l.outOfReach = make(map[string]time.Time)
+		}
+		l.outOfReach[leaseID] = l.clock()
+
+		return false
+	}
+	if since.IsZero() || l.clock().Sub(since) < outOfReachReport {
+		return false
+	}
+	l.outOfReach[leaseID] = time.Time{}
+
+	return true
 }
 
 func (l *Listener) dropPoolMember(member alloc.PoolRunner) {
