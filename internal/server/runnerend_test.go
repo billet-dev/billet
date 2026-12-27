@@ -82,6 +82,8 @@ func TestACompletionOfAnotherLeasesRunnerProvesNothing(t *testing.T) {
 
 	tiers := []config.Tier{tier("billet-4vcpu-a")}
 
+	requests := map[string]int64{"own": 31, "other": 32}
+
 	for name, tc := range map[string]struct {
 		// registered is whose row holds the name: its own lease's, another's, or nobody's.
 		registered string
@@ -106,13 +108,13 @@ func TestACompletionOfAnotherLeasesRunnerProvesNothing(t *testing.T) {
 			registerDefaultHosts(t, a)
 
 			l := NewListener(a, tiers[0].Label, &fakeSession{})
-			leases := map[string]*alloc.Lease{"own": holdRunning(t, l, a, tiers[0].Label, 31),
-				"other": holdRunning(t, l, a, tiers[0].Label, 32)}
+			leases := map[string]*alloc.Lease{"own": holdRunning(t, l, a, tiers[0].Label, requests["own"]),
+				"other": holdRunning(t, l, a, tiers[0].Label, requests["other"])}
 			runner := provider.InstanceName(leases["own"].ID)
 
 			if on := leases[tc.registered]; on != nil {
 				if err := a.RegisterPoolRunner(t.Context(), alloc.PoolRunner{LeaseID: on.ID, Tier: tiers[0].Label,
-					LaunchRequestID: on.RequestID, RunnerID: 77, RunnerName: runner}); err != nil {
+					LaunchRequestID: requests[tc.registered], RunnerID: 77, RunnerName: runner}); err != nil {
 					t.Fatalf("RegisterPoolRunner: %v", err)
 				}
 			}

@@ -307,11 +307,14 @@ func TestAReplacementIsNotEndedOnTheAnswersAboutTheOneBefore(t *testing.T) {
 		terminal bool
 		// completed is that the job's completion arrives before the replacement is looked at.
 		completed bool
+		// ended is that the lease has ended by then, and its machine is an orphan.
+		ended bool
 	}{
 		"the destroy failed":                     {destroyErr: errors.New("the daemon did not answer")},
 		"the destroy was not confirmed":          {async: true},
 		"the replacement is a record":            {async: true, terminal: true},
 		"its completion arrived in the meantime": {async: true, completed: true},
+		"its lease ended in the meantime":        {async: true, ended: true},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
@@ -358,13 +361,27 @@ func TestAReplacementIsNotEndedOnTheAnswersAboutTheOneBefore(t *testing.T) {
 			p.live[instance] = &next
 			p.asyncTeardown, p.destroyErr = false, nil
 
-			if tc.completed {
-				if err := r.Destroy(t.Context(), 11); err != nil {
-					t.Fatalf("Destroy: %v", err)
+			if tc.completed || tc.ended {
+				r.mu.Lock()
+				entry := r.custody[lease.ID]
+				r.mu.Unlock()
+
+				if tc.completed {
+					if err := r.Destroy(t.Context(), entry.requestID); err != nil {
+						t.Fatalf("Destroy: %v", err)
+					}
+				} else {
+					if err := a.Release(t.Context(), lease.ID, entry.epoch.Load(), alloc.PhaseDone); err != nil {
+						t.Fatalf("Release: %v", err)
+					}
+
+					if err := r.Tend(t.Context()); err != nil {
+						t.Fatalf("the tend after the lease ended: %v", err)
+					}
 				}
 
 				if len(p.live) != 0 {
-					t.Error("a completion left the machine its lease has now")
+					t.Error("the machine the lease has now was left running")
 				}
 
 				return
