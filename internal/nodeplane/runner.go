@@ -58,9 +58,6 @@ func (r *Runner) Launch(ctx context.Context, lease *alloc.Lease, job dispatch.Jo
 		return err
 	}
 
-	answered := r.plane.launchOpened(lease, n.name)
-	defer answered()
-
 	// THE SHAPE TRAVELS WITH THE COMMAND. A node keeps no catalogue, so a tier
 	// this plane does not know is refused here rather than on the far side of a
 	// wire, where the node's answer would be about a file the operator would then
@@ -260,7 +257,11 @@ func (r *Runner) Launch(ctx context.Context, lease *alloc.Lease, job dispatch.Jo
 		pend.minWire = max(pend.minWire, nodeapi.VersionDockerVerified)
 	}
 
+	answered, sent := r.plane.launchSent(tier.Label, n.name), time.Now()
+
 	res, err := r.plane.dispatch(ctx, n, pend)
+	answered(r.plane.launchAnswerOf(pend, res, err, time.Since(sent) >= r.plane.commandTimeout))
+
 	if err != nil {
 		return err
 	}
@@ -294,6 +295,23 @@ func (r *Runner) Launch(ctx context.Context, lease *alloc.Lease, job dispatch.Jo
 	}
 
 	return fmt.Errorf("node %s could not launch lease %s: %s", n.name, lease.ID, res.Error)
+}
+
+// launchAnswerOf is what a launch's end says of the host it was sent to. ONE LEFT UNTAKEN
+// FOR ITS WHOLE TIME is silence too: a host that has stopped takes no command.
+func (p *Plane) launchAnswerOf(pend *pending, res nodeapi.CommandResult, err error, timedOut bool) launchAnswer {
+	switch {
+	case errors.Is(err, dispatch.ErrCustody), timedOut && err != nil:
+		return launchSilent
+	case err != nil:
+		return launchUntaken
+	case res.OK:
+		return launchCarried
+	case !res.Custody && (res.Draining || p.wasWithdrawn(pend)):
+		return launchUntaken
+	default:
+		return launchRefused
+	}
 }
 
 // deliveredGolden is the runner golden pend's launch names now, none once its delivery dropped it.

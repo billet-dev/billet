@@ -5,13 +5,12 @@ import (
 	"context"
 	"errors"
 	"log/slog"
-	"maps"
-	"slices"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/billet-dev/billet/internal/alloc"
+	"github.com/billet-dev/billet/internal/nodeplane"
 	"github.com/billet-dev/billet/internal/rollout"
 )
 
@@ -23,25 +22,30 @@ type watching struct {
 	waiting int
 	heldBy  string
 	stale   bool
+	// polled is that GitHub last answered long ago, under a count republished since, and
+	// borrowed what another tier's runners cover of it.
+	polled   bool
+	borrowed int
 	// others is what a second tier has waiting, where it has a queue at all, and othersDead
 	// that nobody publishes it any more.
 	others     *int
 	othersDead bool
 	measured   []alloc.MeasuredRoom
-	// given is the jobs each host holds and has not begun, and launching the hosts that
-	// launch all the time.
-	given     map[string]int
+	// answers is how each host answers its launches, and launching the hosts that carry one
+	// out all the time.
+	answers   map[string]nodeplane.HostLaunches
 	launching map[string]bool
-	// hung is the launches no host has answered.
-	hung map[string]string
 	// uncounted is a listener that cannot say what GitHub has waiting.
 	uncounted bool
 	err       error
-	judged    []rollout.WatchStep
+	rollout   string
+	steps     []rollout.WatchStep
+	// skipped is how many steps the last look did not ask about again.
+	skipped int
 }
 
 func newWatching() *watching {
-	w := &watching{clock: time.Date(2026, 12, 24, 12, 0, 0, 0, time.UTC), waiting: 2,
+	w := &watching{rollout: "r1", clock: time.Date(2026, 12, 24, 12, 0, 0, 0, time.UTC), waiting: 2,
 		measured: []alloc.MeasuredRoom{{Host: "epyc-1"}}}
 	w.releaseWatch = &releaseWatch{
 		queues: func(context.Context) ([]alloc.TierQueue, error) {
@@ -50,8 +54,14 @@ func newWatching() *watching {
 				at = at.Add(-queueFresh - time.Second)
 			}
 
+			answered := at
+			if w.polled {
+				answered = at.Add(-queueFresh - time.Second)
+			}
+
 			queues := []alloc.TierQueue{{Tier: "linux", ObservedAt: at.Format(time.RFC3339Nano),
-				Listener: alloc.ListenerCapacity{Unstarted: &w.waiting, HeldBy: w.heldBy}}}
+				Listener: alloc.ListenerCapacity{Unstarted: &w.waiting, Borrowed: w.borrowed, HeldBy: w.heldBy,
+					AnsweredAt: answered.Format(time.RFC3339Nano)}}}
 			if w.uncounted {
 				queues[0].Listener.Unstarted = nil
 			}
@@ -61,23 +71,42 @@ func newWatching() *watching {
 				}
 
 				queues = append(queues, alloc.TierQueue{Tier: "wide", ObservedAt: at.Format(time.RFC3339Nano),
-					Listener: alloc.ListenerCapacity{Unstarted: w.others}})
+					Listener: alloc.ListenerCapacity{Unstarted: w.others, AnsweredAt: at.Format(time.RFC3339Nano)}})
 			}
 
 			return queues, nil
 		},
-		room:  func(context.Context, string) ([]alloc.MeasuredRoom, error) { return w.measured, w.err },
-		asked: func(context.Context, string, time.Time) (map[string]int, error) { return w.given, nil },
-		launched: func(context.Context, string, time.Time, map[string]string) ([]string, error) {
-			return slices.Sorted(maps.Keys(w.launching)), nil
+		room: func(context.Context, string) ([]alloc.MeasuredRoom, error) { return w.measured, w.err },
+		launches: func(tier string) map[string]nodeplane.HostLaunches {
+			out := map[string]nodeplane.HostLaunches{}
+			if tier != "linux" {
+				return out
+			}
+
+			for host, l := range w.answers {
+				out[host] = l
+			}
+			for host := range w.launching {
+				l := out[host]
+				l.Carried = w.clock
+				out[host] = l
+			}
+
+			return out
 		},
-		open: func(string) map[string]string { return w.hung },
-		steps: func(context.Context) (*rollout.Rollout, []rollout.WatchStep, error) {
-			return &rollout.Rollout{ID: "r1", TargetVersion: "v0.93.0"}, w.judged, nil
+		steps: func(_ context.Context, decided func(id, host string) bool) (*rollout.Rollout, []rollout.WatchStep, error) {
+			w.skipped = 0
+			for i := range w.steps {
+				if decided(w.rollout, w.steps[i].Host) {
+					w.skipped++
+				}
+			}
+
+			return &rollout.Rollout{ID: w.rollout, TargetVersion: "v0.93.0"}, w.steps, nil
 		},
 		release: "v0.93.0", now: func() time.Time { return w.clock },
 		log:  slog.New(slog.NewTextHandler(&w.log, nil)),
-		idle: map[tierHost]*idleSpell{}, verdicts: map[string]rollout.WatchVerdict{},
+		idle: map[tierHost]*idleSpell{}, decided: map[string]bool{},
 	}
 
 	return w
@@ -89,6 +118,16 @@ func (w *watching) pass(ctx context.Context, d time.Duration) {
 		w.look(ctx)
 	}
 	w.look(ctx)
+}
+
+// sent is a launch each host has been sent and has not answered.
+func sent(hosts ...string) map[string]nodeplane.HostLaunches {
+	out := map[string]nodeplane.HostLaunches{}
+	for _, host := range hosts {
+		out[host] = nodeplane.HostLaunches{Open: 1}
+	}
+
+	return out
 }
 
 const (
@@ -134,7 +173,12 @@ func TestWorkThatWaitsForAReasonIsNotSaid(t *testing.T) {
 			w.holds, w.others = true, new(int)
 			*w.others = 1
 		},
-		"an old count":            func(w *watching) { w.stale = true },
+		"an old count":                    func(w *watching) { w.stale = true },
+		"an old count published again":    func(w *watching) { w.polled = true },
+		"another tier's runners cover it": func(w *watching) { w.borrowed = w.waiting },
+		"it gave no reading": func(w *watching) {
+			w.measured = []alloc.MeasuredRoom{{Host: "epyc-1", Unread: true}}
+		},
 		"a room it could not ask": func(w *watching) { w.err = errors.New("no answer") },
 	} {
 		w := newWatching()
@@ -160,19 +204,13 @@ func TestWorkThatWaitsForAReasonIsNotSaid(t *testing.T) {
 		}
 	}
 
-	// A HOST THAT GAVE NO READING is said apart, not taken for one without room.
-	// So is one whose own guard refuses it.
-	for says, room := range map[string]alloc.MeasuredRoom{
-		"gave no reading":             {Host: "epyc-1", Unread: true},
-		"its memory guard refuses it": {Host: "epyc-1", Refused: true},
-	} {
-		w := newWatching()
-		w.measured = []alloc.MeasuredRoom{room}
-		w.pass(t.Context(), 6*time.Minute)
+	// A HOST ITS OWN GUARD REFUSES is said apart.
+	w := newWatching()
+	w.measured = []alloc.MeasuredRoom{{Host: "epyc-1", Refused: true}}
+	w.pass(t.Context(), 6*time.Minute)
 
-		if !strings.Contains(w.log.String(), says) {
-			t.Errorf("%+v is not said apart:\n%s", room, &w.log)
-		}
+	if !strings.Contains(w.log.String(), "its memory guard refuses it") {
+		t.Errorf("it is not said apart:\n%s", &w.log)
 	}
 }
 
@@ -183,7 +221,7 @@ func TestAHostThatStartsNothingIsSaidBesideOneThatDoes(t *testing.T) {
 
 	for name, set := range map[string]func(*watching){
 		"it has room":    func(*watching) {},
-		"it holds a job": func(w *watching) { w.waiting, w.given = 0, map[string]int{"epyc-1": 1, "epyc-2": 1} },
+		"it holds a job": func(w *watching) { w.waiting, w.answers = 0, sent("epyc-1", "epyc-2") },
 	} {
 		w := newWatching()
 		w.launching = map[string]bool{"epyc-2": true}
@@ -205,7 +243,14 @@ func TestAnUnreadLookNeitherBeginsNorEndsASpell(t *testing.T) {
 	w.stale = true
 	w.pass(t.Context(), time.Minute)
 	w.stale = false
-	w.pass(t.Context(), 2*time.Minute)
+	w.pass(t.Context(), 2*time.Minute-watchEvery)
+
+	// WHAT IT COULD NOT READ IS NOT COUNTED either.
+	if w.log.Len() != 0 {
+		t.Errorf("the minute it could not read was counted:\n%s", &w.log)
+	}
+
+	w.pass(t.Context(), 2*watchEvery)
 
 	if !strings.Contains(w.log.String(), stuckSaid) {
 		t.Errorf("a minute it could not read began the count again:\n%s", &w.log)
@@ -223,8 +268,10 @@ func TestAHostThatHoldsAJobIsSaidWithoutTheQueue(t *testing.T) {
 		"an old count": func(w *watching) { w.stale = true },
 	}
 	holds := map[string]func(w *watching){
-		"a job it was given":  func(w *watching) { w.given = map[string]int{"epyc-1": 1} },
-		"a launch that hangs": func(w *watching) { w.hung = map[string]string{"lease-1": "epyc-1"} },
+		"a launch that hangs": func(w *watching) { w.answers = sent("epyc-1") },
+		"a launch it never answered": func(w *watching) {
+			w.answers = map[string]nodeplane.HostLaunches{"epyc-1": {Carried: w.clock.Add(-time.Hour), Silent: w.clock}}
+		},
 	}
 
 	for how, blinded := range blind {
@@ -244,7 +291,7 @@ func TestAHostThatHoldsAJobIsSaidWithoutTheQueue(t *testing.T) {
 				t.Errorf("%s, %s: it was not said:\n%s", how, what, &w.log)
 			}
 
-			w.given, w.hung = nil, nil
+			w.answers = nil
 			w.look(t.Context())
 
 			if !strings.Contains(w.log.String(), unstuckSaid) {
@@ -279,9 +326,9 @@ func TestAnotherTiersWaitEndsNoSpell(t *testing.T) {
 	// BUT A JOB IT NO LONGER HOLDS is over, whoever waits.
 	w = newWatching()
 	w.waiting, w.holds, w.others = 1, true, new(int)
-	*w.others, w.given = 1, map[string]int{"epyc-1": 1}
+	*w.others, w.answers = 1, sent("epyc-1")
 	w.pass(t.Context(), 6*time.Minute)
-	w.given = nil
+	w.answers = nil
 	w.look(t.Context())
 
 	if !strings.Contains(w.log.String(), unstuckSaid) {
@@ -386,7 +433,7 @@ func TestAStepsVerdictIsSaidOnce(t *testing.T) {
 	w := newWatching()
 	w.waiting = 0
 	old := w.clock.Add(-verdictFresh - time.Minute)
-	w.judged = []rollout.WatchStep{{Verdict: rollout.WatchGoesOn, Until: old},
+	w.steps = []rollout.WatchStep{{Verdict: rollout.WatchGoesOn, Until: old},
 		{Host: "epyc-1", Verdict: rollout.WatchWaiting, Until: w.clock}}
 	w.pass(t.Context(), 20*time.Minute)
 
@@ -394,11 +441,53 @@ func TestAStepsVerdictIsSaidOnce(t *testing.T) {
 		t.Fatalf("an old verdict or an open step was said:\n%s", &w.log)
 	}
 
-	w.judged[1].Verdict, w.judged[1].Until = rollout.WatchHolds, w.clock
+	w.steps[1].Verdict, w.steps[1].Until = rollout.WatchHolds, w.clock
 	w.pass(t.Context(), 20*time.Minute)
 
 	if got := w.log.String(); strings.Count(got, "judged a step") != 1 ||
 		!strings.Contains(got, "level=WARN") || !strings.Contains(got, "step=epyc-1 verdict=holds") {
 		t.Errorf("the hold was not said once as a warning:\n%s", got)
+	}
+
+	// A STEP DECIDED IS NOT READ AGAIN, until another rollout has the same hosts.
+	if w.skipped != 2 {
+		t.Errorf("%d decided steps were skipped, want 2", w.skipped)
+	}
+
+	w.rollout = "r2"
+	w.steps[1].Until = w.clock
+	w.pass(t.Context(), 20*time.Minute)
+
+	if got := w.log.String(); strings.Count(got, "judged a step") != 2 || !strings.Contains(got, "rollout=r2") {
+		t.Errorf("the next rollout's hold was not said:\n%s", got)
+	}
+}
+
+// HOW LONG AN ANSWER SPEAKS FOR: a refusal two minutes, and a launch never answered half an
+// hour, unless the host has carried one out since.
+func TestAnOldAnswerSaysNothing(t *testing.T) {
+	t.Parallel()
+
+	for name, tc := range map[string]struct {
+		ago  time.Duration
+		at   func(at time.Time) nodeplane.HostLaunches
+		want bool
+	}{
+		"refused now":     {0, func(at time.Time) nodeplane.HostLaunches { return nodeplane.HostLaunches{Refused: at} }, true},
+		"refused before":  {givenBackFor + time.Second, func(at time.Time) nodeplane.HostLaunches { return nodeplane.HostLaunches{Refused: at} }, false},
+		"silent":          {20 * time.Minute, func(at time.Time) nodeplane.HostLaunches { return nodeplane.HostLaunches{Silent: at} }, true},
+		"silent long ago": {silentFor + time.Second, func(at time.Time) nodeplane.HostLaunches { return nodeplane.HostLaunches{Silent: at} }, false},
+		"silent, then not": {time.Minute, func(at time.Time) nodeplane.HostLaunches {
+			return nodeplane.HostLaunches{Silent: at, Carried: at.Add(time.Second)}
+		}, false},
+		"nothing was ever sent": {0, func(time.Time) nodeplane.HostLaunches { return nodeplane.HostLaunches{} }, false},
+	} {
+		w := newWatching()
+
+		got, _, err := w.expected(t.Context(), &alloc.TierQueue{Tier: "linux"}, false,
+			map[string]nodeplane.HostLaunches{"epyc-1": tc.at(w.clock.Add(-tc.ago))})
+		if err != nil || (got["epyc-1"] == idleAsked) != tc.want {
+			t.Errorf("%s: expected %v, %v, want it named = %v", name, got, err, tc.want)
+		}
 	}
 }

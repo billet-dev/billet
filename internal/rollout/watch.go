@@ -80,90 +80,92 @@ type WatchStep struct {
 	provider string
 }
 
-// Watch judges the newest rollout's steps by what the ledger holds of its jobs, or
-// answers no steps where nothing has moved. It changes nothing.
-func (s *Store) Watch(ctx context.Context) (*Rollout, []WatchStep, error) {
-	var (
-		newest *Rollout
-		steps  []WatchStep
-	)
+// watchReadWithin bounds each read the report makes, and each is a transaction of its own:
+// a ledger may have one connection for every read of the control plane's, and the report
+// must not keep it from what places a job.
+const watchReadWithin = 5 * time.Second
 
+// Watch judges a rollout's steps by what the ledger holds of its jobs, or answers no steps
+// where nothing has moved. It changes nothing. A step decided names is not judged again and
+// is answered WatchUnknown; decided may be nil.
+func (s *Store) Watch(ctx context.Context, r *Rollout, decided func(host string) bool) ([]WatchStep, error) {
 	now := s.now().UTC()
 
-	err := s.db.View(ctx, func(tx state.Querier) error {
-		newest, steps = nil, nil
-		q := state.ReadQueries(tx)
+	began, err := time.Parse(time.RFC3339Nano, r.CreatedAt)
+	if err != nil {
+		return nil, fmt.Errorf("rollout: read when %s began: %w", r.ID, err)
+	}
 
-		rows, err := q.ListRolloutHistory(ctx, 1)
-		if err != nil {
-			return fmt.Errorf("rollout: read the newest rollout: %w", err)
-		}
-		if len(rows) == 0 {
-			return nil
+	var steps []WatchStep
+
+	if err := s.watchRead(ctx, func(ctx context.Context, q state.ReadOps) error {
+		var err error
+
+		steps, err = watchSteps(ctx, q, r, began)
+
+		return err
+	}); err != nil {
+		return nil, err
+	}
+
+	var (
+		before []outcome
+		usual  bool
+	)
+
+	for i := range steps {
+		step := &steps[i]
+		if step.From.IsZero() || (decided != nil && decided(step.Host)) {
+			continue
 		}
 
-		if newest, err = rolloutFrom(&rows[0]); err != nil {
-			return err
-		}
-
-		if steps, err = watchSteps(ctx, q, newest); err != nil || len(steps) == 0 {
-			return err
-		}
-
-		// THE USUAL SHARE ENDS WHERE THE ROLLOUT BEGAN, or where its first step did if that
-		// is earlier, so what the release does is never part of what it is compared with.
-		began, err := time.Parse(time.RFC3339Nano, newest.CreatedAt)
-		if err != nil {
-			return fmt.Errorf("rollout: read when %s began: %w", newest.ID, err)
-		}
-
-		for i := range steps {
-			if from := steps[i].From; !from.IsZero() && from.Before(began) {
-				began = from
+		// THE USUAL SHARE ENDS WHERE THE ROLLOUT BEGAN, so what the release does is never
+		// part of what it is compared with.
+		if !usual {
+			if before, err = s.outcomes(ctx, began.Add(-watchUsualDays*24*time.Hour), began); err != nil {
+				return nil, err
 			}
-		}
 
-		before, err := outcomes(ctx, q, began.Add(-watchUsualDays*24*time.Hour), began)
-		if err != nil {
-			return err
+			usual = true
 		}
 
 		// EACH STEP READS ITS OWN JOBS, those queued once it had settled.
-		for i := range steps {
-			if steps[i].From.IsZero() {
-				continue
-			}
-
-			since, err := outcomes(ctx, q, steps[i].From, steps[i].From.Add(watchMost))
-			if err != nil {
-				return err
-			}
-
-			judgeStep(&steps[i], since, before, began, now)
+		since, err := s.outcomes(ctx, step.From, step.From.Add(watchMost))
+		if err != nil {
+			return nil, err
 		}
 
-		return nil
-	})
+		judgeStep(step, since, before, began, now)
+	}
 
-	return newest, steps, err
+	return steps, nil
+}
+
+// watchRead is one bounded read of the report's.
+func (s *Store) watchRead(ctx context.Context, read func(context.Context, state.ReadOps) error) error {
+	ctx, cancel := context.WithTimeout(ctx, watchReadWithin)
+	defer cancel()
+
+	return s.db.View(ctx, func(tx state.Querier) error { return read(ctx, state.ReadQueries(tx)) })
 }
 
 // watchSteps is what has moved, the control plane first and each host in the order it did.
-func watchSteps(ctx context.Context, q state.ReadOps, r *Rollout) ([]WatchStep, error) {
+func watchSteps(ctx context.Context, q state.ReadOps, r *Rollout, began time.Time) ([]WatchStep, error) {
 	var steps []WatchStep
 
 	if r.ControllerPhase.Converged() {
 		step := WatchStep{Verdict: WatchUnknown}
 
 		// WHEN THIS RELEASE FIRST SERVED THE LEDGER. The mark is the newest release's
-		// alone, so a rollout a later release followed has none.
+		// alone, so a rollout a later release followed has none. ONE FROM BEFORE THE ROLLOUT is
+		// not this step's: the version is a name, and other bytes of it may have served then.
 		mark, err := q.ReadReleaseWatermark(ctx)
 		if err != nil && !errors.Is(err, sql.ErrNoRows) {
 			return nil, fmt.Errorf("rollout: read when the control plane moved: %w", err)
 		}
 
 		if at, perr := time.Parse(time.RFC3339Nano, mark.RecordedAt); err == nil && perr == nil &&
-			version.Same(mark.Release, r.TargetVersion) {
+			version.Same(mark.Release, r.TargetVersion) && !at.Before(began) {
 			step.From = at.Add(watchSettle)
 		}
 
@@ -214,10 +216,17 @@ type outcome struct {
 func watchStamp(t time.Time) string { return t.UTC().Format("2006-01-02T15:04:05.000000000Z07:00") }
 
 // outcomes is what became of the jobs queued from since until until, by minute.
-func outcomes(ctx context.Context, q state.ReadOps, since, until time.Time) ([]outcome, error) {
-	rows, err := q.ListJobOutcomesByMinute(ctx, ledgerdb.ListJobOutcomesByMinuteParams{
-		Since: watchStamp(since), Until: watchStamp(until)})
-	if err != nil {
+func (s *Store) outcomes(ctx context.Context, since, until time.Time) ([]outcome, error) {
+	var rows []ledgerdb.ListJobOutcomesByMinuteRow
+
+	if err := s.watchRead(ctx, func(ctx context.Context, q state.ReadOps) error {
+		var err error
+
+		rows, err = q.ListJobOutcomesByMinute(ctx, ledgerdb.ListJobOutcomesByMinuteParams{
+			Since: watchStamp(since), Until: watchStamp(until)})
+
+		return err
+	}); err != nil {
 		return nil, fmt.Errorf("rollout: read what became of the jobs: %w", err)
 	}
 

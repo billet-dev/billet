@@ -5,8 +5,8 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
-	"maps"
-	"slices"
+	"log/slog"
+	"regexp"
 	"strings"
 	"testing"
 	"time"
@@ -68,10 +68,7 @@ func failingReleaseIsHeld(t *testing.T, started bool) {
 	var steps []rollout.WatchStep
 
 	await(t, "the watch to judge the failed launches", func() bool {
-		var err error
-		if _, steps, err = watch.Watch(t.Context()); err != nil {
-			t.Fatalf("Watch: %v", err)
-		}
+		steps = newestSteps(t, watch)
 
 		return len(steps) == 2 && steps[1].LaunchFailed >= 5
 	})
@@ -88,15 +85,16 @@ func failingReleaseIsHeld(t *testing.T, started bool) {
 		t.Errorf("the host judged is %q, want %q", steps[1].Host, s.node)
 	}
 
-	// IT BEGAN EVERY LAUNCH AND CARRIED OUT NONE.
-	await(t, "every launch to have failed", func() bool {
-		hosts, err := s.alloc.HostsLaunched(t.Context(), simulatedTier, moved, nil)
-		if err != nil {
-			t.Fatalf("HostsLaunched: %v", err)
-		}
+	// IT REFUSED EVERY LAUNCH AND CARRIED OUT NONE.
+	await(t, "every launch to have been answered", func() bool {
+		l := s.wire.Launches(simulatedTier)[s.node]
 
-		return len(hosts) == 0
+		return l.Open == 0 && !l.Refused.IsZero()
 	})
+
+	if l := s.wire.Launches(simulatedTier)[s.node]; !l.Carried.IsZero() || !l.Silent.IsZero() {
+		t.Errorf("the host's launches are %+v, want refusals alone", l)
+	}
 
 	if !started {
 		return
@@ -116,21 +114,45 @@ func failingReleaseIsHeld(t *testing.T, started bool) {
 	})
 }
 
-// THE REASON IS A REPORT, NEVER A CONDITION: a failed launch whose reason cannot be
-// written still gives its room back on the proof its compute is gone.
-func TestAFailedLaunchWhoseReasonCannotBeWrittenStillEndsItsLease(t *testing.T) {
+// THE REASON IS A REPORT, NEVER A CONDITION: a failed launch whose reason is refused, or
+// hangs, has already given its room back, and the next runner starts in it.
+func TestAFailedLaunchGivesItsRoomBackWhateverBecomesOfItsReason(t *testing.T) {
+	for name, fault := range map[string]string{
+		"refused": `SELECT RAISE(ABORT, 'refused');`,
+		// A JOIN THAT NEVER ENDS, so only the write's own bound does.
+		"hangs": `SELECT RAISE(ABORT, 'it ended') WHERE (SELECT COUNT(*) FROM schema_migrations a, schema_migrations b,
+			schema_migrations c, schema_migrations d, schema_migrations e WHERE a.version + b.version +
+			c.version + d.version + e.version < 0) = 0;`,
+	} {
+		t.Run(name, func(t *testing.T) { failedLaunchGivesItsRoomBack(t, fault) })
+	}
+}
+
+var unexplainedLaunch = regexp.MustCompile(`could not record that a launch failed.* lease=(\S+)`)
+
+func failedLaunchGivesItsRoomBack(t *testing.T, fault string) {
+	t.Helper()
+
 	const request int64 = 6051
 
-	s, _, gate := simulatedStack(t, overTheWire)
+	// THE LISTENER LOGS TO THE PROCESS'S DEFAULT.
+	logs, before := &lockedBuffer{}, slog.Default()
+	slog.SetDefault(slog.New(slog.NewTextHandler(logs, nil)))
+	t.Cleanup(func() { slog.SetDefault(before) })
+
+	// ROOM FOR ONE RUNNER, so a second starts only in what the first gave back.
+	s, _, gate := simulatedStack(t, overTheWire, withConfigure(func(c *config.Config) {
+		c.Server.MaxVCPU, c.Server.MaxMemory = 2, 2*config.GiB
+	}))
 	gate.failLaunch(errors.New("the kernel would not boot"), true)
 
 	if err := s.db.Tx(t.Context(), func(tx *sql.Tx) error {
-		_, err := tx.ExecContext(t.Context(), `CREATE TRIGGER reason_refused BEFORE UPDATE OF failure_reason ON leases
-			WHEN NEW.failure_reason = '`+alloc.LaunchFailedReason+`' BEGIN SELECT RAISE(ABORT, 'refused'); END`)
+		_, err := tx.ExecContext(t.Context(), `CREATE TRIGGER reason_fails BEFORE UPDATE OF failure_reason ON leases
+			WHEN NEW.failure_reason = '`+alloc.LaunchFailedReason+`' BEGIN `+fault+` END`)
 
 		return err
 	}); err != nil {
-		t.Fatalf("refuse the reason: %v", err)
+		t.Fatalf("break the reason's write: %v", err)
 	}
 
 	stop := s.run(t)
@@ -142,29 +164,54 @@ func TestAFailedLaunchWhoseReasonCannotBeWrittenStillEndsItsLease(t *testing.T) 
 	s.plane.queue(fakeactions.StatisticsJSON(0, 1),
 		fakeactions.JobJSON("JobAssigned", request, "push", simulatedTier))
 
-	var phase, reason string
+	// THE LOG NAMES THE LEASE whose reason was tried and not written.
+	var lease string
 
-	await(t, "the lease of the failed launch to end", func() bool {
-		err := s.db.View(t.Context(), func(tx state.Querier) error {
-			return tx.QueryRowContext(t.Context(), `SELECT phase, failure_reason FROM leases
-				ORDER BY created_at LIMIT 1`).Scan(&phase, &reason)
-		})
-		if err != nil && !errors.Is(err, sql.ErrNoRows) {
-			t.Fatalf("read the lease: %v", err)
+	await(t, "a launch's reason to fail to be written", func() bool {
+		found := unexplainedLaunch.FindStringSubmatch(logs.String())
+		if found != nil {
+			lease = found[1]
 		}
 
-		return phase == string(alloc.PhaseDone) || phase == string(alloc.PhaseFailed)
+		return found != nil
 	})
+	gate.failLaunch(nil, false)
 
-	// WITHOUT ITS REASON, or the refusal above never happened and this proves nothing.
-	if reason != "" {
-		t.Errorf("the lease ended %s for %q, though its reason was refused", phase, reason)
+	var phase, reason string
+	if err := s.db.View(t.Context(), func(tx state.Querier) error {
+		return tx.QueryRowContext(t.Context(), `SELECT phase, failure_reason FROM leases WHERE id = $1`, lease).
+			Scan(&phase, &reason)
+	}); err != nil {
+		t.Fatalf("read lease %s: %v", lease, err)
 	}
+
+	if phase != string(alloc.PhaseFailed) || reason != "" {
+		t.Errorf("the lease is %s for %q, want it failed with no reason", phase, reason)
+	}
+
+	s.awaitOneRunning(t)
+}
+
+// newestSteps is what the watch makes of the newest rollout.
+func newestSteps(t *testing.T, store *rollout.Store) []rollout.WatchStep {
+	t.Helper()
+
+	newest, err := store.History(t.Context(), 1)
+	if err != nil || len(newest) != 1 {
+		t.Fatalf("History = %+v, %v, want one rollout", newest, err)
+	}
+
+	steps, err := store.Watch(t.Context(), &newest[0], nil)
+	if err != nil {
+		t.Fatalf("Watch: %v", err)
+	}
+
+	return steps
 }
 
 // A HOST THAT TAKES JOBS AND STARTS NONE fails nothing, and GitHub's count of what waits
-// no longer has them: the ledger names the host that was asked.
-func TestAHostThatStartsNothingIsNamedByTheLedger(t *testing.T) {
+// no longer has them: the plane that sent them names the host.
+func TestAHostThatStartsNothingIsNamedByThePlane(t *testing.T) {
 	const (
 		request     int64 = 6101
 		silent            = "silent-1"
@@ -199,18 +246,9 @@ func TestAHostThatStartsNothingIsNamedByTheLedger(t *testing.T) {
 		fakeactions.JobJSON("JobAssigned", request, "push", simulatedTier))
 	await(t, "the launch to reach the host's queue", func() bool { return s.wire.QueuedLaunchForTest(silent, request) })
 
-	asked, err := s.alloc.HostsAsked(t.Context(), simulatedTier, began)
-	if err != nil || asked[silent] != 1 || len(asked) != 1 {
-		t.Errorf("the hosts asked are %v, %v, want one job on %s", asked, err, silent)
-	}
-
-	if hosts, err := s.alloc.HostsLaunched(t.Context(), simulatedTier, began, s.wire.OpenLaunches(simulatedTier)); err != nil || len(hosts) != 0 {
-		t.Errorf("the hosts that launched are %v, %v, want none", hosts, err)
-	}
-
 	// THE LAUNCH IS OPEN from when it is sent, and closed once it is over.
-	if open := s.wire.OpenLaunches(simulatedTier); len(open) != 1 || !slices.Contains(slices.Collect(maps.Values(open)), silent) {
-		t.Errorf("the open launches are %v, want one on %s", open, silent)
+	if l := s.wire.Launches(simulatedTier); len(l) != 1 || l[silent] != (nodeplane.HostLaunches{Open: 1}) {
+		t.Errorf("the launches are %+v, want one open on %s", l, silent)
 	}
 
 	// GITHUB CANCELS THE JOB before the host takes it: the lease ends with the reason a
@@ -224,21 +262,20 @@ func TestAHostThatStartsNothingIsNamedByTheLedger(t *testing.T) {
 		return err == nil && len(misses) == 1
 	})
 
-	if open := s.wire.OpenLaunches(simulatedTier); len(open) != 0 {
-		t.Errorf("a launch that is over is open: %v", open)
+	// AND WITHDRAWN SAYS NOTHING OF ITS HOST, which never took it.
+	if l := s.wire.Launches(simulatedTier)[silent]; l != (nodeplane.HostLaunches{}) {
+		t.Errorf("a withdrawn launch says %+v of its host, want nothing", l)
 	}
 
-	_, steps, err := rollout.New(s.db, rollout.WithClock(func() time.Time { return time.Now().Add(2 * time.Minute) })).
-		Watch(t.Context())
-	if err != nil || len(steps) != 2 || steps[0].LaunchFailed != 0 || steps[1].LaunchFailed != 0 {
-		t.Errorf("a cancelled launch is judged %+v, %v, want no failed launch", steps, err)
+	steps := newestSteps(t, rollout.New(s.db, rollout.WithClock(func() time.Time { return time.Now().Add(2 * time.Minute) })))
+	if len(steps) != 2 || steps[0].LaunchFailed != 0 || steps[1].LaunchFailed != 0 {
+		t.Errorf("a cancelled launch is judged %+v, want no failed launch", steps)
 	}
 }
 
 // AND A HOST THAT DOES LAUNCH IS NAMED, or the test above proves nothing.
-func TestAHostThatLaunchesIsNamedByTheLedger(t *testing.T) {
+func TestAHostThatLaunchesIsNamedByThePlane(t *testing.T) {
 	s, _, _ := simulatedStack(t, overTheWire)
-	began := time.Now().Add(-time.Minute)
 
 	stop := s.run(t)
 	defer stop()
@@ -251,17 +288,10 @@ func TestAHostThatLaunchesIsNamedByTheLedger(t *testing.T) {
 	s.awaitOneRunning(t)
 
 	await(t, "the launch to be carried out", func() bool {
-		hosts, err := s.alloc.HostsLaunched(t.Context(), simulatedTier, began, s.wire.OpenLaunches(simulatedTier))
-		if err != nil {
-			t.Fatalf("HostsLaunched: %v", err)
-		}
+		l := s.wire.Launches(simulatedTier)[s.node]
 
-		return slices.Equal(hosts, []string{s.node})
+		return l.Open == 0 && !l.Carried.IsZero() && l.Refused.IsZero() && l.Silent.IsZero()
 	})
-
-	if asked, err := s.alloc.HostsAsked(t.Context(), simulatedTier, began); err != nil || len(asked) != 0 {
-		t.Errorf("the hosts asked and not launching are %v, %v, want none", asked, err)
-	}
 }
 
 // movedRollout records a rollout whose control plane and one host moved at at.

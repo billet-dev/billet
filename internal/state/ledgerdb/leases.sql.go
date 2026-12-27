@@ -773,62 +773,6 @@ func (q *Queries) ListFinishedStillHeld(ctx context.Context, now string) ([]List
 	return items, nil
 }
 
-const listHostsAskedToLaunch = `-- name: ListHostsAskedToLaunch :many
-SELECT CAST(given.host AS TEXT) AS host, CAST(COUNT(*) AS BIGINT) AS jobs
-  FROM (
-    SELECT COALESCE(l.node, l.target_node, '') AS host
-      FROM leases l
-     WHERE l.tier = $1 AND l.phase NOT IN ('done','failed') AND l.phase = 'assigned'
-    UNION ALL
-    SELECT COALESCE(h.node, '') AS host
-      FROM job_history h
-     WHERE h.tier = $1 AND h.queued_at >= $2 AND COALESCE(h.finished_at, '') >= CAST($3 AS TEXT)
-       AND h.failure_reason = 'billet:launch-failed' AND COALESCE(h.started_at, '') = ''
-  ) AS given
- WHERE given.host <> ''
- GROUP BY given.host
- ORDER BY given.host
-`
-
-type ListHostsAskedToLaunchParams struct {
-	Tier        string
-	QueuedSince string
-	FailedSince string
-}
-
-type ListHostsAskedToLaunchRow struct {
-	Host string
-	Jobs int64
-}
-
-// The hosts a tier's jobs were given to and have not become a runner on, one row a host:
-// one not begun, and one the host gave back failed since a moment, which is how a host that
-// refuses every job looks: each is gone from the open leases within a second, and the next
-// is bought a minute later. A launch that hangs is not here, since a lease says launching
-// until a job starts on its runner; the plane that sent it knows.
-func (q *Queries) ListHostsAskedToLaunch(ctx context.Context, arg ListHostsAskedToLaunchParams) ([]ListHostsAskedToLaunchRow, error) {
-	rows, err := q.db.QueryContext(ctx, listHostsAskedToLaunch, arg.Tier, arg.QueuedSince, arg.FailedSince)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	var items []ListHostsAskedToLaunchRow
-	for rows.Next() {
-		var i ListHostsAskedToLaunchRow
-		if err := rows.Scan(&i.Host, &i.Jobs); err != nil {
-			return nil, err
-		}
-		items = append(items, i)
-	}
-	if err := rows.Close(); err != nil {
-		return nil, err
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	return items, nil
-}
-
 const listLeaseIDsOnNode = `-- name: ListLeaseIDsOnNode :many
 SELECT id FROM leases
  WHERE node || '' = CAST($1 AS TEXT)

@@ -906,53 +906,6 @@ func (q *Queries) ListJobsOfRun(ctx context.Context, arg ListJobsOfRunParams) ([
 	return items, nil
 }
 
-const listLaunchesSince = `-- name: ListLaunchesSince :many
-SELECT n.name AS host, h.lease_id
-  FROM job_history h
-  JOIN nodes n ON n.incarnation = h.launch_incarnation
-  LEFT JOIN leases l ON l.id = h.lease_id
- WHERE h.tier = $1 AND h.queued_at >= $2 AND h.launched_at >= $3
-   AND h.launch_incarnation <> '' AND h.failure_reason = '' AND COALESCE(l.failure_reason, '') = ''
- ORDER BY n.name, h.lease_id
-`
-
-type ListLaunchesSinceParams struct {
-	Tier        string
-	QueuedSince string
-	Since       string
-}
-
-type ListLaunchesSinceRow struct {
-	Host    string
-	LeaseID string
-}
-
-// The launches of a tier begun since a moment that have not failed, each by the host whose
-// process began it, among the jobs queued since an earlier one, which bounds the rows it
-// reads. BEGUN IS NOT CARRIED OUT: one that hangs is here, and the plane that sent it knows.
-func (q *Queries) ListLaunchesSince(ctx context.Context, arg ListLaunchesSinceParams) ([]ListLaunchesSinceRow, error) {
-	rows, err := q.db.QueryContext(ctx, listLaunchesSince, arg.Tier, arg.QueuedSince, arg.Since)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	var items []ListLaunchesSinceRow
-	for rows.Next() {
-		var i ListLaunchesSinceRow
-		if err := rows.Scan(&i.Host, &i.LeaseID); err != nil {
-			return nil, err
-		}
-		items = append(items, i)
-	}
-	if err := rows.Close(); err != nil {
-		return nil, err
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	return items, nil
-}
-
 const listUnnumberedUsage = `-- name: ListUnnumberedUsage :many
 SELECT lease_id FROM job_history
  WHERE usage_seq = 0 AND finished_at IS NOT NULL AND finished_at != ''

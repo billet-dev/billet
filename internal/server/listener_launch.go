@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"time"
 
 	"github.com/billet-dev/billet/internal/alloc"
 	"github.com/billet-dev/billet/internal/dispatch"
@@ -275,16 +276,15 @@ func (l *Listener) launchSettled(ctx context.Context, lease *alloc.Lease, job di
 				"tier", l.tier, "request", job.RequestID, "lease", lease.ID, "error", retireErr)
 			return false, nil
 		}
-		// WHY IT ENDS, ON THE LEASE BEFORE IT GOES: its compute is proved gone already, so
-		// no custody says it, and a retired member's lease otherwise closes as work done.
-		// A REPORT, NEVER A CONDITION: the lease ends the same where it cannot be written.
-		if markErr := l.alloc.MarkFailure(registrationCtx, lease.ID, lease.Epoch,
-			alloc.LaunchFailedReason); markErr != nil {
-			l.log.Warn("could not record that a launch failed; its history will not say why it ended",
-				"tier", l.tier, "request", job.RequestID, "lease", lease.ID, "error", markErr)
+		// A JOB THAT STARTED ON IT says what became of the lease; one that ran none failed.
+		outcome := alloc.PhaseDone
+		if binding.ActualRequestID == 0 && binding.RunID == 0 && binding.JobID == "" {
+			outcome = alloc.PhaseFailed
 		}
 		binding.Status = alloc.PoolRunnerRetiring
-		l.retirePoolMember(registrationCtx, binding)
+		if l.retireMember(registrationCtx, binding, outcome) && outcome == alloc.PhaseFailed {
+			l.explainFailedLaunch(ctx, lease, job)
+		}
 		return false, nil
 	}
 	if !errors.Is(bindingErr, alloc.ErrLeaseNotFound) {
@@ -384,4 +384,19 @@ func (l *Listener) leaseFor(requestID int64) *alloc.Lease {
 	}
 
 	return nil
+}
+
+// launchReasonWithin bounds the write of a failed launch's reason.
+const launchReasonWithin = 2 * time.Second
+
+// explainFailedLaunch records why a lease that has closed failed. AFTER ITS CAPACITY IS
+// BACK, on a bound of its own, and only for a report: nothing waits on it or retries it.
+func (l *Listener) explainFailedLaunch(ctx context.Context, lease *alloc.Lease, job dispatch.Job) {
+	ctx, cancel := withoutCancelWithin(ctx, launchReasonWithin)
+	defer cancel()
+
+	if err := l.alloc.ExplainLaunchFailure(ctx, lease.ID); err != nil {
+		l.log.Warn("could not record that a launch failed; its history will not say why it ended",
+			"tier", l.tier, "request", job.RequestID, "lease", lease.ID, "error", err)
+	}
 }

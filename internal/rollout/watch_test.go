@@ -17,6 +17,7 @@ type watched struct {
 	s    *Store
 	at   time.Time
 	jobs int
+	r    *Rollout
 }
 
 var noon = time.Date(2026, 12, 24, 12, 0, 0, 0, time.UTC)
@@ -35,6 +36,8 @@ func newWatched(t *testing.T) *watched {
 		t.Fatalf("Start: %v", err)
 	}
 
+	r.ControllerPhase = PhaseCommitted
+	w.r = r
 	w.exec(`INSERT INTO release_watermark (id, release, recorded_at) VALUES (1, $1, $2)
 		ON CONFLICT (id) DO UPDATE SET release = excluded.release, recorded_at = excluded.recorded_at`,
 		targetVersion, ts(noon))
@@ -72,7 +75,8 @@ const (
 	missed    = `launched_at = $1, finished_at = $1, failure_reason = 'billet:launch-failed'`
 	refused   = `finished_at = $1, failure_reason = 'billet:launch-failed'`
 	stranded  = `launched_at = $1, finished_at = $1, failure_reason = 'billet:launch-failed', stranded = 'stranded', stranded_at = $1`
-	lost      = `started_at = $1, finished_at = $1, disruption = 'node-forgotten', disrupted_at = $1`
+	lost      = `started_at = $1, finished_at = $1, disruption = 'guest-absent', disrupted_at = $1`
+	forgotten = `started_at = $1, disruption = 'node-forgotten', disrupted_at = $1`
 	reclaimed = `started_at = $1, finished_at = $1, disruption = 'reclaimed', disrupted_at = $1`
 	cancelled = `finished_at = $1`
 	queued    = `finished_at = $2`
@@ -100,9 +104,9 @@ func (w *watched) look(at time.Time) []WatchStep {
 
 	w.at = at
 
-	r, steps, err := w.s.Watch(w.t.Context())
-	if err != nil || r == nil || len(steps) != 2 || steps[0].Host != "" || steps[1].Host != "epyc-1" {
-		w.t.Fatalf("Watch = %+v, %+v, %v, want the control plane and epyc-1", r, steps, err)
+	steps, err := w.s.Watch(w.t.Context(), w.r, nil)
+	if err != nil || len(steps) != 2 || steps[0].Host != "" || steps[1].Host != "epyc-1" {
+		w.t.Fatalf("Watch = %+v, %v, want the control plane and epyc-1", steps, err)
 	}
 
 	return steps
@@ -153,6 +157,15 @@ func TestAReleaseIsJudgedByItsOwnFailures(t *testing.T) {
 		}, at: 2 * time.Minute, controller: WatchHolds, host: WatchHolds, jobs: 5, bad: 5},
 		{name: "five lost jobs hold", put: func(w *watched) { w.add(5, settled, "epyc-1", "firecracker", lost) },
 			at: 2 * time.Minute, controller: WatchHolds, host: WatchHolds, jobs: 5, bad: 5},
+		{name: "five jobs of a host not heard from say nothing yet", put: func(w *watched) {
+			w.add(5, settled, "epyc-1", "firecracker", forgotten)
+		}, at: 2 * time.Minute, controller: WatchWaiting, host: WatchWaiting, jobs: 5},
+		{name: "nor where they succeeded", put: func(w *watched) {
+			w.add(5, settled, "epyc-1", "firecracker", forgotten+`, result = 'succeeded'`)
+		}, at: 2 * time.Minute, controller: WatchWaiting, host: WatchWaiting, jobs: 5},
+		{name: "and hold where they did not", put: func(w *watched) {
+			w.add(5, settled, "epyc-1", "firecracker", forgotten+`, result = 'failed'`)
+		}, at: 2 * time.Minute, controller: WatchHolds, host: WatchHolds, jobs: 5, bad: 5},
 		{name: "a reclaimed machine is not billet's", put: func(w *watched) { w.add(50, settled, "epyc-1", "ec2", reclaimed) },
 			at: watchLeast, controller: WatchGoesOn, host: WatchGoesOn, jobs: 50},
 		{name: "failures before it settled", put: func(w *watched) {
@@ -269,5 +282,32 @@ func TestAControlPlaneWhoseMoveIsNotRecordedIsUnknown(t *testing.T) {
 
 	if got := w.look(noon.Add(watchMost + time.Hour))[0]; got.Verdict != WatchUnknown || !got.From.IsZero() {
 		t.Errorf("the control plane's step is %+v, want unknown", got)
+	}
+}
+
+// THE SAME VERSION SERVED BEFORE THIS ROLLOUT, so its mark is of other bytes or another
+// rollout, and this one's control plane is not judged by the jobs that ran then.
+func TestAMarkFromBeforeTheRolloutIsNotItsStep(t *testing.T) {
+	t.Parallel()
+
+	w := newWatched(t)
+	w.exec(`UPDATE release_watermark SET recorded_at = $1`, ts(noon.Add(-time.Hour)))
+
+	if got := w.look(noon.Add(watchMost + time.Hour))[0]; got.Verdict != WatchUnknown || !got.From.IsZero() {
+		t.Errorf("the control plane's step is %+v, want unknown", got)
+	}
+}
+
+// A STEP ALREADY DECIDED is not read again.
+func TestADecidedStepIsNotJudgedAgain(t *testing.T) {
+	t.Parallel()
+
+	w := newWatched(t)
+	w.add(5, noon.Add(watchSettle), "epyc-1", "firecracker", missed)
+	w.at = noon.Add(watchSettle + 2*time.Minute)
+
+	steps, err := w.s.Watch(t.Context(), w.r, func(host string) bool { return host == "" })
+	if err != nil || len(steps) != 2 || steps[0].Verdict != WatchUnknown || steps[1].Verdict != WatchHolds {
+		t.Errorf("Watch = %+v, %v, want the host alone judged", steps, err)
 	}
 }

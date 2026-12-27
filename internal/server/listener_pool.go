@@ -185,6 +185,7 @@ func (l *Listener) reconcilePool(ctx context.Context, desired int) error {
 	// be counted as none under a date after it (observedAt).
 	l.mu.Lock()
 	l.waitingFor, l.demandKnown, l.demandAt = max(desired-active, 0), demandCounted, l.observedAt
+	l.borrowedFor = borrowed
 	l.demandReleases = releases
 	l.mu.Unlock()
 
@@ -429,6 +430,7 @@ func (l *Listener) recountDemand(ctx context.Context, desired int) {
 	active, releases := counted.Serving, counted.Releases
 
 	l.waitingFor, l.demandKnown, l.demandReleases = max(desired-active, 0), true, releases
+	l.borrowedFor = counted.Borrowed
 }
 
 // poolLaunchBatch is how many pool members one pass starts at once on a tier
@@ -705,20 +707,26 @@ func (l *Listener) assignPoolSlot(ctx context.Context) (*alloc.Lease, dispatch.J
 // The retiring row is the crash-recovery journal: any failed phase is retried on
 // the next scale-set message before another idle member is selected.
 func (l *Listener) retirePoolMember(ctx context.Context, member alloc.PoolRunner) {
+	l.retireMember(ctx, member, alloc.PhaseDone)
+}
+
+// retireMember is retirePoolMember with the outcome its lease closes with, and says whether
+// it closed one.
+func (l *Listener) retireMember(ctx context.Context, member alloc.PoolRunner, outcome alloc.Phase) bool {
 	if l.retirementHeld(ctx, member) {
-		return
+		return false
 	}
 
 	// ITS COMPLETION ENDS IT (settleInCustody), and a second destroy names no lease a node holds.
 	if l.heldInCustody(member.LaunchRequestID, member.LeaseID) {
-		return
+		return false
 	}
 
 	lease, err := l.alloc.Lease(ctx, member.LeaseID)
 	if err != nil && !errors.Is(err, alloc.ErrLeaseNotFound) {
 		l.log.Error("could not read a retiring pool member's lease", "tier", l.tier,
 			"runner", member.RunnerName, "lease", member.LeaseID, "error", err)
-		return
+		return false
 	}
 	if errors.Is(err, alloc.ErrLeaseNotFound) {
 		lease = nil
@@ -732,7 +740,7 @@ func (l *Listener) retirePoolMember(ctx context.Context, member alloc.PoolRunner
 		if err := l.forgetDemand(ctx); err != nil {
 			l.log.Error("could not record this tier's demand as unknown before retiring a pool member; "+
 				"its retirement is retried", "tier", l.tier, "runner", member.RunnerName, "error", err)
-			return
+			return false
 		}
 	}
 	job := dispatch.Job{RequestID: member.LaunchRequestID, RunnerID: member.RunnerID,
@@ -744,7 +752,7 @@ func (l *Listener) retirePoolMember(ctx context.Context, member alloc.PoolRunner
 			// was already told to tear this guest down. The next reconciliation
 			// retries and forgets it only after custody no longer owns compute.
 			l.dropPoolMember(member)
-			return
+			return false
 		}
 		// A REFUSAL BECAUSE THE RUNNER IS RUNNING A JOB IS GITHUB'S WORD THAT IT
 		// IS NOT IDLE. The removal comes before any compute is touched, so the
@@ -756,7 +764,7 @@ func (l *Listener) retirePoolMember(ctx context.Context, member alloc.PoolRunner
 				l.log.Error("GitHub refused to remove an idle pool member because it is running a job, and "+
 					"it could not be journaled busy; its retirement is retried", "tier", l.tier,
 					"runner", member.RunnerName, "error", errors.Join(err, reinstateErr))
-				return
+				return false
 			}
 			l.mu.Lock()
 			if l.reinstated == nil {
@@ -767,30 +775,27 @@ func (l *Listener) retirePoolMember(ctx context.Context, member alloc.PoolRunner
 			l.log.Warn("GitHub refused to remove an idle pool member because it is running a job billet has "+
 				"not heard of yet; keeping it busy until that job's start and completion settle it",
 				"tier", l.tier, "runner", member.RunnerName, "lease", member.LeaseID)
-			return
+			return false
 		}
 		l.log.Error("could not retire an idle pool member; its capacity stays held", "tier", l.tier,
 			"runner", member.RunnerName, "error", err)
-		return
+		return false
 	}
 	if lease != nil {
-		// A MEMBER WHOSE LAUNCH FAILED ran nothing, and its lease says so (launchSettled).
-		outcome, reason := alloc.PhaseDone, ""
-		if lease.FailureReason == alloc.LaunchFailedReason {
-			outcome, reason = alloc.PhaseFailed, lease.FailureReason
-		}
-		if err := l.releaseAbsent(ctx, member.LaunchRequestID, lease, outcome, reason); !releaseSettled(err) {
+		if err := l.releaseAbsent(ctx, member.LaunchRequestID, lease, outcome, ""); !releaseSettled(err) {
 			l.log.Error("could not release a retired pool member; its capacity stays held", "tier", l.tier,
 				"runner", member.RunnerName, "lease", lease.ID, "error", err)
-			return
+			return false
 		}
 	}
 	if err := l.alloc.ForgetPoolRunner(ctx, member.LeaseID); err != nil {
 		l.log.Warn("a retired pool member's journal could not be removed", "tier", l.tier,
 			"runner", member.RunnerName, "error", err)
-		return
+		return lease != nil
 	}
 	l.dropPoolMember(member)
+
+	return lease != nil
 }
 
 // undate forgets GitHub's word on the statistics in hand: the count made from

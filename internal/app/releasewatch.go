@@ -2,13 +2,14 @@ package app
 
 import (
 	"context"
+	"errors"
 	"log/slog"
-	"slices"
 	"strconv"
 	"time"
 
 	"github.com/billet-dev/billet/internal/alloc"
 	"github.com/billet-dev/billet/internal/config"
+	"github.com/billet-dev/billet/internal/nodeplane"
 	"github.com/billet-dev/billet/internal/rollout"
 )
 
@@ -24,19 +25,21 @@ const (
 	// verdictFresh is how long after a verdict was reached a control plane that has just
 	// started still says it.
 	verdictFresh = 4 * time.Hour
+	// lookWithin and lookStepsWithin bound a look, so one the ledger is slow to answer ends
+	// rather than keep its connection from what places jobs.
+	lookWithin      = 10 * time.Second
+	lookStepsWithin = 30 * time.Second
 )
 
 // releaseWatch says in the log what the rule of #2611 would have done with the release
 // a rollout installed. REPORT ONLY: it holds nothing, writes nothing, and nothing reads
 // what it decides.
 type releaseWatch struct {
-	queues   func(ctx context.Context) ([]alloc.TierQueue, error)
-	room     func(ctx context.Context, tier string) ([]alloc.MeasuredRoom, error)
-	asked    func(ctx context.Context, tier string, failedSince time.Time) (map[string]int, error)
-	launched func(ctx context.Context, tier string, since time.Time, open map[string]string) ([]string, error)
-	// open is a tier's launches no host has answered, each lease with its host.
-	open  func(tier string) map[string]string
-	steps func(ctx context.Context) (*rollout.Rollout, []rollout.WatchStep, error)
+	queues func(ctx context.Context) ([]alloc.TierQueue, error)
+	room   func(ctx context.Context, tier string) ([]alloc.MeasuredRoom, error)
+	// launches is how each host answered this control plane's launches of a tier.
+	launches func(tier string) map[string]nodeplane.HostLaunches
+	steps    func(ctx context.Context, decided func(id, host string) bool) (*rollout.Rollout, []rollout.WatchStep, error)
 	// holds is server.admission_order: hold, under which a host is kept for a tier that
 	// waits and another tier that is refused it is not told so.
 	holds   bool
@@ -44,10 +47,11 @@ type releaseWatch struct {
 	now     func() time.Time
 	log     *slog.Logger
 
-	// idle is each host that starts none of a tier's waiting work, and verdicts what was
-	// last said of each step.
+	// idle is each host that starts none of a tier's waiting work, and decided the steps of
+	// judged, the newest rollout, whose verdict is reached.
 	idle      map[tierHost]*idleSpell
-	verdicts  map[string]rollout.WatchVerdict
+	judged    string
+	decided   map[string]bool
 	nextSteps time.Time
 }
 
@@ -58,22 +62,38 @@ type tierHost struct{ tier, host string }
 // idleSpell is one spell of a host starting nothing while it could.
 type idleSpell struct {
 	since time.Time
-	// expected is how much of it the host was seen expected to launch, and seen when it was
-	// last looked at. THE TIME BETWEEN IS NOT EVIDENCE: a look at each end of an hour that
-	// said nothing would otherwise name a host for two instants.
+	// expected is how much of it lay between two looks in a row that both expected the host
+	// to launch, and seen when the last such look was. NO OTHER TIME IS EVIDENCE: a look at
+	// each end of an hour that said nothing would otherwise name a host for two instants.
 	expected time.Duration
 	seen     time.Time
 	why      string
 	said     bool
 }
 
-func newReleaseWatch(a *alloc.Allocator, open func(tier string) map[string]string, store *rollout.Store,
-	order config.AdmissionOrder, release string, log *slog.Logger,
+func newReleaseWatch(a *alloc.Allocator, launches func(tier string) map[string]nodeplane.HostLaunches,
+	store *rollout.Store, order config.AdmissionOrder, release string, log *slog.Logger,
 ) *releaseWatch {
 	return &releaseWatch{holds: order == config.AdmissionHold, queues: a.TierQueues, room: a.MeasuredRooms,
-		asked: a.HostsAsked, launched: a.HostsLaunched, open: open, steps: store.Watch, release: release, now: time.Now,
-		log: log, idle: map[tierHost]*idleSpell{},
-		verdicts: map[string]rollout.WatchVerdict{}}
+		launches: launches, steps: newestSteps(store), release: release, now: time.Now, log: log,
+		idle: map[tierHost]*idleSpell{}, decided: map[string]bool{}}
+}
+
+// newestSteps judges the newest rollout's steps but those decided names, or answers no
+// rollout where there has been none.
+func newestSteps(store *rollout.Store) func(context.Context, func(id, host string) bool,
+) (*rollout.Rollout, []rollout.WatchStep, error) {
+	return func(ctx context.Context, decided func(id, host string) bool) (*rollout.Rollout, []rollout.WatchStep, error) {
+		newest, err := store.History(ctx, 1)
+		if err != nil || len(newest) == 0 {
+			return nil, nil, err
+		}
+
+		r := &newest[0]
+		steps, err := store.Watch(ctx, r, func(host string) bool { return decided(r.ID, host) })
+
+		return r, steps, err
+	}
 }
 
 func (w *releaseWatch) run(ctx context.Context) {
@@ -92,11 +112,16 @@ func (w *releaseWatch) run(ctx context.Context) {
 }
 
 func (w *releaseWatch) look(ctx context.Context) {
-	w.lookQueues(ctx)
+	queues, cancel := context.WithTimeout(ctx, lookWithin)
+	w.lookQueues(queues)
+	cancel()
 
 	if now := w.now(); !now.Before(w.nextSteps) {
 		w.nextSteps = now.Add(watchStepsEvery)
-		w.lookSteps(ctx)
+
+		steps, cancel := context.WithTimeout(ctx, lookStepsWithin)
+		w.lookSteps(steps)
+		cancel()
 	}
 }
 
@@ -132,12 +157,15 @@ func (w *releaseWatch) lookQueues(ctx context.Context) {
 // refused job is bought for again within a minute.
 const givenBackFor = 2 * time.Minute
 
+// silentFor is how long a launch whose time passed without an answer says its host may
+// still be frozen, unless it has carried one out since.
+const silentFor = 30 * time.Minute
+
 // Why a host is expected to launch, a closed set.
 const (
-	idleAsked  = "jobs were given to it"
-	idleRoom   = "it has room by its own measure"
-	idleUnread = "it has room by its charges, and gave no reading"
-	idleGuard  = "it has room by its own measure, and its memory guard refuses it"
+	idleAsked = "jobs were given to it"
+	idleRoom  = "it has room by its own measure"
+	idleGuard = "it has room by its own measure, and its memory guard refuses it"
 )
 
 // lookQueue follows one tier's spells. What could not be read leaves them as they were: it
@@ -145,22 +173,26 @@ const (
 func (w *releaseWatch) lookQueue(ctx context.Context, q *alloc.TierQueue, kept bool) error {
 	now := w.now()
 
-	// WHAT GITHUB HAS WAITING MAY BE UNKNOWN, and is while a tier's only launch hangs. The
-	// jobs a host was given are in the ledger all the same.
-	known := !q.Unreadable && q.Listener.Unstarted != nil && freshQueue(q.ObservedAt, now)
-	waiting := "unknown"
+	// WHAT GITHUB HAS WAITING MAY BE UNKNOWN, and is while a tier's only launch hangs. What a
+	// host was sent is known all the same. A listener publishes its last count again and again,
+	// so the count is dated by GitHub's last answer beside it.
+	known := !q.Unreadable && q.Listener.Unstarted != nil && freshQueue(q.ObservedAt, now) &&
+		freshQueue(q.Listener.AnsweredAt, now)
+
+	// LESS WHAT ANOTHER TIER'S RUNNERS COVER, which this one buys nothing for.
+	due, waiting := 0, "unknown"
 	if known {
-		waiting = strconv.Itoa(*q.Listener.Unstarted)
+		due = max(*q.Listener.Unstarted-q.Listener.Borrowed, 0)
+		waiting = strconv.Itoa(due)
 	}
 
 	// WORK HELD BEHIND ANOTHER TIER IS THE ADMISSION ORDER'S DOING, and the tier it waits for
 	// is looked at itself: room is no evidence then, of a host's fault or of its end.
-	waits := known && *q.Listener.Unstarted > 0
-	silent := waits && (kept || q.Listener.HeldBy != "")
+	silent := due > 0 && (kept || q.Listener.HeldBy != "")
 
-	open := w.open(q.Tier)
+	launches := w.launches(q.Tier)
 
-	expected, err := w.expected(ctx, q, waits && !silent, open)
+	expected, unread, err := w.expected(ctx, q, due > 0 && !silent, launches)
 	if err != nil {
 		return err
 	}
@@ -170,20 +202,14 @@ func (w *releaseWatch) lookQueue(ctx context.Context, q *alloc.TierQueue, kept b
 			continue
 		}
 
-		launched, err := w.launched(ctx, q.Tier, spell.since, open)
-		if err != nil {
-			return err
-		}
-
 		_, still := expected[key.host]
 
 		switch {
-		case slices.Contains(launched, key.host):
+		case launches[key.host].Carried.After(spell.since):
 			w.ended(key, "it carried out a launch")
-		case still:
-		case !known && spell.why != idleAsked:
-		case silent && spell.why != idleAsked:
-			spell.seen = now
+			delete(expected, key.host)
+		case still, unread[key.host]:
+		case (!known || silent) && spell.why != idleAsked:
 		default:
 			w.ended(key, "it is no longer expected to launch")
 		}
@@ -199,8 +225,11 @@ func (w *releaseWatch) lookQueue(ctx context.Context, q *alloc.TierQueue, kept b
 			continue
 		}
 
-		// A LOOK OR TWO THAT COULD NOT BE READ is counted, and a longer silence is not.
-		spell.expected += min(now.Sub(spell.seen), queueFresh)
+		// A LOOK BETWEEN THAT COULD NOT BE READ breaks the row.
+		if gap := now.Sub(spell.seen); gap < 2*watchEvery {
+			spell.expected += gap
+		}
+
 		spell.seen, spell.why = now, why
 
 		if spell.said || spell.expected < nothingStartsFor {
@@ -224,21 +253,23 @@ func freshQueue(at string, now time.Time) bool {
 }
 
 // expected is each host that should be launching a tier's work, and why, its room among the
-// reasons only where byRoom.
-func (w *releaseWatch) expected(ctx context.Context, q *alloc.TierQueue, byRoom bool, open map[string]string,
-) (map[string]string, error) {
-	out := map[string]string{}
+// reasons only where byRoom. unread are those whose room is not known, a guarded host that
+// gave no reading: no evidence for them, or against.
+func (w *releaseWatch) expected(ctx context.Context, q *alloc.TierQueue, byRoom bool,
+	launches map[string]nodeplane.HostLaunches,
+) (map[string]string, map[string]bool, error) {
+	out, unread := map[string]string{}, map[string]bool{}
 
 	if byRoom {
 		rooms, err := w.room(ctx, q.Tier)
 		if err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 
 		for _, room := range rooms {
 			switch {
 			case room.Unread:
-				out[room.Host] = idleUnread
+				unread[room.Host] = true
 			case room.Refused:
 				out[room.Host] = idleGuard
 			default:
@@ -247,21 +278,20 @@ func (w *releaseWatch) expected(ctx context.Context, q *alloc.TierQueue, byRoom 
 		}
 	}
 
-	asked, err := w.asked(ctx, q.Tier, w.now().Add(-givenBackFor))
-	if err != nil {
-		return nil, err
+	now := w.now()
+
+	for host, l := range launches {
+		if l.Open > 0 || lately(l.Refused, now, givenBackFor) ||
+			(lately(l.Silent, now, silentFor) && l.Silent.After(l.Carried)) {
+			out[host] = idleAsked
+		}
 	}
 
-	for host := range asked {
-		out[host] = idleAsked
-	}
-
-	for _, host := range open {
-		out[host] = idleAsked
-	}
-
-	return out, nil
+	return out, unread, nil
 }
+
+// lately says whether at is a moment no longer ago than d.
+func lately(at, now time.Time, d time.Duration) bool { return !at.IsZero() && now.Sub(at) <= d }
 
 // ended ends a host's spell, and says how long one that was said lasted.
 func (w *releaseWatch) ended(key tierHost, why string) {
@@ -276,22 +306,26 @@ func (w *releaseWatch) ended(key tierHost, why string) {
 // lookSteps is the first signal: what the newest rollout's steps came to, each verdict
 // said once.
 func (w *releaseWatch) lookSteps(ctx context.Context) {
-	r, steps, err := w.steps(ctx)
+	r, steps, err := w.steps(ctx, func(id, host string) bool { return id == w.judged && w.decided[host] })
 	if err != nil {
 		w.unread(ctx, "the newest rollout's jobs", err)
 
 		return
 	}
 
+	if r != nil && r.ID != w.judged {
+		w.judged = r.ID
+		clear(w.decided)
+	}
+
 	for i := range steps {
 		s := &steps[i]
-		key := r.ID + "/" + s.Host
 
-		if w.verdicts[key] == s.Verdict || s.Verdict == rollout.WatchWaiting || s.Verdict == rollout.WatchUnknown {
+		if w.decided[s.Host] || s.Verdict == rollout.WatchWaiting || s.Verdict == rollout.WatchUnknown {
 			continue
 		}
 
-		w.verdicts[key] = s.Verdict
+		w.decided[s.Host] = true
 
 		if w.now().Sub(s.Until) > verdictFresh {
 			continue
@@ -315,7 +349,8 @@ func (w *releaseWatch) lookSteps(ctx context.Context) {
 }
 
 func (w *releaseWatch) unread(ctx context.Context, what string, err error) {
-	if ctx.Err() == nil {
+	// A LOOK THAT RAN OUT OF TIME is said, and a control plane that stops is not.
+	if !errors.Is(ctx.Err(), context.Canceled) {
 		w.log.Warn("could not read "+what+"; the release watch looks again (report only, #2611)", "error", err)
 	}
 }

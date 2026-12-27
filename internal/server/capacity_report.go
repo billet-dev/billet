@@ -52,6 +52,7 @@ func (l *Listener) publishCapacity(ctx context.Context, sent *int, exchange stri
 	if l.demandKnown {
 		unstarted, releases := l.waitingFor, l.demandReleases
 		report.Unstarted, report.UnstartedReleases = &unstarted, &releases
+		report.Borrowed = l.borrowedFor
 
 		// UNDATED UNTIL GITHUB HAS VOUCHED FOR IT under a withdrawn
 		// advertisement, which a drain reads as a count from before its seal.

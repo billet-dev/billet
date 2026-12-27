@@ -63,6 +63,9 @@ type ListenerCapacity struct {
 	// the field, never none, because a drain reads it to say whether assigned
 	// work is still waiting (#140).
 	Unstarted *int `json:"unstarted,omitempty"`
+	// Borrowed is how many of another tier's runners cover part of Unstarted since a runs_on
+	// swap (#2376): the tier buys only for the rest.
+	Borrowed int `json:"borrowed,omitempty"`
 	// AnsweredAt is when GitHub last answered the tier's poll with nothing new, which
 	// dates the statistics Unstarted was counted from as current: a listener
 	// republishes its last count at every publication, so the observation's own date

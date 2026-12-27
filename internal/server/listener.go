@@ -324,6 +324,7 @@ type Listener struct {
 	// capacity for at its last reconciliation, demandKnown that it could be
 	// counted, and demandAt when. Guarded by mu; reported, never scheduled on.
 	waitingFor  int
+	borrowedFor int // runners of another tier that cover some of it since a runs_on swap
 	demandKnown bool
 	demandAt    time.Time
 	// answeredAt is when GitHub last answered this tier's poll with nothing new

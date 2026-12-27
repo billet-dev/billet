@@ -145,7 +145,9 @@ SELECT node, phase FROM rollout_nodes
 -- and the provider: started, failed to launch before a job started, or lost by billet
 -- after one did. A job still waiting, and one GitHub took back before it started, is in
 -- none. The words are alloc.LaunchFailedReason and lease's disruptions; one an outside
--- party or an operator's own limit caused is not billet's failure and is not here.
+-- party or an operator's own limit caused is not billet's failure and is not here. A host
+-- billet stopped hearing from may be running its job still, so that one is lost only once
+-- GitHub says it did not succeed.
 --
 -- AN OPEN LEASE ANSWERS FOR A FAILURE THE HISTORY DOES NOT HOLD YET: a job's row is given
 -- its failure only when its lease closes, and a launch that failed keeps its lease until
@@ -187,7 +189,8 @@ SELECT node, provider, CAST(at_minute AS TEXT) AS at_minute, CAST(SUM(started) A
       FROM job_history d
      WHERE d.queued_at >= @since AND d.queued_at < @until AND COALESCE(d.started_at, '') <> ''
        AND d.disrupted_at <> ''
-       AND d.disruption IN ('node-forgotten', 'guest-absent', 'root-pool-full', 'egress-unrestored')
+       AND (d.disruption IN ('guest-absent', 'root-pool-full', 'egress-unrestored')
+            OR (d.disruption = 'node-forgotten' AND d.result NOT IN ('', 'succeeded')))
   ) AS outcomes
  GROUP BY node, provider, at_minute
  ORDER BY at_minute, node, provider;

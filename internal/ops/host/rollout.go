@@ -391,11 +391,14 @@ func cmdRolloutStatus(ctx context.Context, env cli.Env, args []string) error {
 			return err
 		}
 
-		if err := reportLastRollout(ctx, env, store); err != nil {
+		last, err := reportLastRollout(ctx, env, store)
+		if err != nil {
 			return err
 		}
 
-		printWatch(ctx, env, store)
+		if last != nil {
+			printWatch(ctx, env, store, last)
+		}
 
 		return printKeptClaims(ctx, env, store, nil)
 	}
@@ -421,7 +424,7 @@ func cmdRolloutStatus(ctx context.Context, env cli.Env, args []string) error {
 	}
 
 	printRolloutNodes(env, nodes)
-	printWatch(ctx, env, store)
+	printWatch(ctx, env, store, current)
 
 	return printKeptClaims(ctx, env, store, movingHosts(nodes))
 }
@@ -657,10 +660,10 @@ func printRolloutNodes(env cli.Env, nodes []rollout.Node) {
 	fmt.Fprintln(env.Stdout)
 }
 
-// printWatch says what the release watch makes of the newest rollout (#2611). It never
+// printWatch says what the release watch makes of the rollout just printed (#2611). It never
 // fails the command: the report is of what already happened, and holds nothing.
-func printWatch(ctx context.Context, env cli.Env, store *rollout.Store) {
-	_, steps, err := store.Watch(ctx)
+func printWatch(ctx context.Context, env cli.Env, store *rollout.Store, r *rollout.Rollout) {
+	steps, err := store.Watch(ctx, r, nil)
 	if err != nil {
 		fmt.Fprintf(env.Stdout, "\nrelease watch unavailable: %v\n", err)
 
@@ -738,10 +741,10 @@ func describeProof(n *rollout.Node) string {
 	}
 }
 
-func reportLastRollout(ctx context.Context, env cli.Env, store *rollout.Store) error {
+func reportLastRollout(ctx context.Context, env cli.Env, store *rollout.Store) (*rollout.Rollout, error) {
 	history, err := store.History(ctx, 1)
 	if err != nil {
-		return err
+		return nil, err
 	}
 
 	if len(history) == 0 {
@@ -749,7 +752,7 @@ func reportLastRollout(ctx context.Context, env cli.Env, store *rollout.Store) e
 		fmt.Fprintf(env.Stdout, "\n`billet rollout start` resolves the stable channel to one immutable\n")
 		fmt.Fprintf(env.Stdout, "release and records it as the fleet's target.\n")
 
-		return nil
+		return nil, nil //nolint:nilnil // No rollout has run, which was just said.
 	}
 
 	last := history[0]
@@ -760,7 +763,7 @@ func reportLastRollout(ctx context.Context, env cli.Env, store *rollout.Store) e
 		fmt.Fprintf(env.Stdout, "  %s\n", last.TerminalReason)
 	}
 
-	return nil
+	return &last, nil
 }
 
 // printRollout reports a rollout in one line, for `billet status`.
