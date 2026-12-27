@@ -457,6 +457,95 @@ func TestARefreshWaitsOnWhatTheRealLookupSays(t *testing.T) {
 	}
 }
 
+// A REFRESH'S LAST LINE NAMES THE IMAGE THAT FAILED AND WHY, though the next one's pull went well after it:
+// it is what a failed unit's journal ends with.
+func TestARefreshEndsByNamingTheImageThatFailed(t *testing.T) {
+	const failed, fine = "ubuntu-2404-x64", "ubuntu-2604-x64"
+
+	notSigned := errors.New("the guest-image channel is not authentic")
+
+	for _, backend := range []string{"firecracker", "docker"} {
+		t.Run(backend, func(t *testing.T) {
+			var pulled []string
+
+			pull := func(_ context.Context, _ cli.Env, _, image string) error {
+				if pulled = append(pulled, image); image == failed {
+					return notSigned
+				}
+
+				return nil
+			}
+
+			var cfgPath string
+
+			if backend == "docker" {
+				d := newDockerPull(t, "")
+				m := refreshManifest(channelBuilt)
+				leavingOut(m)
+				useDockerRefresh(t, m)
+				refreshDockerPull = pull
+				cfgPath = d.fixture.cfgPath
+			} else {
+				stageRefresh(t, fakeRefreshStore{newest: older, found: true}, channelBuilt)
+				refreshPull = pull
+				cfgPath = firecrackerRefreshConfig(t, "")
+			}
+
+			addSecondTier(t, cfgPath, failed, fine)
+
+			var out strings.Builder
+
+			env := processEnv()
+			env.Stdout, env.Stderr = &out, &out
+
+			tree := func(*cli.Lifecycle) []cli.Command { return []cli.Command{{Name: "images", Run: Run}} }
+			if code := cli.Main([]string{"images", "refresh", "--config", cfgPath, "--keep", "0"}, env, tree,
+				func(int) {}); code != 1 {
+				t.Errorf("the refresh ended %d, want 1", code)
+			}
+
+			if !slices.Equal(pulled, []string{failed, fine}) {
+				t.Fatalf("it pulled %v, want the one that fails and then the other\n%s", pulled, out.String())
+			}
+
+			lines := strings.Split(strings.TrimSpace(out.String()), "\n")
+			if last := lines[len(lines)-1]; !strings.Contains(last, "refresh "+failed+":") ||
+				!strings.Contains(last, notSigned.Error()) {
+				t.Errorf("its last line is %q, want the image that failed and why", last)
+			}
+		})
+	}
+}
+
+// addSecondTier writes the config's one tier again under another label, booting another image.
+func addSecondTier(t *testing.T, cfgPath, image, other string) {
+	t.Helper()
+
+	body, err := os.ReadFile(cfgPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	before, tier, ok := strings.Cut(string(body), "\ntiers:\n")
+
+	// THE TIER ENDS AT THE NEXT BLOCK, or with the file.
+	after := ""
+	if i := strings.Index(tier, "\nimages:"); i >= 0 {
+		tier, after = tier[:i+1], tier[i+1:]
+	}
+
+	if !ok || strings.Count(tier, "- label: ") != 1 || !strings.Contains(tier, image+"@verified") {
+		t.Fatalf("the config does not hold one tier of %s:\n%s", image, body)
+	}
+
+	second := strings.Replace(tier, "- label: ", "- label: second-", 1)
+	second = strings.Replace(second, image+"@verified", other+"@verified", 1)
+
+	if err := os.WriteFile(cfgPath, []byte(before+"\ntiers:\n"+tier+second+after), 0o600); err != nil {
+		t.Fatal(err)
+	}
+}
+
 // endedUnseen is a context that has ended and whose end a select did not choose.
 type endedUnseen struct{ context.Context }
 

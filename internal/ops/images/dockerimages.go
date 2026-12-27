@@ -396,14 +396,14 @@ func refreshDockerImages(ctx context.Context, env cli.Env, cfg *config.Config, c
 		fmt.Fprintf(env.Stdout, "pulling %s: %s\n", name, why)
 
 		if err := refreshDockerPull(ctx, env, cfgPath, name); err != nil {
-			errs = append(errs, err)
+			errs = append(errs, fmt.Errorf("refresh %s: %w", name, err))
 
 			continue
 		}
 
 		if keep > 0 {
 			if err := reapDockerImages(ctx, env, cfg, name, keep, false); err != nil {
-				errs = append(errs, err)
+				errs = append(errs, fmt.Errorf("reap %s after its refresh: %w", name, err))
 			}
 		}
 	}
