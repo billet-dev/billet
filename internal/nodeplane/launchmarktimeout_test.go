@@ -8,7 +8,6 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
-	"net/http/httptest"
 	"testing"
 	"time"
 
@@ -25,30 +24,36 @@ func TestALaunchMarkThatRanOutOfTimeIsNotDone(t *testing.T) {
 	t.Parallel()
 
 	for name, tc := range map[string]struct {
-		mark error
-		done bool
+		mark, guard error
+		status      int
 	}{
-		"the ledger ran out of time": {mark: fmt.Errorf("mark the lease: %w", context.DeadlineExceeded)},
-		"the mark was cancelled":     {mark: fmt.Errorf("mark the lease: %w", context.Canceled)},
-		"the ledger refused":         {mark: errors.New("the disk is full")},
-		"it was marked":              {done: true},
+		"the ledger ran out of time": {mark: fmt.Errorf("mark the lease: %w", context.DeadlineExceeded), status: http.StatusGatewayTimeout},
+		"the mark was cancelled":     {mark: fmt.Errorf("mark the lease: %w", context.Canceled), status: http.StatusGatewayTimeout},
+		"the ledger refused":         {mark: errors.New("the disk is full"), status: http.StatusInternalServerError},
+		"the check of who holds the lease ran out": {
+			guard: fmt.Errorf("read the lease: %w", context.DeadlineExceeded), status: http.StatusGatewayTimeout},
+		"it was marked": {status: http.StatusNoContent},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 
 			store := &fakeStore{
-				advanceErr: tc.mark,
-				lease:      &alloc.Lease{ID: "l1", Tier: "billet-2vcpu", Node: "n1", Epoch: 1, RequestID: 7},
-				launched:   map[string]bool{"l1": true},
+				advanceErr: tc.mark, leaseErr: tc.guard,
+				lease:    &alloc.Lease{ID: "l1", Tier: "billet-2vcpu", Node: "n1", Epoch: 1, RequestID: 7},
+				launched: map[string]bool{"l1": true},
 			}
-			log := slog.New(slog.DiscardHandler)
-			srv := httptest.NewServer(nodeplane.Handler(log, nodeplane.New(log, deployment, time.Minute), store, nil))
-			t.Cleanup(srv.Close)
+			// THE CHECK ASKS THE LEDGER only about a lease this process has not been seen to hold.
+			if tc.guard != nil {
+				store.launched = nil
+			}
+
+			quiet := slog.New(slog.DiscardHandler)
+			srv := servedOnce(t, nodeplane.Handler(quiet, nodeplane.New(quiet, deployment, time.Minute), store, nil))
 
 			client := dial(t, srv.URL)
 
-			if err := client.Advance(t.Context(), "l1", 1, alloc.PhaseLaunching); (err == nil) != tc.done {
-				t.Errorf("Advance = %v, want done %t", err, tc.done)
+			if err := client.Advance(t.Context(), "l1", 1, alloc.PhaseLaunching); (err == nil) != (tc.status == http.StatusNoContent) {
+				t.Errorf("Advance = %v, want it done only on 204, not %d", err, tc.status)
 			}
 
 			body, err := json.Marshal(nodeapi.AdvanceRequest{Epoch: 1, Phase: string(alloc.PhaseLaunching)})
@@ -70,8 +75,8 @@ func TestALaunchMarkThatRanOutOfTimeIsNotDone(t *testing.T) {
 			if err := resp.Body.Close(); err != nil {
 				t.Errorf("close the answer: %v", err)
 			}
-			if (resp.StatusCode < 300) != tc.done {
-				t.Errorf("an earlier node is answered %d, want done %t", resp.StatusCode, tc.done)
+			if resp.StatusCode != tc.status {
+				t.Errorf("an earlier node is answered %d, want %d", resp.StatusCode, tc.status)
 			}
 		})
 	}

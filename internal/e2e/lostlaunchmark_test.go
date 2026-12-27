@@ -88,7 +88,7 @@ func (m *launchMarks) seen() (string, map[string]int) {
 func TestALaunchWhoseMarkWasLostAfterItCommittedSettlesAndItsJobStillRuns(t *testing.T) {
 	const request int64 = 5101
 
-	s, _, _ := simulatedStack(t, overTheWire, func(c *stackConfig) { c.noFirstNode = true })
+	s, _, gate := simulatedStack(t, overTheWire, func(c *stackConfig) { c.noFirstNode = true })
 
 	committed := make(chan int, 1)
 	marks := answerFirstLaunchMark(t, s.wireAddr, func(w http.ResponseWriter, r *http.Request, wire http.Handler) {
@@ -155,9 +155,27 @@ func TestALaunchWhoseMarkWasLostAfterItCommittedSettlesAndItsJobStillRuns(t *tes
 	}
 
 	// THE JOB IS NOT STRANDED: it runs, on another lease.
-	leaseID, _ := provider.LeaseOf(s.awaitOneRunning(t)[0])
+	runner := s.awaitOneRunning(t)[0]
+	leaseID, _ := provider.LeaseOf(runner)
 	if leaseID == "" || leaseID == lost {
 		t.Fatalf("the job runs on lease %q; the lease whose mark was lost is %q", leaseID, lost)
+	}
+
+	started := fakeactions.JobFields{RunID: 51, Name: "build", RunnerID: 99, RunnerName: runner}
+	s.plane.queue(fakeactions.StatisticsJSON(0, 1),
+		started.Apply(fakeactions.JobJSON("JobStarted", request, "push", simulatedTier)))
+
+	deadline = time.Now().Add(20 * time.Second)
+	for {
+		rec, err := s.alloc.Job(t.Context(), leaseID)
+		if err == nil && rec.StartedAt != "" && rec.RequestID == request {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("the job never started on the lease after it: %+v, %v", rec, err)
+		}
+
+		time.Sleep(20 * time.Millisecond)
 	}
 
 	// ONLY THAT LEASE IS CHARGED, so the other's room came back.
@@ -172,6 +190,9 @@ func TestALaunchWhoseMarkWasLostAfterItCommittedSettlesAndItsJobStillRuns(t *tes
 	// ASKED AGAIN, THE ENDED LEASE AUTHORISES NOTHING, and the node asked for it once.
 	if err := s.alloc.Advance(t.Context(), lost, 1, alloc.PhaseLaunching); err == nil {
 		t.Error("the ended lease may be launched again")
+	}
+	if made := gate.launches(); made[provider.InstanceName(lost)] != 0 || made[runner] != 1 {
+		t.Errorf("machines asked for: %v, want none for the lost lease and one for the job's", made)
 	}
 	if _, asked := marks.seen(); asked[lost] != 1 || asked[leaseID] != 1 {
 		t.Errorf("each lease is marked launching once, got %v", asked)

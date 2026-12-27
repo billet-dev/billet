@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
@@ -64,15 +65,19 @@ func TestAWithdrawalThatRanOutOfTimeIsNotDone(t *testing.T) {
 					LaunchRequestID: 7, RunnerID: 91, RunnerName: "billet-l1", Status: alloc.PoolRunnerIdle}},
 			}
 
+			// THE CHECK ASKS THE LEDGER only about a lease this process has not been seen to hold.
+			if tc.guard != nil {
+				base.launched = nil
+			}
+
 			var store nodeplane.LeaseStore = base
 			if tc.ledger != nil {
 				store = &slowStore{fakeStore: base, err: tc.ledger}
 			}
 
-			log := slog.New(slog.DiscardHandler)
-			p := nodeplane.New(log, deployment, time.Minute)
-			srv := httptest.NewServer(nodeplane.Handler(log, p, store, &returnedJIT{removeErr: tc.github}))
-			t.Cleanup(srv.Close)
+			quiet := slog.New(slog.DiscardHandler)
+			p := nodeplane.New(quiet, deployment, time.Minute)
+			srv := servedOnce(t, nodeplane.Handler(quiet, p, store, &returnedJIT{removeErr: tc.github}))
 
 			client := dial(t, srv.URL)
 
@@ -96,6 +101,28 @@ func TestAWithdrawalThatRanOutOfTimeIsNotDone(t *testing.T) {
 			}
 		})
 	}
+}
+
+// servedOnce serves h, and fails the test when a request was answered twice, which net/http only logs.
+func servedOnce(t *testing.T, h http.Handler) *httptest.Server {
+	t.Helper()
+
+	srv := httptest.NewUnstartedServer(h)
+	srv.Config.ErrorLog = log.New(answeredTwice{t}, "", 0)
+	srv.Start()
+	t.Cleanup(srv.Close)
+
+	return srv
+}
+
+type answeredTwice struct{ t *testing.T }
+
+func (a answeredTwice) Write(b []byte) (int, error) {
+	if bytes.Contains(b, []byte("superfluous")) {
+		a.t.Errorf("a request was answered twice: %s", b)
+	}
+
+	return len(b), nil
 }
 
 // removeAsAnEarlierNode asks for the lease's withdrawal by hand and answers the bare status, which is
