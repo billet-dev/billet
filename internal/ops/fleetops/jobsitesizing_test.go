@@ -31,6 +31,13 @@ func TestTheSizingPageSaysEachJobsSuggestionByWorkflow(t *testing.T) {
 			Samples: 12, RestsOn: 12, Recommendation: rightsizeKeep, Reason: "neither idle nor near a limit", Confidence: "low"},
 	}}
 
+	// BOTH REASONS A WINDOW IS SHORT ARE SAID, neither in the other's place.
+	cut := rightsizeReport{From: r.From, Until: r.Until, Partial: true, DeletedThrough: reportNow.Add(-time.Hour)}
+	if said := siteSizingDocumentOf(siteQuery{}, cut, siteSelection{}).Partial; !strings.Contains(said, "job_history_retention deleted") ||
+		!strings.Contains(said, "more jobs than one read takes") {
+		t.Errorf("a window short for both reasons says %q", said)
+	}
+
 	listed := siteSelection{listed: []alloc.JobFact{{LeaseID: "l1", Repo: "acme/web",
 		WorkflowRef: "acme/web/.github/workflows/ci.yml@refs/heads/main"}}}
 	doc := siteSizingDocumentOf(siteQuery{}, r, listed)

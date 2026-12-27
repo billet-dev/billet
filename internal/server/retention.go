@@ -40,10 +40,12 @@ func (s *Server) retireJobDetail(ctx context.Context) {
 	}
 }
 
-// retirePass is one pass of both retentions at now: the detail's, and the series' (#519).
+// retirePass is one pass of every retention at now: the detail's, the series' (#519), and
+// the whole record's, where one is set (#2519).
 func (s *Server) retirePass(ctx context.Context, now time.Time) {
 	s.retireJobDetailOnce(ctx, now)
 	s.retireJobSeriesOnce(ctx, now)
+	s.trimJobHistoryOnce(ctx)
 }
 
 // retireJobDetailOnce is one pass at now.
