@@ -49,6 +49,7 @@ jobs:
           REPO: ${{ github.repository }}
           BRANCH: ${{ github.event.pull_request.head.ref }}
           HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          NUMBER: ${{ github.event.pull_request.number }}
         run: |
           set -euo pipefail
           # A pull request from main or a release branch names that branch as its runs' own.
@@ -65,6 +66,13 @@ jobs:
               and .head_sha != env.HEAD_SHA) | .id')
           if [ -z "$ids" ]; then
             echo "no superseded CI runs on $BRANCH"
+            exit 0
+          fi
+          # AFTER THE LIST, so a push since this one, whose run the list may hold, is seen:
+          # this job can wait for a runner, and that push has a job of its own.
+          head=$(gh api "repos/$REPO/pulls/$NUMBER" --jq .head.sha)
+          if [ "$head" != "$HEAD_SHA" ]; then
+            echo "kept: the pull request has moved to $head"
             exit 0
           fi
           failed=0

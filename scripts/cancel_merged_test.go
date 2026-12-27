@@ -56,8 +56,8 @@ func TestOnlyAMergeIntoATestedBranchCancelsItsOwnRun(t *testing.T) {
 
 	w := readCancelWorkflow(t)
 
-	if !slices.Contains(w.On.PullRequest.Types, "closed") {
-		t.Errorf("it runs on %q, never on a merge", w.On.PullRequest.Types)
+	if want := []string{"opened", "synchronize", "reopened", "closed"}; !slices.Equal(w.On.PullRequest.Types, want) {
+		t.Errorf("it runs on %q, want %q", w.On.PullRequest.Types, want)
 	}
 
 	const pr = "github.event.pull_request."
@@ -76,12 +76,13 @@ func TestOnlyAMergeIntoATestedBranchCancelsItsOwnRun(t *testing.T) {
 		"REPO":     "${{ github.repository }}",
 		"BRANCH":   "${{ " + pr + "head.ref }}",
 		"HEAD_SHA": "${{ " + pr + "head.sha }}",
+		"NUMBER":   "${{ " + pr + "number }}",
 	}
 	if got := w.Jobs["cancel"].Steps[0].Env; !maps.Equal(got, env) {
 		t.Errorf("the push's script is given %q, want %q", got, env)
 	}
 
-	env["OWNER"], env["NUMBER"] = "${{ github.repository_owner }}", "${{ "+pr+"number }}"
+	env["OWNER"] = "${{ github.repository_owner }}"
 	if got := w.Jobs["merged"].Steps[0].Env; !maps.Equal(got, env) {
 		t.Errorf("the merge's script is given %q, want %q", got, env)
 	}
@@ -125,10 +126,16 @@ case "$*" in
 	[ ! -f "$FAKE/refused" ]
 	exit
 	;;
-"api repos/o/r/actions/runs/"*" --jq .status") cat "$FAKE/refused"; exit ;;
+"api repos/o/r/actions/runs/"*" --jq .status") grep -v unread "$FAKE/refused"; exit ;;
+"api repos/o/r/pulls/7 --jq .head.sha")
+	[ -f "$FAKE/runs-read" ] || { echo "the head was read before the runs" >&2; exit 2; }
+	grep -v unread "$FAKE/head"
+	exit
+	;;
 *) echo "the fake gh was asked $*" >&2; exit 2 ;;
 esac
 [ -f "$FAKE/$f" ] || { echo "gh: HTTP 502" >&2; exit 1; }
+touch "$FAKE/$f-read"
 jq -r "${!#}" "$FAKE/$f"
 `
 
@@ -167,9 +174,10 @@ func listRuns(t *testing.T, branch string, runs ...ciRun) string {
 }
 
 // cancelCase is one run of a job's own script against the fake. An empty list is one that
-// cannot be read, and refused is the status of a run whose cancel GitHub refuses.
+// cannot be read, refused is the status of a run whose cancel GitHub refuses, and head the
+// pull request's commit now where it is not this one. Either is "unread" where asking fails.
 type cancelCase struct {
-	branch, pulls, runs, refused string
+	branch, pulls, runs, refused, head string
 }
 
 func (c cancelCase) run(t *testing.T, job string) (string, []byte, error) {
@@ -177,7 +185,11 @@ func (c cancelCase) run(t *testing.T, job string) (string, []byte, error) {
 
 	dir := t.TempDir()
 
-	for file, body := range map[string]string{"pulls": c.pulls, "runs": c.runs, "refused": c.refused} {
+	if c.head == "" {
+		c.head = "abc"
+	}
+
+	for file, body := range map[string]string{"pulls": c.pulls, "runs": c.runs, "refused": c.refused, "head": c.head} {
 		if body == "" {
 			continue
 		}
@@ -280,6 +292,9 @@ func TestEachJobCancelsItsOwnRunsAlone(t *testing.T) {
 		"a merge: no run":                        {job: "merged", c: cancelCase{pulls: "[]", runs: listRuns(t, "topic")}},
 		"a merge: a run that finished since":     {job: "merged", c: cancelCase{pulls: "[]", runs: all, refused: "completed"}, want: "1 2"},
 		"a merge: a cancel refused":              {job: "merged", c: cancelCase{pulls: "[]", runs: all, refused: "queued"}, want: "1 2", fails: true},
+		"a merge: a refusal nothing explains":    {job: "merged", c: cancelCase{pulls: "[]", runs: all, refused: "unread"}, want: "1 2", fails: true},
+		"a push: a newer push since":             {job: "cancel", c: cancelCase{runs: all, head: "def"}},
+		"a push: its head not read":              {job: "cancel", c: cancelCase{runs: all, head: "unread"}, fails: true},
 		"a merge: pull requests not read":        {job: "merged", c: cancelCase{runs: all}, fails: true},
 		"a merge: runs not read":                 {job: "merged", c: cancelCase{pulls: "[]"}, fails: true},
 		"a push: its older unfinished runs":      {job: "cancel", c: cancelCase{runs: all}, want: "4"},
