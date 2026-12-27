@@ -11,6 +11,7 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/billet-dev/billet/internal/cli"
@@ -321,6 +322,70 @@ var (
 	older        = ceph.Generation{Name: "g20260825120000", Built: channelBuilt.Add(-7 * 24 * time.Hour)}
 	newer        = ceph.Generation{Name: "g20260902120000", Built: channelBuilt.Add(32 * time.Hour)}
 )
+
+// A CHANNEL THAT CANNOT BE SERVED IS ASKED AGAIN MINUTES LATER, since the next run is a day away; one
+// that answered is not, nor is one a person asked about.
+func TestARefreshAsksAgainForAChannelThatCouldNotBeServed(t *testing.T) {
+	down := fmt.Errorf("%w: 503", imagesource.ErrUnavailable)
+
+	for name, tc := range map[string]struct {
+		answers []error // one per ask, the last for every one after it
+		args    []string
+		stop    time.Duration // when the refresh is told to stop, never when zero
+		asked   int
+		took    time.Duration
+		pulled  bool
+		wantErr error
+	}{
+		"served at once":           {answers: []error{nil}, asked: 1, pulled: true},
+		"served the second time":   {answers: []error{down, nil}, asked: 2, took: 5 * time.Minute, pulled: true},
+		"served the third time":    {answers: []error{down, down, nil}, asked: 3, took: 20 * time.Minute, pulled: true},
+		"never served":             {answers: []error{down}, asked: 3, took: 20 * time.Minute, wantErr: down},
+		"answered with no release": {answers: []error{imagesource.ErrNotFound}, asked: 1, wantErr: imagesource.ErrNotFound},
+		"then no release":          {answers: []error{down, imagesource.ErrNotFound}, asked: 2, took: 5 * time.Minute, wantErr: imagesource.ErrNotFound},
+		"a dry run":                {answers: []error{down}, args: []string{"--dry-run"}, asked: 1, wantErr: down},
+		"stopped while it waits":   {answers: []error{down}, stop: time.Minute, asked: 1, took: time.Minute, wantErr: down},
+	} {
+		t.Run(name, func(t *testing.T) {
+			run := stageRefresh(t, fakeRefreshStore{newest: older, found: true}, channelBuilt)
+			cfgPath := firecrackerRefreshConfig(t, "")
+
+			asked := 0
+			fetchImageManifest = func(context.Context, cli.Env, *config.Config) (*imagesource.Manifest, error) {
+				asked++
+
+				if err := tc.answers[min(asked, len(tc.answers))-1]; err != nil {
+					return nil, err
+				}
+
+				return run.manifest, nil
+			}
+
+			synctest.Test(t, func(t *testing.T) {
+				ctx := t.Context()
+				if tc.stop > 0 {
+					var cancel context.CancelFunc
+					ctx, cancel = context.WithTimeout(ctx, tc.stop)
+					defer cancel()
+				}
+
+				began := time.Now()
+				err := cmdImagesRefresh(ctx, processEnv(), append([]string{"--config", cfgPath}, tc.args...))
+
+				if !errors.Is(err, tc.wantErr) {
+					t.Errorf("the refresh answered %v, want %v", err, tc.wantErr)
+				}
+				if took := time.Since(began); asked != tc.asked || took != tc.took {
+					t.Errorf("it asked %d times over %s, want %d over %s", asked, took, tc.asked, tc.took)
+				}
+			})
+
+			if (len(run.pulled) > 0) != tc.pulled {
+				t.Errorf("it pulled %v, want a pull: %v", run.pulled, tc.pulled)
+			}
+		})
+	}
+}
 
 // A GENERATION OLDER THAN THE CHANNEL'S BUILD IS REFRESHED, THEN REAPED. A
 // generation is named for the moment it was imported, which is after the build

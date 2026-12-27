@@ -129,6 +129,10 @@ func TestASmallDocumentIsAskedForAgainOnlyAfterWhatAMomentCanCause(t *testing.T)
 				return
 			}
 
+			if spent := name == "three failures"; errors.Is(err, ErrUnavailable) != spent {
+				t.Errorf("get = %v, and it reads as a source that could not serve it: %v, want %v", err, !spent, spent)
+			}
+
 			if err == nil || !strings.Contains(err.Error(), tc.says) || tc.is != nil && !errors.Is(err, tc.is) {
 				t.Errorf("get = %q, %v, want an error saying %q (%v)", body, err, tc.says, tc.is)
 			}

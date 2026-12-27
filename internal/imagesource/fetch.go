@@ -49,6 +49,11 @@ var ErrNotFound = errors.New("imagesource: no such artifact at this source")
 // is the bytes being wrong, and asking again fetches the same wrong bytes.
 var ErrTransfer = errors.New("imagesource: the transfer failed")
 
+// ErrUnavailable is a small document the source could not serve at any try: it could not be
+// reached, its answer broke off, or it answered 5xx or 429. Never what an answer said, so it may
+// be worth asking for again later.
+var ErrUnavailable = errors.New("imagesource: the source could not serve it")
+
 // errForbidden is a source answering 403, which an S3 bucket the reader may not
 // list, or CloudFront in front of one, answers for a key that is not there: on
 // an operator's own source it is as good as a 404 for falling back, and on
@@ -467,8 +472,12 @@ func (c *Client) get(ctx context.Context, url string, limit int64) ([]byte, erro
 
 	for attempt := 1; ; attempt++ {
 		body, retry, err := c.getOnce(ctx, url, limit)
-		if err == nil || !retry || attempt == getAttempts {
+		if err == nil || !retry {
 			return body, err
+		}
+
+		if attempt == getAttempts {
+			return nil, fmt.Errorf("%w: %w", ErrUnavailable, err)
 		}
 
 		timer := time.NewTimer(wait)

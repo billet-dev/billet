@@ -336,7 +336,7 @@ func refreshDockerImages(ctx context.Context, env cli.Env, cfg *config.Config, c
 		return nil
 	}
 
-	manifest, err := fetchImageManifest(ctx, env, cfg)
+	manifest, err := awaitImageManifest(ctx, env, cfg, dryRun)
 	if err != nil {
 		return err
 	}

@@ -7,6 +7,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/billet-dev/billet/internal/cli"
@@ -116,6 +117,35 @@ func TestADockerRefreshPullsANewerImageOrAChangedAcceptance(t *testing.T) {
 				t.Fatalf("pulled %v, want %v", *pulled, tc.want)
 			}
 		})
+	}
+}
+
+// A DOCKER NODE'S REFRESH WAITS FOR A CHANNEL THAT COULD NOT BE SERVED, as a Firecracker node's does.
+func TestADockerRefreshAsksAgainForAChannelThatCouldNotBeServed(t *testing.T) {
+	d := newDockerPull(t, "")
+
+	m := refreshManifest(time.Date(2026, 11, 23, 4, 17, 0, 0, time.UTC))
+	leavingOut(m)
+
+	pulled := useDockerRefresh(t, m)
+	served, asked := fetchImageManifest, 0
+	fetchImageManifest = func(ctx context.Context, env cli.Env, cfg *config.Config) (*imagesource.Manifest, error) {
+		asked++
+		if asked == 1 {
+			return nil, imagesource.ErrUnavailable
+		}
+
+		return served(ctx, env, cfg)
+	}
+
+	synctest.Test(t, func(t *testing.T) {
+		if err := cmdImagesRefresh(t.Context(), processEnv(), []string{"--config", d.fixture.cfgPath, "--keep", "0"}); err != nil {
+			t.Fatalf("images refresh: %v", err)
+		}
+	})
+
+	if asked != 2 || len(*pulled) != 1 {
+		t.Errorf("it asked %d times and pulled %v, want the second answer pulled", asked, *pulled)
 	}
 }
 
