@@ -41,7 +41,10 @@ func upFor(boot string, up time.Duration) func() (string, time.Duration, error) 
 	return func() (string, time.Duration, error) { return boot, up, nil }
 }
 
-func noUptime() (string, time.Duration, error) { return "", 0, errors.New("this host says none") }
+// noUptime fails beside an answer that would do, so that only its error says not to use it.
+func noUptime() (string, time.Duration, error) {
+	return "one", time.Hour, errors.New("this host says none")
+}
 
 // HOW LONG AGO A SESSION CLOSED IS THE KERNEL'S WORD, which no clock set back can shorten; without
 // it, of this boot at both ends, the close is kept with no time, and so proves nothing short.
@@ -54,8 +57,10 @@ func TestHowLongAgoASessionClosedIsTheKernelsWord(t *testing.T) {
 		wrote, reads clock
 		want         time.Duration
 	}{
-		"six minutes on":        {wrote: upFor("one", time.Hour), reads: upFor("one", time.Hour+6*time.Minute), want: 6 * time.Minute},
-		"after a reboot":        {wrote: upFor("one", time.Hour), reads: upFor("two", 2*time.Hour)},
+		"six minutes on": {wrote: upFor("one", time.Hour), reads: upFor("one", time.Hour+6*time.Minute), want: 6 * time.Minute},
+		"after a reboot": {wrote: upFor("one", time.Hour), reads: upFor("two", 2*time.Hour)},
+		// ANOTHER HOST THAT TOOK OVER, given this one's file, whose uptime happens to look seconds on.
+		"on another host":       {wrote: upFor("one", time.Hour), reads: upFor("two", time.Hour+20*time.Second)},
 		"an uptime gone back":   {wrote: upFor("one", time.Hour), reads: upFor("one", time.Minute)},
 		"none when it stopped":  {wrote: noUptime, reads: upFor("one", time.Hour)},
 		"none when it started":  {wrote: upFor("one", time.Hour), reads: noUptime},

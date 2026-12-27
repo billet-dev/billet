@@ -2,8 +2,13 @@ package server
 
 import (
 	"context"
+	"errors"
+	"fmt"
+	"log/slog"
 	"slices"
 	"testing"
+	"testing/synctest"
+	"time"
 
 	"github.com/billet-dev/billet/internal/alloc"
 	"github.com/billet-dev/billet/internal/config"
@@ -58,12 +63,16 @@ func (r *holderRunner) Destroy(context.Context, int64) error {
 	return nil
 }
 
-func (r *holderRunner) DestroyCompletedBound(_ context.Context, _ int64, result, leaseID, node string, _ int64,
-	_ alloc.Phase, _ dispatch.CacheAuthority,
+func (r *holderRunner) DestroyCompletedBound(_ context.Context, _ int64, result, leaseID, node string, epoch int64,
+	outcome alloc.Phase, _ dispatch.CacheAuthority,
 ) error {
-	r.asked = append(r.asked, leaseID+" on "+node+" with "+result)
+	r.asked = append(r.asked, holderAsk(leaseID, node, epoch, outcome, result))
 
 	return r.holder
+}
+
+func holderAsk(leaseID, node string, epoch int64, outcome alloc.Phase, result string) string {
+	return fmt.Sprintf("%s on %s at %d as %s with %q", leaseID, node, epoch, outcome, result)
 }
 
 func holderListener(t *testing.T, r *holderRunner, opts ...Option) *Listener {
@@ -89,9 +98,18 @@ func TestARetirementWaitsForTheNodeThatHoldsTheMachine(t *testing.T) {
 		t.Fatalf("the member's lease is %+v, %v, want one bound to a node", lease, err)
 	}
 
+	if l.running[member.LaunchRequestID] == nil {
+		t.Fatal("the listener renews no lease for the member, so nothing could show that it stops")
+	}
+
 	l.retirePoolMember(t.Context(), member)
 
-	if want := []string{member.LeaseID + " on " + lease.Node + " with "}; !slices.Equal(r.asked, want) || r.plain != 0 {
+	// RENEWED NO MORE, so one whose node never returns is quarantined.
+	if l.running[member.LaunchRequestID] != nil {
+		t.Error("the listener goes on renewing the lease of a member it cannot reach")
+	}
+
+	if want := []string{holderAsk(member.LeaseID, lease.Node, lease.Epoch, alloc.PhaseDone, "")}; !slices.Equal(r.asked, want) || r.plain != 0 {
 		t.Errorf("asked %v and %d by request alone, want %v", r.asked, r.plain, want)
 	}
 	if got, err := r.a.Lease(t.Context(), member.LeaseID); err != nil || got.Phase.Terminal() {
@@ -110,8 +128,8 @@ func TestARetirementWaitsForTheNodeThatHoldsTheMachine(t *testing.T) {
 	if runners, err := r.a.PoolRunners(t.Context(), l.tier); err != nil || len(runners) != 0 {
 		t.Errorf("the pool holds %v, %v once its node answered, want none", runners, err)
 	}
-	if got, err := r.a.Lease(t.Context(), member.LeaseID); err == nil && !got.Phase.Terminal() {
-		t.Errorf("the lease is %s once its node answered, want it given back", got.Phase)
+	if got, err := r.a.Lease(t.Context(), member.LeaseID); !errors.Is(err, alloc.ErrLeaseNotFound) {
+		t.Errorf("the lease is %+v, %v once its node answered, want it given back", got, err)
 	}
 }
 
@@ -170,4 +188,75 @@ func TestARetirementIsWithdrawnFromTheTargetOfItsRunner(t *testing.T) {
 			}
 		})
 	}
+}
+
+// A COMPLETION ASKS ITS OWN REGISTRY where its runner's target is served no more: the job is over.
+func TestACompletionOfATargetNoLongerServedIsSettled(t *testing.T) {
+	t.Parallel()
+
+	here := &targetRegistry{}
+	r := &holderRunner{target: "gone"}
+	l := holderListener(t, r, WithRunnerRegistry(here), WithGitHubTarget("acme"),
+		withRegistries(func(string) RunnerRegistry { return nil }))
+	member := retiredMember(t, l, r.a)
+
+	lease, err := r.a.Lease(t.Context(), member.LeaseID)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	job := dispatch.Job{RequestID: member.LaunchRequestID, RunnerName: member.RunnerName, Result: "succeeded"}
+	if err := l.destroyCompleted(t.Context(), job, lease, alloc.PhaseDone); err != nil || here.asked != 1 || len(r.asked) != 1 {
+		t.Errorf("settled with %v, asking its registry %d times and its node %d, want none, one and one",
+			err, here.asked, len(r.asked))
+	}
+}
+
+type withdrawingProvisioner struct {
+	*fakeProvisioner
+	at targetRegistry
+}
+
+func (p *withdrawingProvisioner) RemoveRunner(ctx context.Context, id int64, name string) error {
+	return p.at.RemoveRunner(ctx, id, name)
+}
+
+// THE SERVER FINDS THAT TARGET, as its path is spelled now, for a tier that has moved to another.
+func TestAServerWithdrawsAMovedTiersRunnerWhereItIsRegistered(t *testing.T) {
+	t.Parallel()
+
+	synctest.Test(t, func(t *testing.T) {
+		idle := func() *withdrawingProvisioner {
+			return &withdrawingProvisioner{fakeProvisioner: &fakeProvisioner{newSession: func(string) Session {
+				return &fakeSession{longPoll: 50 * time.Second, stats: &Statistics{}}
+			}}}
+		}
+		now, before := idle(), idle()
+
+		moved := tier("billet-2vcpu-moved")
+		moved.Target = "now"
+		r := &holderRunner{target: "Acme-Before"}
+		r.a = newAllocator(t, alloc.Limits{MaxVCPU: 16, MaxMemory: 64 * config.GiB}, []config.Tier{moved})
+		member := retiredMember(t, NewListener(r.a, moved.Label, &fakeSession{}, WithRunner(r)), r.a)
+
+		ctx, stop := context.WithCancel(t.Context())
+		done := make(chan error, 1)
+		s := New(r.a, now, []config.Tier{moved}, "owner", slog.New(slog.DiscardHandler), WithNodeRunner(r), WithTargets(
+			Target{Config: config.GitHubTarget{Name: "now", Org: "acme-now"}, Provisioner: now},
+			Target{Config: config.GitHubTarget{Name: "before", Org: "acme-before"}, Provisioner: before}))
+
+		go func() { done <- s.Run(ctx) }()
+		time.Sleep(time.Minute)
+		synctest.Wait()
+		stop()
+
+		if err := <-done; err != nil {
+			t.Fatal(err)
+		}
+
+		if now.at.asked != 0 || before.at.asked != 1 || len(r.asked) != 1 {
+			t.Errorf("asked the tier's target %d times, the runner's %d and its node %v, want none, one and one of %s",
+				now.at.asked, before.at.asked, r.asked, member.LeaseID)
+		}
+	})
 }

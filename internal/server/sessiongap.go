@@ -366,23 +366,34 @@ func (r *gapRecovery) buys(tier, leaseID string) {
 // as soon as its turn comes, and one that no room could serve keeps no place.
 func (r *gapRecovery) declines(tier string, grows bool) {
 	r.mu.Lock()
-	defer r.mu.Unlock()
 
 	r.tiers[tier].grows, r.tiers[tier].heard = grows, true
 
+	// THE TIER ASKED MAY HAVE LOOKED while this one was buying, and gone without an answer.
+	var wake func()
 	if r.buying == tier {
 		r.buying = ""
+
+		if asked := r.tiers[r.asked]; asked != nil && !asked.heard {
+			wake = asked.wake
+		}
 	}
 
 	if !grows && r.place == tier {
 		r.place = ""
 	}
 
-	if r.asked == tier && r.place != tier {
+	// NEVER WHILE ANOTHER TIER IS BUYING, whose runner nothing would then follow.
+	if asked := r.tiers[r.asked]; asked != nil && asked.heard && r.buying == "" && r.place != r.asked {
 		r.asked = ""
 	}
 
 	r.notify()
+	r.mu.Unlock()
+
+	if wake != nil {
+		wake()
+	}
 }
 
 // placed reports whether tier waits for the runner in the ordinary order.
@@ -461,6 +472,23 @@ func (r *gapRecovery) keeps() string {
 	}
 
 	return r.bought
+}
+
+// gaveBack reports whether the recovery started leaseID's runner and keeps it no more, or, asked of
+// none, whether there is any such.
+func (r *gapRecovery) gaveBack(leaseID string) bool {
+	if r == nil {
+		return false
+	}
+
+	r.mu.Lock()
+	defer r.mu.Unlock()
+
+	if leaseID != "" {
+		return r.own[leaseID] && (!r.kept || leaseID != r.bought)
+	}
+
+	return len(r.own) > 1 || len(r.own) == 1 && (!r.kept || !r.own[r.bought])
 }
 
 // failedOn records that tier's runner was tried and released nothing.
@@ -1162,7 +1190,13 @@ func (r *gapRecovery) inspect(ctx context.Context, inspector RunnerInspector, le
 	case got := <-answered:
 		return got.runner, got.err
 	case <-asking.Done():
-		return RunnerState{}, asking.Err()
+		// ITS ANSWER FIRST, which ends asking too.
+		select {
+		case got := <-answered:
+			return got.runner, got.err
+		default:
+			return RunnerState{}, asking.Err()
+		}
 	}
 }
 
@@ -1294,6 +1328,10 @@ func (l *Listener) answerGapUncounted(ctx context.Context) error {
 		l.order.leavesGap(l.tier)
 	}
 
+	if err := l.retireGivenBack(ctx); err != nil {
+		return err
+	}
+
 	if !l.gap.wants(l.tier) {
 		return nil
 	}
@@ -1307,6 +1345,46 @@ func (l *Listener) answerGapUncounted(ctx context.Context) error {
 	_, err := l.buyForGap(ctx, false, admission)
 
 	return err
+}
+
+// retireGivenBack retires this tier's runners the recovery started and gave back, where no count of
+// jobs lets a pool pass find them surplus. ONLY THOSE, since a tier with no count says nothing of any
+// other, and GitHub refuses to remove one that runs a job.
+func (l *Listener) retireGivenBack(ctx context.Context) error {
+	if l.alloc == nil || !l.gap.gaveBack("") {
+		return nil
+	}
+
+	runners, err := l.alloc.PoolRunners(ctx, l.tier)
+	if err != nil {
+		return fmt.Errorf("server: read runner pool for %s to retire the recovery's runner: %w", l.tier, err)
+	}
+
+	for i := range runners {
+		if !l.gap.gaveBack(runners[i].LeaseID) || l.launchInFlight(runners[i].LeaseID) ||
+			l.cleanupOwns(runners[i].LaunchRequestID) {
+			continue
+		}
+
+		switch runners[i].Status {
+		case alloc.PoolRunnerIdle:
+			if err := l.alloc.RetirePoolRunner(ctx, runners[i].LeaseID); err != nil {
+				l.log.Error("could not claim the recovery's runner to retire it", "tier", l.tier,
+					"runner", runners[i].RunnerName, "error", err)
+
+				continue
+			}
+
+			runners[i].Status = alloc.PoolRunnerRetiring
+		case alloc.PoolRunnerRetiring:
+		default:
+			continue
+		}
+
+		l.retirePoolMember(ctx, runners[i])
+	}
+
+	return nil
 }
 
 // gapTurn reports whether the recovery may buy its runner on this tier now, the waiting tiers
