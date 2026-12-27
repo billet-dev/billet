@@ -23,13 +23,21 @@ import (
 type Host interface {
 	// StopNode stops the node so its compute drains. UNBOUNDED: a drain waits for
 	// the work already running for as long as it runs, and no elapsed time here
-	// may end a job.
-	StopNode(ctx context.Context) error
+	// may end a job. With drain, a node set to hand its compute over drains instead,
+	// and only a drain proves the stop; a node that is stopped already is judged by
+	// what its last process left.
+	StopNode(ctx context.Context, drain bool) error
+
+	// ProveDrained proves, stopping nothing, that the stopped node left no compute running
+	// here. With byRecord, systemd's word that a stop was clean is not enough: a handoff
+	// by a release that recorded no ending passes it too.
+	ProveDrained(ctx context.Context, byRecord bool) error
 
 	// DownloadImages fetches and verifies what PrepareImages will need, while the host
-	// still serves, so its download is not downtime (#2558). It imports nothing and
-	// answers nothing, because PrepareImages downloads whatever is not here.
-	DownloadImages(ctx context.Context)
+	// still serves, so its download is not downtime (#2558). It imports nothing and boots
+	// nothing. True only where it was answered that this host's guest images need nothing,
+	// so PrepareImages has nothing to do; every failure is false.
+	DownloadImages(ctx context.Context) bool
 
 	// ReadLedgerAhead reads the ledger into this host's memory while its control plane
 	// still serves, so what the stopped steps read of it is not waited for on the disk
@@ -47,6 +55,10 @@ type Host interface {
 	// HideBinary removes the installed executable so a concurrent operator
 	// cannot enter through either version while the swap is underway.
 	HideBinary(ctx context.Context) error
+
+	// BinaryHidden reports whether the installed executable is gone, and an error where that
+	// cannot be told.
+	BinaryHidden() (bool, error)
 
 	// PrepareImages puts a guest generation the candidate's contract accepts in
 	// the cluster for every image this host's microVM tiers boot, or does nothing
@@ -133,7 +145,8 @@ var ErrRolledBack = errors.New("hostupgrade: the upgrade failed and the previous
 // recovery journal intact and tell a person.
 var ErrCordoned = errors.New("hostupgrade: the upgrade failed and the rollback could not be proved")
 
-// errEndedAhead is a transaction ended while it downloaded ahead of the stop.
+// errEndedAhead is a transaction ended before its first stop: cancelled while it downloaded,
+// or unable to record what the download answered.
 var errEndedAhead = errors.New("hostupgrade: ended before anything was stopped")
 
 // ErrUnsafeToRestore is what a step wraps when it failed in a way that leaves the
@@ -321,13 +334,19 @@ func advance(ctx context.Context, req Request, log *slog.Logger) error {
 			// gigabytes. Not on a resume, whose node may be stopped already.
 			began := time.Now()
 			if !j.Resumed {
-				host.DownloadImages(ctx)
+				j.ImagesSettled = host.DownloadImages(ctx)
 				j.took(PartDownloaded, began)
 
 				// ENDED WHILE IT DOWNLOADED, with nothing stopped yet: the node is not
 				// asked to drain under a context that cannot wait for it.
 				if err := ctx.Err(); err != nil {
 					return fmt.Errorf("%w: %w", errEndedAhead, err)
+				}
+
+				// ON THE DISK BEFORE THE STOP IT DECIDES, so a run that carries this one on
+				// neither asks again beside guests this stop left nor drains for nothing.
+				if err := j.Write(); err != nil {
+					return fmt.Errorf("%w: recording what the guest images need: %w", errEndedAhead, err)
 				}
 			}
 
@@ -336,7 +355,11 @@ func advance(ctx context.Context, req Request, log *slog.Logger) error {
 			// THE NODE FIRST, so compute drains while the control plane is still
 			// there to record what happened to it. Stopping the server first would
 			// leave the node holding leases nothing is reading.
-			if err := host.StopNode(ctx); err != nil {
+			//
+			// AND IT DRAINS WHERE A GUEST IMAGE MAY BE BOOTED AFTER IT (#2644), even a node
+			// set to hand over: the guests a handoff leaves running would share the host's
+			// memory with that boot, which no lease accounts for.
+			if err := host.StopNode(ctx, !j.ImagesSettled); err != nil {
 				return err
 			}
 
@@ -362,7 +385,30 @@ func advance(ctx context.Context, req Request, log *slog.Logger) error {
 	}, {
 		step: StepImaged,
 		what: "pulling a guest generation the candidate accepts",
-		do:   host.PrepareImages,
+		do: func(ctx context.Context) error {
+			// NEVER ASKED AGAIN AFTER "NOTHING IS NEEDED": that node may have handed its
+			// guests over, and this question can boot one of its own beside them.
+			if j.ImagesSettled {
+				return nil
+			}
+
+			// PROVED AGAIN NOW THAT THE BINARY IS HIDDEN and nothing can start the node: one
+			// started after its stop took jobs, and the stop a resumed run finds may be one a
+			// release before #2644 let a handoff pass. Never by another stop, whose drain
+			// would wait on a control plane this step finds stopped. HIDDEN AGAIN on a resume,
+			// since a release before #2644 did not put the removal on the disk.
+			if j.Resumed {
+				if err := host.HideBinary(ctx); err != nil {
+					return err
+				}
+			}
+
+			if err := host.ProveDrained(ctx, j.Resumed); err != nil {
+				return err
+			}
+
+			return host.PrepareImages(ctx)
+		},
 	}, {
 		step: StepFenced,
 		what: "fencing the ledger",
@@ -599,7 +645,21 @@ func rollBack(ctx context.Context, req Request, log *slog.Logger, cause error) e
 		}
 	}
 
-	if j.Reached(StepStopped) {
+	// HIDDEN BEFORE ITS STEP IS RECORDED, so a run that died between the two left a journal
+	// that says nothing was stopped about a host with no billet to start.
+	// An upgrade that touched nothing restores nothing. ONE THAT CANNOT TELL DECIDES NOTHING:
+	// a rollback recorded without the binary is never tried again.
+	restore := j.Reached(StepStopped)
+	if !restore && !j.Untouched {
+		hidden, err := host.BinaryHidden()
+		if err != nil {
+			return cordon("reading whether the previous binary was hidden", err)
+		}
+
+		restore = hidden
+	}
+
+	if restore {
 		if err := host.RestorePreserved(ctx, j.Dir); err != nil {
 			return cordon("restoring the previous binary, units and configuration", err)
 		}
