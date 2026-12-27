@@ -158,7 +158,12 @@ func TestALeaseIsExportedExactlyOnceAcrossARestart(t *testing.T) {
 
 type stubUsageLedger struct {
 	place state.UsagePlace
+	trims state.JobHistoryTrims
 	err   error
+}
+
+func (s stubUsageLedger) JobHistoryTrims(context.Context) (state.JobHistoryTrims, error) {
+	return s.trims, nil
 }
 
 func (s stubUsageLedger) UsageRecordAt(context.Context, int64) (state.UsagePlace, error) {
@@ -194,18 +199,28 @@ func TestAResumeRefusesACursorThisLedgerCannotHonour(t *testing.T) {
 			since: good, ledger: stubUsageLedger{err: state.ErrNoUsageRecord},
 			want: "holds no record 7",
 		},
+		"deleted up to an earlier one": {
+			since:  good,
+			ledger: stubUsageLedger{err: state.ErrNoUsageRecord, trims: state.JobHistoryTrims{Jobs: 6, UsageThrough: 6}},
+			want:   "restored from a backup older than the cursor",
+		},
+		"deleted by the retention": {
+			since:  good,
+			ledger: stubUsageLedger{err: state.ErrNoUsageRecord, trims: state.JobHistoryTrims{Jobs: 7, UsageThrough: 7}},
+			want:   "server.job_history_retention deleted records up to 7",
+		},
 		"restored, numbered over": {
 			since: good, ledger: stubUsageLedger{place: state.UsagePlace{
 				LeaseID: "badbadbadbadbadbadbadbadbadbadba", Mark: mark,
 			}},
-			want: "is not the one --since names",
+			want: "is not the one the cursor names",
 		},
 		// THE LEASE AGREES AND THE MARK DOES NOT: a restored ledger gave this lease this
 		// number again, and may have given another a lower one that the exporter would
 		// skip.
 		"restored, the same lease numbered again": {
 			since: good, ledger: stubUsageLedger{place: state.UsagePlace{LeaseID: lease, Mark: "fedcba9876543210"}},
-			want: "is not the one --since names",
+			want: "is not the one the cursor names",
 		},
 		"could not read": {since: good, ledger: stubUsageLedger{err: readFailed}, wantIs: readFailed},
 	} {
@@ -1057,7 +1072,7 @@ func TestACursorFromBeforeARestoreIsRefusedWhenTheSameLeaseTookTheSameNumber(t *
 	env, out := bufferedEnv()
 
 	err = Usage(t.Context(), env, []string{"export", "--config", cfg, "--json", "--since", cursor})
-	if err == nil || !strings.Contains(err.Error(), "is not the one --since names") {
+	if err == nil || !strings.Contains(err.Error(), "is not the one the cursor names") {
 		t.Fatalf("got %v and printed %q; the cursor would skip %s, which nobody has read", err, out.String(), unread[0])
 	}
 	if out.Len() != 0 {

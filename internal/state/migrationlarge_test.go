@@ -36,7 +36,9 @@ import (
 //	a new table that refers to it   2 ms      2 ms
 
 // largeTables grow with every job, session or event a deployment ever has. The reason says
-// what adds a row and whether anything takes one away.
+// what adds a row and whether anything takes one away. Where server.job_history_retention
+// is set, a finished job's rows are deleted in the end, "never deleted" or not (#2519); it
+// is off by default, so those tables are large all the same.
 var largeTables = map[string]string{
 	"job_history":              "one wide row a job, never deleted",
 	"leases":                   "one row a job, never deleted",
@@ -87,8 +89,8 @@ var smallTables = map[string][]string{
 	"one row, or a few, for the whole deployment": {
 		"admission", "compute_barrier", "compute_barrier_nodes", "controller_claim", "controller_retirement",
 		"credential_sweeps", "deployment_binding", "force_destroy", "idle_missed", "idle_missed_reads",
-		"idle_stop", "listener_capacity", "push_vapid_keys", "release_watermark", "scale_set",
-		"schema_migrations", "tier_releases", "usage_sequence",
+		"idle_stop", "job_history_trims", "listener_capacity", "push_vapid_keys", "release_watermark",
+		"scale_set", "schema_migrations", "tier_releases", "usage_confirmed", "usage_sequence",
 	},
 	"a row for each host or release, or for what an operator did": {
 		"alert_rules", "cache_blocks", "force_destroy_target",
