@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strings"
 	"time"
 
 	"github.com/billet-dev/billet/internal/alloc"
@@ -1322,7 +1323,12 @@ func (l *Listener) deregisterCompleted(ctx context.Context, job dispatch.Job, le
 		removeID = job.RunnerID
 	}
 	if err == nil && (removeID > 0 || removeName != "") {
-		if err := l.registry.RemoveRunner(ctx, removeID, removeName); err != nil {
+		registry, ok := l.registryOf(binding.GitHubTarget)
+		if !ok {
+			registry = l.registry
+		}
+
+		if err := registry.RemoveRunner(ctx, removeID, removeName); err != nil {
 			return false, fmt.Errorf("server: remove runner %q before teardown: %w", removeName, err)
 		}
 		// The runner is gone from GitHub. Stop counting this lease as a live
@@ -1342,6 +1348,38 @@ func (l *Listener) deregisterCompleted(ctx context.Context, job dispatch.Job, le
 	}
 
 	return true, nil
+}
+
+// registryOf is where a runner registered on target is withdrawn: this listener's own registry, or
+// the one of the target its tier served before, which alone can say the runner is busy. False when
+// this control plane no longer serves that target.
+func (l *Listener) registryOf(target string) (RunnerRegistry, bool) {
+	if target == "" || l.githubTarget == "" || l.registries == nil || strings.EqualFold(target, l.githubTarget) {
+		return l.registry, true
+	}
+
+	registry := l.registries(target)
+
+	return registry, registry != nil
+}
+
+// destroyRetired withdraws and destroys a pool member no job completed on, through the node its
+// lease names. ASKED BY REQUEST ALONE, a control plane that has just started knows no holder, and
+// with that node not back yet would take the machine for gone (#2629).
+func (l *Listener) destroyRetired(ctx context.Context, job dispatch.Job, lease *alloc.Lease) error {
+	runner, ok := l.runner.(dispatch.BoundCompletionAwareRunner)
+	if !ok || lease == nil || lease.ID == "" || lease.Node == "" {
+		return l.destroyCompleted(ctx, job, lease, alloc.PhaseDone)
+	}
+
+	if !l.deregisteredWhenParked(job) {
+		if _, err := l.deregisterCompleted(ctx, job, lease); err != nil {
+			return err
+		}
+	}
+
+	return runner.DestroyCompletedBound(ctx, job.RequestID, "", lease.ID, lease.Node, lease.Epoch,
+		alloc.PhaseDone, dispatch.CacheAuthority{})
 }
 
 func (l *Listener) destroyCompleted(

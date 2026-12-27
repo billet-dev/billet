@@ -482,7 +482,9 @@ type Listener struct {
 	// its own teardown on the same goroutine (destroyAll reads it only when not
 	// forcing, which is that teardown's call).
 	restartHandoff bool
-	handingOff     bool
+	// registries finds the registry of another target this control plane serves, or nil.
+	registries func(target string) RunnerRegistry
+	handingOff bool
 
 	// leadershipLost answers whether this process has stopped being this
 	// deployment's controller. Nil outside the control plane; see
