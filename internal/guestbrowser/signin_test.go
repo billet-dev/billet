@@ -1101,6 +1101,13 @@ func TestAReloadIsWrittenOnceAndItsAnswerTimed(t *testing.T) {
 			t.Errorf("it is given until %v, want %v", g.until, want)
 		}
 
+		// ANSWERED ALREADY, though its reply is late: the same sign-in answered again asks for nothing.
+		h.answerDialog(t.Context(), v, signInAnswer(1, true, "u", "p"))
+
+		if n := len(f.of("Page.reload")); n != 1 || toldDialogTo(t, v) != noDialog {
+			t.Errorf("answered twice, it was reloaded %d times", n)
+		}
+
 		// ITS TIMER LATE, it is given to nothing all the same.
 		h.mu.Lock()
 		g.until = time.Now()
@@ -1590,10 +1597,21 @@ func TestAnotherNavigationIsGivenOnlyItsViewersAnswer(t *testing.T) {
 					t.Errorf("the second navigation was answered %q, want what was typed: %v", got, c.given)
 				}
 
-				for _, sent := range f.of("Fetch.continueWithAuth") {
-					if !c.given && strings.Contains(sent, "hunter2") {
-						t.Errorf("what was typed was sent: %q", sent)
+				f.mu.Lock()
+				defer f.mu.Unlock()
+
+				answers := 0
+
+				for _, sent := range f.calls {
+					if got := said(sent); strings.Contains(got, `"requestId":"r3"`) && strings.HasPrefix(got, "J1 Fetch.continueWithAuth") {
+						answers++
+					} else if strings.Contains(got, "hunter2") {
+						t.Errorf("what was typed was sent: %q", got)
 					}
+				}
+
+				if answers != 1 {
+					t.Errorf("the second navigation was answered %d times, want once", answers)
 				}
 			})
 		})
