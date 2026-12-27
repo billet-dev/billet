@@ -83,10 +83,13 @@ func newGapWorld(t *testing.T) *gapWorld {
 		session := &fakeSession{longPoll: 50 * time.Second, stats: &Statistics{TotalAssignedJobs: w.assigned[label]}}
 
 		if news := w.news[label]; news != nil {
+			id := int64(0)
 			session.onGet = func() (*Message, error) {
+				id++
+
 				select {
 				case n := <-news:
-					return &Message{MessageID: 1, Statistics: &Statistics{TotalAssignedJobs: n}}, nil
+					return &Message{MessageID: id, Statistics: &Statistics{TotalAssignedJobs: n}}, nil
 				case <-time.After(session.longPoll):
 					return nil, ErrNoMessage
 				}
@@ -240,6 +243,19 @@ func rentable(t *testing.T, a *alloc.Allocator) {
 	}
 }
 
+// end is a job of a lease ending: its machine gone and its room back.
+func (w *gapWorld) end(t *testing.T, leaseID string) {
+	t.Helper()
+
+	lease, err := w.a.Lease(t.Context(), leaseID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := w.a.Release(t.Context(), leaseID, lease.Epoch, alloc.PhaseDone); err != nil {
+		t.Fatal(err)
+	}
+}
+
 // charged reports whether the nth runner started still holds its room.
 func (w *gapWorld) charged(t *testing.T, n int) bool {
 	t.Helper()
@@ -280,12 +296,18 @@ func (w *gapWorld) stoppedOnce(t *testing.T, want ...gapEvent) {
 func (w *gapWorld) publishesNoDemand(t *testing.T) {
 	t.Helper()
 
+	w.publishesNone(t, gapSmall, gapLarge)
+}
+
+func (w *gapWorld) publishesNone(t *testing.T, labels ...string) {
+	t.Helper()
+
 	reports, err := w.a.CapacityReports(t.Context())
 	if err != nil {
 		t.Fatal(err)
 	}
 
-	for _, label := range []string{gapSmall, gapLarge} {
+	for _, label := range labels {
 		got := reports[label].Listener
 		if got.Unstarted == nil || *got.Unstarted != 0 || got.Waiting != 0 || got.WaitingSince != "" || got.HostShortage {
 			t.Errorf("%s publishes demand nobody has: %+v", label, got)
@@ -586,13 +608,16 @@ func TestTheRecoveryStartsNothingWhereNoneIsWanted(t *testing.T) {
 				t.Fatal(err)
 			}
 			w.run(t)
-			passes(10 * time.Minute)
+			passes(30 * time.Minute)
 
 			if got := w.starts(); len(got) != 0 {
 				t.Errorf("a sealed deployment started %v", got)
 			}
 			if n := w.said("not escrowing"); n != 0 {
 				t.Errorf("said %d times that a seal refused a purchase nobody needs", n)
+			}
+			if n := w.said("waits for it in the ordinary order"); n != 0 {
+				t.Errorf("a sealed deployment queued for room %d times", n)
 			}
 
 			if _, err := db.Resume(t.Context(), state.ResumeRequest{
@@ -845,12 +870,16 @@ func TestARestartInTheMiddleOfARecovery(t *testing.T) {
 		never   bool
 		// inGap is a runner that comes online between the two.
 		inGap bool
+		// gone is a runner no longer registered when the second one looks.
+		gone bool
 		// want is how many runners the two started together.
 		want int
 	}{
 		"before a runner was started": {before: gapQuiet / 2, away: time.Second, want: 1},
 		"its runner not online yet":   {before: 2 * gapQuiet, offline: true, away: time.Second, want: 1},
 		"its runner online while none was open": {before: 2 * gapQuiet, offline: true, inGap: true,
+			away: time.Second, want: 2},
+		"its runner gone when it looks": {before: 2 * gapQuiet, offline: true, gone: true,
 			away: time.Second, want: 2},
 		"its runner still booting": {before: gapQuiet + 5*time.Second, booting: 20 * time.Second, away: time.Second,
 			offline: true, want: 1},
@@ -877,6 +906,9 @@ func TestARestartInTheMiddleOfARecovery(t *testing.T) {
 
 				w.mu.Lock()
 				w.offline = c.offline && !c.inGap
+				if c.gone {
+					clear(w.up)
+				}
 				w.mu.Unlock()
 				passes(c.away)
 
@@ -887,7 +919,7 @@ func TestARestartInTheMiddleOfARecovery(t *testing.T) {
 				w.offline = c.never
 				w.mu.Unlock()
 
-				if stopped := len(w.stops()); c.offline && !c.inGap && c.away < sessionGapProved && stopped != 0 {
+				if stopped := len(w.stops()); c.offline && !c.inGap && !c.gone && c.away < sessionGapProved && stopped != 0 {
 					t.Errorf("the recovery's runner was retired before its minute")
 				}
 
@@ -897,6 +929,11 @@ func TestARestartInTheMiddleOfARecovery(t *testing.T) {
 					t.Errorf("started %v, want %d", got, c.want)
 				}
 				w.stoppedOnce(t, w.starts()...)
+
+				// ONE NOT COUNTED LEAVES ITS TIER TO BE ASKED AGAIN, the cheapest first as ever.
+				if got := w.startedTiers(); !c.never && slices.Contains(got, gapLarge) {
+					t.Errorf("started %v, want the smallest tier each time", got)
+				}
 
 				// A TIER WHOSE RUNNER CAME TO NOTHING IS NOT TRIED AGAIN by the next start either.
 				if got := w.startedTiers(); c.never {
@@ -991,10 +1028,16 @@ func TestWhetherTheRecoveryRunnerListened(t *testing.T) {
 		want []string
 		kept time.Duration
 	}{
-		"gone, having taken a job": {want: []string{gapSmall}, inspect: func(int) (RunnerState, error) {
+		"gone and never seen to listen": {want: []string{gapSmall, gapLarge}, inspect: func(int) (RunnerState, error) {
 			return RunnerState{}, nil
 		}},
-		"busy and not online": {want: []string{gapSmall}, inspect: func(int) (RunnerState, error) {
+		"not found at first": {want: []string{gapSmall}, kept: 30*time.Second + gapRunnerListens,
+			inspect: func(asked int) (RunnerState, error) {
+				late := asked >= int(30*time.Second/gapInspectEvery)
+
+				return RunnerState{Present: late, Online: late}, nil
+			}},
+		"busy and not online": {want: []string{gapSmall}, kept: gapRunnerListens, inspect: func(int) (RunnerState, error) {
 			return RunnerState{Present: true, Busy: true}, nil
 		}},
 		"unread for two minutes": {want: []string{gapSmall}, kept: 2*time.Minute + gapRunnerListens,
@@ -1042,6 +1085,7 @@ func TestATierWithNoSessionDoesNotHoldTheRecovery(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		w := newGapWorld(t)
 		w.openAfter[gapSmall] = 10 * time.Minute
+		w.fails[gapSmall] = errNoMachine
 		w.run(t)
 		passes(3*time.Minute - time.Second)
 
@@ -1058,10 +1102,13 @@ func TestATierWithNoSessionDoesNotHoldTheRecovery(t *testing.T) {
 		// AND THE LATE ONE IS RECOVERED WHEN IT OPENS, its set with no session until then.
 		passes(20 * time.Minute)
 
-		if got := w.startedTiers(); !slices.Equal(got, []string{gapLarge, gapSmall}) {
-			t.Errorf("started %v, want one more once the late session opened", got)
+		// Its own runner fails here, and the tier tried before it opened may be asked again.
+		if got := w.startedTiers(); !slices.Equal(got, []string{gapLarge, gapSmall, gapLarge}) {
+			t.Fatalf("started %v, want the late tier's and then the other's once more", got)
 		}
-		w.stoppedOnce(t, w.starts()...)
+		if at, most := w.starts()[1].at, 10*time.Minute+gapQuiet+5*time.Second; at > most {
+			t.Errorf("the late tier's runner was started at %s, want it by %s", at, most)
+		}
 	})
 }
 
@@ -1075,8 +1122,8 @@ func TestAJobsFailedLaunchIsNotTheRecovery(t *testing.T) {
 		w.run(t)
 		passes(39 * time.Second)
 
-		if got := w.startedTiers(); !slices.Equal(got, []string{gapLarge}) {
-			t.Fatalf("started %v within ten seconds of the launch's end, want the job's alone", got)
+		if got := w.startedTiers(); slices.Contains(got, gapSmall) {
+			t.Fatalf("started %v within ten seconds of the launch's end, want none for the recovery", got)
 		}
 
 		passes(3 * time.Minute)
@@ -1120,22 +1167,73 @@ func TestTheRecoveryRunnerNeverCostsAJobItsOwn(t *testing.T) {
 		passes(5 * time.Minute)
 		stop()
 
-		w.last = nil
+		// A LAUNCH LONGER THAN A POLL, so the pool reconciles while the recovery's is under way.
+		w.last, w.launchFor = nil, 90*time.Second
 		w.news[gapSmall] = make(chan int, 1)
 		w.run(t)
-		passes(gapQuiet + 30*time.Second)
+		passes(gapQuiet + 80*time.Second)
 
 		if got := w.startedTiers(); !slices.Equal(got, []string{gapSmall, gapSmall}) {
 			t.Fatalf("started %v, want the job's and the recovery's on one tier", got)
 		}
 		w.stoppedOnce(t)
 
+		passes(20 * time.Second)
 		w.news[gapSmall] <- 0
 		passes(10 * time.Second)
 		w.stoppedOnce(t, w.starts()[0])
 
 		passes(10 * time.Minute)
 		w.stoppedOnce(t, w.starts()...)
+	})
+}
+
+// NOR IS THE RECOVERY'S TAKEN FOR A YOUNGER SPARE ONE, bought beside it for a job that then went.
+func TestAJobsSpareRunnerGoesBeforeTheRecoverys(t *testing.T) {
+	t.Parallel()
+
+	synctest.Test(t, func(t *testing.T) {
+		w := newGapWorld(t)
+		w.a = w.steadyAllocator(t)
+		w.news[gapSmall] = make(chan int, 1)
+		w.run(t)
+		passes(gapQuiet + 5*time.Second)
+
+		w.news[gapSmall] <- 2
+		passes(5 * time.Second)
+
+		if got := w.startedTiers(); !slices.Equal(got, []string{gapSmall, gapSmall}) {
+			t.Fatalf("started %v, want the recovery's and one more for the second job", got)
+		}
+
+		w.news[gapSmall] <- 0
+		passes(5 * time.Second)
+		w.stoppedOnce(t, w.starts()[1])
+	})
+}
+
+// A LAUNCH THAT HANGS IS WAITED FOR FIVE MINUTES, not for as long as it hangs.
+func TestAHungLaunchDoesNotHoldTheRecovery(t *testing.T) {
+	t.Parallel()
+
+	synctest.Test(t, func(t *testing.T) {
+		w := newGapWorld(t)
+		w.assigned[gapLarge], w.launchFor = 1, 20*time.Minute
+		w.run(t)
+		passes(5*time.Minute - time.Second)
+
+		if got := w.startedTiers(); !slices.Equal(got, []string{gapLarge}) {
+			t.Fatalf("started %v, want the job's alone while its launch may still end", got)
+		}
+
+		passes(5 * time.Second)
+
+		if got := w.startedTiers(); !slices.Equal(got, []string{gapLarge, gapSmall}) {
+			t.Errorf("started %v, want the recovery's beside a launch that hangs", got)
+		}
+
+		// NOTHING MAY OUTLIVE THE BUBBLE, a launch included.
+		passes(45 * time.Minute)
 	})
 }
 
@@ -1241,17 +1339,184 @@ func TestAReleaseWhileTheLastTryFails(t *testing.T) {
 		r.launchOver("ours", false)
 		<-done
 
-		if owed, runner := r.owes(gapSmall); owed || runner != "" {
-			t.Errorf("a released target still owes: %v, %q", owed, runner)
+		// THE JOB'S RUNNER HAS YET TO LISTEN, so a stop now may close the sessions before it does.
+		if owed, runner := r.owes(gapSmall); !owed || runner != "" {
+			t.Errorf("a target released this instant owes %v, %q, want owed and no runner", owed, runner)
+		}
+
+		time.Sleep(gapRunnerPatience)
+
+		if owed, _ := r.owes(gapSmall); owed {
+			t.Error("a target released ten minutes ago still owes")
 		}
 	})
+}
+
+// A RUNNER STARTED FOR A JOB AFTER EVERY TIER FAILED is the release too, so the next start owes
+// nothing.
+func TestAReleaseAfterEveryTryFailed(t *testing.T) {
+	t.Parallel()
+
+	synctest.Test(t, func(t *testing.T) {
+		r := newGapRecovery(slog.New(slog.DiscardHandler), "acme", []config.Tier{tier(gapSmall)}, nil)
+		r.sessionOpened(gapSmall, 1, time.Now(), func() {}, nil)
+
+		done := make(chan struct{})
+		go func() {
+			defer close(done)
+			r.run(t.Context())
+		}()
+
+		time.Sleep(gapQuiet + time.Second)
+
+		if !r.claims(gapSmall) {
+			t.Fatal("the one tier was not asked")
+		}
+		r.buys(gapSmall, "ours")
+		r.launchBegan("ours")
+		r.launchOver("ours", false)
+		<-done
+
+		if owed, _ := r.owes(gapSmall); !owed {
+			t.Fatal("a target nothing released owes nothing")
+		}
+
+		r.launchBegan("a job's")
+		r.launchOver("a job's", true)
+		time.Sleep(gapRunnerPatience)
+
+		if owed, _ := r.owes(gapSmall); owed {
+			t.Error("a released target still owes")
+		}
+	})
+}
+
+// A BACKLOG THAT NEVER ENDS ON ANOTHER TARGET delays the recovery and cannot starve it: after ten
+// minutes without room to spare its tier waits in the ordinary order, whose every purchase sends
+// the buyer to the back.
+func TestAnotherTargetsBacklogCannotStarveTheRecovery(t *testing.T) {
+	t.Parallel()
+
+	for _, policy := range []config.AdmissionOrder{config.AdmissionFair, config.AdmissionHold} {
+		t.Run(string(policy), func(t *testing.T) {
+			t.Parallel()
+
+			synctest.Test(t, func(t *testing.T) {
+				w := newGapWorld(t)
+				w.tiers[0].Target, w.tiers[1].Target = "busy", "quiet"
+				w.tiers[0].VCPU, w.tiers[0].Memory = 2, w.tiers[1].Memory
+				// ROOM FOR TWO, AND TWO TIERS OF THE OTHER TARGET that each want thirty for jobs of three
+				// minutes, so one always waits: a tier that holds all the room waits for none.
+				second := w.tiers[0]
+				second.Label = gapLarge + "-second"
+				w.tiers = append(w.tiers, second)
+				w.assigned[second.Label] = 30
+				w.a = newAllocator(t, alloc.Limits{MaxVCPU: 4, MaxMemory: 512 * config.GiB}, w.tiers,
+					alloc.WithLeaseTTL(24*time.Hour))
+				w.assigned[gapLarge] = 30
+				w.run(t, WithAdmissionOrder(policy), WithTargets(
+					Target{Config: config.GitHubTarget{Name: "busy", Org: "busy"}, Provisioner: w},
+					Target{Config: config.GitHubTarget{Name: "quiet", Org: "quiet"}, Provisioner: w}))
+
+				ours := func() []gapEvent {
+					var out []gapEvent
+					for _, e := range w.starts() {
+						if e.tier == gapSmall {
+							out = append(out, e)
+						}
+					}
+
+					return out
+				}
+
+				ended := map[string]bool{}
+				for range 2 * 60 * 4 {
+					for _, e := range w.starts() {
+						if e.tier != gapSmall && !ended[e.lease] && time.Since(w.began)-e.at >= 3*time.Minute {
+							ended[e.lease] = true
+							w.end(t, e.lease)
+						}
+					}
+					passes(15 * time.Second)
+
+					if got := ours(); len(got) > 0 {
+						break
+					}
+					w.publishesNone(t, gapSmall)
+				}
+
+				got := ours()
+				if len(got) != 1 {
+					t.Fatalf("the backlog starved the other target's recovery for %s", time.Since(w.began))
+				}
+				if got[0].at < gapGivesWay {
+					t.Errorf("started at %s, inside the ten minutes it gives way", got[0].at)
+				}
+				if most := gapGivesWay + 10*time.Minute; got[0].at > most {
+					t.Errorf("started only at %s, want it by %s", got[0].at, most)
+				}
+				if n := w.said("waits for it in the ordinary order"); n != 1 {
+					t.Errorf("said %d times that it took a place in the order, want once", n)
+				}
+				if len(ended) < 4 {
+					t.Errorf("only %d of the backlog's jobs ended, so there was no backlog to wait behind", len(ended))
+				}
+			})
+		})
+	}
+}
+
+// ONE PLACE AT A TIME, the first tier's that room could serve, and ten minutes again after a try.
+func TestWhichTierTakesThePlace(t *testing.T) {
+	t.Parallel()
+
+	r := newGapRecovery(slog.New(slog.DiscardHandler), "acme", []config.Tier{tier("a"), tier("b"), tier("c")}, nil)
+	for _, label := range []string{"a", "b", "c"} {
+		r.sessionOpened(label, 1, time.Now(), func() {}, nil)
+	}
+	r.declines("a", false)
+	r.declines("b", true)
+	r.declines("c", true)
+
+	if got, began := r.takesPlace(map[string]bool{}); got != "b" || !began || !r.placed("b") {
+		t.Errorf("the place went to %q (%v), want the first tier that could grow", got, began)
+	}
+	if got, began := r.takesPlace(map[string]bool{}); got != "b" || began {
+		t.Errorf("the place moved to %q (%v) with nothing changed", got, began)
+	}
+	if got, _ := r.takesPlace(map[string]bool{"b": true}); got != "c" || r.placed("b") {
+		t.Errorf("the place went to %q, want the next tier after one tried", got)
+	}
+
+	r.leavesPlace()
+
+	if r.placed("c") {
+		t.Error("a place given up is still held")
+	}
+}
+
+// A TIER NO LONGER ASKED CLAIMS NOTHING, and takes nothing from the one that is.
+func TestALateClaimLeavesTheOneUnderWay(t *testing.T) {
+	t.Parallel()
+
+	r := newGapRecovery(slog.New(slog.DiscardHandler), "acme", []config.Tier{tier("a"), tier("b")}, nil)
+	r.asked = "a"
+
+	if !r.claims("a") || r.claims("b") {
+		t.Fatal("want the tier asked to claim, and it alone")
+	}
+
+	r.declines("b", true)
+
+	if !r.buying || r.asked != "a" {
+		t.Errorf("another tier's answer ended a purchase under way: buying %v, asked %q", r.buying, r.asked)
+	}
 }
 
 // WHAT WAITS FOR THE ROOM is a waiter that could use it now, under either policy of the order.
 func TestWhoTheRecoveryGivesWayTo(t *testing.T) {
 	t.Parallel()
 
-	at := time.Date(2026, 12, 26, 12, 0, 0, 0, time.UTC)
 	on := func(host string) alloc.TierAdmission {
 		return alloc.TierAdmission{VCPU: 2, Memory: config.GiB, CanGrow: true, Nodes: []string{host}}
 	}
@@ -1259,32 +1524,20 @@ func TestWhoTheRecoveryGivesWayTo(t *testing.T) {
 	full.CanGrow = false
 
 	for name, c := range map[string]struct {
-		waiter  alloc.TierAdmission
-		failed  bool
-		stalled bool
-		want    bool
+		waiter alloc.TierAdmission
+		want   bool
 	}{
-		"on the same host":              {waiter: on("a"), want: true},
-		"on another host":               {waiter: on("b")},
-		"one that could not grow":       {waiter: full},
-		"one whose launches fail":       {waiter: on("a"), failed: true},
-		"one whose listener is stalled": {waiter: on("a"), stalled: true},
+		"on the same host":        {waiter: on("a"), want: true},
+		"on another host":         {waiter: on("b")},
+		"one that could not grow": {waiter: full},
 	} {
 		for _, policy := range []config.AdmissionOrder{config.AdmissionHold, config.AdmissionFill} {
 			t.Run(name+" under "+string(policy), func(t *testing.T) {
 				t.Parallel()
 
-				now := at
 				q := newAdmissionQueue(policy)
-				q.now = func() time.Time { return now }
 				// AS A LISTENER RECORDS IT UNDER fill, which reads no hosts for itself.
 				q.waits("waiter", alloc.TierAdmission{CanGrow: true})
-				if c.failed {
-					q.launchResult("waiter", true)
-				}
-				if c.stalled {
-					now = now.Add(WaiterAllowance + time.Second)
-				}
 
 				if got := q.wanted("ours", map[string]alloc.TierAdmission{"ours": on("a"), "waiter": c.waiter}); got != c.want {
 					t.Errorf("wanted = %v, want %v", got, c.want)
@@ -1306,6 +1559,7 @@ func TestTheRecoverysBounds(t *testing.T) {
 		"how long its runner may take":               {gapRunnerPatience, 10 * time.Minute},
 		"how often a full target is asked":           {gapRetryEvery, time.Minute},
 		"how long a session is waited for":           {gapOpenPatience, 3 * time.Minute},
+		"how long it gives way":                      {gapGivesWay, 10 * time.Minute},
 	} {
 		if c[0] != c[1] {
 			t.Errorf("%s is %s, want %s", name, c[0], c[1])

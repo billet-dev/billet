@@ -221,6 +221,11 @@ func (l *Listener) reconcilePool(ctx context.Context, desired int) error {
 		l.askForAHold(ctx, admission)
 	case active+borrowed < desired:
 		l.order.steppedOut(l.tier)
+	// THE GAP'S RUNNER WAITS IN LINE as this tier's own work would, once it has given way long
+	// enough, and is never published as demand (publishCapacity).
+	case admission.CanGrow && l.gap.placed(l.tier):
+		l.order.waits(l.tier, admission)
+		l.askForAHold(ctx, admission)
 	default:
 		l.order.served(l.tier)
 	}
