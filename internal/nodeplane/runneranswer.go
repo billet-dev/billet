@@ -188,6 +188,15 @@ func (h *handler) runnerEnded(w http.ResponseWriter, r *http.Request) {
 			"until it does", "lease", leaseID, "cause", end.Cause, "error", err)
 	}
 
+	// THE HOLD AGAIN, since asking GitHub takes seconds and one may have opened meanwhile. The one
+	// moment left is between this answer and the node's withdrawal, which reads no hold.
+	hold, err = h.holdOf(r.Context(), lease, end)
+	if err != nil {
+		writeStoreErr(w, err)
+
+		return
+	}
+
 	answer := nodeapi.RunnerEndedResponse{
 		State: runnerFacts{
 			asker: askerAdopted, ended: true, started: started, hold: hold, github: word,
@@ -201,11 +210,11 @@ func (h *handler) runnerEnded(w http.ResponseWriter, r *http.Request) {
 }
 
 // holdOf says whether a lease's machine is kept for debugging, and cannot tell while its tier may
-// still be about to open a hold.
+// still be about to open a hold, or from a store that keeps none.
 func (h *handler) holdOf(ctx context.Context, lease *alloc.Lease, end alloc.RunnerEnd) (runnerHold, error) {
 	holds, ok := h.store.(LeaseHoldStore)
 	if !ok {
-		return holdNone, nil
+		return 0, nil
 	}
 
 	hold, err := holds.LeaseHoldOf(ctx, lease.ID)
@@ -233,6 +242,11 @@ func (h *handler) holdOf(ctx context.Context, lease *alloc.Lease, end alloc.Runn
 func (h *handler) githubWordOn(ctx context.Context, pool poolRunnerStore, lease *alloc.Lease,
 	binding alloc.PoolRunner, end alloc.RunnerEnd,
 ) (githubWord, error) {
+	// TWO IDS ARE TWO RUNNERS, and one GitHub no longer lists has none to compare.
+	if end.RunnerID != 0 && binding.RunnerID != 0 && end.RunnerID != binding.RunnerID {
+		return 0, errors.New("nodeplane: the proof and the pool's row name two runners")
+	}
+
 	name := binding.RunnerName
 	if name == "" {
 		name = provider.InstanceName(lease.ID)

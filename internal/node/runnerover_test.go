@@ -1,6 +1,7 @@
 package node
 
 import (
+	"context"
 	"errors"
 	"log/slog"
 	"testing"
@@ -290,5 +291,180 @@ func TestAPassWithNoTimeLeftAsksNothingAndCountsNothing(t *testing.T) {
 		}
 
 		clock = clock.Add(time.Minute)
+	}
+}
+
+// THE TWO ANSWERS CONDEMN ONE MACHINE. When its destroy fails, or is not confirmed, and another of its
+// name is found in its place, that one is kept with its lease until two answers of its own, and its
+// runner is withdrawn again. A completion's destroy is the lease's whole, whatever instance it finds.
+func TestAReplacementIsNotEndedOnTheAnswersAboutTheOneBefore(t *testing.T) {
+	t.Parallel()
+
+	for name, tc := range map[string]struct {
+		destroyErr error
+		async      bool
+		// terminal is that the backend reports the replacement as a finished record.
+		terminal bool
+		// completed is that the job's completion arrives before the replacement is looked at.
+		completed bool
+	}{
+		"the destroy failed":                     {destroyErr: errors.New("the daemon did not answer")},
+		"the destroy was not confirmed":          {async: true},
+		"the replacement is a record":            {async: true, terminal: true},
+		"its completion arrived in the meantime": {async: true, completed: true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			p := &fakeProvider{kind: config.ProviderDocker, asyncTeardown: tc.async, destroyErr: tc.destroyErr}
+			a, host := newAllocatorWithHost(t)
+			lease := assignedLease(t, a)
+
+			if err := New(a, host, &fakeJIT{setID: 7}, p, nil).Launch(t.Context(), lease, dockerSpec(),
+				Job{RequestID: 11, Event: "push"}); err != nil {
+				t.Fatalf("Launch: %v", err)
+			}
+
+			over := endAnswer{end: RunnerEndCompleted}
+			jit := &durableFakeJIT{fakeJIT: &fakeJIT{setID: 7, ends: []endAnswer{over, over, over, over}}}
+			r := New(a, host, jit, p, nil)
+			clock := time.Now()
+			r.now = func() time.Time { return clock }
+
+			if err := r.Recover(t.Context()); err != nil {
+				t.Fatalf("Recover: %v", err)
+			}
+
+			if err := r.Tend(t.Context()); err != nil {
+				t.Fatalf("the first tend: %v", err)
+			}
+
+			clock = clock.Add(time.Minute)
+
+			if err := r.Tend(t.Context()); !errors.Is(err, tc.destroyErr) {
+				t.Fatalf("the second tend = %v, want %v", err, tc.destroyErr)
+			}
+
+			if len(p.destroyAttempts) != 1 || len(jit.ensureCalls) != 1 {
+				t.Fatalf("after two answers: destroys %v, withdrawals %v; want one of each, or this proves nothing",
+					p.destroyAttempts, jit.ensureCalls)
+			}
+
+			instance := provider.InstanceName(lease.ID)
+			next := *p.live[instance]
+			next.ID += "-again"
+			next.Terminal = tc.terminal
+			next.Running = !tc.terminal
+			p.live[instance] = &next
+			p.asyncTeardown, p.destroyErr = false, nil
+
+			if tc.completed {
+				if err := r.Destroy(t.Context(), 11); err != nil {
+					t.Fatalf("Destroy: %v", err)
+				}
+
+				if len(p.live) != 0 {
+					t.Error("a completion left the machine its lease has now")
+				}
+
+				return
+			}
+
+			held := func(when string) {
+				t.Helper()
+
+				if err := r.Tend(t.Context()); err != nil {
+					t.Fatalf("a tend %s: %v", when, err)
+				}
+
+				if _, err := a.Lease(t.Context(), lease.ID); err != nil || len(p.live) != 1 || len(p.destroyAttempts) != 1 {
+					t.Fatalf("%s: lease %v, machines %d, destroys %v; want the replacement kept and charged", when, err,
+						len(p.live), p.destroyAttempts)
+				}
+			}
+
+			held("that finds the replacement")
+
+			if tc.terminal {
+				return
+			}
+
+			// A TEARDOWN ALREADY RECORDED STAYS ONE, or every later tend would be refused by the ledger.
+			held("too soon to ask")
+			clock = clock.Add(time.Minute)
+			held("after one answer about it")
+			clock = clock.Add(time.Minute)
+
+			if err := r.Tend(t.Context()); err != nil {
+				t.Fatalf("the tend after two answers about it: %v", err)
+			}
+
+			if len(p.live) != 0 || len(p.destroyAttempts) != 2 || p.destroyAttempts[1] != next.ID {
+				t.Errorf("after two answers about it: destroys %v, want the replacement last", p.destroyAttempts)
+			}
+
+			if len(jit.ensureCalls) != 2 {
+				t.Errorf("its runner was withdrawn %d times, want again for the replacement", len(jit.ensureCalls))
+			}
+
+			if _, err := a.Lease(t.Context(), lease.ID); !errors.Is(err, alloc.ErrLeaseNotFound) {
+				t.Errorf("the lease afterwards = %v, want it released", err)
+			}
+		})
+	}
+}
+
+// THE WITHDRAWAL SHARES THE PASS'S TIME TO ASK, since other teardowns wait behind it, and outlives a
+// cancelled pass.
+func TestTheWithdrawalOfARunnerSaidOverSharesThePassesTime(t *testing.T) {
+	t.Parallel()
+
+	p := &fakeProvider{kind: config.ProviderDocker}
+	a, host := newAllocatorWithHost(t)
+	lease := assignedLease(t, a)
+
+	if err := New(a, host, &fakeJIT{setID: 7}, p, nil).Launch(t.Context(), lease, dockerSpec(),
+		Job{RequestID: 11, Event: "push"}); err != nil {
+		t.Fatalf("Launch: %v", err)
+	}
+
+	over := endAnswer{end: RunnerEndCompleted}
+	jit := &durableFakeJIT{fakeJIT: &fakeJIT{setID: 7, ends: []endAnswer{over, over}}}
+	r := New(a, host, jit, p, nil)
+	clock := time.Now()
+	r.now = func() time.Time { return clock }
+
+	if err := r.Recover(t.Context()); err != nil {
+		t.Fatalf("Recover: %v", err)
+	}
+
+	pass, cancel := context.WithCancel(t.Context())
+	defer cancel()
+
+	jit.onEnsure = func(ctx context.Context) {
+		cancel()
+
+		if by, ok := ctx.Deadline(); !ok || !by.Equal(r.overAsksBy) {
+			t.Errorf("withdrawn by %s (%t), want by the end of the pass's time to ask, %s", by, ok, r.overAsksBy)
+		}
+
+		if err := ctx.Err(); err != nil {
+			t.Errorf("the withdrawal ended with its pass: %v", err)
+		}
+	}
+
+	if err := r.Tend(pass); err != nil {
+		t.Fatalf("the first tend: %v", err)
+	}
+
+	clock = clock.Add(time.Minute)
+
+	// THE CANCELLED PASS DESTROYS NOTHING, so its own error is of no interest here.
+	if err := r.Tend(pass); err == nil {
+		t.Error("a cancelled pass ended the machine")
+	}
+
+	if len(jit.ensureCalls) != 1 {
+		t.Fatalf("withdrawn %d times, want once", len(jit.ensureCalls))
 	}
 }

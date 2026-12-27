@@ -1001,6 +1001,12 @@ func (r *Runner) removeRegistration(
 // removal for a superseded process whose lease the ledger has ended, which is
 // what keeps a drain from retrying this forever.
 func (r *Runner) ensureRegistrationRemoved(ctx context.Context, c *custody) error {
+	return r.ensureRegistrationRemovedBy(ctx, c, time.Now().Add(strayCleanupTimeout))
+}
+
+// ensureRegistrationRemovedBy is ensureRegistrationRemoved with the time a durable removal is given
+// up at. It outlives its caller's cancellation, never that time.
+func (r *Runner) ensureRegistrationRemovedBy(ctx context.Context, c *custody, by time.Time) error {
 	if c.registrationRemoved {
 		return nil
 	}
@@ -1009,7 +1015,7 @@ func (r *Runner) ensureRegistrationRemoved(ctx context.Context, c *custody) erro
 			return err
 		}
 	} else {
-		cleanupCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), strayCleanupTimeout)
+		cleanupCtx, cancel := context.WithDeadline(context.WithoutCancel(ctx), by)
 		defer cancel()
 		if err := r.jit.EnsureRunnerRemoved(cleanupCtx, c.leaseID); err != nil {
 			return err

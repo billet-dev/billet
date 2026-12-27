@@ -1,6 +1,7 @@
 package server
 
 import (
+	"database/sql"
 	"errors"
 	"testing"
 	"time"
@@ -70,6 +71,72 @@ func TestACompletionProvesOnlyTheRunnerItNamesIsOver(t *testing.T) {
 			}
 			assertRunnerEnd(t, a, own.ID, tc.own, id(tc.own))
 			assertRunnerEnd(t, a, other.ID, tc.another, id(tc.another))
+		})
+	}
+}
+
+// THE NAME IS NOT ALWAYS THE LEASE'S: GitHub may register a runner under another than it was asked for,
+// so one the pool has on another lease, or a pool that cannot be read, proves nothing of either.
+func TestACompletionOfAnotherLeasesRunnerProvesNothing(t *testing.T) {
+	t.Parallel()
+
+	tiers := []config.Tier{tier("billet-4vcpu-a")}
+
+	for name, tc := range map[string]struct {
+		// registered is whose row holds the name: its own lease's, another's, or nobody's.
+		registered string
+		unread     bool
+		cause      string
+	}{
+		"another lease's":    {registered: "other"},
+		"its own":            {registered: "own", cause: alloc.RunnerCompleted},
+		"nobody's":           {cause: alloc.RunnerCompleted},
+		"the pool is unread": {unread: true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			db := openState(t)
+
+			a, err := alloc.New(db, alloc.Limits{MaxVCPU: 32, MaxMemory: 128 * config.GiB}, tiers)
+			if err != nil {
+				t.Fatalf("alloc.New: %v", err)
+			}
+
+			registerDefaultHosts(t, a)
+
+			l := NewListener(a, tiers[0].Label, &fakeSession{})
+			leases := map[string]*alloc.Lease{"own": holdRunning(t, l, a, tiers[0].Label, 31),
+				"other": holdRunning(t, l, a, tiers[0].Label, 32)}
+			runner := provider.InstanceName(leases["own"].ID)
+
+			if on := leases[tc.registered]; on != nil {
+				if err := a.RegisterPoolRunner(t.Context(), alloc.PoolRunner{LeaseID: on.ID, Tier: tiers[0].Label,
+					LaunchRequestID: on.RequestID, RunnerID: 77, RunnerName: runner}); err != nil {
+					t.Fatalf("RegisterPoolRunner: %v", err)
+				}
+			}
+
+			if tc.unread {
+				if err := db.Tx(t.Context(), func(tx *sql.Tx) error {
+					_, err := tx.ExecContext(t.Context(), `DROP TABLE pool_runners`)
+
+					return err
+				}); err != nil {
+					t.Fatalf("drop the pool's rows: %v", err)
+				}
+			}
+
+			l.recordJobResult(t.Context(), dispatch.Job{RequestID: 31, RunID: 310, Result: "Succeeded", RunnerID: 77,
+				RunnerName: runner}, "", true)
+
+			id := int64(0)
+			if tc.cause != "" {
+				id = 77
+			}
+
+			assertRunnerEnd(t, a, leases["own"].ID, tc.cause, id)
+			assertRunnerEnd(t, a, leases["other"].ID, "", 0)
 		})
 	}
 }

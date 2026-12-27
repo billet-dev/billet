@@ -244,7 +244,7 @@ func (l *Listener) recordJobResult(ctx context.Context, job dispatch.Job, leaseI
 	if job.RunnerName != "" {
 		if encoded, ok := provider.LeaseOf(job.RunnerName); ok {
 			// THE RUNNER IT NAMES IS OVER, whichever lease its request number found.
-			l.recordRunnerEnd(ctx, encoded, alloc.RunnerCompleted, max(job.RunnerID, 0))
+			l.recordCompletedRunner(ctx, encoded, job)
 
 			if leaseID == "" {
 				leaseID = encoded

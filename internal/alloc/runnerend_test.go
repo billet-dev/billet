@@ -33,7 +33,8 @@ func TestARunnersEndIsWrittenOnce(t *testing.T) {
 	for _, bad := range []struct {
 		lease, cause string
 		id           int64
-	}{{"", RunnerRemoved, 1}, {lease.ID, "", 1}, {lease.ID, "retired", 1}, {lease.ID, RunnerRemoved, -1}} {
+	}{{"", RunnerRemoved, 1}, {lease.ID, "", 1}, {lease.ID, "retired", 1}, {lease.ID, RunnerRemoved, -1}, {lease.ID, RunnerCompleted, -1},
+		{lease.ID, RunnerRemoved, 0}} {
 		if err := a.RecordRunnerEnd(t.Context(), bad.lease, bad.cause, bad.id); err == nil {
 			t.Errorf("RecordRunnerEnd(%q, %q, %d) was accepted", bad.lease, bad.cause, bad.id)
 		}
@@ -60,7 +61,11 @@ func TestARunnersEndIsWrittenOnce(t *testing.T) {
 		t.Errorf("another lease's runner reads %+v", end)
 	}
 
-	if (RunnerEnd{Cause: "retired"}).Proved() {
+	if (RunnerEnd{Cause: RunnerRemoved}).Proved() || !(RunnerEnd{Cause: RunnerCompleted}).Proved() {
+		t.Error("a removal that names no runner is a proof, or a completion that names none is not")
+	}
+
+	if (RunnerEnd{Cause: "retired", RunnerID: 1}).Proved() {
 		t.Error("a cause this billet does not know is a proof")
 	}
 

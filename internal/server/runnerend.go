@@ -2,9 +2,11 @@ package server
 
 import (
 	"context"
+	"errors"
 	"time"
 
 	"github.com/billet-dev/billet/internal/alloc"
+	"github.com/billet-dev/billet/internal/dispatch"
 	"github.com/billet-dev/billet/internal/provider"
 )
 
@@ -28,6 +30,32 @@ func (l *Listener) recordRunnerEnd(ctx context.Context, leaseID, cause string, r
 			"machine is gone, the machine is ended only when it exits by itself",
 			"tier", l.tier, "lease", leaseID, "cause", cause, "error", err)
 	}
+}
+
+// recordCompletedRunner records that the runner a completion names is over, on the lease that name
+// encodes. GITHUB MAY REGISTER A RUNNER UNDER ANOTHER NAME THAN IT WAS ASKED FOR, so a name the pool
+// has on another lease proves nothing of this one, and neither does a pool that cannot be read.
+func (l *Listener) recordCompletedRunner(ctx context.Context, leaseID string, job dispatch.Job) {
+	read, cancel := context.WithTimeout(context.WithoutCancel(ctx), runnerEndWait)
+	defer cancel()
+
+	member, err := l.alloc.PoolRunnerByName(read, job.RunnerName)
+
+	switch {
+	case errors.Is(err, alloc.ErrLeaseNotFound):
+	case err != nil:
+		l.log.Warn("could not read which lease a finished job's runner belongs to; it is not recorded as over",
+			"tier", l.tier, "lease", leaseID, "error", err)
+
+		return
+	case member.LeaseID != leaseID:
+		l.log.Warn("a finished job's runner has one lease's name and is registered for another; neither is "+
+			"recorded as over", "tier", l.tier, "lease", leaseID, "registered_for", member.LeaseID)
+
+		return
+	}
+
+	l.recordRunnerEnd(ctx, leaseID, alloc.RunnerCompleted, max(job.RunnerID, 0))
 }
 
 // recordRemoved records a removal GitHub accepted. Zero is a runner it did not list, which

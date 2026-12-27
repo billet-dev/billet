@@ -29,8 +29,10 @@ type RunnerEnd struct {
 	At       time.Time
 }
 
-// Proved says the runner is over.
-func (e RunnerEnd) Proved() bool { return e.Cause == RunnerCompleted || e.Cause == RunnerRemoved }
+// Proved says the runner is over. A removal is GitHub's of one id, so one that names none is no proof.
+func (e RunnerEnd) Proved() bool {
+	return e.Cause == RunnerCompleted || e.Cause == RunnerRemoved && e.RunnerID > 0
+}
 
 // RecordRunnerEnd records that a lease's own runner is over, the first proof standing. A lease
 // that is gone has nothing left to end, and is no error.
@@ -39,8 +41,8 @@ func (e RunnerEnd) Proved() bool { return e.Cause == RunnerCompleted || e.Cause 
 // number says nothing of which runner it ran on, and a runner GitHub does not list was not
 // necessarily removed.
 func (a *Allocator) RecordRunnerEnd(ctx context.Context, leaseID, cause string, runnerID int64) error {
-	if leaseID == "" || cause != RunnerCompleted && cause != RunnerRemoved || runnerID < 0 {
-		return fmt.Errorf("alloc: a runner's end needs its lease and a proof, not %q", cause)
+	if leaseID == "" || runnerID < 0 || !(RunnerEnd{Cause: cause, RunnerID: runnerID}).Proved() {
+		return fmt.Errorf("alloc: a runner's end needs its lease and a proof, not %q of runner %d", cause, runnerID)
 	}
 
 	return a.db.Tx(ctx, func(tx *sql.Tx) error {

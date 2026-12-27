@@ -1481,10 +1481,16 @@ type durableFakeJIT struct {
 	*fakeJIT
 	ensureErr   error
 	ensureCalls []string
+	// onEnsure sees the context each removal is asked with.
+	onEnsure func(ctx context.Context)
 }
 
-func (f *durableFakeJIT) EnsureRunnerRemoved(_ context.Context, leaseID string) error {
+func (f *durableFakeJIT) EnsureRunnerRemoved(ctx context.Context, leaseID string) error {
 	f.ensureCalls = append(f.ensureCalls, leaseID)
+	if f.onEnsure != nil {
+		f.onEnsure(ctx)
+	}
+
 	return f.ensureErr
 }
 

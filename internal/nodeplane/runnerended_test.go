@@ -135,6 +135,21 @@ func TestAHostIsToldARunnerIsOverOnlyOnProof(t *testing.T) {
 				s.hold = &alloc.LeaseHold{LeaseID: "l1", Until: time.Now().Add(-time.Second)}
 			}, want: over,
 		},
+		"its hold opened while GitHub was asked": {
+			change: func(s *fakeStore, j *returnedJIT, _ *config.Tier) {
+				j.onRecover = func() { s.hold = &alloc.LeaseHold{LeaseID: "l1", Until: time.Now().Add(time.Hour)} }
+			}, want: unknown,
+		},
+		"its hold could not be read once GitHub had answered": {
+			change: func(s *fakeStore, j *returnedJIT, _ *config.Tier) {
+				j.onRecover = func() { s.holdErr = errors.New("the ledger did not answer") }
+			}, want: unknown, refused: true,
+		},
+		"the proof and its row name two runners, and GitHub lists neither": {
+			change: func(s *fakeStore, _ *returnedJIT, _ *config.Tier) {
+				s.ends["l1"] = alloc.RunnerEnd{Cause: alloc.RunnerCompleted, RunnerID: 92, At: time.Now()}
+			}, want: unknown, unasked: true,
+		},
 		"its hold ended": {
 			change: func(s *fakeStore, _ *returnedJIT, _ *config.Tier) {
 				s.hold = &alloc.LeaseHold{LeaseID: "l1", Until: time.Now().Add(time.Hour), EndedAt: time.Now()}
@@ -242,6 +257,42 @@ func TestAHostIsToldARunnerIsOverOnlyOnProof(t *testing.T) {
 				t.Errorf("a question removed %v and retired %v", jit.removed, store.retired)
 			}
 		})
+	}
+}
+
+// holdless is a store that keeps no holds: its method of that name is another.
+type holdless struct{ *fakeStore }
+
+func (holdless) LeaseHoldOf() {}
+
+// A STORE THAT CANNOT SAY WHETHER A MACHINE IS HELD never has one ended.
+func TestAStoreThatKeepsNoHoldsProvesNoRunnerOver(t *testing.T) {
+	t.Parallel()
+
+	store := &fakeStore{
+		lease:    &alloc.Lease{ID: "l1", Tier: "billet-2vcpu", Node: "n1", Epoch: 1, RequestID: 7},
+		launched: map[string]bool{"l1": true},
+		ends: map[string]alloc.RunnerEnd{
+			"l1": {Cause: alloc.RunnerCompleted, RunnerID: 91, At: time.Now().Add(-time.Hour)},
+		},
+	}
+	log := slog.New(slog.DiscardHandler)
+
+	for name, tc := range map[string]struct {
+		store nodeplane.LeaseStore
+		want  billetnode.RunnerEnd
+	}{
+		"keeps none":               {holdless{store}, billetnode.RunnerEndUnknown},
+		"keeps them, and has none": {store, billetnode.RunnerEndCompleted},
+	} {
+		p := nodeplane.New(log, deployment, time.Minute,
+			nodeplane.WithTierCatalog([]config.Tier{{Label: "billet-2vcpu", Provider: config.ProviderDocker}}))
+		srv := httptest.NewServer(nodeplane.Handler(log, p, tc.store, &returnedJIT{}))
+		t.Cleanup(srv.Close)
+
+		if got, err := dial(t, srv.URL).RunnerEnded(t.Context(), "l1"); err != nil || got != tc.want {
+			t.Errorf("%s: RunnerEnded = %q, %v; want %q", name, got, err, tc.want)
+		}
 	}
 }
 

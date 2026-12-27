@@ -114,6 +114,9 @@ type custody struct {
 	// are always one process's.
 	overAskedAt  time.Time
 	overInstance string
+	// endInstance is the instance those two answers condemned. The decision is about that machine
+	// alone, so one of the same name under another id is not ended on it.
+	endInstance string
 
 	// asked is true once a teardown has been requested and not confirmed, so the
 	// log line saying so is written once rather than on every tick.
@@ -684,6 +687,7 @@ func (r *Runner) tendOne(ctx context.Context, c *custody) error {
 			// The lease is gone. Its capacity is already back in the budget, so the
 			// instance is now an orphan whatever it was before.
 			c.discard = true
+			c.endInstance = ""
 		} else {
 			epochCurrent = true
 		}
@@ -815,6 +819,19 @@ func (r *Runner) tendOne(ctx context.Context, c *custody) error {
 	c.absentSince = time.Time{}
 	c.observed = true
 
+	// THE DECISION WAS ABOUT ANOTHER MACHINE. This one is kept and charged, and only two answers of its
+	// own end it. The phase stays a teardown: the ledger may already say so, and takes nothing back.
+	if c.endInstance != "" && inst.ID != c.endInstance {
+		r.log.Warn("the machine whose runner was over has been replaced by another of its name; keeping "+
+			"that one until its own runner is said to be over",
+			"name", c.name, "lease", c.leaseID, "ended", c.endInstance, "instance", inst.ID)
+
+		c.discard, c.registrationRemoved, c.asked = false, false, false
+		c.endInstance, c.overInstance = "", ""
+
+		return nil
+	}
+
 	// A TERMINAL RECORD IS CAUSAL PROOF. Remote providers can retain an explicit
 	// historical row after execution and billing end even though their absence is
 	// eventually consistent. This is stronger than !Running: a stopped instance
@@ -847,8 +864,9 @@ func (r *Runner) tendOne(ctx context.Context, c *custody) error {
 		}
 
 		// WITHDRAWN BEFORE ANYTHING IS DECIDED. GitHub refuses to remove a runner at work, and a refusal,
-		// or no answer, contradicts the two that brought it here: they are asked for again.
-		if err := r.ensureRegistrationRemoved(ctx, c); err != nil {
+		// or no answer, contradicts the two that brought it here: they are asked for again. IN WHAT IS LEFT
+		// OF THE PASS'S TIME TO ASK, since the other teardowns wait behind this too.
+		if err := r.ensureRegistrationRemovedBy(ctx, c, r.overAsksBy); err != nil {
 			c.overInstance = ""
 
 			return fmt.Errorf("node: remove runner said to be over for lease %s; keeping its machine: %w",
@@ -860,6 +878,7 @@ func (r *Runner) tendOne(ctx context.Context, c *custody) error {
 			"name", c.name, "lease", c.leaseID, "instance", inst.ID, "why", string(end))
 
 		c.discard = true
+		c.endInstance = inst.ID
 		if c.phase != "" {
 			c.phase = alloc.PhaseTeardown
 		}
@@ -1249,6 +1268,7 @@ func (r *Runner) releaseRequestLocked(ctx context.Context, requestID int64) erro
 
 	for _, c := range held {
 		c.discard = true
+		c.endInstance = ""
 		if c.phase != "" {
 			c.phase = alloc.PhaseTeardown
 		}
