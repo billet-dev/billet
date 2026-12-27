@@ -495,23 +495,39 @@ func TestARunnerLeftItsTiersSetOnlyOnWhatIsRecorded(t *testing.T) {
 func TestASwappedTierBuysForItsNewSetBesideItsBusyRunnerOfTheOld(t *testing.T) {
 	t.Parallel()
 
-	st := stageSwap(t)
-	st.bind(t)
+	for name, stage := range map[string]func(t *testing.T) *swapStage{
+		"of another set": stageSwap,
+		"of this number on the target it left": func(t *testing.T) *swapStage {
+			t.Helper()
 
-	if err := st.after.reconcilePool(t.Context(), 1); err != nil {
-		t.Fatalf("tier A's reconcile on set Y: %v", err)
-	}
+			st := stageSwapAs(t, setY, "old-org", "", setX)
+			WithGitHubTarget("new-org")(st.after)
 
-	st.after.waitForLaunches(t)
+			return st
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
 
-	runners, err := st.a.PoolRunners(t.Context(), swapA)
-	if err != nil || len(runners) != 2 {
-		t.Fatalf("tier A's pool is %+v, %v; want its busy runner of set X and one bought for set Y", runners, err)
-	}
+			st := stage(t)
+			st.bind(t)
 
-	member, err := st.a.PoolRunnerByName(t.Context(), st.runner.RunnerName)
-	if err != nil || member.Status != alloc.PoolRunnerBusy {
-		t.Fatalf("tier A's busy runner of set X is %+v, %v; want it left to finish its job", member, err)
+			if err := st.after.reconcilePool(t.Context(), 1); err != nil {
+				t.Fatalf("tier A's reconcile on set Y: %v", err)
+			}
+
+			st.after.waitForLaunches(t)
+
+			runners, err := st.a.PoolRunners(t.Context(), swapA)
+			if err != nil || len(runners) != 2 {
+				t.Fatalf("tier A's pool is %+v, %v; want its busy runner and one bought for set Y", runners, err)
+			}
+
+			member, err := st.a.PoolRunnerByName(t.Context(), st.runner.RunnerName)
+			if err != nil || member.Status != alloc.PoolRunnerBusy {
+				t.Fatalf("tier A's busy runner is %+v, %v; want it left to finish its job", member, err)
+			}
+		})
 	}
 }
 

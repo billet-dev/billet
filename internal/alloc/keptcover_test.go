@@ -13,7 +13,7 @@ import (
 // covers none of them and counts in none of the three sums, and one another tier holds since a swap
 // covers them (its start is recorded under its own tier and its completion handed to it, #2376); one
 // whose set is not recorded is counted as its own tier's set's, as every lease was
-// before, and so is every lease of the tier when the reader names no set. A lease with no
+// before, unless its owner is recorded and is another's (#2666), and so is every lease of the tier when the reader names no set. A lease with no
 // pool record still counts as a runner, never as claimed.
 func TestAKeptAssignmentIsCoveredOnlyByItsOwnScaleSetsRunners(t *testing.T) {
 	t.Parallel()

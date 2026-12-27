@@ -77,8 +77,8 @@ func TestServingRunnersLeaveOutOnlyARetiringMemberWithNoJob(t *testing.T) {
 // WHAT SERVES A SCALE SET AFTER A RUNS_ON SWAP (#2376). Read by tier linux on set 7 under owner acme: a
 // lease of the tier recorded to another set serves none of it (Elsewhere, left out of Serving, never
 // twice beside a retiring member's subtraction); another tier's lease recorded to set 7 under its
-// owner is Borrowed, apart from Serving; a lease whose set is not recorded is its own tier's; and a
-// reader naming no set counts its tier's every runner as its own and borrows none.
+// owner is Borrowed, apart from Serving; a lease whose set is not recorded is its own tier's, unless
+// its owner is recorded and is another's (#2666); and a reader naming no set counts its tier's every runner as its own and borrows none.
 func TestServingRunnersCountTheSetAfterARunsOnSwap(t *testing.T) {
 	t.Parallel()
 

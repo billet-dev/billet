@@ -394,7 +394,8 @@ ON CONFLICT (tier) DO UPDATE SET generation = tier_releases.generation + 1;
 -- none of its set's work (never one being retired as above, so none is counted twice); borrowed,
 -- how many other tiers' leases it recorded to this set, which GitHub routes this set's work to and
 -- whose running jobs its count of this set holds, the owner compared as the cover compares it. A
--- lease whose set is not recorded is its own tier's, as before, and a listener naming no set
+-- lease whose set is not recorded is its own tier's, unless its owner is recorded and is another's,
+-- and a listener naming no set
 -- (0) counts neither. Borrowed is another tier's, whose closes move that tier's release generation
 -- and not this one's, so only a purchase may read it, never the count a drain trusts.
 SELECT CAST((SELECT COUNT(*) FROM leases l

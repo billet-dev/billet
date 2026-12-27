@@ -228,6 +228,45 @@ func TestARetirementIsWithdrawnFromTheTargetOfItsRunner(t *testing.T) {
 	}
 }
 
+// THE LEASE SAYS WHERE A MEMBER IS REGISTERED when its row does not, as a recovery that found the
+// runner and could not finish leaves them: its tier's own target would answer that it has none.
+func TestARetirementAsksTheTargetItsLeaseRecords(t *testing.T) {
+	t.Parallel()
+
+	here, there := &targetRegistry{}, &targetRegistry{err: ErrRunnerBusy}
+	r := &holderRunner{}
+	l := holderListener(t, r, WithRunnerRegistry(here), WithGitHubTarget("acme"),
+		withRegistries(func(path string) RunnerRegistry {
+			if path == "old" {
+				return there
+			}
+
+			return nil
+		}))
+	member := retiredMember(t, l, r.a)
+
+	lease, err := r.a.Lease(t.Context(), member.LeaseID)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if err := r.a.RecordLeaseGitHubTarget(t.Context(), lease.ID, lease.Epoch, "old"); err != nil {
+		t.Fatal(err)
+	}
+
+	l.retirePoolMember(t.Context(), member)
+
+	if here.asked != 0 || there.asked != 1 || len(r.asked) != 0 {
+		t.Errorf("asked its tier's target %d, its own %d and its node %d, want 0, 1 and 0",
+			here.asked, there.asked, len(r.asked))
+	}
+
+	now, err := r.a.PoolRunnerByLease(t.Context(), member.LeaseID)
+	if err != nil || now.Status != alloc.PoolRunnerBusy || now.GitHubTarget != "old" {
+		t.Errorf("the member is %+v, %v, want it kept busy on the target that said so", now, err)
+	}
+}
+
 // A COMPLETION ASKS ITS OWN REGISTRY where its runner's target is served no more: the job is over.
 func TestACompletionOfATargetNoLongerServedIsSettled(t *testing.T) {
 	t.Parallel()
