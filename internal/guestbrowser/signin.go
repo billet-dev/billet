@@ -92,7 +92,7 @@ type signIn struct {
 type credential struct {
 	origin, realm  string
 	user, password string
-	// by is the viewer who typed it: it is forgotten with them.
+	// by is the viewer who typed it: it is forgotten once they hold the input no more.
 	by *viewer
 	// until is when it is given no more, and spent that it was given.
 	until time.Time
@@ -369,12 +369,8 @@ func (h *hub) deliver(ctx context.Context, c signInCall) error {
 	return err
 }
 
-// lastsLocked says whether v is still a viewer here.
-func (h *hub) lastsLocked(v *viewer) bool {
-	_, here := h.viewers[v]
-
-	return here && !h.closed && !v.over()
-}
+// holdsLocked says whether v holds the input still, and has not ended.
+func (h *hub) holdsLocked(v *viewer) bool { return h.holder == v && !h.closed && !v.over() }
 
 // asksLocked says whether ask still waits on the page s is of.
 func (h *hub) asksLocked(s *signIns, ask *signIn) bool {
@@ -542,7 +538,7 @@ func (h *hub) giveLocked(s *signIns, ask *signIn, g *credential) signInCall {
 		h.mu.Lock()
 		defer h.mu.Unlock()
 
-		return h.lastsLocked(g.by) && time.Now().Before(g.until) && h.asksLocked(s, ask)
+		return h.holdsLocked(g.by) && time.Now().Before(g.until) && h.asksLocked(s, ask)
 	}
 	call.written = func() {
 		h.mu.Lock()
@@ -643,7 +639,7 @@ func (h *hub) answerSignIn(ctx context.Context, v *viewer, a dialogAnswer) bool 
 	h.mu.Lock()
 
 	p, ok := h.currentLocked()
-	if !ok || p.dialog != nil || !v.input || h.holder != v || !h.lastsLocked(v) || p.target != a.Page {
+	if !ok || p.dialog != nil || !v.input || !h.holdsLocked(v) || p.target != a.Page {
 		h.mu.Unlock()
 
 		return false
@@ -673,7 +669,7 @@ func (h *hub) answerSignIn(ctx context.Context, v *viewer, a dialogAnswer) bool 
 			h.mu.Lock()
 			defer h.mu.Unlock()
 
-			if !h.lastsLocked(v) || !h.asksLocked(s, ask) {
+			if !h.holdsLocked(v) || !h.asksLocked(s, ask) {
 				return false
 			}
 
@@ -734,7 +730,7 @@ func (h *hub) reloadSignedIn(ctx context.Context, session string, s *signIns, as
 		if given.spent || !slices.ContainsFunc(h.pages, func(q livePage) bool {
 			// A PAGE COMMITTED BEFORE IT WAS LISTED has no document named: Chrome's own check decides.
 			return q.session == session && (q.loader == ask.loader || q.loader == "")
-		}) || !h.lastsLocked(given.by) || !h.asksLocked(s, ask) {
+		}) || !h.holdsLocked(given.by) || !h.asksLocked(s, ask) {
 			return false
 		}
 

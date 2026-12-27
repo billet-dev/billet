@@ -1176,7 +1176,7 @@ func signInAsked(t *testing.T, h *hub, v *viewer, frame bool) {
 	}
 }
 
-// AN ANSWER IS FORGOTTEN WITH THE VIEWER WHO TYPED IT, and only theirs: its reload's challenge is asked
+// AN ANSWER IS FORGOTTEN ONCE ITS VIEWER HOLDS THE INPUT NO MORE, and only theirs: its reload's challenge is asked
 // of whoever holds the input next.
 func TestAnAnswerGoesWithItsViewer(t *testing.T) {
 	t.Parallel()
@@ -1188,7 +1188,7 @@ func TestAnAnswerGoesWithItsViewer(t *testing.T) {
 		"its viewer left":         {func(h *hub, v *viewer) { h.leave(v) }, false},
 		"its viewer ended alone":  {func(_ *hub, v *viewer) { v.end() }, false},
 		"another viewer left":     {func(h *hub, _ *viewer) { o, _ := h.join(false); h.leave(o) }, true},
-		"another took the input":  {func(h *hub, _ *viewer) { _, _ = h.join(true) }, true},
+		"another took the input":  {func(h *hub, _ *viewer) { _, _ = h.join(true) }, false},
 		"nothing happened":        {func(*hub, *viewer) {}, true},
 		"it left after another's": {func(h *hub, v *viewer) { _, _ = h.join(true); h.leave(v) }, false},
 	} {
@@ -1207,7 +1207,7 @@ func TestAnAnswerGoesWithItsViewer(t *testing.T) {
 
 				c.after(h, v)
 
-				if name == "its viewer left" && (h.kept() != nil || g.password != "") {
+				if (name == "its viewer left" || name == "another took the input") && (h.kept() != nil || g.password != "") {
 					t.Error("what a viewer who left typed is still kept")
 				}
 
@@ -1288,11 +1288,11 @@ func TestAnAnswerNotGivenIsAskedAgain(t *testing.T) {
 	for name, as := range map[string]func(h *hub, f *fakeCaller, v *viewer){
 		"its viewer left":  func(h *hub, _ *fakeCaller, v *viewer) { h.leave(v) },
 		"its viewer ended": func(_ *hub, _ *fakeCaller, v *viewer) { v.end() },
-		"its viewer went out": func(h *hub, _ *fakeCaller, v *viewer) {
+		"nobody holds the input": func(h *hub, _ *fakeCaller, _ *viewer) {
 			h.mu.Lock()
 			defer h.mu.Unlock()
 
-			delete(h.viewers, v)
+			h.holder = nil
 		},
 		"its time passed": func(*hub, *fakeCaller, *viewer) { time.Sleep(signInGiven) },
 		"its turn never came": func(_ *hub, f *fakeCaller, _ *viewer) {
@@ -1552,4 +1552,50 @@ func TestAnAnswerIsNotSentToASessionGone(t *testing.T) {
 			t.Errorf("a session gone was sent %q", got)
 		}
 	})
+}
+
+// ANOTHER NAVIGATION OF THE PAGE to the same origin and realm is given what was typed only while the
+// viewer who typed it holds the input: the next to hold it sends the page nowhere with it.
+func TestAnotherNavigationIsGivenOnlyItsViewersAnswer(t *testing.T) {
+	t.Parallel()
+
+	for name, c := range map[string]struct {
+		after func(h *hub, v *viewer)
+		given bool
+	}{
+		"its viewer stays":       {func(*hub, *viewer) {}, true},
+		"its viewer left":        {func(h *hub, v *viewer) { h.leave(v) }, false},
+		"its viewer ended":       {func(_ *hub, v *viewer) { v.end() }, false},
+		"another took the input": {func(h *hub, _ *viewer) { _, _ = h.join(true) }, false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			synctest.Test(t, func(t *testing.T) {
+				h, f, v := signInHub(t)
+				signInAsked(t, h, v, false)
+				h.answerDialog(t.Context(), v, signInAnswer(1, true, "u", "hunter2"))
+				_, _ = h.documentAsked("J1", paused("r2", "T1"))
+
+				c.after(h, v)
+
+				_, _ = h.documentAsked("J1", paused("r3", "T1"))
+
+				call, _ := h.challenged("J1", challenge("r3", "T1", "https://a.example"))
+				if err := h.deliver(t.Context(), call); err != nil {
+					t.Fatal(err)
+				}
+
+				if got := f.last(); strings.Contains(got, "hunter2") != c.given || !strings.Contains(got, `"requestId":"r3"`) {
+					t.Errorf("the second navigation was answered %q, want what was typed: %v", got, c.given)
+				}
+
+				for _, sent := range f.of("Fetch.continueWithAuth") {
+					if !c.given && strings.Contains(sent, "hunter2") {
+						t.Errorf("what was typed was sent: %q", sent)
+					}
+				}
+			})
+		})
+	}
 }

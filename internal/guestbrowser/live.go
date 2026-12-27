@@ -1075,6 +1075,7 @@ func (h *hub) join(input bool) (*viewer, byte) {
 
 		if h.holder != nil {
 			h.holder.sendCtrl(frameBytes(kindInput, []byte(`{"held":false}`)))
+			h.forgetSignInsLocked(h.holder)
 		}
 
 		h.holder = v
