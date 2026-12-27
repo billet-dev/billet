@@ -266,6 +266,10 @@ func (l *Listener) launchSettled(ctx context.Context, lease *alloc.Lease, job di
 
 		return false, nil
 	}
+	// THE NODE SAID NOTHING RUNS, or none was given the launch. Kept before anything here can fail, or
+	// the pool pass that retries would wait for a holder the plane has forgotten.
+	l.provedGone(lease.ID)
+
 	registrationCtx, registrationCancel := withoutCancelWithin(ctx, l.releaseGrace)
 	defer registrationCancel()
 	binding, bindingErr := l.alloc.PoolRunnerByLease(registrationCtx, lease.ID)
@@ -291,6 +295,7 @@ func (l *Listener) launchSettled(ctx context.Context, lease *alloc.Lease, job di
 			"tier", l.tier, "request", job.RequestID, "lease", lease.ID, "error", bindingErr)
 		return false, nil
 	}
+	l.forgetRetired(lease.ID)
 
 	if errors.Is(err, dispatch.ErrWithdrawn) {
 		l.log.Info("handing back the capacity of a launch withdrawn before any node took it",
