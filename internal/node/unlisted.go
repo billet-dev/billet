@@ -154,7 +154,9 @@ func (r *Runner) accounted(
 		charged = r.unlisted.charged
 	}
 
-	before := r.unlisted.untold
+	// A COPY, since it is read after the unlock: a drain asks again beside its sweep and forgets one
+	// proved gone (tendUntold), and a map written while it is read ends the process.
+	before := maps.Clone(r.unlisted.untold)
 	r.unlisted.mu.Unlock()
 
 	named := make(map[string]bool, len(listed))

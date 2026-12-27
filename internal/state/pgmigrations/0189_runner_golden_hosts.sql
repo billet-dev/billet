@@ -1,6 +1,6 @@
--- migration 188: runner_golden_hosts
+-- migration 189: runner_golden_hosts
 --
--- The twin of internal/state/migrations/0188_runner_golden_hosts.sql; the reasoning is there.
+-- The twin of internal/state/migrations/0189_runner_golden_hosts.sql; the reasoning is there.
 -- +billet:statement
 ALTER TABLE nodes ADD COLUMN cold_runners bigint NOT NULL DEFAULT 0 CHECK (cold_runners IN (0, 1));
 -- +billet:end

@@ -70,13 +70,13 @@ Such an assignment is kept, not given back: on GitHub.com nothing gives one back
 | `billet leases held` | every lease whose compute is not confirmed gone: running jobs, custody a healthy node is tending, teardowns not yet confirmed, and quarantine, each with its node, phase and age |
 | `billet leases quarantined` | only the capacity held for compute nobody has accounted for |
 | `billet leases failures --since 24h --limit 50` | jobs GitHub did not report as succeeded on leases billet's own infrastructure had disrupted |
-| `billet leases release <lease> --force` | hand the capacity back on your assertion that its compute is gone |
+| `billet leases release <lease> --force` | hand the capacity back on your assertion that its compute is gone; [check that it is](troubleshooting.md#before-you-force-a-release) first |
 
 **Custody** is compute billet cannot account for and nothing else in the process is managing: a container that survived a restart and is talking to GitHub on its own, or a launch that failed ambiguously. **Teardown** is a destroy that was asked for and not yet confirmed stopped; on EC2 a terminate request is accepted before the machine stops, so every EC2 teardown spends a minute or two here. **Quarantine** is a lease whose holder stopped heartbeating while something was running behind it; the capacity stays charged to its host, because expiry proves the control plane stopped hearing from something, never that the container stopped.
 
 A job's completion is kept until its lease ends. A node that answers "I am holding this compute" may be replaced before its teardown is recorded, so the control plane asks whichever process holds the lease next, and stops asking once a node has said it holds the lease and the ledger says teardown.
 
-Quarantine resolves itself in the ordinary case: the host destroys the compute and says so, or reports what it is actually running on its next sweep and the quarantined lease is absent from that report. `billet leases release --force` records your assertion instead. Quarantine is resolved immediately because it has no holder; a live custody holder receives the request through its next heartbeat, drops its local obligation and releases the lease itself. Force, because nothing has confirmed anything: if you are wrong, that slot is sold twice.
+Quarantine resolves itself in the ordinary case: the host destroys the compute and says so, or reports what it is actually running on its next sweep and the quarantined lease is absent from that report. `billet leases release --force` records your assertion instead. Quarantine is resolved immediately, whether or not its host is back; a live custody holder receives the request through its next heartbeat, drops its local obligation and releases the lease itself, without ending the machine. Force, because nothing has confirmed anything: if you are wrong, that slot is sold twice. So [first check that the machine that ran the job has ended](troubleshooting.md#before-you-force-a-release).
 
 ### A finished job still held
 
@@ -106,6 +106,16 @@ echo 1 > "$D/cgroup.kill"
 ```
 
 Wait for the node's line `released compute that was being held` naming the lease with `proof=stopped`. Do not judge by `ps`: a guest with a lot of memory to give back is still listed for a few seconds after the kill.
+
+### A retired runner still held
+
+billet withdraws an idle runner from GitHub before it ends its machine. If the node's process crashed since the control plane last started, the process that replaced it holds the machine, and billet does not ask that one to end it, because it cannot tell a dead process from one still finishing its jobs. The capacity stays held until the machine ends:
+
+- **Docker:** the runner exits by itself about a minute after it was withdrawn (36 and 61 seconds, measured 2026-12-27 with runner 2.338.2), and the node then removes the container at its next look and gives the capacity back.
+- **Firecracker:** the runner exits the same way, but its VM runs on. End that one guest with the commands under [A finished job still held](#a-finished-job-still-held). There is no job on GitHub to check first: a runner that has one is refused its withdrawal.
+- **Any other backend:** stop that one instance with the backend's own tool.
+
+After ten minutes the control plane's log says so once, naming the `lease` and the `instance`. If the node itself is down, bring it back first; there may be nothing left to end. Do not use `billet leases release --force` while the guest may still run, because it gives the capacity back at once; it is for a host that is gone for good.
 
 ## Reading many jobs back
 

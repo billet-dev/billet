@@ -1,4 +1,4 @@
--- migration 188: runner_golden_hosts
+-- migration 189: runner_golden_hosts
 --
 -- WHETHER A NODE'S HOST CAN START A RUNNER FROM A SNAPSHOT AT ALL (#2498). A Firecracker node
 -- builds a tier's runner golden wherever it can capture one, and restores a runner from it only

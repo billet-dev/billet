@@ -457,7 +457,7 @@ func TestCIScopeMapsEachPathToItsFamilies(t *testing.T) {
 		{"app/dist/index.html", families(append([]string{"app", "replay"}, application...)...)},
 		{"app/package-lock.json", families(append([]string{"app", "replay"}, application...)...)},
 		{"internal/api/openapi.json", families(append([]string{"app", "replay"}, application...)...)},
-		{"internal/server/listener_test.go", families(append([]string{"replay"}, application...)...)},
+		{"internal/server/listener_test.go", families(append([]string{"postgres", "replay"}, application...)...)},
 		{"internal/provider/docker/docker.go", families(append([]string{"postgres", "replay"}, application...)...)},
 		{"internal/provider/provider.go", families(append([]string{"postgres", "replay"}, application...)...)},
 		{"internal/provider/simulated/sim.go", families(append([]string{"postgres", "replay"}, application...)...)},
@@ -492,6 +492,7 @@ func TestCIScopeMapsEachPathToItsFamilies(t *testing.T) {
 		{"scripts/container-apt.sh", "package_lifecycle"},
 		{"scripts/apt-mirrors.sh", "package_lifecycle"},
 		{"scripts/apt-fetch.sh", "package_lifecycle"},
+		{"scripts/install-ansible-posix.sh", "host_lifecycle"},
 		{"scripts/mkreleasemanifest/main.go", families("host_lifecycle", "package_lifecycle", "lint", "postgres")},
 		// Terraform: every module selects plan and lint, only the billet module
 		// the consumer floor, and the hybrid root check selects plan alone.

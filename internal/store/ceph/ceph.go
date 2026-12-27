@@ -1249,7 +1249,7 @@ func runRBD(ctx context.Context, bin string, cmd *exec.Cmd) ([]byte, error) {
 	// function exists to carry.
 	if exitErr, ok := errors.AsType[*exec.ExitError](err); ok && exitErr.ExitCode() >= 0 {
 		if msg := stderr.String(); msg != "" {
-			return nil, fmt.Errorf("%w: %s", err, lastLine(msg))
+			return nil, fmt.Errorf("%w: %s%s", err, lastLine(msg), refusedLogin(exitErr.ExitCode(), msg, cmd.Args))
 		}
 
 		return nil, err
