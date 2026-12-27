@@ -137,6 +137,10 @@ func TestAnUpgradeOnANonFirecrackerHostTouchesNoImages(t *testing.T) {
 	if err := h.PrepareImages(t.Context()); err != nil {
 		t.Fatalf("PrepareImages: %v", err)
 	}
+	// SETTLED, so a node set to hand its remote compute over still does.
+	if !h.DownloadImages(t.Context()) {
+		t.Error("a host with no guest images did not settle them")
+	}
 	if len(recorded()) != 0 {
 		t.Fatalf("the candidate was run on a host with no guest images: %v", recorded())
 	}
@@ -176,7 +180,9 @@ func TestAQuestionAheadOfTheStopIsBounded(t *testing.T) {
 	h.env.Stdout = &out
 
 	began := time.Now()
-	h.DownloadImages(t.Context())
+	if h.DownloadImages(t.Context()) {
+		t.Error("a store that never answered settled the images")
+	}
 	// A FAILURE GUARD: far past both bounds and well short of what the store would take.
 	if took := time.Since(began); took > 10*time.Second {
 		t.Errorf("a store that never answered held the upgrade for %s", took)
@@ -218,7 +224,9 @@ func TestAnUpgradeDownloadsItsImagesBeforeTheStop(t *testing.T) {
 			var out strings.Builder
 			h := firecrackerHost(staged)
 			h.env.Stdout = &out
-			h.DownloadImages(t.Context())
+			if settled := h.DownloadImages(t.Context()); settled != (tc.status == 0) {
+				t.Errorf("the images were settled: %v, on status %d", settled, tc.status)
+			}
 
 			var got []string
 			for _, line := range recorded() {
