@@ -128,13 +128,17 @@ func (r *realEngine) endsWhatIsLeft(t *testing.T, v *viewer, first, in string) {
 	}
 
 	// settled is what the page has heard once it has heard all of want, or three seconds have passed,
-	// and nothing more for half a second.
+	// and nothing more for half a second; one never quiet for that long fails.
 	settled := func(want []string) []string {
 		t.Helper()
 
 		var got []string
-		for by := time.Now().Add(3 * time.Second); time.Now().Before(by) && len(got) < len(want); time.Sleep(50 * time.Millisecond) {
+
+		by := time.Now().Add(3 * time.Second)
+		for time.Now().Before(by) && len(got) < len(want) {
 			got = append(got, heard()...)
+
+			time.Sleep(50 * time.Millisecond)
 		}
 
 		for {
@@ -145,7 +149,9 @@ func (r *realEngine) endsWhatIsLeft(t *testing.T, v *viewer, first, in string) {
 				return got
 			}
 
-			got = append(got, more...)
+			if got = append(got, more...); time.Now().After(by.Add(10 * time.Second)) {
+				t.Fatalf("the page is never quiet: %q", got)
+			}
 		}
 	}
 

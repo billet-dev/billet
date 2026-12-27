@@ -767,6 +767,27 @@ func TestAnEventThatWaitedPastItsVisitIsNotSent(t *testing.T) {
 	})
 }
 
+// A FRAME THAT COMES WHILE A PRESS WAITS to be written may be what it is pressed in, and is told.
+func TestAFrameThatComesBeforeThePressIsWrittenIsTold(t *testing.T) {
+	t.Parallel()
+
+	synctest.Test(t, func(t *testing.T) {
+		h, f, v := leftHub(t)
+		f.before = func() { h.frameAttached("F1", "S1") }
+		press(t, h, v, "mousePressed", 1)
+
+		f.before = nil
+		_ = f.took()
+
+		h.addPage("S2", "T2", "https://b.example/", "")
+		synctest.Wait()
+
+		if got := f.took(); !slices.Contains(got, "F1 mouseReleased 0 at -1,-1") {
+			t.Errorf("Chrome was sent %q, want the frame told", got)
+		}
+	})
+}
+
 // A FRAME THAT WENT is told once, and holds up nothing.
 func TestAFrameThatWentIsToldOnce(t *testing.T) {
 	t.Parallel()

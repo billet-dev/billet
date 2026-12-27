@@ -1248,11 +1248,23 @@ func (h *hub) dispatch(ctx context.Context, v *viewer, ev inputTarget, method st
 		params = h.masked(ev, method, p)
 	}
 
-	cctx, send, done := h.sending(ctx, session, ev, inputCallBound, still)
+	var told []string
+
+	// THE FRAMES ARE READ AS A BEGINNING IS WRITTEN: one that came while it waited may be what it is
+	// pressed in, and one the page adds as it hears it had nothing down.
+	cctx, send, done := h.sending(ctx, session, ev, inputCallBound, func() bool {
+		if !still() {
+			return false
+		}
+
+		if p != nil && begins(p) {
+			told = h.toldOf(session, method)
+		}
+
+		return true
+	})
 	defer done()
 
-	// READ BEFORE IT IS WRITTEN: a frame the page adds as it hears a press had nothing down.
-	told := h.toldOf(session, method)
 	wrote, err := send(session, method, params)
 	reached = wrote && !errors.Is(err, errCDPRefused)
 	h.followGesture(v, session, visit, ev, method, params, reached, told)
