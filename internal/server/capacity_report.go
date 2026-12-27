@@ -64,10 +64,7 @@ func (l *Listener) publishCapacity(ctx context.Context, sent *int, exchange stri
 	// timestamp: the point of the field is how long the oldest work has been
 	// waiting, and a value stamped at each observation would always read as
 	// "just now".
-	//
-	// NOT WHERE ONLY THE GAP'S RUNNER WAITS (buyForGap), which is nobody's assigned work.
-	since, progress, ok := l.order.waitingSince(l.tier)
-	if ok && (l.waitingFor > 0 || !l.gap.placed(l.tier)) {
+	if since, progress, ok := l.order.waitingSince(l.tier); ok {
 		report.WaitingSince = since.UTC().Format(time.RFC3339Nano)
 		report.WaitingProgress = progress.UTC().Format(time.RFC3339Nano)
 

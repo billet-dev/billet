@@ -10,6 +10,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -499,6 +500,28 @@ func TestARunnerStartedForAJobIsTheRecovery(t *testing.T) {
 		}
 		if got := w.stops(); len(got) != 0 {
 			t.Errorf("retired %v, with its job still assigned", got)
+		}
+	})
+}
+
+// NOR IS A JOB'S RUNNER THAT NEVER LISTENS, whose launch said only that its machine ran.
+func TestAJobsRunnerNeverOnlineIsNotTheRecovery(t *testing.T) {
+	t.Parallel()
+
+	synctest.Test(t, func(t *testing.T) {
+		w := newGapWorld(t)
+		w.assigned[gapLarge], w.offline = 1, true
+		w.run(t)
+		passes(5*time.Minute - time.Second)
+
+		if got := w.startedTiers(); !slices.Equal(got, []string{gapLarge}) {
+			t.Fatalf("started %v, want the job's alone while its runner may still listen", got)
+		}
+
+		passes(10 * time.Second)
+
+		if got := w.startedTiers(); !slices.Equal(got, []string{gapLarge, gapSmall}) {
+			t.Errorf("started %v, want the recovery's once the job's runner was not seen to", got)
 		}
 	})
 }
@@ -1237,6 +1260,40 @@ func TestAHungLaunchDoesNotHoldTheRecovery(t *testing.T) {
 	})
 }
 
+// WHAT THE NEXT START IS TOLD: a gap is settled for the sessions that were open when a runner
+// listened, never for one opened after, nor for a set whose session was away when it was closed.
+func TestWhatACloseSaysIsOwed(t *testing.T) {
+	t.Parallel()
+
+	for name, c := range map[string]struct {
+		covered int
+		away    error
+		want    bool
+	}{
+		"every session answered for": {covered: 2},
+		"one opened after":           {covered: 1, want: true},
+		"one being reopened":         {covered: 2, away: errors.New("gone"), want: true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			r := newGapRecovery(slog.New(slog.DiscardHandler), "acme", []config.Tier{tier("a"), tier("b")}, nil)
+			r.sessionOpened("a", 1, time.Now(), func() {}, nil)
+			r.sessionOpened("b", 2, time.Now(), func() {}, nil)
+			r.answer(c.covered)
+
+			var closed []ClosedSession
+			l := &Listener{tier: "a", gap: r, recoverCause: c.away,
+				gapClosed: func(s ClosedSession) { closed = append(closed, s) }}
+			l.noteClosed(handoffSessionClosed, time.Now())
+
+			if len(closed) != 1 || closed[0].Owed != c.want {
+				t.Errorf("the close said %+v, want one with owed %v", closed, c.want)
+			}
+		})
+	}
+}
+
 // A SEALED STOP IS NO RESTART, and records nothing for one.
 func TestASealedStopRecordsNoCloses(t *testing.T) {
 	t.Parallel()
@@ -1312,6 +1369,17 @@ func TestAnAskIsNotWithdrawnWhileItsRunnerIsBought(t *testing.T) {
 	}
 }
 
+// inspectorFunc is GitHub's word on a runner by name.
+type inspectorFunc func(name string) (RunnerState, error)
+
+func (f inspectorFunc) InspectRunner(_ context.Context, name string, _ int64) (RunnerState, error) {
+	return f(name)
+}
+
+func (f inspectorFunc) WithdrawRunner(context.Context, int64) error {
+	return errors.New("nothing here withdraws a runner")
+}
+
 // A RELEASE WHILE THE LAST TIER'S RUNNER FAILS ENDS THE RECOVERY, which must neither ask again
 // nor go round for ever.
 func TestAReleaseWhileTheLastTryFails(t *testing.T) {
@@ -1319,7 +1387,10 @@ func TestAReleaseWhileTheLastTryFails(t *testing.T) {
 
 	synctest.Test(t, func(t *testing.T) {
 		r := newGapRecovery(slog.New(slog.DiscardHandler), "acme", []config.Tier{tier(gapSmall)}, nil)
-		r.sessionOpened(gapSmall, 1, time.Now(), func() {}, nil)
+		var listens atomic.Bool
+		r.sessionOpened(gapSmall, 1, time.Now(), func() {}, inspectorFunc(func(name string) (RunnerState, error) {
+			return RunnerState{Present: true, Online: listens.Load() && name == provider.InstanceName("a job's")}, nil
+		}))
 
 		done := make(chan struct{})
 		go func() {
@@ -1335,19 +1406,20 @@ func TestAReleaseWhileTheLastTryFails(t *testing.T) {
 		r.buys(gapSmall, "ours")
 		r.launchBegan("ours")
 		r.launchBegan("a job's")
-		r.launchOver("a job's", true)
-		r.launchOver("ours", false)
-		<-done
+		r.launchOver(gapSmall, "a job's", true)
+		r.launchOver(gapSmall, "ours", false)
+		time.Sleep(gapInspectEvery + time.Second)
 
-		// THE JOB'S RUNNER HAS YET TO LISTEN, so a stop now may close the sessions before it does.
+		// THE JOB'S RUNNER HAS YET TO LISTEN, so a stop now would leave the gap unanswered.
 		if owed, runner := r.owes(gapSmall); !owed || runner != "" {
-			t.Errorf("a target released this instant owes %v, %q, want owed and no runner", owed, runner)
+			t.Errorf("a target whose job's runner is not online owes %v, %q, want owed and no runner", owed, runner)
 		}
 
-		time.Sleep(gapRunnerPatience)
+		listens.Store(true)
+		<-done
 
 		if owed, _ := r.owes(gapSmall); owed {
-			t.Error("a target released ten minutes ago still owes")
+			t.Error("a target whose job's runner listens still owes")
 		}
 	})
 }
@@ -1359,7 +1431,10 @@ func TestAReleaseAfterEveryTryFailed(t *testing.T) {
 
 	synctest.Test(t, func(t *testing.T) {
 		r := newGapRecovery(slog.New(slog.DiscardHandler), "acme", []config.Tier{tier(gapSmall)}, nil)
-		r.sessionOpened(gapSmall, 1, time.Now(), func() {}, nil)
+		var listens atomic.Bool
+		r.sessionOpened(gapSmall, 1, time.Now(), func() {}, inspectorFunc(func(name string) (RunnerState, error) {
+			return RunnerState{Present: true, Online: listens.Load() && name == provider.InstanceName("a job's")}, nil
+		}))
 
 		done := make(chan struct{})
 		go func() {
@@ -1374,16 +1449,17 @@ func TestAReleaseAfterEveryTryFailed(t *testing.T) {
 		}
 		r.buys(gapSmall, "ours")
 		r.launchBegan("ours")
-		r.launchOver("ours", false)
-		<-done
+		r.launchOver(gapSmall, "ours", false)
+		time.Sleep(time.Minute)
 
 		if owed, _ := r.owes(gapSmall); !owed {
 			t.Fatal("a target nothing released owes nothing")
 		}
 
 		r.launchBegan("a job's")
-		r.launchOver("a job's", true)
-		time.Sleep(gapRunnerPatience)
+		r.launchOver(gapSmall, "a job's", true)
+		listens.Store(true)
+		<-done
 
 		if owed, _ := r.owes(gapSmall); owed {
 			t.Error("a released target still owes")
@@ -1411,6 +1487,11 @@ func TestAnotherTargetsBacklogCannotStarveTheRecovery(t *testing.T) {
 				second.Label = gapLarge + "-second"
 				w.tiers = append(w.tiers, second)
 				w.assigned[second.Label] = 30
+				// AND TWO OF THE QUIET ONE'S, the first of which fails, so the second waits as long again.
+				other := w.tiers[1]
+				other.Label = "z" + gapSmall
+				w.tiers = append(w.tiers, other)
+				w.fails[gapSmall] = errNoMachine
 				w.a = newAllocator(t, alloc.Limits{MaxVCPU: 4, MaxMemory: 512 * config.GiB}, w.tiers,
 					alloc.WithLeaseTTL(24*time.Hour))
 				w.assigned[gapLarge] = 30
@@ -1421,7 +1502,7 @@ func TestAnotherTargetsBacklogCannotStarveTheRecovery(t *testing.T) {
 				ours := func() []gapEvent {
 					var out []gapEvent
 					for _, e := range w.starts() {
-						if e.tier == gapSmall {
+						if strings.HasSuffix(e.tier, gapSmall) {
 							out = append(out, e)
 						}
 					}
@@ -1432,31 +1513,34 @@ func TestAnotherTargetsBacklogCannotStarveTheRecovery(t *testing.T) {
 				ended := map[string]bool{}
 				for range 2 * 60 * 4 {
 					for _, e := range w.starts() {
-						if e.tier != gapSmall && !ended[e.lease] && time.Since(w.began)-e.at >= 3*time.Minute {
+						if !strings.HasSuffix(e.tier, gapSmall) && !ended[e.lease] && time.Since(w.began)-e.at >= 3*time.Minute {
 							ended[e.lease] = true
 							w.end(t, e.lease)
 						}
 					}
 					passes(15 * time.Second)
 
-					if got := ours(); len(got) > 0 {
+					if got := ours(); len(got) > 1 {
 						break
 					}
-					w.publishesNone(t, gapSmall)
+					w.publishesNone(t, gapSmall, other.Label)
 				}
 
 				got := ours()
-				if len(got) != 1 {
-					t.Fatalf("the backlog starved the other target's recovery for %s", time.Since(w.began))
+				if len(got) != 2 || got[0].tier != gapSmall || got[1].tier != other.Label {
+					t.Fatalf("started %v in %s against the backlog, want one try of each tier", got, time.Since(w.began))
 				}
-				if got[0].at < gapGivesWay {
-					t.Errorf("started at %s, inside the ten minutes it gives way", got[0].at)
+
+				last := time.Duration(0)
+				for _, e := range got {
+					if waited := e.at - last; waited < gapGivesWay || waited > 2*gapGivesWay {
+						t.Errorf("%s started after %s without room, want between %s and %s", e.tier, waited,
+							gapGivesWay, 2*gapGivesWay)
+					}
+					last = e.at
 				}
-				if most := gapGivesWay + 10*time.Minute; got[0].at > most {
-					t.Errorf("started only at %s, want it by %s", got[0].at, most)
-				}
-				if n := w.said("waits for it in the ordinary order"); n != 1 {
-					t.Errorf("said %d times that it took a place in the order, want once", n)
+				if n := w.said("waits for it in the ordinary order"); n != 2 {
+					t.Errorf("said %d times that a tier took a place in the order, want once a try", n)
 				}
 				if len(ended) < 4 {
 					t.Errorf("only %d of the backlog's jobs ended, so there was no backlog to wait behind", len(ended))
@@ -1466,7 +1550,36 @@ func TestAnotherTargetsBacklogCannotStarveTheRecovery(t *testing.T) {
 	}
 }
 
-// ONE PLACE AT A TIME, the first tier's that room could serve, and ten minutes again after a try.
+// UNDER fill THE WAIT HAS NO TURN TO END IT, so an operator is told, and again each hour.
+func TestFillSaysItGivesTheRecoveryNoTurn(t *testing.T) {
+	t.Parallel()
+
+	for policy, want := range map[config.AdmissionOrder]int{config.AdmissionFill: 3, config.AdmissionFair: 0} {
+		t.Run(string(policy), func(t *testing.T) {
+			t.Parallel()
+
+			synctest.Test(t, func(t *testing.T) {
+				w := newGapWorld(t)
+				w.a = newAllocator(t, alloc.Limits{MaxVCPU: 16, MaxMemory: 512 * config.GiB}, w.tiers,
+					alloc.WithLeaseTTL(24*time.Hour))
+				if _, err := w.a.Escrow(t.Context(), gapLarge, 1); err != nil {
+					t.Fatal(err)
+				}
+				w.run(t, WithAdmissionOrder(policy))
+				passes(2*time.Hour + 30*time.Minute)
+
+				if got := w.starts(); len(got) != 0 {
+					t.Fatalf("started %v with no room", got)
+				}
+				if n := w.said("admission_order fill gives"); n != want {
+					t.Errorf("said %d times that fill gives no turn, want %d", n, want)
+				}
+			})
+		})
+	}
+}
+
+// ONE PLACE AT A TIME, the first tier's that room could serve.
 func TestWhichTierTakesThePlace(t *testing.T) {
 	t.Parallel()
 
@@ -1510,6 +1623,78 @@ func TestALateClaimLeavesTheOneUnderWay(t *testing.T) {
 
 	if !r.buying || r.asked != "a" {
 		t.Errorf("another tier's answer ended a purchase under way: buying %v, asked %q", r.buying, r.asked)
+	}
+}
+
+// A TIER THAT ANSWERS NOTHING LOSES THE PLACE, and one that still waits for room keeps it.
+func TestAPlacedTierThatStopsAnswering(t *testing.T) {
+	t.Parallel()
+
+	for name, c := range map[string]struct {
+		answers bool
+		want    string
+	}{"answers": {answers: true, want: "a"}, "silent": {want: "b"}} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			synctest.Test(t, func(t *testing.T) {
+				r := newGapRecovery(slog.New(slog.DiscardHandler), "acme", []config.Tier{tier("a"), tier("b")}, nil)
+				for _, label := range []string{"a", "b"} {
+					r.sessionOpened(label, 1, time.Now(), func() {
+						if c.answers {
+							go r.declines(label, true)
+						}
+					}, nil)
+					r.declines(label, true)
+				}
+				r.takesPlace(nil)
+
+				if lease, ok := r.ask(t.Context(), "a"); lease != "" || !ok {
+					t.Fatalf("the ask answered %q, %v", lease, ok)
+				}
+				if got, _ := r.takesPlace(nil); got != c.want {
+					t.Errorf("the place is %q's, want %q's", got, c.want)
+				}
+			})
+		})
+	}
+}
+
+// A WAIT FOR THE RECOVERY IS NO JOB'S: not said to be one, given way to by no recovery, and not
+// where a job that arrives on the tier begins from.
+func TestTheRecoverysWaitIsNoJobs(t *testing.T) {
+	t.Parallel()
+
+	now := time.Date(2026, 12, 26, 12, 0, 0, 0, time.UTC)
+	q := newAdmissionQueue(config.AdmissionFair)
+	q.now = func() time.Time { return now }
+	where := alloc.TierAdmission{VCPU: 2, Memory: config.GiB, CanGrow: true, Nodes: []string{"a"}}
+	view := map[string]alloc.TierAdmission{"ours": where, "other": where}
+
+	q.waitsForGap("ours", where)
+
+	if _, _, ok := q.waitingSince("ours"); ok {
+		t.Error("the recovery's wait is published as a tier's")
+	}
+	if q.wanted("other", view) {
+		t.Error("a recovery gives way to another's place")
+	}
+
+	now = now.Add(LinePatience + time.Second)
+	where.At = now
+
+	if q.mayBuy("other", where) {
+		t.Error("the recovery's wait holds nothing in the line")
+	}
+
+	began := now
+	q.waits("ours", where)
+
+	if since, _, ok := q.waitingSince("ours"); !ok || !since.Equal(began) {
+		t.Errorf("the job's wait dates from %v (%v), want when it arrived, %v", since, ok, began)
+	}
+	if !q.wanted("other", view) {
+		t.Error("a recovery does not give way to a job's wait")
 	}
 }
 

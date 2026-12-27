@@ -239,6 +239,9 @@ type waitingTier struct {
 	// lease as large runs on every host it could use. spent records that a pool pass
 	// has bought and not yet ended.
 	late, behindAsLarge, spent bool
+	// gap marks a wait for the runner that releases a target's stranded jobs, which no assigned
+	// job is behind (waitsForGap).
+	gap bool
 }
 
 // newAdmissionQueue builds the queue every listener of one control plane shares.
@@ -641,7 +644,7 @@ func (q *admissionQueue) wanted(tier string, view map[string]alloc.TierAdmission
 		where := view[label]
 		where.CeilingBound = where.CeilingBound || q.waiting[label].where.CeilingBound
 
-		if label != tier && where.CanGrow && competes(view[tier], where) {
+		if label != tier && !q.waiting[label].gap && where.CanGrow && competes(view[tier], where) {
 			return true
 		}
 	}
@@ -1078,6 +1081,17 @@ func (q *admissionQueue) letPast(tier string, where alloc.TierAdmission, stalled
 // poll would otherwise keep resetting its own place in the order and never
 // reach the front.
 func (q *admissionQueue) waits(tier string, where alloc.TierAdmission) {
+	q.recordWait(tier, where, false)
+}
+
+// waitsForGap has a tier wait in the order for its target's recovery (buyForGap), at the back of
+// the line. It is no job's wait: it is not published, another recovery does not give way to it,
+// and a job that arrives on the tier begins a wait of its own.
+func (q *admissionQueue) waitsForGap(tier string, where alloc.TierAdmission) {
+	q.recordWait(tier, where, true)
+}
+
+func (q *admissionQueue) recordWait(tier string, where alloc.TierAdmission, gap bool) {
 	if q == nil {
 		return
 	}
@@ -1093,7 +1107,7 @@ func (q *admissionQueue) waits(tier string, where alloc.TierAdmission) {
 	// for a host which has since drained competes for where it could go NOW,
 	// while the wait that earns it the freed room is still dated from its first
 	// refusal.
-	if previous, ok := q.waiting[tier]; ok {
+	if previous, ok := q.waiting[tier]; ok && previous.gap == gap {
 		previous.where = where
 		if previous.refused.IsZero() {
 			previous.refused = q.firstRefused(tier, where.At)
@@ -1101,7 +1115,8 @@ func (q *admissionQueue) waits(tier string, where alloc.TierAdmission) {
 		q.progressed(tier, previous)
 	} else {
 		now := q.now()
-		q.waiting[tier] = waitingTier{since: now, refused: q.firstRefused(tier, where.At), where: where, progress: now}
+		q.waiting[tier] = waitingTier{since: now, refused: q.firstRefused(tier, where.At), where: where, progress: now,
+			gap: gap}
 	}
 
 	// A HEAD THAT WAS REFUSED KEEPS THE LINE until it buys, so what it is
@@ -1140,7 +1155,7 @@ func (q *admissionQueue) waitsOnLaunches(tier string, where alloc.TierAdmission)
 	q.mu.Lock()
 	defer q.mu.Unlock()
 
-	if previous, ok := q.waiting[tier]; ok {
+	if previous, ok := q.waiting[tier]; ok && !previous.gap {
 		previous.where = where
 		q.waiting[tier] = previous
 
@@ -1290,5 +1305,9 @@ func (q *admissionQueue) waitingSince(tier string) (time.Time, time.Time, bool) 
 
 	waiter, ok := q.waiting[tier]
 
-	return waiter.since, waiter.progress, ok
+	if !ok || waiter.gap {
+		return time.Time{}, time.Time{}, false
+	}
+
+	return waiter.since, waiter.progress, true
 }

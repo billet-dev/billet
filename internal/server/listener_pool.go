@@ -209,7 +209,8 @@ func (l *Listener) reconcilePool(ctx context.Context, desired int) error {
 	// it stands now, not as it stood before it bought. The tier that reached its
 	// own cap in the loop above could still grow when the loop began, and
 	// recording that answer is exactly the outage this fixes.
-	if active+borrowed < desired {
+	placed := l.gap.placed(l.tier)
+	if active+borrowed < desired || (placed && launched) {
 		admission = l.admission(ctx)
 	}
 
@@ -222,10 +223,12 @@ func (l *Listener) reconcilePool(ctx context.Context, desired int) error {
 	case active+borrowed < desired:
 		l.order.steppedOut(l.tier)
 	// THE GAP'S RUNNER WAITS IN LINE as this tier's own work would, once it has given way long
-	// enough, and is never published as demand (publishCapacity).
-	case admission.CanGrow && l.gap.placed(l.tier):
-		l.order.waits(l.tier, admission)
+	// enough, and is never published as demand.
+	case placed && admission.CanGrow:
+		l.order.waitsForGap(l.tier, admission)
 		l.askForAHold(ctx, admission)
+	case placed:
+		l.order.steppedOut(l.tier)
 	default:
 		l.order.served(l.tier)
 	}

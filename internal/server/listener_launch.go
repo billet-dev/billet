@@ -194,7 +194,7 @@ func (l *Listener) launchReporting(ctx context.Context, lease *alloc.Lease, job 
 	l.order.launchEnds(l.tier)
 
 	started, err := l.launchSettled(ctx, lease, job, err)
-	l.gap.launchOver(lease.ID, started)
+	l.gap.launchOver(l.tier, lease.ID, started)
 
 	return started, err
 }
