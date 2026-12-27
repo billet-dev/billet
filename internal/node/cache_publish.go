@@ -943,8 +943,8 @@ func (s *CacheService) SettleCompleted(
 
 	attachment, err := s.awaitDockerReady(ctx, session)
 	if errors.Is(err, errNoDockerStore) {
-		s.log.Info("a completed job's Docker image store will not publish: it was discarded "+
-			"before it was proved ready", "instance", instance)
+		s.log.Info("a completed job's Docker image store will not publish: its guest "+
+			"discarded or replaced it, or never mounted one", "instance", instance)
 
 		return nil
 	}

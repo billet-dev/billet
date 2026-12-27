@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -344,6 +345,14 @@ func TestADrainAdvertisesOnlyWhatIsRunning(t *testing.T) {
 	// stopped here could never learn the job had finished.
 	before := session.polls()
 	waitUntil(deadline, t, "the drain to keep polling", func() bool { return session.polls() > before })
+
+	// No message of this session's carried statistics, so none are claimed.
+	if said, want := advertisementsLogged(&dl), []string{
+		`capacity=2 reason="its ceiling, or the work it has where that is more"`,
+		`capacity=1 reason="draining, so only the work it has"`,
+	}; !slices.Equal(said, want) {
+		t.Errorf("the log says of the advertisement %q, want %q", said, want)
+	}
 
 	close(finish)
 
