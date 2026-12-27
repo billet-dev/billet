@@ -8,6 +8,10 @@
 # node is stopped is rolled back by upgrade-recover.yml, upgrade-rollback.yml and
 # upgrade-finalize.yml as they are, and the host must be serving as it was.
 #
+# A CONVERGE THAT CHANGES GUEST NETWORKING TOO (#2645) runs network.yml's own drain first, over
+# the same host, so the transaction begins with the node stopped; its rollback leaves it stopped
+# and the converge says why.
+#
 # WHAT IS CHANGED IN THE CUT TASKS is the host's paths, each a path of the test's own, and the
 # cordon, which asks a controller and has a scenario of its own (node-cordon-case.yml).
 - name: Prove the host role's questions about guest images
@@ -17,6 +21,8 @@
   vars:
     billet_images_role: "{{ playbook_dir }}/../roles/host/tasks"
     billet_images_services: "{{ lookup('ansible.builtin.file', billet_images_role + '/services.yml') | from_yaml }}"
+    billet_images_network: "{{ lookup('ansible.builtin.file', billet_images_role + '/network.yml') | from_yaml }}"
+    billet_images_network_top: "{{ billet_images_network | map(attribute='name') | list }}"
     billet_images_top: "{{ billet_images_services | map(attribute='name') | list }}"
     billet_images_transaction: >-
       {{ billet_images_services | selectattr('name', 'equalto', 'Upgrade billet as one recoverable host transaction') | first }}
@@ -52,17 +58,23 @@
             mode: "0600"
           loop: >-
             {{ [{'file': 'images.yml',
-                 'tasks': billet_images_services[billet_images_top.index('Ask which guest images the candidate needs, booting none while the host serves'):
+                 'tasks': [billet_images_services[billet_images_top.index('Inspect billet service state before the upgrade transaction')]]
+                          + billet_images_services[billet_images_top.index('Ask which guest images the candidate needs, booting none while the host serves'):
                                                  billet_images_top.index('Record every input needed to recover the host transaction')]
+                          + [billet_images_services[billet_images_top.index('Record that this converge stopped the billet node to change guest networking')]]
                           + billet_images_services[billet_images_top.index('Download the compatible guest needed while the host still serves'):
                                                    billet_images_top.index("Stage this transaction's atomic host-upgrade claim")]
                           + [billet_images_transaction
-                             | combine({'block': billet_images_transaction.block[:billet_images_steps.index(billet_images_last) + 1]})]}]
+                             | combine({'block': billet_images_transaction.block[:billet_images_steps.index(billet_images_last) + 1]})]},
+                {'file': 'network.yml',
+                 'tasks': billet_images_network[billet_images_network_top.index('Make every node stop while guest networking changes a drain'):
+                                                billet_images_network_top.index("Prove the network drain by the node's own ending") + 1]
+                          + [billet_images_network[billet_images_network_top.index('Let node stops hand over again now that guest networking is in place')]]}]
                + billet_images_included }}
           loop_control:
             label: "{{ item.file }}"
           vars:
-            billet_images_names: [upgrade-recover, upgrade-rollback, upgrade-finalize, node-ending, ending-answer,
+            billet_images_names: [upgrade-recover, upgrade-rollback, upgrade-finalize, upgrade-fresh-converge, node-ending, ending-answer,
                                   request-node-drain, release-node-drain, node-drain-owed, restore-provenance,
                                   ledger-tool, ledger-processes]
             billet_images_included: >-
@@ -108,6 +120,17 @@
                  | regex_findall(billet_images_command) | length)
                 == (lookup('ansible.builtin.file', billet_images_work.path + '/tasks/images.yml') | from_yaml | to_json
                  | regex_findall(billet_images_command) | length)
+
+        # WHY THE NODE WAS STOPPED IS ON THE DISK BEFORE ANYTHING NAMES THE TRANSACTION.
+        - name: Require the network stop's record to be flushed before the transaction is claimed
+          ansible.builtin.assert:
+            that:
+              - >-
+                billet_images_top.index('Record that this converge stopped the billet node to change guest networking')
+                < billet_images_top.index('Durably commit host-upgrade recovery inputs before publishing the pointer')
+              - >-
+                billet_images_top.index('Durably commit host-upgrade recovery inputs before publishing the pointer')
+                < billet_images_top.index("Stage this transaction's atomic host-upgrade claim")
 
         - name: Prove each case
           ansible.builtin.include_tasks: guest-images-transaction-case.yml
@@ -280,6 +303,58 @@
                 - stop billet-node.service
                 - prove the node stopped
                 - prove the node drained
+            # THE NETWORK CASES LAST: what network.yml registers stays for the cases after it.
+            - name: a refusal on a host whose node was stopped already leaves it stopped
+              no_boot: {rc: 1, says: "it takes a boot, and --no-boot was given\n"}
+              boot: {rc: 1, says: "the guest did not answer\n"}
+              node_stopped: true
+              left_stopped: as it was when the upgrade began
+              log:
+                - ask without a boot with the node stopped
+                - prove the node drained
+                - ask with a boot with the node stopped
+                - prove the node drained
+                - stop billet-server.service
+                - start billet-server.service
+            - name: guest networking changes in the same converge
+              no_boot: {rc: 0}
+              boot: {rc: 1, says: "a question nobody should have asked\n"}
+              network: true
+              log:
+                - stop billet-node.service
+                - prove the node drained
+                - ask without a boot with the node stopped
+                - prove the node stopped
+            - name: guest networking changes in the same converge, and the upgrade is refused
+              no_boot: {rc: 1, says: "it takes a boot, and --no-boot was given\n"}
+              boot: {rc: 1, says: "the guest did not answer\n"}
+              network: true
+              left_stopped: stopped it to change guest networking
+              log:
+                - stop billet-node.service
+                - prove the node drained
+                - ask without a boot with the node stopped
+                - prove the node drained
+                - ask with a boot with the node stopped
+                - prove the node drained
+                - stop billet-server.service
+                - start billet-server.service
+            - name: a rollback decided by a converge that then died, finished by the next one
+              node_stopped: true
+              decided: host rollback committed
+              left_stopped: stopped it to change guest networking
+              log: []
+            - name: a rollback of a converge that also took the node out of the configuration
+              node_stopped: true
+              node_disabled: true
+              decided: host rollback committed
+              left_stopped: The configuration converged here does not run it
+              log: []
+            - name: an upgrade committed by a converge that then died, finished by the next one
+              node_stopped: true
+              decided: host upgrade committed
+              log:
+                - start billet-node.service
           loop_control:
             loop_var: billet_images_case
             label: "{{ billet_images_case.name }}"

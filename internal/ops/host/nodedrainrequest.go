@@ -3,9 +3,14 @@ package host
 import (
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"log/slog"
 	"os"
+	"path/filepath"
+
+	"github.com/billet-dev/billet/internal/durablefile"
+	"github.com/billet-dev/billet/internal/regularfile"
 )
 
 // nodeDrainRequestPath is where an operation that must not leave guests behind
@@ -62,6 +67,48 @@ func requestNodeDrain(path string) error {
 	}
 
 	return nil
+}
+
+// requestNodeDrainAs writes the request in its writer's own words, so withdrawNodeDrain can tell
+// it from another operation's, and leaves a request that is there already. WHOLE OR NOT AT ALL,
+// since a part of it is one nobody would ever withdraw.
+func requestNodeDrainAs(path, words string) error {
+	return publishNodeDrain(durablefile.Installer{}, path, words)
+}
+
+func publishNodeDrain(disk durablefile.Installer, path, words string) error {
+	_, err := disk.InstallNew(filepath.Dir(path), filepath.Base(path), 0o644,
+		func(w io.Writer) error {
+			_, err := io.WriteString(w, words)
+
+			return err
+		})
+	if err != nil && !errors.Is(err, fs.ErrExist) {
+		return fmt.Errorf("ask the node to drain rather than hand over: %w", err)
+	}
+
+	return nil
+}
+
+// maxNodeDrainRequest is far past any request written here, all of which name one path at most.
+const maxNodeDrainRequest = 8 << 10
+
+// withdrawNodeDrain removes the request written in words, and no other: an operation that
+// wrote its own over it still needs the node to drain.
+func withdrawNodeDrain(path, words string) error {
+	body, err := regularfile.ReadFile(path, maxNodeDrainRequest, regularfile.Options{NoFollow: true})
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return fmt.Errorf("read whose request that the node drain is there: %w", err)
+	}
+
+	if string(body) != words {
+		return nil
+	}
+
+	return releaseNodeDrain(path)
 }
 
 // releaseNodeDrain removes the request once the node is meant to run again.

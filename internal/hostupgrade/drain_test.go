@@ -30,7 +30,7 @@ type blockingNodeStopHost struct {
 	release chan struct{}
 }
 
-func (h *blockingNodeStopHost) StopNode(ctx context.Context) error {
+func (h *blockingNodeStopHost) StopNode(ctx context.Context, drain bool) error {
 	close(h.entered)
 
 	select {
@@ -39,7 +39,7 @@ func (h *blockingNodeStopHost) StopNode(ctx context.Context) error {
 		return ctx.Err()
 	}
 
-	return h.fakeHost.StopNode(ctx)
+	return h.fakeHost.StopNode(ctx, drain)
 }
 
 // stalledAfter is how long an upgrade meant to be walking its steps may go

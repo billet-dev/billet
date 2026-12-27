@@ -108,6 +108,53 @@
       The host transaction commit record is not a supported upgrade or rollback
       decision. Leave the fence and active claim intact for manual inspection.
 
+# A ROLLBACK STARTS THE NODE ONLY WHERE IT RAN WHEN THE TRANSACTION BEGAN, and one this host's
+# configuration wants running is then left stopped, which is said, with why (#2645). NOT STARTED
+# AFTER A NETWORK CHANGE: the rollback puts back the binary and the configuration and not the
+# guest networking, and nothing shows the previous node works over the new one. RESOLVED AT
+# EVERY FINALIZATION, so a rollback an earlier converge decided says it too, and an upgrade
+# that committed says nothing an earlier transaction left.
+#
+# AN EXPLANATION NEVER HOLDS A RECOVERY UP: a record that cannot be read is said to be unknown.
+- name: Read whether guest networking changed before the transaction rolled back here
+  ansible.builtin.stat:
+    path: "{{ billet_upgrade_recovery_dir }}/node-stopped-for-network"
+    follow: false
+    get_checksum: false
+  register: billet_rollback_network_stop
+  failed_when: false
+  when: billet_finalization_commit == 'host rollback committed'
+  become: true
+
+- name: Resolve why the rollback leaves the billet node stopped
+  vars:
+    billet_rollback_network_known: "{{ (billet_rollback_network_stop.stat | default({})).exists is defined }}"
+    billet_rollback_network_changed: "{{ (billet_rollback_network_stop.stat | default({})).exists | default(false) }}"
+  ansible.builtin.set_fact:
+    billet_rollback_node_left_stopped: >-
+      {{
+        '' if billet_finalization_commit != 'host rollback committed'
+              or billet_upgrade_manifest.node_was_active | bool
+              or not billet_upgrade_manifest.binary_existed | bool
+              or not (billet_upgrade_manifest.candidate_node_active | bool or billet_rollback_network_changed | bool)
+        else ('billet-node.service is left stopped: the converge drained and stopped it to change guest '
+          ~ 'networking, which a rollback does not put back, and nothing shows that the previous billet and '
+          ~ 'configuration work over the new networking.'
+          if billet_rollback_network_changed | bool
+          else 'billet-node.service is left stopped, as it was when the upgrade began.'
+          if billet_rollback_network_known | bool
+          else 'billet-node.service is left stopped, as it was when the upgrade began, and whether this '
+          ~ 'converge had stopped it to change guest networking could not be read.')
+          ~ (' Fix what failed and converge again, which starts it.'
+             if billet_upgrade_manifest.candidate_node_active | bool
+             else ' The configuration converged here does not run it.')
+      }}
+
+- name: Say that the rollback leaves the billet node stopped
+  ansible.builtin.debug:
+    msg: "{{ billet_rollback_node_left_stopped }}"
+  when: billet_rollback_node_left_stopped | length > 0
+
 - name: Open the committed ledger to operator commands
   ansible.builtin.file:
     path: "{{ billet_candidate_server_state_dir }}/billet.maintenance"

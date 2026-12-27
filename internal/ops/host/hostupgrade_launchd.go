@@ -12,6 +12,7 @@ import (
 	"github.com/billet-dev/billet/internal/cli"
 
 	"github.com/billet-dev/billet/internal/config"
+	"github.com/billet-dev/billet/internal/durablefile"
 	"github.com/billet-dev/billet/internal/hostupgrade"
 	"github.com/billet-dev/billet/internal/lifeops"
 	"github.com/billet-dev/billet/internal/lifeops/launchd"
@@ -63,8 +64,9 @@ func newLaunchdHost(env cli.Env, cfg *config.Config, cfgPath, staged string,
 	}
 }
 
-// StopNode boots the node agent out and waits for its process, which drains.
-func (h *launchdHost) StopNode(ctx context.Context) error {
+// StopNode boots the node agent out and waits for its process, which always drains: a
+// Mac's node refuses to be set to hand over (#1880).
+func (h *launchdHost) StopNode(ctx context.Context, _ bool) error {
 	_, node := h.agents.Services()
 
 	return h.stop(ctx, node)
@@ -119,10 +121,15 @@ func (h *launchdHost) PrepareImages(ctx context.Context) error {
 // tart pull of an absent image changes nothing a running guest uses, though on a disk with
 // no room tart drops cached images to make some, as it does under the scheduled refresh. A
 // failure is only said, because PrepareImages pulls what is still absent.
-func (h *launchdHost) DownloadImages(ctx context.Context) {
+//
+// NEVER SETTLED: the scheduled refresh can drop an image while the node drains, and asking
+// again boots nothing.
+func (h *launchdHost) DownloadImages(ctx context.Context) bool {
 	if err := h.PrepareImages(ctx); err != nil {
 		fmt.Fprintf(h.env.Stdout, "  the tart images were not all pulled ahead of the stop: %v\n", err)
 	}
+
+	return false
 }
 
 // PreserveCurrent copies what a rollback puts back into the recovery directory.
@@ -166,12 +173,14 @@ func (h *launchdHost) preservedPaths() []string {
 // lives until the last process holding it exits, which is this updater, after
 // it has put a replacement under the same name.
 func (h *launchdHost) HideBinary(_ context.Context) error {
-	if err := os.Remove(installedBinary); err != nil && !os.IsNotExist(err) {
-		return fmt.Errorf("hide %s: %w", installedBinary, err)
-	}
-
-	return nil
+	return hideBinary(durablefile.Installer{}, installedBinary)
 }
+
+// BinaryHidden reports whether the installed executable is gone.
+func (h *launchdHost) BinaryHidden() (bool, error) { return binaryGone(installedBinary) }
+
+// ProveDrained has nothing to ask: a tart pull boots nothing.
+func (h *launchdHost) ProveDrained(context.Context, bool) error { return nil }
 
 // InstallCandidate puts the staged binary in place.
 func (h *launchdHost) InstallCandidate(_ context.Context) error {
