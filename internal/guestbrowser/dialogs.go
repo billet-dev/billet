@@ -88,6 +88,7 @@ func (h *hub) dialogClosed(session string) {
 	}
 
 	h.pages[i].dialog = nil
+	h.pokeLeft()
 	h.tellDialogLocked()
 }
 
@@ -314,20 +315,40 @@ const mouseEvent = "Input.dispatchMouseEvent"
 var buttonBits = map[any]int{"left": 1, "right": 2, "middle": 4, "back": 8, "forward": 16}
 
 // neutralEnd is the end of a press or a touch, made of either's beginning or its end, that is no
-// click and no tap.
+// click of what was pressed and no tap: a button is let go outside the page, since Chrome makes a
+// click of one let go where it was pressed whatever its clickCount (measured 2026-12-26, Chrome 158).
 func neutralEnd(of map[string]any) map[string]any {
 	end := maps.Clone(of)
 
 	switch of["type"] {
 	case "mousePressed":
 		end["type"], end["buttons"], end["clickCount"] = "mouseReleased", 0, 0
+		end["x"], end["y"] = outside, outside
 	case "mouseReleased":
-		end["clickCount"] = 0
+		end["clickCount"], end["x"], end["y"] = 0, outside, outside
 	default:
 		end["type"], end["touchPoints"] = "touchCancel", []any{}
 	}
 
 	return end
+}
+
+// outside is a place left of and above every page.
+const outside = -1
+
+// sendNeutral sends g's end through send, and says whether it was written. A DRAG IS CANCELLED FIRST:
+// Chrome drops one whose button is let go, wherever that is (measured as neutralEnd's was). With no
+// drag going on the cancel does nothing.
+func sendNeutral(send func(string, any) (bool, error), g gesture) bool {
+	if g.method == mouseEvent {
+		if wrote, _ := send("Input.cancelDragging", nil); !wrote { //nolint:errcheck // one not written is owed still
+			return false
+		}
+	}
+
+	wrote, _ := send(g.method, g.end) //nolint:errcheck // one not written is owed still
+
+	return wrote
 }
 
 // settleGestures sends document ev the ends owed to it before p, v's next event, through send, which
@@ -398,4 +419,94 @@ func (h *hub) settleGestures(v *viewer, ev inputTarget, method string, p map[str
 	})
 
 	return settled
+}
+
+// watchLeft ends what is left on a page, whenever a page, a viewer or a dialog may have left one, until
+// ctx ends.
+func (h *hub) watchLeft(ctx context.Context) {
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-h.left:
+		}
+
+		if !h.endLeft(ctx) {
+			sleepCtx(ctx, leftEndRetry)
+			h.pokeLeft()
+		}
+	}
+}
+
+// endLeft ends the presses and touches whose own end will not come: those on a page the view has gone
+// from, whose viewer has forgotten them, those of a viewer who no longer holds input, and one whose end
+// came under a dialog since closed (#2612). A page left thinking a finger is down takes the next touch on it for that finger moving. EACH END IS NO CLICK
+// AND NO TAP. It says whether each was written; a page with a dialog open is asked of again as that closes.
+func (h *hub) endLeft(ctx context.Context) bool {
+	h.lockInput()
+	defer h.unlockInput()
+
+	type leaving struct {
+		ev      inputTarget
+		session string
+		// but is whose gestures there go on, or nil.
+		but *viewer
+	}
+
+	// THE PAGE WANTED AND THE ONE CAST are both watched: they differ for a moment as the view changes.
+	pageLocked := func(g gesture) (leaving, bool) {
+		i := slices.IndexFunc(h.pages, func(p livePage) bool { return p.session == g.session && p.doc == g.doc })
+		if i < 0 || h.pages[i].dialog != nil {
+			return leaving{}, false
+		}
+
+		p := h.pages[i]
+		l := leaving{ev: inputTarget{page: p.target, doc: p.doc}, session: p.session}
+
+		if now, ok := h.currentLocked(); ok && now.session == p.session || h.casting == p.session {
+			l.but = h.holder
+		}
+
+		return l, true
+	}
+
+	var all []leaving
+
+	h.mu.Lock()
+	for _, g := range h.gestures {
+		if l, ok := pageLocked(g); ok && !slices.Contains(all, l) {
+			all = append(all, l)
+		}
+	}
+	h.mu.Unlock()
+
+	ended := true
+
+	for _, l := range all {
+		still := func(g gesture) func() bool {
+			return func() bool {
+				h.mu.Lock()
+				defer h.mu.Unlock()
+
+				now, ok := pageLocked(g)
+
+				return ok && now == l
+			}
+		}
+
+		if !h.settleGestures(l.but, l.ev, "", nil, func(g gesture) bool {
+			// ONE BOUND A COMMAND, so an end is written though its page did not answer the last; and one
+			// written is never sent again, whatever its page answers.
+			return sendNeutral(func(method string, params any) (bool, error) {
+				_, send, done := h.sending(ctx, l.session, l.ev, leftEndBound, still(g))
+				defer done()
+
+				return send(method, params)
+			}, g)
+		}) {
+			ended = false
+		}
+	}
+
+	return ended
 }

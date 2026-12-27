@@ -68,8 +68,13 @@ const (
 	maxCoordinate    = 100_000
 	viewerWriteBound = 10 * time.Second
 	inputCallBound   = 5 * time.Second
-	castCallBound    = 10 * time.Second
-	viewerControl    = 8
+	// leftEndBound is how long the end of what was left on a page is waited for: a page left may
+	// answer nothing, and the input of the page being watched waits behind it. One that could not be
+	// written is tried again leftEndRetry later.
+	leftEndBound  = 250 * time.Millisecond
+	leftEndRetry  = time.Second
+	castCallBound = 10 * time.Second
+	viewerControl = 8
 	// AdmitWait is how long an input connection waits for its first byte before it takes the
 	// input without one, as a billet from before kindHold (#2500) sends none. NEVER SHORTER: a node
 	// already deployed writes the hold within a bound of its own, set under this one.
@@ -248,6 +253,8 @@ type hub struct {
 	cdp  cdpCaller
 	log  *slog.Logger
 	kick chan struct{}
+	// left asks for the presses and touches left on a page to be ended.
+	left chan struct{}
 	// look asks for the focus to be read now, and settle is the one timer that does once the
 	// holder's last touch has settled.
 	look   chan struct{}
@@ -306,7 +313,7 @@ type hub struct {
 func newHub(cdp cdpCaller, log *slog.Logger) *hub {
 	return &hub{cdp: cdp, log: log, early: map[string]*liveDialog{}, signIns: map[string]*signIns{},
 		accounts: map[string]*accountAsk{}, frames: map[string]string{},
-		kick: make(chan struct{}, 1), look: make(chan struct{}, 1), input: make(chan struct{}, 1), viewers: map[*viewer]struct{}{}}
+		kick: make(chan struct{}, 1), left: make(chan struct{}, 1), look: make(chan struct{}, 1), input: make(chan struct{}, 1), viewers: map[*viewer]struct{}{}}
 }
 
 func (h *hub) lockInput()   { h.input <- struct{}{} }
@@ -315,6 +322,15 @@ func (h *hub) unlockInput() { <-h.input }
 func (h *hub) poke() {
 	select {
 	case h.kick <- struct{}{}:
+	default:
+	}
+
+	h.pokeLeft()
+}
+
+func (h *hub) pokeLeft() {
+	select {
+	case h.left <- struct{}{}:
 	default:
 	}
 }
@@ -353,6 +369,7 @@ func (h *hub) castingLocked() (livePage, bool) {
 func (h *hub) castLocked(session string) {
 	h.casting = session
 	h.forgetDocumentLocked()
+	h.pokeLeft()
 
 	// A CAST STARTED IS NO COMMIT: its first frame is taken as it is read (#2155).
 	if i := slices.IndexFunc(h.pages, func(p livePage) bool { return p.session == session }); i >= 0 {
@@ -423,13 +440,14 @@ func (h *hub) touched(v *viewer, reached bool) {
 }
 
 // run keeps the one screencast on the page being watched while anyone watches, and
-// reads its focused field on a loop of its own, until ctx ends. It is the only caller
-// of start and stop, so they never interleave.
+// reads its focused field and ends what is left on a page on loops of their own, until
+// ctx ends. It is the only caller of start and stop, so they never interleave.
 func (h *hub) run(ctx context.Context) {
-	var focus sync.WaitGroup
-	defer focus.Wait()
+	var beside sync.WaitGroup
+	defer beside.Wait()
 
-	focus.Go(func() { h.watchFocus(ctx) })
+	beside.Go(func() { h.watchFocus(ctx) })
+	beside.Go(func() { h.watchLeft(ctx) })
 
 	defer func() {
 		h.mu.Lock()
@@ -1196,25 +1214,65 @@ func (h *hub) dispatch(ctx context.Context, v *viewer, ev inputTarget, method st
 		return
 	}
 
+	cctx, send, done := h.sending(ctx, session, ev, inputCallBound, still)
+	defer done()
+
+	p, _ := params.(map[string]any) //nolint:errcheck // text is no gesture's, and is none here
+
+	if !h.settleGestures(v, ev, method, p, func(g gesture) bool { return sendNeutral(send, g) }) {
+		h.followGesture(v, session, ev, method, params, false)
+
+		return
+	}
+
+	// AN END IS SENT ONLY FOR WHAT GOES ON, which is v's own: any other's has just been given its end.
+	if ends(p) && !h.goesOn(ev, method, p) {
+		return
+	}
+
+	if p != nil {
+		params = h.masked(ev, method, p)
+	}
+
+	wrote, err := send(method, params)
+	reached = wrote && !errors.Is(err, errCDPRefused)
+	h.followGesture(v, session, ev, method, params, reached)
+
+	if errors.Is(err, errCDPNotSent) || errors.Is(context.Cause(cctx), errDialogOpened) {
+		return
+	}
+
+	if err != nil {
+		// THE EVENT IS NOT NAMED: it is what someone typed.
+		h.log.Info("an input event was not delivered")
+	}
+}
+
+// sending begins the writing of input to document ev in session, within bound and while still: it
+// answers the context its writes have, how each is sent, and what ends it. Under the input lock.
+func (h *hub) sending(ctx context.Context, session string, ev inputTarget, bound time.Duration, still func() bool) (
+	context.Context, func(string, any) (bool, error), func(),
+) {
 	// CHECKED AGAIN WHEN IT IS WRITTEN: a commit the engine read while the event waited
 	// for the pipe has made it the last document's.
-	cctx, cancel := context.WithTimeout(ctx, inputCallBound)
-	defer cancel()
+	cctx, cancel := context.WithTimeout(ctx, bound)
 
 	// AN EVENT THAT OPENS A DIALOG IS ANSWERED BY CHROME ONLY ONCE THE DIALOG IS: its wait ends when
 	// the dialog opens, so the input lock is free for the person's answer.
 	cctx, asked := context.WithCancelCause(cctx)
-	defer asked(nil)
 
 	h.mu.Lock()
 	h.dispatching, h.asked = session, asked
 	h.mu.Unlock()
 
-	defer func() {
+	done := func() {
 		h.mu.Lock()
 		h.dispatching, h.asked = "", nil
 		h.mu.Unlock()
-	}()
+
+		asked(nil)
+		cancel()
+	}
 
 	// send says whether the event was written, whatever became of its reply: still is asked as it is.
 	send := func(method string, params any) (bool, error) {
@@ -1252,39 +1310,7 @@ func (h *hub) dispatch(ctx context.Context, v *viewer, ev inputTarget, method st
 		return wrote, err
 	}
 
-	p, _ := params.(map[string]any) //nolint:errcheck // text is no gesture's, and is none here
-
-	if !h.settleGestures(v, ev, method, p, func(g gesture) bool {
-		wrote, _ := send(g.method, g.end) //nolint:errcheck // one not written is owed still
-
-		return wrote
-	}) {
-		h.followGesture(v, session, ev, method, params, false)
-
-		return
-	}
-
-	// AN END IS SENT ONLY FOR WHAT GOES ON, which is v's own: any other's has just been given its end.
-	if ends(p) && !h.goesOn(ev, method, p) {
-		return
-	}
-
-	if p != nil {
-		params = h.masked(ev, method, p)
-	}
-
-	wrote, err := send(method, params)
-	reached = wrote && !errors.Is(err, errCDPRefused)
-	h.followGesture(v, session, ev, method, params, reached)
-
-	if errors.Is(err, errCDPNotSent) || errors.Is(context.Cause(cctx), errDialogOpened) {
-		return
-	}
-
-	if err != nil {
-		// THE EVENT IS NOT NAMED: it is what someone typed.
-		h.log.Info("an input event was not delivered")
-	}
+	return cctx, send, done
 }
 
 // serveLive answers viewers on l until ctx ends: on InputPort with input true, on
