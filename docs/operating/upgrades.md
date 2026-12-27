@@ -8,6 +8,16 @@ The rule underneath all of it: **no ordinary update terminates a running job.** 
 
 Nothing. A deployment that says nothing in `release:` follows the signed `stable` channel and updates itself: within an hour of the channel advancing, the control plane records a rollout to that release, the scheduled updater on each controller host upgrades the controller, the coordinator converges every node, and the daily image refresh on each node takes up the guest image published for it. `billet rollout status` says where it has got to, and `billet status` reports every host's release beside its protocol.
 
+**Take a backup before an upgrade you start by hand, and whenever you know one is coming.** On SQLite the upgrade copies the ledger itself while the control plane is stopped. On PostgreSQL it copies nothing, so your last backup is all there is to go back to, and the packaged timer takes one a day:
+
+```
+systemctl start billet-backup.service       # as root on the control plane
+journalctl -u billet-backup.service -n 20    # names the archive it wrote
+systemctl list-timers billet-backup.timer    # when the daily one runs next
+```
+
+The first command must succeed. On PostgreSQL, the archive it names must also hold `ledger/billet.pgdump`: without it, the backup cannot bring the ledger back.
+
 Three things make that safe to leave alone. A rollout drains every host for as long as its work takes and never ends a job. A candidate is verified before it is committed and rolled back when it is not. And the ledger refuses to be served by a release older than the newest that has served it, so an unattended update cannot go backwards (see [Downgrades](#downgrades)).
 
 To turn it off:
@@ -123,6 +133,8 @@ Each phase is its own transaction, so a control plane that restarts partway thro
 `installing` is reachable only from `ready_to_install`, and `committed` only from `verifying`. Those two constraints are asserted structurally in the code, because they are what stop a binary being replaced under a running job and a host being recorded as converged without anything having checked it.
 
 ## When a host fails
+
+[When an upgrade fails](failed-upgrade.md) has the steps to follow on a host where one did: how to tell what happened, how to stop the retries, and how to go forward or back. This section says what billet does by itself and why.
 
 A failed candidate rolls back automatically: the ledger snapshot goes back first (the old binary refuses a schema it has never heard of, so restoring the binary first produces a control plane that will not start), then the binary, units and configuration, then the services come back and are proved to stay up. Before the snapshot is put back, the write-ahead log and shared-memory index a candidate killed with the ledger open leaves beside it (`billet.db-wal`, `billet.db-shm`) are removed and proved gone (#1557): SQLite replays a log onto whatever file has its name, and a snapshot restored beside a killed candidate's log read as malformed, and was then overwritten with the candidate's pages by the old release's first open (measured with v0.58.0, 2026-12-05). An operator command that opened the ledger before the upgrade and is still running after the rollback has its next write refused, naming the replaced ledger, rather than made to the file that was replaced (#2467); check what the ledger holds, then run it again. The host role puts the ledger back the same way, and then replaces every other entry of the server's directory but its fence and its locks.
 
@@ -448,7 +460,7 @@ If it really is gone — the machine was decommissioned, the disk failed, it is 
 billet nodes decommission <node>
 ```
 
-This refuses while the host still holds any lease — that one is not overridable, because a decommissioned host is excluded from what every tier's floor believes is already met while its capacity stays charged either way. `billet leases release --force` is how an operator settles a lease for a machine that is never coming back.
+This refuses while the host still holds any lease — that one is not overridable, because a decommissioned host is excluded from what every tier's floor believes is already met while its capacity stays charged either way. `billet leases release --force` is how an operator settles a lease for a machine that is never coming back, once [the machine that ran the job has ended](troubleshooting.md#before-you-force-a-release).
 
 Reachability is different. It refuses a host billet can still talk to, and `--force` overrides that — but the exclusion is then recorded as **UNPROVEN**, permanently, and every later drain and `billet status` say so rather than reporting the fleet clear. That is the difference between billet knowing a machine is idle and an operator asserting it.
 
