@@ -923,6 +923,64 @@ func TestAListedOpenLeaseIsNotTakenUp(t *testing.T) {
 	}
 }
 
+// A SWEEP READS A COPY OF WHAT WAS UNACCOUNTED FOR, since a drain tends on another goroutine and forgets
+// one its backend says is gone: a map read as another goroutine writes it ends the process. The drain's
+// tend runs here between the sweep's unlock and its read, so a map the two share has lost the job by
+// then, and the sweep, whose list shows that job, would no longer hold a drain for it.
+func TestATendInTheMiddleOfASweepTakesNothingFromIt(t *testing.T) {
+	t.Parallel()
+
+	_, _, r, lease := leftBehind(t, config.ProviderDocker)
+	r.unlisted.untold = map[string]error{lease.ID: errUnheld}
+
+	// WHAT THE LIST COULD NOT PROVE ENDED IS SAID AFTER THE UNLOCK and before the read.
+	met, tended := false, false
+	r.log = slog.New(&onRecord{Handler: slog.DiscardHandler, run: func() {
+		if met {
+			return
+		}
+		met = true
+
+		done := make(chan error, 1)
+		go func() { done <- r.Tend(t.Context()) }()
+
+		if err := <-done; err != nil {
+			t.Errorf("Tend: %v", err)
+		}
+
+		tended = !r.unheld(lease.ID)
+	}})
+
+	listed := []*provider.Instance{{ID: "one", Name: provider.InstanceName(lease.ID), Running: true}}
+	unproved := map[string]error{provider.InstanceName(strings.Repeat("b", len(lease.ID))): errJailGone}
+
+	if _, _, err := r.accounted(t.Context(), listed, unproved); err != nil {
+		t.Fatalf("accounted: %v", err)
+	}
+
+	if !tended {
+		t.Fatal("the drain's tend did not forget the job in the middle of the sweep, so nothing met")
+	}
+
+	if !r.unheld(lease.ID) {
+		t.Error("the sweep lost a job its list shows to a tend that ran as it read")
+	}
+}
+
+// onRecord runs run at each record and keeps none.
+type onRecord struct {
+	slog.Handler
+	run func()
+}
+
+func (h *onRecord) Enabled(context.Context, slog.Level) bool { return true }
+
+func (h *onRecord) Handle(context.Context, slog.Record) error {
+	h.run()
+
+	return nil
+}
+
 // A WORKSPACE NO LIST SHOWS IS REPORTED AND NOT WAITED FOR (ADR-017): it outlives this process as one its
 // list shows does, and a drain that waited for it would wait until its owner ended it.
 func TestADrainDoesNotWaitForAWorkspaceNoListShows(t *testing.T) {
