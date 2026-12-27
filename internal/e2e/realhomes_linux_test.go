@@ -841,11 +841,14 @@ func removeRealHome(t *testing.T, homes realHomes, name string) error {
 		return fmt.Errorf("home %s: read its snapshots: %w", name, err)
 	}
 
+	// EVERY ONE JUDGED BEFORE ANY GOES, so a home that is left is left whole.
 	for _, s := range snapshots {
 		if !strings.HasPrefix(s.Name, "billet-guard-") {
 			return fmt.Errorf("home %s is left: it holds a snapshot %q, which billet never takes", name, s.Name)
 		}
+	}
 
+	for _, s := range snapshots {
 		if _, err := run("snapshot", "rm", homes.cfg.FS, name, s.Name); err != nil {
 			return err
 		}

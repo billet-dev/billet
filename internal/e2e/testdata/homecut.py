@@ -57,11 +57,12 @@ def judge(where, at, lasts, kept):
         with open("%s/homecut.%s.record" % (where, way)) as f:
             rows = [r.split() for r in f]
         with open("%s/%s" % (where, way)) as f:
-            there = [r.strip() for r in f]
+            # WITH ITS NEWLINE, so a last line cut short is not read as whole.
+            there = list(f)
         held = set(there)
         saved = [r for r in rows if r[3] == "ok"]
         # BY WHEN ITS SAVE ANSWERED: until then nothing told the writer it was saved.
-        gone = [r for r in saved if "%s %s" % (way, r[0]) not in held]
+        gone = [r for r in saved if "%s %s\n" % (way, r[0]) not in held]
         lost = [float(r[2]) - at for r in gone]
         said[way] = {
             "saved": len(saved),
@@ -73,7 +74,7 @@ def judge(where, at, lasts, kept):
             "longest": round(max((float(r[2]) - float(r[1]) for r in rows), default=0), 1),
             # BEGUN AFTER THE CUT ENDED, AND IN THE HOME: the writer goes on.
             "saved_after": sum(
-                1 for r in saved if float(r[1]) - at > lasts and "%s %s" % (way, r[0]) in held
+                1 for r in saved if float(r[1]) - at > lasts and "%s %s\n" % (way, r[0]) in held
             ),
             "duplicate": len(there) - len(held),
             # WHICH THEY WERE, [line, begun, answered]: a line under way through the cut, or the

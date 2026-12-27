@@ -20,6 +20,7 @@ import (
 	"github.com/billet-dev/billet/internal/api/apiwire"
 	"github.com/billet-dev/billet/internal/cli"
 	"github.com/billet-dev/billet/internal/config"
+	"github.com/billet-dev/billet/internal/nodeapi"
 	"github.com/billet-dev/billet/internal/provider"
 	"github.com/billet-dev/billet/internal/workspace"
 	"github.com/billet-dev/billet/internal/workspacenet"
@@ -794,8 +795,12 @@ func removalsDuringACut(t *testing.T, ts *taskStack, env cli.Env, g cutGuest) {
 
 	// NEVER RECORDED AS SAVED (#1316): a later resume is refused on this record.
 	why := workspaceIn(t, ts.stack, g.ws.ID).HomeUnsettled
-	if why == "" {
+	switch why {
+	case "":
 		t.Errorf("%s was discarded with its home cut off, and its home is recorded as settled", g.ws.Name)
+	case nodeapi.HomePending:
+		// WRITTEN BEFORE THE NODE WAS ASKED, so it is no answer to what became of the home.
+		t.Errorf("%s was discarded with its home cut off, and what its node said of the home is not recorded", g.ws.Name)
 	}
 
 	t.Logf("MEASURED: the discard recorded the home as unsettled for %q", why)
