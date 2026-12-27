@@ -371,13 +371,6 @@ func (r *gapRecovery) placed(tier string) bool {
 	return r.place == tier
 }
 
-func (r *gapRecovery) hasPlace() bool {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-
-	return r.place != ""
-}
-
 // takesPlace has the first tier not tried that room could give the runner wait for it in the
 // ordinary order, and returns that tier, or none, and whether it did not before. Any other gives
 // its place up, and is woken to, since its record there holds other tiers back until it reconciles.
@@ -683,18 +676,15 @@ func (r *gapRecovery) recover(ctx context.Context, tried map[string]bool) bool {
 		said  bool
 		short time.Time // when no tier first had room to spare, since the last try
 		spoke time.Time // when fill's lack of a turn was last said
-		quiet time.Time // until when a job's runner is waited for, since the last try
 		stuck bool      // whether it was said that no tier is left that room could serve
 	)
 
-	for {
-		if quiet.IsZero() {
-			quiet = time.Now().Add(gapQuietPatience)
-		}
+	// IN ALL, not every round, which would stretch how long the recovery gives way.
+	quiet := time.Now().Add(gapQuietPatience)
 
-		// A JOB'S RUNNER THAT MAY STILL LISTEN is waited for before every round, for a time in all.
-		// NOT WHILE A TIER HAS A PLACE, which holds room back from others and so is always asked.
-		if !r.hasPlace() && !r.awaitQuiet(ctx, quiet) {
+	for {
+		// A JOB'S RUNNER THAT MAY STILL LISTEN is waited for first.
+		if !r.awaitQuiet(ctx, quiet) {
 			return false
 		}
 
@@ -725,7 +715,7 @@ func (r *gapRecovery) recover(ctx context.Context, tried map[string]bool) bool {
 			}
 
 			tried[label] = true
-			short, quiet = time.Time{}, time.Time{}
+			short = time.Time{}
 			r.leavesPlace()
 
 			r.log.Info("started one runner to release jobs GitHub may have stopped assigning while this control "+
@@ -804,10 +794,6 @@ func (r *gapRecovery) recover(ctx context.Context, tried map[string]bool) bool {
 func (r *gapRecovery) exhausted(tried map[string]bool) bool {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-
-	if r.released {
-		return false
-	}
 
 	for label, t := range r.tiers {
 		if t.opened && !tried[label] {

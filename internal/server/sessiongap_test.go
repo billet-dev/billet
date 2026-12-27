@@ -877,48 +877,82 @@ func TestAFailedTryHoldsItsRoomUntilItsMachineIsGone(t *testing.T) {
 	})
 }
 
-// EVERY TIER TRIED AND FAILED IS SAID ONCE, with what to do.
+// EVERY TIER TRIED AND FAILED IS SAID ONCE, with what to do, and at once: a tier with no session
+// has none to be tried on.
 func TestARecoveryThatFailedEverywhereSaysWhatToDo(t *testing.T) {
 	t.Parallel()
 
-	synctest.Test(t, func(t *testing.T) {
-		w := newGapWorld(t)
-		w.fails[gapSmall], w.fails[gapLarge] = errNoMachine, errNoMachine
-		w.run(t)
-		passes(time.Hour)
+	for name, c := range map[string]struct {
+		smallOpens time.Duration
+		want       []string
+	}{
+		"both with sessions": {want: []string{gapSmall, gapLarge}},
+		"one with none yet":  {smallOpens: 3 * time.Hour, want: []string{gapLarge}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
 
-		if got := w.startedTiers(); !slices.Equal(got, []string{gapSmall, gapLarge}) {
-			t.Errorf("started %v, want each tier tried once", got)
-		}
-		if n := w.said("queue any one job in the organization to release them"); n != 1 {
-			t.Errorf("said what to do %d times, want once", n)
-		}
-	})
+			synctest.Test(t, func(t *testing.T) {
+				w := newGapWorld(t)
+				w.fails[gapSmall], w.fails[gapLarge] = errNoMachine, errNoMachine
+				w.openAfter[gapSmall] = c.smallOpens
+				w.run(t)
+				passes(gapOpenPatience + time.Minute)
+
+				for _, when := range []string{"at once", "an hour later"} {
+					if got := w.startedTiers(); !slices.Equal(got, c.want) {
+						t.Errorf("%s: started %v, want each tier with a session tried once", when, got)
+					}
+					if n := w.said("queue any one job in the organization to release them"); n != 1 {
+						t.Errorf("%s: said what to do %d times, want once", when, n)
+					}
+
+					passes(time.Hour)
+				}
+			})
+		})
+	}
 }
 
 // SO IS ONE THAT FAILED WHERE NO HOST COULD TAKE THE REST, which are never tried.
 func TestATierThatCanNeverBeTriedDoesNotHideAFailure(t *testing.T) {
 	t.Parallel()
 
-	synctest.Test(t, func(t *testing.T) {
-		w := newGapWorld(t)
-		w.fails[gapSmall], w.tiers[0].Node = errNoMachine, "a-host-that-is-gone"
-		w.run(t)
-		passes(gapGivesWay)
+	for name, c := range map[string]struct {
+		gone []int
+		want []string
+		said int
+	}{
+		"one of two":              {gone: []int{0}, want: []string{gapSmall}, said: 1},
+		"both, so none was tried": {gone: []int{0, 1}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
 
-		if n := w.said("nothing to release them"); n != 0 {
-			t.Errorf("gave up %d times while a host might yet come back", n)
-		}
+			synctest.Test(t, func(t *testing.T) {
+				w := newGapWorld(t)
+				w.fails[gapSmall] = errNoMachine
+				for _, n := range c.gone {
+					w.tiers[n].Node = "a-host-that-is-gone"
+				}
+				w.run(t)
+				passes(gapGivesWay)
 
-		passes(time.Hour)
+				if n := w.said("nothing to release them"); n != 0 {
+					t.Errorf("gave up %d times while a host might yet come back", n)
+				}
 
-		if got := w.startedTiers(); !slices.Equal(got, []string{gapSmall}) {
-			t.Errorf("started %v, want the one tier with a host tried once", got)
-		}
-		if n := w.said("nothing to release them"); n != 1 {
-			t.Errorf("said that nothing will release the jobs %d times, want once", n)
-		}
-	})
+				passes(time.Hour)
+
+				if got := w.startedTiers(); !slices.Equal(got, c.want) {
+					t.Errorf("started %v, want %v", got, c.want)
+				}
+				if n := w.said("nothing to release them"); n != c.said {
+					t.Errorf("said %d times that a runner failed and nothing will release the jobs, want %d", n, c.said)
+				}
+			})
+		})
+	}
 }
 
 // A RESTART IN THE MIDDLE GOES ON WITH THE SAME RECOVERY.
@@ -1876,6 +1910,41 @@ func TestAPlacedTierThatStopsAnswering(t *testing.T) {
 	}
 }
 
+// LAUNCHES THAT COME TO NOTHING ARE WAITED FOR FIVE MINUTES IN ALL, so they do not stretch the ten
+// for which the recovery gives way.
+func TestOtherLaunchesDoNotStretchTheWait(t *testing.T) {
+	t.Parallel()
+
+	synctest.Test(t, func(t *testing.T) {
+		ctx, stop := context.WithCancel(t.Context())
+		r := newGapRecovery(slog.New(slog.DiscardHandler), "acme", []config.Tier{tier("a")}, nil)
+		r.sessionOpened("a", 1, time.Now(), func() { go r.declines("a", true) }, nil)
+		r.launchBegan("hangs")
+
+		done := make(chan struct{})
+		go func() {
+			defer close(done)
+			r.run(ctx)
+		}()
+		defer func() {
+			stop()
+			<-done
+		}()
+
+		time.Sleep(gapQuietPatience + gapGivesWay - gapInspectEvery)
+
+		if r.placed("a") {
+			t.Fatal("the tier took a place before ten minutes without room")
+		}
+
+		time.Sleep(gapRetryEvery)
+
+		if !r.placed("a") {
+			t.Error("the tier has no place ten minutes after it was first refused room")
+		}
+	})
+}
+
 // A PLACED TIER IS ASKED WHATEVER ELSE RUNS, since its place holds room back from others.
 func TestAPlacedTierIsAskedWhileALaunchHangs(t *testing.T) {
 	t.Parallel()
@@ -1909,6 +1978,61 @@ func TestAPlacedTierIsAskedWhileALaunchHangs(t *testing.T) {
 			if !r.wants("a") {
 				t.Fatal("the placed tier was not asked while another launch hung")
 			}
+		}
+	})
+}
+
+// A RELEASE ENDS THE PLACE, which would go on holding room back for a runner nobody needs.
+func TestAReleaseGivesUpThePlace(t *testing.T) {
+	t.Parallel()
+
+	synctest.Test(t, func(t *testing.T) {
+		r := newGapRecovery(slog.New(slog.DiscardHandler), "acme", []config.Tier{tier("a")}, nil)
+		r.sessionOpened("a", 1, time.Now(), func() { go r.declines("a", true) },
+			inspectorFunc(func(string) (RunnerState, error) { return RunnerState{Present: true, Online: true}, nil }))
+
+		done := make(chan struct{})
+		go func() {
+			defer close(done)
+			r.run(t.Context())
+		}()
+
+		time.Sleep(gapGivesWay + 2*gapRetryEvery)
+
+		if !r.placed("a") {
+			t.Fatal("the tier took no place after ten minutes without room")
+		}
+
+		r.launchBegan("a job's")
+		r.launchOver("a", "a job's", true)
+		<-done
+
+		if r.placed("a") {
+			t.Error("a target that was released still waits for a runner")
+		}
+	})
+}
+
+// AN ANSWER ABOUT A RUNNER THAT CAME WHILE A SESSION OPENED is no release of that session's jobs.
+func TestASessionOpenedWhileGitHubAnswersIsOwed(t *testing.T) {
+	t.Parallel()
+
+	synctest.Test(t, func(t *testing.T) {
+		r := newGapRecovery(slog.New(slog.DiscardHandler), "acme", []config.Tier{tier("a"), tier("b")}, nil)
+		r.sessionOpened("a", 1, time.Now(), func() {}, inspectorFunc(func(string) (RunnerState, error) {
+			r.sessionOpened("b", 2, time.Now(), func() {}, nil)
+
+			return RunnerState{Present: true, Online: true}, nil
+		}))
+		r.launchBegan("a job's")
+		r.launchOver("a", "a job's", true)
+		r.look(t.Context())
+
+		if r.opened() != 2 {
+			t.Fatal("the job's runner was not looked at, so no session opened meanwhile")
+		}
+		if owed, _ := r.owes("b"); !owed {
+			t.Error("a session that opened while GitHub answered was settled by a runner older than it")
 		}
 	})
 }
