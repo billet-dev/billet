@@ -236,7 +236,8 @@ func TestAPortNothingAnswersAtIsAskedAgainWithinItsBound(t *testing.T) {
 
 	e := NewEngine(Config{MicroVM: true, Launches: t.TempDir(), DevToolsPort: port})
 
-	ctx, cancel := context.WithTimeout(t.Context(), 600*1e6)
+	// LONG ENOUGH FOR A STARVED RUNNER'S FIRST REFUSAL: a bound that ends before one is no answer.
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 	defer cancel()
 
 	if err := e.provePort(ctx, &browser{cdp: f.conn}); !errors.Is(err, errNotListening) || !errors.Is(err, context.DeadlineExceeded) {
@@ -467,14 +468,28 @@ func TestALateListenerIsProvedAndAGarbledOneRefusedAtOnce(t *testing.T) {
 	port, open := heldPort(t)
 
 	f := newFakeChrome(t)
-	closed := answerPipe(t, f, pipeTarget)
+	proving := make(chan struct{})
+	closed := answerPipe(t, f, pipeTarget, func() { close(proving) })
 	b := &browser{cdp: f.conn}
 
 	const late = 300 * time.Millisecond
 
-	listening := make(chan error, 1)
+	listening, done := make(chan error, 1), make(chan struct{})
+
+	t.Cleanup(func() { <-done })
 
 	go func() {
+		defer close(done)
+
+		// LATE FROM THE PROOF'S OWN START, however slow this test was to it.
+		select {
+		case <-proving:
+		case <-t.Context().Done():
+			listening <- t.Context().Err()
+
+			return
+		}
+
 		time.Sleep(late)
 
 		lateL, err := open()
