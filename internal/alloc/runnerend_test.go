@@ -73,6 +73,13 @@ func TestARunnersEndIsWrittenOnce(t *testing.T) {
 		t.Errorf("recording on a lease that is gone = %v, want nil", err)
 	}
 
+	var rows int
+	if err := a.db.View(t.Context(), func(q querier) error {
+		return q.QueryRowContext(t.Context(), `SELECT COUNT(*) FROM lease_runner_ends`).Scan(&rows)
+	}); err != nil || rows != 1 {
+		t.Errorf("%d leases have a proof (%v), want the one that is there", rows, err)
+	}
+
 	if _, err := a.RunnerEndOf(t.Context(), "no-such-lease"); !errors.Is(err, ErrLeaseNotFound) {
 		t.Errorf("reading a lease that is gone = %v, want ErrLeaseNotFound", err)
 	}

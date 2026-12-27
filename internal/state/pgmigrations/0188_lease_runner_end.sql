@@ -5,13 +5,11 @@
 -- Everything between the markers below is PUBLISHED BYTES; the prose is not.
 
 -- +billet:statement
-ALTER TABLE leases ADD COLUMN runner_end text NOT NULL DEFAULT '';
--- +billet:end
-
--- +billet:statement
-ALTER TABLE leases ADD COLUMN runner_end_id bigint NOT NULL DEFAULT 0;
--- +billet:end
-
--- +billet:statement
-ALTER TABLE leases ADD COLUMN runner_ended_at text NOT NULL DEFAULT '';
+CREATE TABLE lease_runner_ends (
+	lease_id  text PRIMARY KEY CHECK (lease_id <> ''),
+	cause     text NOT NULL CHECK (cause IN ('completed', 'removed')),
+	runner_id bigint NOT NULL CHECK (runner_id >= 0),
+	ended_at  text NOT NULL CHECK (ended_at <> ''),
+	CHECK (cause = 'completed' OR runner_id > 0)
+);
 -- +billet:end

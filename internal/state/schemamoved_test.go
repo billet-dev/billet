@@ -17,9 +17,7 @@ const newestMigration = 188
 
 // undoLeaseRunnerEnd is what migration 188 added, taken back with its record.
 var undoLeaseRunnerEnd = []string{
-	`ALTER TABLE leases DROP COLUMN runner_ended_at`,
-	`ALTER TABLE leases DROP COLUMN runner_end_id`,
-	`ALTER TABLE leases DROP COLUMN runner_end`,
+	`DROP TABLE lease_runner_ends`,
 	`DELETE FROM schema_migrations WHERE version = 188`,
 }
 

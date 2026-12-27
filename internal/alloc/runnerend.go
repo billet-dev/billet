@@ -47,7 +47,7 @@ func (a *Allocator) RecordRunnerEnd(ctx context.Context, leaseID, cause string, 
 
 	return a.db.Tx(ctx, func(tx *sql.Tx) error {
 		if err := state.WriteQueries(tx).RecordLeaseRunnerEnd(ctx, ledgerdb.RecordLeaseRunnerEndParams{
-			RunnerEnd: cause, RunnerEndID: runnerID, RunnerEndedAt: ts(a.now()), ID: leaseID,
+			Cause: cause, RunnerID: runnerID, EndedAt: ts(a.now()), LeaseID: leaseID,
 		}); err != nil {
 			return fmt.Errorf("alloc: record that the runner of lease %s is over: %w", leaseID, err)
 		}
@@ -71,7 +71,7 @@ func (a *Allocator) RunnerEndOf(ctx context.Context, leaseID string) (RunnerEnd,
 			return fmt.Errorf("alloc: read whether the runner of lease %s is over: %w", leaseID, err)
 		}
 
-		out = RunnerEnd{Cause: row.RunnerEnd, RunnerID: row.RunnerEndID, At: parseStamp(row.RunnerEndedAt)}
+		out = RunnerEnd{Cause: row.Cause, RunnerID: row.RunnerID, At: parseStamp(row.EndedAt)}
 
 		return nil
 	})
