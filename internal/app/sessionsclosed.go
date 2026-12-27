@@ -37,6 +37,8 @@ type sessionClosedJSON struct {
 	Tier       string    `json:"tier"`
 	ScaleSetID int64     `json:"scale_set_id"`
 	ClosedAt   time.Time `json:"closed_at"`
+	Owed       bool      `json:"owed,omitempty"`
+	Runner     string    `json:"runner,omitempty"`
 }
 
 func (s sessionsClosed) LastClosed() ([]server.ClosedSession, error) {

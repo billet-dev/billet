@@ -629,6 +629,26 @@ func (q *admissionQueue) readHold(tier string, candidates []alloc.HoldCandidate,
 	q.planHolds()
 }
 
+// wanted reports whether any other tier waits for room this one's purchase could take, however
+// lately it was refused and whether or not it holds the line: for a purchase no job is waiting
+// for, which gives way to every one that is.
+func (q *admissionQueue) wanted(tier string, where alloc.TierAdmission) bool {
+	if q == nil {
+		return false
+	}
+
+	q.mu.Lock()
+	defer q.mu.Unlock()
+
+	for label := range q.waiting {
+		if label != tier && competes(where, q.waiting[label].where) {
+			return true
+		}
+	}
+
+	return false
+}
+
 // competes reports whether a buyer contends with a waiter for the same room.
 //
 // THREE WAYS TO COMPETE, and the last two are easy to miss: they share a host
