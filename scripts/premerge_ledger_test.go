@@ -72,7 +72,8 @@ func TestThePreMergeGateTestsTheLedgerOnPostgreSQLWhenItChanged(t *testing.T) {
 		return m[1]
 	}
 
-	for _, changed := range []string{"internal/state/migrations/999_x.sql", "internal/state/queries/x.sql", "internal/alloc/x.go"} {
+	for _, changed := range []string{"internal/state/migrations/999_x.sql", "internal/state/queries/x.sql", "internal/alloc/x.go",
+		"internal/server/x_test.go"} {
 		t.Run("a change to "+changed, func(t *testing.T) {
 			t.Parallel()
 
@@ -100,7 +101,7 @@ func TestThePreMergeGateTestsTheLedgerOnPostgreSQLWhenItChanged(t *testing.T) {
 				"docker" + argv("exec", name, "pg_isready", "-q", "-h", "127.0.0.1", "-U", "billet", "-d", "billet"),
 				"docker" + argv("port", name, "5432/tcp"),
 				"go dsn=" + dsn + " ledger=" + argv("test", "-count=1", "-timeout", "35m", "./internal/state/"),
-				"go dsn=" + dsn + " ledger=postgres" + argv("test", "-count=1", "-timeout", "20m", "./internal/alloc/"),
+				"go dsn=" + dsn + " ledger=postgres" + argv("test", "-count=1", "-timeout", "20m", "./internal/alloc/", "./internal/server/"),
 				"docker" + argv("rm", "-f", "-v", name),
 			}
 			if !slices.Equal(got, want) {

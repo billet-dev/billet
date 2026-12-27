@@ -67,6 +67,8 @@ type fleet struct {
 	vcpu   map[string]int
 	memory map[string]config.ByteSize
 	macOS  map[string]int
+	// uncharged is each host's memory less its charges alone, before its guard.
+	uncharged map[string]config.ByteSize
 	// rows are the hosts measured, read once per question: every tier's
 	// candidates, the asking tier's and each floor's, are filtered from them
 	// rather than read from the ledger again.
@@ -155,6 +157,8 @@ func (a *Allocator) fleetResources(ctx context.Context, tx querier) (*fleet, err
 		memory: make(map[string]config.ByteSize, len(nodes)),
 		macOS:  make(map[string]int, len(nodes)),
 		rows:   nodes,
+
+		uncharged: make(map[string]config.ByteSize, len(nodes)),
 	}
 
 	// ONE QUERY FOR THE WHOLE FLEET, not two per host.
@@ -188,6 +192,7 @@ func (a *Allocator) fleetResources(ctx context.Context, tx querier) (*fleet, err
 
 		f.vcpu[n.name] = n.vcpu - u.VCPU
 		f.memory[n.name] = n.memory - u.Memory
+		f.uncharged[n.name] = f.memory[n.name]
 		f.macOS[n.name] = a.macOSLimit(n.name) - u.MacOS
 
 		// A GUARDED HOST IS ALSO HELD TO WHAT IT HAS AVAILABLE NOW (#754), here

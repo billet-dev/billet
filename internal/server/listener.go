@@ -327,8 +327,14 @@ type Listener struct {
 	// capacity for at its last reconciliation, demandKnown that it could be
 	// counted, and demandAt when. Guarded by mu; reported, never scheduled on.
 	waitingFor  int
+	borrowedFor int // runners of another tier that cover some of it since a runs_on swap
 	demandKnown bool
 	demandAt    time.Time
+	// countedAt is when GitHub gave the statistics waitingFor was counted from, guarded by
+	// mu, and statisticsAt when it gave those in hand, the loop's own and zero once a
+	// delivery has made them old. Reported alone.
+	countedAt    time.Time
+	statisticsAt time.Time
 	// answeredAt is when GitHub last answered this tier's poll with nothing new
 	// (dateEmptyAnswer). Guarded by mu; reported, never scheduled on.
 	answeredAt time.Time
@@ -482,7 +488,15 @@ type Listener struct {
 	// its own teardown on the same goroutine (destroyAll reads it only when not
 	// forcing, which is that teardown's call).
 	restartHandoff bool
-	handingOff     bool
+	// registries finds the registry of another target this control plane serves, or nil.
+	registries func(target string) RunnerRegistry
+	// outOfReach is since when a retiring member's node could not be asked, by lease; zero once that
+	// was said. Under mu.
+	outOfReach map[string]time.Time
+	// gone is the leases of retiring members whose machine is proved gone, until their rows are
+	// forgotten. Under mu.
+	gone       map[string]bool
+	handingOff bool
 
 	// leadershipLost answers whether this process has stopped being this
 	// deployment's controller. Nil outside the control plane; see
@@ -905,7 +919,7 @@ func (l *Listener) Run(ctx context.Context) error {
 
 	// A restart does not replay messages for work already assigned, so a listener
 	// that waits to be told about a backlog sits idle in front of one.
-	l.observed, l.observedStale = l.session.Statistics(), false
+	l.observed, l.observedStale, l.statisticsAt = l.session.Statistics(), false, l.clock()
 	l.reportOrphanedBacklog()
 	if l.observed != nil {
 		if err := l.reconcilePool(ctx, l.observed.TotalAssignedJobs); err != nil {
@@ -1190,7 +1204,7 @@ func (l *Listener) Run(ctx context.Context) error {
 
 			switch {
 			case delivered:
-				l.observedStale = true
+				l.observedStale, l.statisticsAt = true, time.Time{}
 				l.undate()
 			case errors.Is(err, ErrNoMessage) && withdrawnWhenSent && l.observed != nil && !l.observedStale:
 				l.observedAt = l.clock()

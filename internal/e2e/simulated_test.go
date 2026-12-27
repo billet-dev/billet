@@ -40,6 +40,8 @@ type gatedProvider struct {
 	inventoryReads atomic.Int64
 
 	mu sync.Mutex
+	// launched is the name of every instance asked for, whatever became of it.
+	launched []string
 	// hold, when set, is what a Destroy waits on before delegating; entered is
 	// signalled once when a Destroy reaches the gate.
 	hold    chan struct{}
@@ -71,9 +73,46 @@ type gatedProvider struct {
 	failLists   atomic.Int64
 	failedLists atomic.Int64
 
+	// launchErr, when set, is what every Launch answers, after its compute started where
+	// launchStarts, both under mu.
+	launchErr    error
+	launchStarts bool
+
 	// browserEgress is each browser session's egress as its node asked the backend for it,
 	// by instance name, under mu.
 	browserEgress map[string]*egress.Policy
+}
+
+// Launch records the instance asked for, and launches it unless failLaunch says it fails.
+func (g *gatedProvider) Launch(ctx context.Context, spec provider.Spec) (*provider.Instance, error) {
+	g.mu.Lock()
+	g.launched = append(g.launched, spec.Name)
+	failed, starts := g.launchErr, g.launchStarts
+	g.mu.Unlock()
+
+	if failed != nil && !starts {
+		return nil, failed
+	}
+
+	inst, err := g.Provider.Launch(ctx, spec)
+	if failed != nil && err == nil {
+		return nil, failed
+	}
+
+	return inst, err
+}
+
+// launches answers how many times each instance was asked for.
+func (g *gatedProvider) launches() map[string]int {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+
+	n := make(map[string]int, len(g.launched))
+	for _, name := range g.launched {
+		n[name]++
+	}
+
+	return n
 }
 
 // LaunchBrowser records the session's egress as its node asked for it, and launches it.

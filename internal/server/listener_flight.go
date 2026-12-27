@@ -325,6 +325,11 @@ func (l *Listener) launchRoom() int {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 
+	return l.launchRoomLocked()
+}
+
+// launchRoomLocked is launchRoom for a caller that holds l.mu.
+func (l *Listener) launchRoomLocked() int {
 	return max(max(l.poolLaunchBatch, 1)-len(l.flights), 0)
 }
 

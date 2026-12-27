@@ -37,6 +37,7 @@ Each invariant below is one line here and stated in full, with the incident or m
 - **A registration epoch is the only causal evidence the coordinator has.**
 - **A refused dispatch records its reason, and `rollout status --json` is the ledger's own account.**
 - **The upgrade dispatch carries the whole spec.**
+- **What a release did to jobs is judged from the ledger and reported, a host at a time, and holds nothing yet (#2611).**
 - **A version is a name and the manifest is the bytes.** A host's provenance is proved, blocked, or converged with the absence recorded.
 
 ### The host-upgrade transaction: [references/host-upgrade.md](references/host-upgrade.md)
@@ -45,6 +46,7 @@ Each invariant below is one line here and stated in full, with the incident or m
 - **The disk the transaction will fill is asked before anything stops (#802).** The ledger's size plus a margin under the upgrade root, judged before the claim.
 - **The candidate is staged before the job is taken, and a transaction that never staged is abandoned, never resumed (#817).** A failed download gives the claim back as a refusal; release fetches try a 5xx three times.
 - **One transaction, two service managers, three ledgers.**
+- **The node drains before a guest image may be booted, and is never asked again after "nothing is needed" (#2644).**
 - **Two answers over a Unix socket, and a spawn is not an answer.**
 - **The probe answers by exiting or by saying it is ready, the candidate says which, and the fence is cleared under the reason it was written with.**
 - **The uplink shaper is moved onto the binary the transaction leaves, last, and its failure decides nothing.**
@@ -74,6 +76,7 @@ Retiring a controller (`billet server retire`, the guard's retirement marker, th
 
 - **The Ansible host role is the second implementation of the transaction, and it runs inside the guard the role's preparation holds.**
 - **The transaction's node stop, its recovery's stop and finalize's start each go through the node's ending (#127).**
+- **The role asks about guest images twice, and only the second question may boot one (#2637).**
 - **The Ansible role gives way to the rollout.**
 - **The ledger is copied and replaced only by `billet host-ledger`, which proves no process has it open, and by name only where no billet here has the command (#2467).**
 - **The rollback judges the ledger snapshot before it hides the executable, and validates it only for a previous configuration that names a server (#1621).**
