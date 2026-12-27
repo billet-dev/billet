@@ -520,7 +520,10 @@ func publishActionsStep(t *testing.T) string {
 	var doc struct {
 		Jobs map[string]struct {
 			Steps []struct {
-				Run string `yaml:"run"`
+				Uses     string `yaml:"uses"`
+				If       string `yaml:"if"`
+				Run      string `yaml:"run"`
+				Continue bool   `yaml:"continue-on-error"`
 			} `yaml:"steps"`
 		} `yaml:"jobs"`
 	}
@@ -528,9 +531,19 @@ func publishActionsStep(t *testing.T) string {
 		t.Fatalf("parse cut-release workflow: %v", err)
 	}
 
-	for _, step := range doc.Jobs["publish-actions"].Steps {
+	for i, step := range doc.Jobs["publish-actions"].Steps {
 		if strings.Contains(step.Run, "scripts/publish-actions-tag.sh") {
+			if step.If != "" || step.Continue {
+				t.Fatalf("the publishing step may be skipped or fail unseen: if %q, continue-on-error %v",
+					step.If, step.Continue)
+			}
+
 			return step.Run
+		}
+
+		// GitHub skips every later step once one fails, the exact tag with them.
+		if i > 0 && !step.Continue {
+			t.Fatalf("a failure of step %d (%s) would skip the exact tag: it needs continue-on-error", i, step.Uses)
 		}
 	}
 
