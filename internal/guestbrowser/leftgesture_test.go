@@ -19,8 +19,8 @@ type inputCaller struct {
 
 	mu   sync.Mutex
 	sent []string
-	// silent is a session that answers no input event before its context ends, and unwrite a command
-	// not written the next time.
+	// silent is a session that answers no input event before its context ends, and unwrite part of the
+	// session and the parameters of a command not written the next time.
 	silent, unwrite string
 	// before runs once an input command waits to be written.
 	before func()
@@ -32,7 +32,7 @@ func (f *inputCaller) CallIf(ctx context.Context, still func() bool, session, me
 	}
 
 	f.mu.Lock()
-	unwritten := f.unwrite != "" && params != nil && strings.Contains(fmt.Sprint(params), f.unwrite)
+	unwritten := f.unwrite != "" && params != nil && strings.Contains(session+" "+fmt.Sprint(params), f.unwrite)
 	if unwritten {
 		f.unwrite = ""
 	}
@@ -104,6 +104,20 @@ func leftHub(t *testing.T) (*hub, *inputCaller, *viewer) {
 	return h, f, v
 }
 
+// awayAndBack has the view leave T1 and show it again before anything more is sent to either page.
+func awayAndBack(t *testing.T, h *hub, v *viewer) {
+	t.Helper()
+
+	h.lockInput()
+	defer h.unlockInput()
+
+	h.addPage("S2", "T2", "https://b.example/", "")
+	synctest.Wait()
+	h.choose(v, "T1")
+	synctest.Wait()
+	show(t, t.Context(), h, "S1")
+}
+
 func finger(t *testing.T, h *hub, v *viewer, page, kind string, points ...map[string]any) {
 	t.Helper()
 
@@ -134,13 +148,9 @@ func TestWhatIsLeftDownOnAPageIsEndedThere(t *testing.T) {
 	leave := map[string]func(t *testing.T, h *hub, v *viewer){
 		"another page opens": func(_ *testing.T, h *hub, _ *viewer) { h.addPage("S2", "T2", "https://b.example/", "") },
 		"its viewer leaves":  func(_ *testing.T, h *hub, v *viewer) { h.leave(v) },
-		"it is watched again before its end": func(_ *testing.T, h *hub, v *viewer) {
-			h.lockInput()
-			h.addPage("S2", "T2", "https://b.example/", "")
-			synctest.Wait()
-			h.choose(v, "T1")
-			synctest.Wait()
-			h.unlockInput()
+		"it is watched again before its end": func(t *testing.T, h *hub, v *viewer) {
+			t.Helper()
+			awayAndBack(t, h, v)
 		},
 		"it is watched again as a dialog closes": func(_ *testing.T, h *hub, v *viewer) {
 			h.dialogOpened("S1", json.RawMessage(`{"type":"alert"}`))
@@ -429,14 +439,7 @@ func TestANewTouchComesAfterTheOneLeft(t *testing.T) {
 		finger(t, h, v, "T1", "touchStart", aFinger)
 		_ = f.took()
 
-		h.lockInput()
-		h.addPage("S2", "T2", "https://b.example/", "")
-		synctest.Wait()
-		h.choose(v, "T1")
-		synctest.Wait()
-		show(t, t.Context(), h, "S1")
-		h.unlockInput()
-
+		awayAndBack(t, h, v)
 		finger(t, h, v, "T1", "touchStart", aFinger)
 		synctest.Wait()
 
@@ -525,7 +528,7 @@ func TestAReleaseNotWrittenAfterItsCancelIsOwed(t *testing.T) {
 		time.Sleep(3 * leftEndRetry)
 		synctest.Wait()
 
-		want := []string{"S1 Input.cancelDragging", "S1 Input.cancelDragging", "S1 mouseReleased 0 at -1,-1"}
+		want := []string{"S1 Input.cancelDragging", "S1 mouseReleased 0 at -1,-1"}
 		if got := f.took(); !slices.Equal(got, want) {
 			t.Errorf("the page was sent %q, want %q", got, want)
 		}
@@ -630,4 +633,121 @@ func TestAnEventOfAnEarlierVisitIsNotSent(t *testing.T) {
 	if got := f.took(); len(got) != 0 || len(h.gestures) != 0 {
 		t.Errorf("the page was sent %q with %d gestures going on, want neither", got, len(h.gestures))
 	}
+}
+
+// EACH FRAME IS TOLD OF A BUTTON'S END ONCE, whichever of them was not told the first time.
+func TestAFrameNotToldIsToldAlone(t *testing.T) {
+	t.Parallel()
+
+	for _, missed := range []string{"F1", "S1"} {
+		t.Run(missed, func(t *testing.T) {
+			t.Parallel()
+
+			synctest.Test(t, func(t *testing.T) {
+				h, f, v := leftHub(t)
+				h.frameAttached("F1", "S1")
+				press(t, h, v, "mousePressed", 1)
+				_ = f.took()
+
+				f.mu.Lock()
+				f.unwrite = missed + " map["
+				f.mu.Unlock()
+
+				h.addPage("S2", "T2", "https://b.example/", "")
+				synctest.Wait()
+
+				first := f.took()
+
+				time.Sleep(3 * leftEndRetry)
+				synctest.Wait()
+
+				told := map[string]string{"F1": "S1", "S1": "F1"}[missed]
+				if want := []string{"S1 Input.cancelDragging", told + " mouseReleased 0 at -1,-1"}; !slices.Equal(first, want) {
+					t.Errorf("Chrome was first sent %q, want %q", first, want)
+				}
+
+				if got, want := f.took(), []string{missed + " mouseReleased 0 at -1,-1"}; !slices.Equal(got, want) {
+					t.Errorf("and then %q, want %q", got, want)
+				}
+			})
+		})
+	}
+}
+
+// A FRAME THAT CAME AFTER THE PRESS had no button down.
+func TestAFrameThatCameLaterIsNotTold(t *testing.T) {
+	t.Parallel()
+
+	synctest.Test(t, func(t *testing.T) {
+		h, f, v := leftHub(t)
+		press(t, h, v, "mousePressed", 1)
+		_ = f.took()
+
+		h.frameAttached("F2", "S1")
+		h.addPage("S2", "T2", "https://b.example/", "")
+		synctest.Wait()
+
+		if got, want := f.took(), []string{"S1 Input.cancelDragging", "S1 mouseReleased 0 at -1,-1"}; !slices.Equal(got, want) {
+			t.Errorf("Chrome was sent %q, want %q", got, want)
+		}
+	})
+}
+
+// A BUTTON PRESSED AGAIN whose first press's end was not written is let go without another event.
+func TestAPressAgainWhoseEndWasNotWrittenIsEnded(t *testing.T) {
+	t.Parallel()
+
+	synctest.Test(t, func(t *testing.T) {
+		h, f, v := leftHub(t)
+		press(t, h, v, "mousePressed", 1)
+		_ = f.took()
+
+		f.mu.Lock()
+		f.unwrite = "mouseReleased"
+		f.mu.Unlock()
+
+		press(t, h, v, "mousePressed", 1)
+		synctest.Wait()
+
+		if got, want := f.took(), []string{"S1 Input.cancelDragging", "S1 mouseReleased 0 at -1,-1"}; !slices.Equal(got, want) || len(h.gestures) != 0 {
+			t.Errorf("the page was sent %q with %d gestures left, want %q and none", got, len(h.gestures), want)
+		}
+	})
+}
+
+// AN EVENT IS OF THE VISIT IT CAME IN, however long it waited for its turn.
+func TestAnEventThatWaitedPastItsVisitIsNotSent(t *testing.T) {
+	t.Parallel()
+
+	synctest.Test(t, func(t *testing.T) {
+		h, f, v := leftHub(t)
+		at := inputTarget{"T1", castDoc(h)}
+		done := make(chan struct{})
+
+		func() {
+			h.lockInput()
+			defer h.unlockInput()
+
+			go func() {
+				defer close(done)
+
+				h.dispatch(t.Context(), v, at, "Input.dispatchTouchEvent",
+					map[string]any{"type": "touchStart", "touchPoints": []map[string]any{aFinger}})
+			}()
+
+			synctest.Wait()
+
+			h.addPage("S2", "T2", "https://b.example/", "")
+			synctest.Wait()
+			h.choose(v, "T1")
+			synctest.Wait()
+			show(t, t.Context(), h, "S1")
+		}()
+
+		<-done
+
+		if got := f.took(); len(got) != 0 || len(h.gestures) != 0 {
+			t.Errorf("the page was sent %q with %d gestures going on, want neither", got, len(h.gestures))
+		}
+	})
 }

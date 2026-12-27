@@ -68,9 +68,9 @@ const (
 	maxCoordinate    = 100_000
 	viewerWriteBound = 10 * time.Second
 	inputCallBound   = 5 * time.Second
-	// leftEndBound is how long the end of what was left on a page is waited for: a page left may
-	// answer nothing, and the input of the page being watched waits behind it. One that could not be
-	// written is tried again leftEndRetry later.
+	// leftEndBound is how long the answer to an end of what was left on a page is waited for: a page
+	// left may answer nothing, and the input of the page being watched waits behind it. One that could
+	// not be written is tried again leftEndRetry later.
 	leftEndBound  = 250 * time.Millisecond
 	leftEndRetry  = time.Second
 	castCallBound = 10 * time.Second
@@ -1196,13 +1196,14 @@ func (h *hub) dispatch(ctx context.Context, v *viewer, ev inputTarget, method st
 		defer func() { h.touched(v, reached) }()
 	}
 
-	h.lockInput()
-	defer h.unlockInput()
-
+	// AS IT CAME, not as its turn comes: the view may leave its page and be back by then.
 	h.mu.Lock()
 	now, _ := h.castingLocked()
 	session, visit := h.casting, now.visit
 	h.mu.Unlock()
+
+	h.lockInput()
+	defer h.unlockInput()
 
 	// ONE CHECK UNDER ONE LOCK, of the session the event goes to as well as its page and
 	// document: two would let a change of cast come between them.
@@ -1231,7 +1232,8 @@ func (h *hub) dispatch(ctx context.Context, v *viewer, ev inputTarget, method st
 
 	p, _ := params.(map[string]any) //nolint:errcheck // text is no gesture's, and is none here
 
-	if !h.settleGestures(v, ev, method, p, func(g gesture) bool { return h.sendNeutral(ctx, session, ev, g, still) }) {
+	if !h.settleGestures(v, ev, method, p, func(g *gesture) bool { return h.sendNeutral(ctx, session, ev, g, still) }) {
+		h.pokeLeft()
 		h.followGesture(v, session, visit, ev, method, params, false)
 
 		return

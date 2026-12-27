@@ -636,12 +636,14 @@ func TestABeginningThePageNeverHadEndsTheOneBeforeIt(t *testing.T) {
 		f := &paramsCaller{}
 		h := newHub(f, quiet())
 
-		go h.run(t.Context())
-
+		// CAST BY HAND, so nothing but the events below asks for an end.
 		h.addPage("S1", "T1", "https://a.example/", "")
 
 		holder, _ := h.join(true)
-		synctest.Wait()
+
+		h.mu.Lock()
+		h.castLocked("S1")
+		h.mu.Unlock()
 		show(t, t.Context(), h, "S1")
 
 		const touchEvent = "Input.dispatchTouchEvent"

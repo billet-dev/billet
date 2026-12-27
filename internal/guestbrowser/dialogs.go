@@ -232,6 +232,10 @@ type gesture struct {
 	// while it goes on.
 	began map[string]any
 	end   map[string]any
+	// undragged is whether its drag was cancelled, and frames the sessions still to be told its end: its
+	// page's, and for a button those of the page's frames of another site as it was pressed.
+	undragged bool
+	frames    []string
 }
 
 // begins and ends say whether an input event's parameters are a gesture's beginning or its end.
@@ -259,7 +263,8 @@ func (h *hub) followGesture(v *viewer, session string, visit uint64, ev inputTar
 	switch {
 	case reached && begins(p):
 		h.gestures = append(slices.DeleteFunc(h.gestures, same),
-			gesture{by: v, began: p, session: session, visit: visit, doc: ev.doc, method: method, button: p["button"]})
+			gesture{by: v, began: p, session: session, visit: visit, doc: ev.doc, method: method, button: p["button"],
+				frames: h.toldOf(session, method)})
 	case reached && ends(p):
 		h.gestures = slices.DeleteFunc(h.gestures, same)
 	case ends(p):
@@ -343,51 +348,70 @@ func neutralEnd(of map[string]any) map[string]any {
 // outside is a place left of and above every page.
 const outside = -1
 
-// sendNeutral sends g's end to document ev in session while still, and says whether it was written.
-// EACH COMMAND HAS leftEndBound, so an end is written though its page answered nothing before it.
-//
-// A DRAG IS CANCELLED FIRST: Chrome drops one whose button is let go, wherever that is. With none going
-// on the cancel does nothing, and only the left button drags. A BUTTON IS LET GO IN EVERY FRAME OF
-// ANOTHER SITE TOO: which of them has it down is not known, and one is told only by its own session. One
-// that had none down hears a button let go that was pressed elsewhere. (Measured as neutralEnd's was.)
-func (h *hub) sendNeutral(ctx context.Context, session string, ev inputTarget, g gesture, still func() bool) bool {
-	once := func(frames []string, method string, params any) bool {
-		_, send, done := h.sending(ctx, session, ev, leftEndBound, still)
-		defer done()
-
-		// AT ONCE, so many frames are waited for no longer than one.
-		var others sync.WaitGroup
-		defer others.Wait()
-
-		for _, f := range frames {
-			others.Go(func() { _, _ = send(f, method, params) }) //nolint:errcheck // the page's own says whether it is owed still
-		}
-
-		wrote, _ := send(session, method, params) //nolint:errcheck // one not written is owed still
-
-		return wrote
-	}
-
-	if g.method != mouseEvent {
-		return once(nil, g.method, g.end)
-	}
-
-	if g.button == "left" && !once(nil, "Input.cancelDragging", nil) {
-		return false
+// toldOf is the sessions a gesture of method on session's page is ended on. WHICH FRAME OF ANOTHER SITE
+// HAS A BUTTON DOWN is not known, and one is told only by its own session, so all are: one that had none
+// down hears a button let go that was pressed elsewhere. (Measured as neutralEnd's was.)
+func (h *hub) toldOf(session, method string) []string {
+	told := []string{session}
+	if method != mouseEvent {
+		return told
 	}
 
 	h.mu.Lock()
-
-	var frames []string
+	defer h.mu.Unlock()
 
 	for f, page := range h.frames {
 		if page == session {
-			frames = append(frames, f)
+			told = append(told, f)
 		}
 	}
-	h.mu.Unlock()
 
-	return once(frames, g.method, g.end)
+	return told
+}
+
+// sendNeutral sends what is left of g's end to document ev in session while still, and says whether all
+// of it was written. WHAT WAS WRITTEN IS NEVER SENT AGAIN, each frame's its own. Each command's answer is
+// waited for leftEndBound, so an end is written though its page answered nothing before it.
+//
+// A DRAG IS CANCELLED FIRST: Chrome drops one whose button is let go, wherever that is. With none going
+// on the cancel does nothing, only the left button drags, and one refused keeps no button down.
+func (h *hub) sendNeutral(ctx context.Context, session string, ev inputTarget, g *gesture, still func() bool) bool {
+	// AT ONCE, so many frames are waited for no longer than one.
+	unwritten := func(to []string, method string, params any) []string {
+		_, send, done := h.sending(ctx, session, ev, leftEndBound, still)
+		defer done()
+
+		var each sync.WaitGroup
+
+		written := make([]bool, len(to))
+		for i, session := range to {
+			each.Go(func() { written[i], _ = send(session, method, params) }) //nolint:errcheck // one not written is owed still
+		}
+
+		each.Wait()
+
+		var left []string
+
+		for i, session := range to {
+			if !written[i] {
+				left = append(left, session)
+			}
+		}
+
+		return left
+	}
+
+	if g.method == mouseEvent && g.button == "left" && !g.undragged {
+		if len(unwritten([]string{session}, "Input.cancelDragging", nil)) > 0 {
+			return false
+		}
+
+		g.undragged = true
+	}
+
+	g.frames = unwritten(g.frames, g.method, g.end)
+
+	return len(g.frames) == 0
 }
 
 // settleGestures sends document ev the ends owed to it before p, v's next event, through send, which
@@ -396,7 +420,7 @@ func (h *hub) sendNeutral(ctx context.Context, session string, ev inputTarget, g
 // sent none. So is a button p
 // presses again, whose release never came; a touch begun again is another finger of the same one.
 // It says whether all were sent: past one that was not, nothing is, p included. Under the input lock.
-func (h *hub) settleGestures(v *viewer, ev inputTarget, method string, p map[string]any, send func(gesture) bool) bool {
+func (h *hub) settleGestures(v *viewer, ev inputTarget, method string, p map[string]any, send func(*gesture) bool) bool {
 	visit := uint64(0)
 
 	h.mu.Lock()
@@ -454,15 +478,13 @@ func (h *hub) settleGestures(v *viewer, ev inputTarget, method string, p map[str
 
 	settled := true
 
-	h.gestures = slices.DeleteFunc(h.gestures, func(g gesture) bool {
-		if !settled || g.end == nil || g.doc != ev.doc {
-			return false
+	for i := 0; i < len(h.gestures) && settled; {
+		if g := &h.gestures[i]; g.end == nil || g.doc != ev.doc {
+			i++
+		} else if settled = send(g); settled {
+			h.gestures = slices.Delete(h.gestures, i, i+1)
 		}
-
-		settled = send(g)
-
-		return settled
-	})
+	}
 
 	return settled
 }
@@ -548,7 +570,7 @@ func (h *hub) endLeftOn(ctx context.Context, doc uint64) bool {
 		return ok && now == l
 	}
 
-	return h.settleGestures(l.holder, l.ev, "", nil, func(g gesture) bool {
+	return h.settleGestures(l.holder, l.ev, "", nil, func(g *gesture) bool {
 		return h.sendNeutral(ctx, l.session, l.ev, g, still)
 	})
 }
