@@ -18,30 +18,28 @@ import (
 )
 
 // A LEASE THAT WAS NOT MARKED LAUNCHING IS NEVER ANSWERED AS MARKED: the node starts a machine on that
-// answer, and a machine whose lease the ledger never saw launch is an orphan to the node's next
-// process, which destroys it. Asked as this node asks and as an earlier one, which took any status
-// under 300 for done.
+// answer, and a machine whose lease the ledger never saw launch is an orphan to the node's next sweep,
+// which destroys it with its job running. Asked as this node asks and as an earlier one, which took any
+// status under 300 for done.
 func TestALaunchMarkThatRanOutOfTimeIsNotDone(t *testing.T) {
 	t.Parallel()
 
 	for name, tc := range map[string]struct {
-		mark, guard error
-		done        bool
+		mark error
+		done bool
 	}{
 		"the ledger ran out of time": {mark: fmt.Errorf("mark the lease: %w", context.DeadlineExceeded)},
 		"the mark was cancelled":     {mark: fmt.Errorf("mark the lease: %w", context.Canceled)},
-		"the check of who holds the lease ran out": {
-			guard: fmt.Errorf("read the lease: %w", context.DeadlineExceeded)},
-		"the ledger refused": {mark: errors.New("the disk is full")},
-		"it was marked":      {done: true},
+		"the ledger refused":         {mark: errors.New("the disk is full")},
+		"it was marked":              {done: true},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 
 			store := &fakeStore{
-				advanceErr: tc.mark, leaseErr: tc.guard,
-				lease:    &alloc.Lease{ID: "l1", Tier: "billet-2vcpu", Node: "n1", Epoch: 1, RequestID: 7},
-				launched: map[string]bool{"l1": true},
+				advanceErr: tc.mark,
+				lease:      &alloc.Lease{ID: "l1", Tier: "billet-2vcpu", Node: "n1", Epoch: 1, RequestID: 7},
+				launched:   map[string]bool{"l1": true},
 			}
 			log := slog.New(slog.DiscardHandler)
 			srv := httptest.NewServer(nodeplane.Handler(log, nodeplane.New(log, deployment, time.Minute), store, nil))

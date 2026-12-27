@@ -444,7 +444,7 @@ func Handler(log *slog.Logger, p *Plane, store LeaseStore, jit JITSource, opts .
 	mux.HandleFunc("POST /v1/nodes/{node}/poll", h.forNewWork(h.poll))
 	mux.HandleFunc("POST /v1/nodes/{node}/result", h.forNode(h.result))
 	mux.HandleFunc("POST /v1/nodes/{node}/leases/{lease}/bind", h.forNewWork(h.bind))
-	mux.HandleFunc("POST /v1/nodes/{node}/leases/{lease}/advance", h.forOwnLease(h.advance))
+	mux.HandleFunc("POST /v1/nodes/{node}/leases/{lease}/advance", answered(h.forOwnLease(h.advance)))
 	mux.HandleFunc("POST /v1/nodes/{node}/leases/{lease}/heartbeat", h.forOwnLease(h.heartbeat))
 	mux.HandleFunc("POST /v1/nodes/{node}/leases/{lease}/failure", h.forOwnLease(h.markFailure))
 	mux.HandleFunc("POST /v1/nodes/{node}/leases/{lease}/resize", h.forOwnLease(h.resize))
@@ -677,9 +677,10 @@ func (h *handler) forOwnOrEndedLease(next http.HandlerFunc) http.HandlerFunc {
 
 // answered makes a route that wrote nothing answer an error, where it would answer an empty 200.
 //
-// FOR A ROUTE WHOSE SUCCESS A NODE DESTROYS A MACHINE ON. writeStoreErr writes nothing for a call that
-// was cancelled or ran out of time, which is right for a poll whose window closed, and net/http then
-// answers 200, which a node reads as done.
+// FOR A ROUTE A NODE STARTS OR ENDS A MACHINE ON: the withdrawal of a runner, and the mark that a lease
+// is launching, without which the next sweep destroys the machine as an orphan. writeStoreErr writes
+// nothing for a call that was cancelled or ran out of time, which is right for a poll whose window
+// closed, and net/http then answers 200, which a node reads as done.
 func answered(next http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		out := &answerWriter{ResponseWriter: w}
