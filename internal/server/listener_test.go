@@ -3793,15 +3793,21 @@ type fakeRunnerRegistry struct {
 	err   error
 	// busy is each runner GitHub refuses to remove because it is running a job.
 	busy map[string]bool
+	// listed is each runner GitHub lists, by its id, whose removal it accepts. Every other name is
+	// one it has no runner of.
+	listed map[string]int64
 }
 
-func (f *fakeRunnerRegistry) RemoveRunner(_ context.Context, id int64, name string) error {
+func (f *fakeRunnerRegistry) RemoveRunner(_ context.Context, id int64, name string) (int64, error) {
 	f.names = append(f.names, name)
 	f.ids = append(f.ids, id)
 	if f.busy[name] {
-		return fmt.Errorf("scaleset: remove runner %q (%d): %w: job still running", name, id, ErrRunnerBusy)
+		return 0, fmt.Errorf("scaleset: remove runner %q (%d): %w: job still running", name, id, ErrRunnerBusy)
 	}
-	return f.err
+	if f.err != nil {
+		return 0, f.err
+	}
+	return f.listed[name], nil
 }
 
 type boundFakeRunner struct {

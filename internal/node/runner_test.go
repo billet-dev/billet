@@ -1399,6 +1399,8 @@ type fakeJIT struct {
 	recoveries   []RunnerRecovery
 	recoverErr   error
 	recoverCalls []string
+	ends         []endAnswer
+	endAsks      []string
 }
 
 func (f *fakeJIT) Describe(context.Context, string, string) (*Set, []string, error) {
@@ -1435,6 +1437,23 @@ func (f *fakeJIT) RemoveRunner(_ context.Context, _ string, _ int64, name string
 }
 
 func (*fakeJIT) EnsureRunnerRemoved(context.Context, string) error { return nil }
+
+func (f *fakeJIT) RunnerEnded(_ context.Context, leaseID string) (RunnerEnd, error) {
+	f.endAsks = append(f.endAsks, leaseID)
+	if len(f.ends) == 0 {
+		return RunnerEndUnknown, nil
+	}
+	next := f.ends[0]
+	f.ends = f.ends[1:]
+
+	return next.end, next.err
+}
+
+// endAnswer is one answer about whether an adopted machine's runner is over.
+type endAnswer struct {
+	end RunnerEnd
+	err error
+}
 
 func (f *fakeJIT) RecoverRunner(_ context.Context, leaseID, _ string, _ int64,
 	_ string,

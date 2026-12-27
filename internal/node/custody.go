@@ -108,6 +108,13 @@ type custody struct {
 	// claim that absence was continuous.
 	absentSince time.Time
 
+	// overAskedAt is when the control plane last answered, or failed to, whether this machine's
+	// runner is over, and overInstance the instance it was last said to be over about, empty when the last
+	// answer was anything else. Neither outlives the process, so the two answers that end a machine
+	// are always one process's.
+	overAskedAt  time.Time
+	overInstance string
+
 	// asked is true once a teardown has been requested and not confirmed, so the
 	// log line saying so is written once rather than on every tick.
 	//
@@ -828,8 +835,23 @@ func (r *Runner) tendOne(ctx context.Context, c *custody) error {
 	// An adopted instance that is still running is left alone. This is the case
 	// destructive recovery got wrong: the runner inside is talking to GitHub on
 	// its own and the job may well succeed.
+	//
+	// UNLESS ITS RUNNER IS PROVED OVER. A completion's destroy is bound to the process that took the
+	// launch, and when that one crashed nothing else ends a guest that does not end itself (#2665).
 	if !c.discard && inst.Running {
-		return nil
+		end := r.runnerOver(ctx, c, inst)
+		if end == RunnerEndUnknown {
+			return nil
+		}
+
+		r.log.Warn("ending a machine whose runner is over: the process that launched it is gone, and "+
+			"the control plane said so twice",
+			"name", c.name, "lease", c.leaseID, "instance", inst.ID, "why", string(end))
+
+		c.discard = true
+		if c.phase != "" {
+			c.phase = alloc.PhaseTeardown
+		}
 	}
 	if err := r.ensureRegistrationRemoved(ctx, c); err != nil {
 		return fmt.Errorf("node: remove runner held for lease %s before teardown: %w",
@@ -882,6 +904,48 @@ func (r *Runner) tendOne(ctx context.Context, c *custody) error {
 	c.unconfirmed.Store(false)
 	r.cleanupCache(ctx, c.name)
 	return r.finishReleased(ctx, c, "stopped")
+}
+
+const (
+	// runnerAskEvery is how long after one answer about a runner the next is asked for, and so how
+	// far apart the two answers that end a machine are.
+	runnerAskEvery = time.Minute
+	// runnerAskWait bounds one ask, since the same pass renews the other leases held here.
+	runnerAskWait = 20 * time.Second
+)
+
+// runnerOver asks whether an adopted, running machine's runner is over, and answers what proved it
+// once two answers in a row said so of this same instance. A failure, or any other answer, starts
+// the count again.
+func (r *Runner) runnerOver(ctx context.Context, c *custody, inst *provider.Instance) RunnerEnd {
+	if inst.ID == "" || !c.overAskedAt.IsZero() && r.now().Sub(c.overAskedAt) < runnerAskEvery {
+		return RunnerEndUnknown
+	}
+
+	ask, cancel := context.WithTimeout(ctx, runnerAskWait)
+	defer cancel()
+
+	end, err := r.jit.RunnerEnded(ask, c.leaseID)
+	before := c.overInstance
+	c.overAskedAt, c.overInstance = r.now(), ""
+
+	if err != nil {
+		r.log.Debug("could not ask whether an adopted machine's runner is over; keeping it",
+			"name", c.name, "lease", c.leaseID, "error", err)
+
+		return RunnerEndUnknown
+	}
+
+	if end == RunnerEndUnknown {
+		return RunnerEndUnknown
+	}
+
+	c.overInstance = inst.ID
+	if before != inst.ID {
+		return RunnerEndUnknown
+	}
+
+	return end
 }
 
 // finishReleased finishes an entry whose compute is proved gone and says so once,

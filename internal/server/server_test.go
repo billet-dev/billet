@@ -538,7 +538,7 @@ func (f *fakeProvisioner) Session(_ context.Context, scaleSetID int, _ string) (
 	return f.newSession(label), nil
 }
 
-func (*fakeProvisioner) RemoveRunner(context.Context, int64, string) error { return nil }
+func (*fakeProvisioner) RemoveRunner(context.Context, int64, string) (int64, error) { return 0, nil }
 
 func (f *fakeProvisioner) ValidateTrustedRunnerGroup(_ context.Context, group string,
 	_ []string,

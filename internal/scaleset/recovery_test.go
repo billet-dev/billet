@@ -40,7 +40,7 @@ func TestRunnerRemovalRefusesAStaticReplacementBeforeDelete(t *testing.T) {
 		t.Fatalf("New: %v", err)
 	}
 
-	if err := client.RemoveRunner(t.Context(), 79, "billet-l1"); err == nil {
+	if _, err := client.RemoveRunner(t.Context(), 79, "billet-l1"); err == nil {
 		t.Fatal("RemoveRunner accepted a static replacement")
 	}
 	if got := deletes.Load(); got != 0 {
@@ -80,12 +80,51 @@ func TestARunnerRemovalRefusedForARunningJobIsBusy(t *testing.T) {
 				t.Fatalf("New: %v", err)
 			}
 
-			err = client.RemoveRunner(t.Context(), 79, "billet-l1")
-			if err == nil {
-				t.Fatal("a refused DELETE read as a removal")
+			removed, err := client.RemoveRunner(t.Context(), 79, "billet-l1")
+			if err == nil || removed != 0 {
+				t.Fatalf("a refused DELETE read as the removal of %d (%v)", removed, err)
 			}
 			if got := errors.Is(err, server.ErrRunnerBusy); got != tc.busy {
 				t.Errorf("errors.Is(%v, ErrRunnerBusy) = %t, want %t", err, got, tc.busy)
+			}
+		})
+	}
+}
+
+// A REMOVAL ANSWERS THE ID GITHUB ACCEPTED THE DELETE OF, and zero for a runner it does not list, which
+// is deleted by nobody and so proves nothing (#2665).
+func TestARunnerRemovalSaysWhatGitHubDeleted(t *testing.T) {
+	for name, tc := range map[string]struct {
+		id      int64
+		runner  string
+		listed  string
+		want    int64
+		deletes int32
+	}{
+		"listed":           {0, "billet-l1", `{"count":1,"value":[{"id":79,"name":"billet-l1","runnerScaleSetId":9}]}`, 79, 1},
+		"by its id alone":  {79, "", "", 79, 1},
+		"not listed":       {79, "billet-l1", `{"count":0,"value":[]}`, 0, 0},
+		"not listed or id": {0, "billet-l1", `{"count":0,"value":[]}`, 0, 0},
+	} {
+		t.Run(name, func(t *testing.T) {
+			var deletes atomic.Int32
+			fake := newFakeActions(t, func(w http.ResponseWriter, r *http.Request) {
+				if r.Method == http.MethodGet {
+					fmt.Fprint(w, tc.listed)
+					return
+				}
+				deletes.Add(1)
+				w.WriteHeader(http.StatusNoContent)
+			})
+			client, err := New(fake.config(t), slog.Default())
+			if err != nil {
+				t.Fatalf("New: %v", err)
+			}
+
+			got, err := client.RemoveRunner(t.Context(), tc.id, tc.runner)
+			if err != nil || got != tc.want || deletes.Load() != tc.deletes {
+				t.Errorf("RemoveRunner = %d, %v after %d DELETEs; want %d after %d", got, err, deletes.Load(),
+					tc.want, tc.deletes)
 			}
 		})
 	}

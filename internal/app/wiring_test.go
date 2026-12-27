@@ -83,13 +83,13 @@ func (c *recoveryClient) RecoverRunner(
 	return c.recovery, c.recoverErr
 }
 
-func (c *recoveryClient) RemoveRunner(_ context.Context, id int64, name string) error {
+func (c *recoveryClient) RemoveRunner(_ context.Context, id int64, name string) (int64, error) {
 	c.removeID = id
 	c.removed = append(c.removed, name)
 	if c.onRemove != nil {
 		c.onRemove()
 	}
-	return c.removeErr
+	return 0, c.removeErr
 }
 
 func TestLocalLegacyRunnerRecoveryFailsClosedAndRemovesOnlyIdle(t *testing.T) {

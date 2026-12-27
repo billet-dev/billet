@@ -13,7 +13,15 @@ import (
 )
 
 // newestMigration is the version rewindNewest takes back off a ledger.
-const newestMigration = 187
+const newestMigration = 188
+
+// undoLeaseRunnerEnd is what migration 188 added, taken back with its record.
+var undoLeaseRunnerEnd = []string{
+	`ALTER TABLE leases DROP COLUMN runner_ended_at`,
+	`ALTER TABLE leases DROP COLUMN runner_end_id`,
+	`ALTER TABLE leases DROP COLUMN runner_end`,
+	`DELETE FROM schema_migrations WHERE version = 188`,
+}
 
 // undoHomeKeySettledBy is what migration 187 added, taken back with its record.
 var undoHomeKeySettledBy = []string{
@@ -862,7 +870,7 @@ func rewindNewest(t *testing.T, db *DB) {
 	}
 
 	if err := db.Tx(t.Context(), func(tx *sql.Tx) error {
-		for _, stmt := range undoHomeKeySettledBy {
+		for _, stmt := range undoLeaseRunnerEnd {
 			if _, err := tx.ExecContext(t.Context(), stmt); err != nil {
 				return fmt.Errorf("%s: %w", stmt, err)
 			}

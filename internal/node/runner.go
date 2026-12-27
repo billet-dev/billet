@@ -46,7 +46,21 @@ type JITSource interface {
 	// while idle before quarantined compute is adopted.
 	RecoverRunner(ctx context.Context, leaseID, tier string, requestID int64,
 		runnerName string) (RunnerRecovery, error)
+	// RunnerEnded says what proved that the runner in an adopted machine is over, and
+	// RunnerEndUnknown for everything else.
+	RunnerEnded(ctx context.Context, leaseID string) (RunnerEnd, error)
 }
+
+// RunnerEnd is what proved a runner over. The zero value is no proof, which keeps its machine.
+type RunnerEnd string
+
+const (
+	RunnerEndUnknown RunnerEnd = ""
+	// RunnerEndCompleted is a completion of GitHub's that named the runner.
+	RunnerEndCompleted RunnerEnd = "completed"
+	// RunnerEndRemoved is a removal of the runner that GitHub accepted.
+	RunnerEndRemoved RunnerEnd = "removed"
+)
 
 // RunnerRecovery is the safe disposition of a quarantined runner registration.
 type RunnerRecovery string

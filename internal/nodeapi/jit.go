@@ -81,6 +81,28 @@ type RecoverRunnerResponse struct {
 	State string `json:"state"`
 }
 
+// RunnerEndedResponse says whether the runner in a machine a node adopted is over.
+//
+// ONLY RunnerEndedOver ENDS THE MACHINE. Every other state, an empty one and one the node does not
+// know among them, keeps it.
+type RunnerEndedResponse struct {
+	State string `json:"state"`
+	// Cause is what proved it over: a completion that named the runner, or its removal accepted by
+	// GitHub. Only the node's log reads it.
+	Cause string `json:"cause,omitempty"`
+}
+
+const (
+	// RunnerEndedOver is that the runner is proved over.
+	RunnerEndedOver = "over"
+	// RunnerEndedWorking is that GitHub says it is running a job, whatever else is known.
+	RunnerEndedWorking = "working"
+	// RunnerEndedHeld is that its machine is kept for debugging.
+	RunnerEndedHeld = "held"
+	// RunnerEndedUnknown is everything not proved.
+	RunnerEndedUnknown = "unknown"
+)
+
 const (
 	RunnerRecoveryTracked = "tracked"
 	RunnerRecoveryBusy    = "busy"

@@ -188,7 +188,7 @@ const (
 	MinVersion = 12
 
 	// Version is the newest wire this build speaks, and the one it prefers.
-	Version = 145
+	Version = 146
 
 	// VersionNodeRelease is the version from which a registration names the
 	// node's release.
@@ -1816,6 +1816,14 @@ const (
 	// always did: every adopted guest's whole charge counts, which sells less and never
 	// more. MinVersion does not move.
 	VersionAdoptedMemory = 145
+
+	// VersionRunnerEnded is the version from which a node may ask whether the runner in a machine
+	// it adopted is over (GET leases/{lease}/runner/ended, #2665), and end the machine on two
+	// answers that it is.
+	//
+	// REPORTED, NEVER REFUSED: a node below it never asks and a plane below it is never asked, and
+	// the machine runs until it exits by itself, as before. MinVersion does not move.
+	VersionRunnerEnded = 146
 )
 
 // FormatListedAfter is an inventory's marker (VersionInventoryDated): the issuing plane's own id

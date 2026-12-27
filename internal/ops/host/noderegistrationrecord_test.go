@@ -66,7 +66,7 @@ func (stubJIT) JITConfig(context.Context, int, string, string) (nodeplane.JITReg
 	return nil, errors.New("no github in this test")
 }
 
-func (stubJIT) RemoveRunner(context.Context, int64, string) error { return nil }
+func (stubJIT) RemoveRunner(context.Context, int64, string) (int64, error) { return 0, nil }
 
 func (stubJIT) RecoverRunner(context.Context, string) (nodeplane.JITRunnerRecovery, error) {
 	return nodeplane.JITRunnerRecovery{}, nil

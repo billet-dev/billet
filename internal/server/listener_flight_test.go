@@ -115,7 +115,7 @@ type concurrentRegistry struct {
 	mu sync.Mutex
 }
 
-func (r *concurrentRegistry) RemoveRunner(ctx context.Context, id int64, name string) error {
+func (r *concurrentRegistry) RemoveRunner(ctx context.Context, id int64, name string) (int64, error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 
@@ -1141,7 +1141,7 @@ type slowRegistry struct {
 	concurrentRegistry
 }
 
-func (r *slowRegistry) RemoveRunner(ctx context.Context, id int64, name string) error {
+func (r *slowRegistry) RemoveRunner(ctx context.Context, id int64, name string) (int64, error) {
 	time.Sleep(time.Second)
 
 	return r.concurrentRegistry.RemoveRunner(ctx, id, name)
@@ -1435,7 +1435,7 @@ type removingCancels struct {
 	cancel context.CancelFunc
 }
 
-func (r *removingCancels) RemoveRunner(ctx context.Context, id int64, name string) error {
+func (r *removingCancels) RemoveRunner(ctx context.Context, id int64, name string) (int64, error) {
 	defer r.cancel()
 
 	return r.fakeRunnerRegistry.RemoveRunner(ctx, id, name)

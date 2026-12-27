@@ -94,7 +94,7 @@ type poolRunnerStore interface {
 
 type runnerRecoveryClient interface {
 	RecoverRunner(ctx context.Context, runnerName string) (billetgithub.RunnerRecovery, error)
-	RemoveRunner(ctx context.Context, runnerID int64, runnerName string) error
+	RemoveRunner(ctx context.Context, runnerID int64, runnerName string) (int64, error)
 }
 
 // EnsureScaleSet makes a tier's scale set exist.
@@ -131,7 +131,7 @@ func (p Provisioner) Session(ctx context.Context, scaleSetID int, owner string) 
 }
 
 // RemoveRunner removes routing before the control plane tears compute down.
-func (p Provisioner) RemoveRunner(ctx context.Context, runnerID int64, runnerName string) error {
+func (p Provisioner) RemoveRunner(ctx context.Context, runnerID int64, runnerName string) (int64, error) {
 	return p.Client.RemoveRunner(ctx, runnerID, runnerName)
 }
 
@@ -324,7 +324,9 @@ func (j JITSource) JITConfig(
 func (j JITSource) RemoveRunner(
 	ctx context.Context, _ string, runnerID int64, runnerName string,
 ) error {
-	return j.Client.RemoveRunner(ctx, runnerID, runnerName)
+	_, err := j.Client.RemoveRunner(ctx, runnerID, runnerName)
+
+	return err
 }
 
 // EnsureRunnerRemoved resolves a restart-surviving registration from the
@@ -343,7 +345,15 @@ func (j JITSource) EnsureRunnerRemoved(ctx context.Context, leaseID string) erro
 	if err := j.Pool.RetirePoolRunner(ctx, leaseID); err != nil {
 		return err
 	}
-	return j.Client.RemoveRunner(ctx, binding.RunnerID, binding.RunnerName)
+	_, err = j.Client.RemoveRunner(ctx, binding.RunnerID, binding.RunnerName)
+
+	return err
+}
+
+// RunnerEnded cannot tell: a node in the control plane's own process has no crashed process's
+// machine to end that this one's listener would not end itself.
+func (JITSource) RunnerEnded(context.Context, string) (node.RunnerEnd, error) {
+	return node.RunnerEndUnknown, nil
 }
 
 // RecoverRunner preserves a legacy quarantined registration while it is busy,
@@ -377,7 +387,7 @@ func recoverRunner(ctx context.Context, pool poolRunnerStore, client runnerRecov
 		case alloc.PoolRunnerIdle:
 			runnerName = binding.RunnerName
 		case alloc.PoolRunnerRetiring:
-			if err := client.RemoveRunner(ctx, binding.RunnerID, binding.RunnerName); err != nil {
+			if _, err := client.RemoveRunner(ctx, binding.RunnerID, binding.RunnerName); err != nil {
 				return "", err
 			}
 			return node.RunnerRecoveryRetired, nil
@@ -413,7 +423,7 @@ func recoverRunner(ctx context.Context, pool poolRunnerStore, client runnerRecov
 	// the idle row and charged quarantine remain, and the next recovery observes
 	// the now-absent registration before claiming it again.
 	if recovery.Present {
-		if err := client.RemoveRunner(ctx, recovery.RunnerID, runnerName); err != nil {
+		if _, err := client.RemoveRunner(ctx, recovery.RunnerID, runnerName); err != nil {
 			return "", err
 		}
 	}
@@ -523,7 +533,7 @@ func (n NodeJIT) JITConfig(
 }
 
 // RemoveRunner removes a remote node's failed-launch registration.
-func (n NodeJIT) RemoveRunner(ctx context.Context, runnerID int64, runnerName string) error {
+func (n NodeJIT) RemoveRunner(ctx context.Context, runnerID int64, runnerName string) (int64, error) {
 	return n.Client.RemoveRunner(ctx, runnerID, runnerName)
 }
 

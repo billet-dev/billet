@@ -175,6 +175,17 @@ UPDATE leases SET failure_reason = @failure_reason
 -- forever.
 UPDATE leases SET deregistered = 1 WHERE id = @id;
 
+-- name: RecordLeaseRunnerEnd :exec
+-- Record the proof that a lease's own runner is over (migration 188). WRITTEN ONCE, the first
+-- proof standing, and unfenced as MarkLeaseDeregistered is: it is a fact about GitHub, whoever
+-- holds the lease.
+UPDATE leases SET runner_end = @runner_end, runner_end_id = @runner_end_id, runner_ended_at = @runner_ended_at
+ WHERE id = @id AND runner_end = '';
+
+-- name: ReadLeaseRunnerEnd :one
+-- The proof that a lease's own runner is over, empty when none was recorded.
+SELECT runner_end, runner_end_id, runner_ended_at FROM leases WHERE id = @id;
+
 -- name: RecordLeaseGitHubTarget :exec
 -- Record the GitHub owner a lease's runner is about to be registered on.
 --

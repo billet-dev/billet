@@ -421,7 +421,7 @@ func (l *Listener) quarantineStarted(ctx context.Context, job dispatch.Job, caus
 		}
 	}
 	if l.registry != nil && (job.RunnerID > 0 || job.RunnerName != "") {
-		if err := l.registry.RemoveRunner(ctx, job.RunnerID, job.RunnerName); err != nil {
+		if _, err := l.registry.RemoveRunner(ctx, job.RunnerID, job.RunnerName); err != nil {
 			l.log.Error("could not remove an unrecognized contradictory registration",
 				"tier", l.tier, "runner", job.RunnerName, "error", err)
 		}

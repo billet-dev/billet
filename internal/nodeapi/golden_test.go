@@ -92,6 +92,7 @@ var wireTypes = map[string]any{
 	"ReconcileResponse":             ReconcileResponse{},
 	"RecoverRunnerRequest":          RecoverRunnerRequest{},
 	"RecoverRunnerResponse":         RecoverRunnerResponse{},
+	"RunnerEndedResponse":           RunnerEndedResponse{},
 	"RegisterRequest":               RegisterRequest{},
 	"RegisterResponse":              RegisterResponse{},
 	"ReleaseRequest":                ReleaseRequest{},

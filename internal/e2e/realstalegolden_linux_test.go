@@ -333,3 +333,7 @@ func (env *realRootPool) emptyPool(t *testing.T, thin *thinroot.Disk) {
 		t.Logf("cleanup: reclaim: %v", err)
 	}
 }
+
+func (oneSet) RunnerEnded(context.Context, string) (node.RunnerEnd, error) {
+	return node.RunnerEndUnknown, nil
+}

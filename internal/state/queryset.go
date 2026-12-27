@@ -277,6 +277,7 @@ type ReadOps interface {
 	ListJobRunWindowPage(ctx context.Context,
 		arg ledgerdb.ListJobRunWindowPageParams) ([]ledgerdb.ListJobRunWindowPageRow, error)
 	ReadJobTestResults(ctx context.Context, leaseID string) (ledgerdb.JobTestResult, error)
+	ReadLeaseRunnerEnd(ctx context.Context, id string) (ledgerdb.ReadLeaseRunnerEndRow, error)
 	ReadLeaseHold(ctx context.Context, leaseID string) (ledgerdb.LeaseHold, error)
 	ListHoldingLeaseHolds(ctx context.Context) ([]ledgerdb.LeaseHold, error)
 	ListJobTestResults(ctx context.Context, arg ledgerdb.ListJobTestResultsParams) ([]ledgerdb.ListJobTestResultsRow, error)
@@ -704,6 +705,7 @@ type WriteOps interface {
 	InsertRollout(ctx context.Context, arg ledgerdb.InsertRolloutParams) error
 	InsertRolloutNode(ctx context.Context, arg ledgerdb.InsertRolloutNodeParams) error
 	MarkLeaseDeregistered(ctx context.Context, id string) error
+	RecordLeaseRunnerEnd(ctx context.Context, arg ledgerdb.RecordLeaseRunnerEndParams) error
 	MarkLeaseFailure(ctx context.Context, arg ledgerdb.MarkLeaseFailureParams) error
 	MarkNodeDraining(ctx context.Context, arg ledgerdb.MarkNodeDrainingParams) (int64, error)
 	CordonNode(ctx context.Context, arg ledgerdb.CordonNodeParams) (ledgerdb.CordonNodeRow, error)

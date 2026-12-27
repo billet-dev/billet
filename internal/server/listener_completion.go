@@ -241,9 +241,14 @@ func (l *Listener) recordJobResult(ctx context.Context, job dispatch.Job, leaseI
 		return
 	}
 
-	if leaseID == "" && job.RunnerName != "" {
+	if job.RunnerName != "" {
 		if encoded, ok := provider.LeaseOf(job.RunnerName); ok {
-			leaseID = encoded
+			// THE RUNNER IT NAMES IS OVER, whichever lease its request number found.
+			l.recordRunnerEnd(ctx, encoded, alloc.RunnerCompleted, max(job.RunnerID, 0))
+
+			if leaseID == "" {
+				leaseID = encoded
+			}
 		}
 	}
 
@@ -1322,9 +1327,11 @@ func (l *Listener) deregisterCompleted(ctx context.Context, job dispatch.Job, le
 		removeID = job.RunnerID
 	}
 	if err == nil && (removeID > 0 || removeName != "") {
-		if err := l.registry.RemoveRunner(ctx, removeID, removeName); err != nil {
+		removed, err := l.registry.RemoveRunner(ctx, removeID, removeName)
+		if err != nil {
 			return false, fmt.Errorf("server: remove runner %q before teardown: %w", removeName, err)
 		}
+		l.recordRemoved(ctx, runnersLease(binding, removeName), removed)
 		// The runner is gone from GitHub. Stop counting this lease as a live
 		// runner even if the compute-destroy below retries, so a lingering
 		// teardown does not over-count against the assignment deficit. The
