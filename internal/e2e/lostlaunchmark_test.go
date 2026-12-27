@@ -1,6 +1,7 @@
 package e2e
 
 import (
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"net/http/httputil"
@@ -161,14 +162,14 @@ func TestALaunchWhoseMarkWasLostAfterItCommittedSettlesAndItsJobStillRuns(t *tes
 		t.Fatalf("the job runs on lease %q; the lease whose mark was lost is %q", leaseID, lost)
 	}
 
-	started := fakeactions.JobFields{RunID: 51, Name: "build", RunnerID: 99, RunnerName: runner}
+	started := fakeactions.JobFields{RunnerID: 99, RunnerName: runner}
 	s.plane.queue(fakeactions.StatisticsJSON(0, 1),
 		started.Apply(fakeactions.JobJSON("JobStarted", request, "push", simulatedTier)))
 
 	deadline = time.Now().Add(20 * time.Second)
 	for {
 		rec, err := s.alloc.Job(t.Context(), leaseID)
-		if err == nil && rec.StartedAt != "" && rec.RequestID == request {
+		if err == nil && rec.StartedAt != "" && rec.Job.JobID == fmt.Sprintf("job-%d", request) {
 			break
 		}
 		if time.Now().After(deadline) {
