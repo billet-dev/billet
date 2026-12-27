@@ -7,6 +7,7 @@ import (
 	"log/slog"
 	"maps"
 	"slices"
+	"strings"
 	"sync"
 	"time"
 
@@ -1009,7 +1010,22 @@ func (s *Server) runTier(ctx context.Context, t *config.Tier, set *ScaleSet, pro
 		opts = append(opts, WithScaleSetID(set.ID))
 	}
 
+	if len(s.targets) > 0 {
+		opts = append(opts, withRegistries(s.registryAt))
+	}
+
 	return NewListener(s.alloc, t.Label, nil, opts...).Run(ctx)
+}
+
+// registryAt is the registry of the target at path, or nil when this control plane serves no such.
+func (s *Server) registryAt(path string) RunnerRegistry {
+	for i := range s.targets {
+		if strings.EqualFold(s.targets[i].Config.Path(), path) && s.targets[i].Provisioner != nil {
+			return s.targets[i].Provisioner
+		}
+	}
+
+	return nil
 }
 
 // openSession takes this tier's message session, waiting out one an abandoned
