@@ -107,6 +107,15 @@ echo 1 > "$D/cgroup.kill"
 
 Wait for the node's line `released compute that was being held` naming the lease with `proof=stopped`. Do not judge by `ps`: a guest with a lot of memory to give back is still listed for a few seconds after the kill.
 
+### A retired runner still held
+
+billet withdraws an idle runner from GitHub before it ends its machine. If the node's process crashed since the control plane last started, the process that replaced it holds the machine, and billet does not ask that one to end it, because it cannot tell a dead process from one still finishing its jobs. The capacity stays held until the machine ends:
+
+- **Docker:** the runner exits by itself about a minute after it was withdrawn (36 and 61 seconds, measured 2026-12-27 with runner 2.338.2), and the node then removes the container at its next look and gives the capacity back.
+- **Firecracker:** the runner exits the same way, but its VM runs on. End that one guest with the commands under [A finished job still held](#a-finished-job-still-held). There is no job on GitHub to check first: a runner that has one is refused its withdrawal.
+
+After ten minutes the control plane's log says so once, naming the `lease` and the `instance`. If the node itself is down, bring it back first; there may be nothing left to end. Do not use `billet leases release --force`, which gives the capacity back while the guest still runs.
+
 ## Reading many jobs back
 
 `billet jobs show` reads one lease. `billet jobs stats` answers which pipeline got slower this week, whether a job got flakier after it moved tier, and which repository uses the fleet, each group's figures beside the same window before it. A number leads to a job: each duration percentile names the lease that holds it. `billet jobs site --out DIR` writes the week's jobs as a directory of linked pages that opens from disk with networking off, to hand to someone or show where the control plane is out of reach: an index that sorts and filters in the page, each job's `billet jobs show --html` page, the workflow, node and tier views of `billet jobs stats --html`, each group leading to its jobs, and a sizing page of `billet jobs rightsize`'s suggestion for each job, by workflow ([an example](../_static/examples/jobs-site/index.html)). `billet jobs rightsize` says which jobs are idle on a large tier, CPU-bound on a small one, or near their memory limit, with the thresholds it used in its own output, and `billet migrate workflows --rightsize` applies what it recommends to the `runs-on` lines. The [CLI reference](../reference/cli.md) defines every figure.

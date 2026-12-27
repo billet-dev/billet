@@ -276,7 +276,11 @@ func (l *Listener) launchSettled(ctx context.Context, lease *alloc.Lease, job di
 			return false, nil
 		}
 		binding.Status = alloc.PoolRunnerRetiring
-		l.retirePoolMember(registrationCtx, binding)
+		// THE NODE SAID NOTHING RUNS, and the plane forgot who held the lease on that word, so a destroy
+		// bound to its holder would find none and hold room that is free.
+		l.retireThrough(registrationCtx, binding, func(ctx context.Context, job dispatch.Job, lease *alloc.Lease) error {
+			return l.destroyCompleted(ctx, job, lease, alloc.PhaseDone)
+		})
 		return false, nil
 	}
 	if !errors.Is(bindingErr, alloc.ErrLeaseNotFound) {

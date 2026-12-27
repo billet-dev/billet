@@ -484,6 +484,9 @@ type Listener struct {
 	restartHandoff bool
 	// registries finds the registry of another target this control plane serves, or nil.
 	registries func(target string) RunnerRegistry
+	// outOfReach is since when a retiring member's node could not be asked, by lease; zero once that
+	// was said.
+	outOfReach map[string]time.Time
 	handingOff bool
 
 	// leadershipLost answers whether this process has stopped being this

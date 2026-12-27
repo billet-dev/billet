@@ -1,11 +1,13 @@
 package server
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
 	"log/slog"
 	"slices"
+	"strings"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -13,6 +15,7 @@ import (
 	"github.com/billet-dev/billet/internal/alloc"
 	"github.com/billet-dev/billet/internal/config"
 	"github.com/billet-dev/billet/internal/dispatch"
+	"github.com/billet-dev/billet/internal/provider"
 )
 
 // retiredMember is a listener's one idle pool member, launched on a node, whose retirement the test
@@ -46,6 +49,8 @@ type holderRunner struct {
 	plain  int
 	// target is the one its runners are recorded on.
 	target string
+	// fails is what a launch answers once its runner is registered.
+	fails error
 }
 
 func (r *holderRunner) Launch(ctx context.Context, lease *alloc.Lease, job dispatch.Job) error {
@@ -53,8 +58,12 @@ func (r *holderRunner) Launch(ctx context.Context, lease *alloc.Lease, job dispa
 		return err
 	}
 
-	return r.a.RegisterPoolRunner(ctx, alloc.PoolRunner{LeaseID: lease.ID, Tier: lease.Tier,
-		LaunchRequestID: job.RequestID, RunnerName: "named-by-github-" + lease.ID, GitHubTarget: r.target})
+	if err := r.a.RegisterPoolRunner(ctx, alloc.PoolRunner{LeaseID: lease.ID, Tier: lease.Tier,
+		LaunchRequestID: job.RequestID, RunnerName: "named-by-github-" + lease.ID, GitHubTarget: r.target}); err != nil {
+		return err
+	}
+
+	return r.fails
 }
 
 func (r *holderRunner) Destroy(context.Context, int64) error {
@@ -63,16 +72,16 @@ func (r *holderRunner) Destroy(context.Context, int64) error {
 	return nil
 }
 
-func (r *holderRunner) DestroyCompletedBound(_ context.Context, _ int64, result, leaseID, node string, epoch int64,
+func (r *holderRunner) DestroyCompletedBound(_ context.Context, request int64, result, leaseID, node string, epoch int64,
 	outcome alloc.Phase, _ dispatch.CacheAuthority,
 ) error {
-	r.asked = append(r.asked, holderAsk(leaseID, node, epoch, outcome, result))
+	r.asked = append(r.asked, holderAsk(request, leaseID, node, epoch, outcome, result))
 
 	return r.holder
 }
 
-func holderAsk(leaseID, node string, epoch int64, outcome alloc.Phase, result string) string {
-	return fmt.Sprintf("%s on %s at %d as %s with %q", leaseID, node, epoch, outcome, result)
+func holderAsk(request int64, leaseID, node string, epoch int64, outcome alloc.Phase, result string) string {
+	return fmt.Sprintf("%d: %s on %s at %d as %s with %q", request, leaseID, node, epoch, outcome, result)
 }
 
 func holderListener(t *testing.T, r *holderRunner, opts ...Option) *Listener {
@@ -109,7 +118,8 @@ func TestARetirementWaitsForTheNodeThatHoldsTheMachine(t *testing.T) {
 		t.Error("the listener goes on renewing the lease of a member it cannot reach")
 	}
 
-	if want := []string{holderAsk(member.LeaseID, lease.Node, lease.Epoch, alloc.PhaseDone, "")}; !slices.Equal(r.asked, want) || r.plain != 0 {
+	want := []string{holderAsk(member.LaunchRequestID, member.LeaseID, lease.Node, lease.Epoch, alloc.PhaseDone, "")}
+	if !slices.Equal(r.asked, want) || r.plain != 0 {
 		t.Errorf("asked %v and %d by request alone, want %v", r.asked, r.plain, want)
 	}
 	if got, err := r.a.Lease(t.Context(), member.LeaseID); err != nil || got.Phase.Terminal() {
@@ -125,6 +135,9 @@ func TestARetirementWaitsForTheNodeThatHoldsTheMachine(t *testing.T) {
 		t.Fatal(err)
 	}
 
+	if !slices.Equal(r.asked, append(want, want...)) || r.plain != 0 {
+		t.Errorf("asked %v and %d by request alone, want its node asked again", r.asked, r.plain)
+	}
 	if runners, err := r.a.PoolRunners(t.Context(), l.tier); err != nil || len(runners) != 0 {
 		t.Errorf("the pool holds %v, %v once its node answered, want none", runners, err)
 	}
@@ -259,4 +272,91 @@ func TestAServerWithdrawsAMovedTiersRunnerWhereItIsRegistered(t *testing.T) {
 				now.at.asked, before.at.asked, r.asked, member.LeaseID)
 		}
 	})
+}
+
+// A NODE OUT OF REACH FOR LONG IS SAID ONCE, with the machine to end, and again only after it answered.
+func TestARetirementOutOfReachForLongSaysWhatToEnd(t *testing.T) {
+	t.Parallel()
+
+	synctest.Test(t, func(t *testing.T) {
+		var out bytes.Buffer
+		r := &holderRunner{holder: dispatch.ErrHolderUnavailable}
+		l := holderListener(t, r, WithLogger(slog.New(slog.NewTextHandler(&out, nil))))
+		member := retiredMember(t, l, r.a)
+
+		said := func() int {
+			l.retirePoolMember(t.Context(), member)
+
+			return strings.Count(out.String(), "instance="+provider.InstanceName(member.LeaseID))
+		}
+		for _, c := range []struct {
+			after time.Duration
+			want  int
+		}{{0, 0}, {outOfReachReport - time.Second, 0}, {time.Second, 1}, {time.Hour, 1}} {
+			time.Sleep(c.after)
+			if got := said(); got != c.want {
+				t.Fatalf("said it %d times %s later, want %d", got, c.after, c.want)
+			}
+		}
+
+		// ANOTHER ANSWER ENDS THE WAIT, so the next one is measured from its own start.
+		r.holder = errors.New("its teardown failed")
+		said()
+		r.holder = dispatch.ErrHolderUnavailable
+		said()
+		time.Sleep(outOfReachReport)
+		if got := said(); got != 2 {
+			t.Errorf("said it %d times once out of reach again, want 2", got)
+		}
+	})
+}
+
+// A LAUNCH ITS NODE SAID STARTED NOTHING gives its room back at once: the plane keeps no holder for it,
+// so a destroy bound to one would answer that it cannot be asked.
+func TestAFailedLaunchsRegistrationHoldsNoRoom(t *testing.T) {
+	t.Parallel()
+
+	here := &targetRegistry{}
+	r := &holderRunner{holder: dispatch.ErrHolderUnavailable, fails: errors.New("its image is not here")}
+	l := holderListener(t, r, WithRunnerRegistry(here))
+
+	if err := l.reconcilePool(t.Context(), 1); err != nil {
+		t.Fatal(err)
+	}
+
+	runners, err := r.a.PoolRunners(t.Context(), l.tier)
+	if err != nil || len(runners) != 0 {
+		t.Errorf("the pool holds %v, %v, want none", runners, err)
+	}
+	if open, err := r.a.ActiveRunnerLeases(t.Context(), l.tier); err != nil || open != 0 {
+		t.Errorf("%d leases, %v, are still charged, want none", open, err)
+	}
+	if here.asked != 1 || r.plain != 1 || len(r.asked) != 0 {
+		t.Errorf("withdrew it %d times, and asked %d by request and %v by holder, want one, one and none",
+			here.asked, r.plain, r.asked)
+	}
+}
+
+// A ROW LEFT BY A LEASE THAT IS OVER goes, though its runner's target is served no more.
+func TestARowWhoseLeaseIsOverIsForgottenWithoutItsTarget(t *testing.T) {
+	t.Parallel()
+
+	r := &holderRunner{target: "gone"}
+	l := holderListener(t, r, WithRunnerRegistry(&targetRegistry{}), WithGitHubTarget("acme"),
+		withRegistries(func(string) RunnerRegistry { return nil }))
+	member := retiredMember(t, l, r.a)
+
+	lease, err := r.a.Lease(t.Context(), member.LeaseID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := r.a.Release(t.Context(), lease.ID, lease.Epoch, alloc.PhaseDone); err != nil {
+		t.Fatal(err)
+	}
+
+	l.retirePoolMember(t.Context(), member)
+
+	if runners, err := r.a.PoolRunners(t.Context(), l.tier); err != nil || len(runners) != 0 {
+		t.Errorf("the pool holds %v, %v, want its row gone", runners, err)
+	}
 }
