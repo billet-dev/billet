@@ -74,9 +74,9 @@ type ClosedSession struct {
 	Runner string
 	// Tried is this tier's runner having failed in the recovery Owed says is not over.
 	Tried bool
-	// GivenBack is the lease of the last runner this tier started for a recovery, or empty: the next
-	// start retires it if it is still there, since no count of jobs need ever call it surplus.
-	GivenBack string
+	// GivenBack is the leases of the runners this tier started for a recovery and has not retired: the
+	// next start retires those still there, since no count of jobs need ever call them surplus.
+	GivenBack []string
 }
 
 // SessionGapStore keeps what a planned stop closed for the next start on this host.
@@ -123,12 +123,14 @@ type gapRecovery struct {
 	asked  string
 	bought string // the lease bought for it
 	buyer  string // the tier that bought it
-	// own is every lease bought for the recovery, whose launches release nothing by themselves.
-	own    map[string]bool
-	failed bool   // its launch ended with nothing started
-	up     bool   // its launch ended with its machine running
-	kept   bool   // whether the pool must keep it
-	buying string // the tier buying it, so the ask is not withdrawn
+	// own is the tier of every lease bought for the recovery and not retired yet, whose launches
+	// release nothing by themselves, and counted the launches begun counts.
+	own     map[string]string
+	counted map[string]bool
+	failed  bool   // its launch ended with nothing started
+	up      bool   // its launch ended with its machine running
+	kept    bool   // whether the pool must keep it
+	buying  string // the tier buying it, so the ask is not withdrawn
 	// opens counts the tiers whose session opened, covering how many had when the runner bought was,
 	// and covered how many a recovery is done for: one that opens later is owed one of its own.
 	opens    int
@@ -159,8 +161,6 @@ type gapTier struct {
 	grows, heard bool
 	// tried is that its runner failed in the recovery under way, for a stop to record.
 	tried bool
-	// lease is the last runner it bought for a recovery, this start's or one before.
-	lease string
 	// openedAt is when its session was open; closedAt when the last start's was closed, zero
 	// unless that is proved of the set it serves now.
 	openedAt time.Time
@@ -169,7 +169,8 @@ type gapTier struct {
 
 func newGapRecovery(log *slog.Logger, target string, tiers []config.Tier, last []ClosedSession) *gapRecovery {
 	r := &gapRecovery{log: log, target: target, tiers: make(map[string]*gapTier, len(tiers)),
-		own:     make(map[string]bool),
+		own:     make(map[string]string),
+		counted: make(map[string]bool),
 		fresh:   make(map[string]bool),
 		changed: make(chan struct{}, 1), asking: make(chan struct{}, 1)}
 
@@ -189,9 +190,10 @@ func newGapRecovery(log *slog.Logger, target string, tiers []config.Tier, last [
 		}
 
 		// THIS DEPLOYMENT'S OWN, whatever the gap was: it is idle, and may be the only slot's.
-		if tier.last != nil && tier.last.GivenBack != "" {
-			tier.lease = tier.last.GivenBack
-			r.own[tier.lease] = true
+		if tier.last != nil {
+			for _, leaseID := range tier.last.GivenBack {
+				r.own[leaseID] = label
+			}
 		}
 
 		r.tiers[label] = tier
@@ -199,7 +201,7 @@ func newGapRecovery(log *slog.Logger, target string, tiers []config.Tier, last [
 		// KEPT FROM THE START, before any pool pass can call it surplus; run decides what it is.
 		if tier.last != nil && tier.last.Owed && tier.last.Runner != "" && r.bought == "" {
 			r.resumed, r.buyer, r.bought, r.kept, r.up = label, label, tier.last.Runner, true, true
-			r.own[r.bought] = true
+			r.own[r.bought] = label
 		}
 	}
 
@@ -277,11 +279,12 @@ func (r *gapRecovery) launchBegan(leaseID string) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 
-	if r.own[leaseID] {
+	if r.own[leaseID] != "" {
 		return
 	}
 
 	r.begun++
+	r.counted[leaseID] = true
 	r.fresh[leaseID] = true
 	r.moved = time.Now()
 }
@@ -297,12 +300,7 @@ func (r *gapRecovery) launchOver(tier, leaseID string, started bool) {
 	switch {
 	case leaseID == r.bought:
 		r.failed, r.up = !started, started
-		// WITH ITS FAILURE, or a stop in between would have the next start try it again.
-		if t := r.tiers[r.buyer]; t != nil && !started {
-			t.tried = true
-		}
-	case r.own[leaseID]:
-	default:
+	case r.counted[leaseID]:
 		r.begun--
 		r.moved = time.Now()
 
@@ -312,6 +310,7 @@ func (r *gapRecovery) launchOver(tier, leaseID string, started bool) {
 		}
 
 		delete(r.fresh, leaseID)
+		delete(r.counted, leaseID)
 	}
 
 	r.notify()
@@ -367,8 +366,7 @@ func (r *gapRecovery) buys(tier, leaseID string) {
 	// ITS WAIT IS OVER, and a pass before the recovery hears of this must not begin another.
 	r.place = ""
 	r.covering = r.opens
-	r.own[leaseID] = true
-	r.tiers[tier].lease = leaseID
+	r.own[leaseID] = tier
 	r.notify()
 	r.mu.Unlock()
 
@@ -501,24 +499,20 @@ func (r *gapRecovery) gaveBack(leaseID string) bool {
 	defer r.mu.Unlock()
 
 	if leaseID != "" {
-		return r.own[leaseID] && (!r.kept || leaseID != r.bought)
+		return r.own[leaseID] != "" && (!r.kept || leaseID != r.bought)
 	}
 
-	return len(r.own) > 1 || len(r.own) == 1 && (!r.kept || !r.own[r.bought])
+	return len(r.own) > 1 || len(r.own) == 1 && (!r.kept || r.own[r.bought] == "")
 }
 
 // retired forgets a runner of the recovery's that is gone, its row with it.
-func (r *gapRecovery) retired(tier, leaseID string) {
+func (r *gapRecovery) retired(leaseID string) {
 	if r == nil {
 		return
 	}
 
 	r.mu.Lock()
 	defer r.mu.Unlock()
-
-	if t := r.tiers[tier]; t != nil && t.lease == leaseID {
-		t.lease = ""
-	}
 
 	delete(r.own, leaseID)
 }
@@ -554,7 +548,15 @@ func (r *gapRecovery) leaves(tier string) ClosedSession {
 
 	owed, runner := r.owesLocked(tier)
 
-	return ClosedSession{Owed: owed, Runner: runner, Tried: r.tiers[tier].tried, GivenBack: r.tiers[tier].lease}
+	var back []string
+	for leaseID, buyer := range r.own {
+		if buyer == tier {
+			back = append(back, leaseID)
+		}
+	}
+	slices.Sort(back)
+
+	return ClosedSession{Owed: owed, Runner: runner, Tried: r.tiers[tier].tried, GivenBack: back}
 }
 
 // owesLocked reports whether a stop now leaves this target's gap unanswered, and the lease of the

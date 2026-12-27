@@ -860,7 +860,7 @@ func (l *Listener) forgetRetired(leaseID string) {
 	delete(l.outOfReach, leaseID)
 	l.mu.Unlock()
 
-	l.gap.retired(l.tier, leaseID)
+	l.gap.retired(leaseID)
 }
 
 // provedGone records that nothing runs for a lease any more, so a retirement whose next step failed

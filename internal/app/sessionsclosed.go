@@ -49,7 +49,7 @@ type sessionClosedJSON struct {
 	Owed         bool          `json:"owed,omitempty"`
 	Runner       string        `json:"runner,omitempty"`
 	Tried        bool          `json:"tried,omitempty"`
-	GivenBack    string        `json:"given_back,omitempty"`
+	GivenBack    []string      `json:"given_back,omitempty"`
 }
 
 // hostUptime is this boot's id and how long it has run, suspended or not.

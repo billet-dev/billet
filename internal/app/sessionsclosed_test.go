@@ -5,6 +5,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"testing"
 	"time"
 
@@ -22,7 +23,7 @@ func TestTheClosedSessionsAreReadBackAsWritten(t *testing.T) {
 
 	at := time.Now().Add(-time.Minute)
 	want := server.ClosedSession{Tier: "billet-4vcpu", ScaleSetID: 212, ClosedAt: at, Owed: true, Runner: "lease",
-		Tried: true, GivenBack: "before"}
+		Tried: true, GivenBack: []string{"before", "lease"}}
 
 	// OVER ANOTHER, since a stop replaces the record of the one before it.
 	for _, c := range []server.ClosedSession{{Tier: "older", ScaleSetID: 1, ClosedAt: at}, want} {
@@ -34,7 +35,7 @@ func TestTheClosedSessionsAreReadBackAsWritten(t *testing.T) {
 	got, err := s.LastClosed()
 	if err != nil || len(got) != 1 || got[0].Tier != want.Tier || got[0].ScaleSetID != want.ScaleSetID ||
 		got[0].ClosedAt.Sub(at).Abs() > 10*time.Second || !got[0].Owed || got[0].Runner != want.Runner || !got[0].Tried ||
-		got[0].GivenBack != want.GivenBack {
+		!slices.Equal(got[0].GivenBack, want.GivenBack) {
 		t.Errorf("read back %v, %v, want %v", got, err, want)
 	}
 }

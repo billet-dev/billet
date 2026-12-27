@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"log/slog"
 	"maps"
+	"reflect"
 	"slices"
 	"strings"
 	"sync"
@@ -374,7 +375,7 @@ func (w *gapWorld) owesNothing(t *testing.T) {
 	}
 
 	want := map[string]ClosedSession{gapLarge: {Tier: gapLarge, ScaleSetID: 1}, gapSmall: {Tier: gapSmall, ScaleSetID: 2}}
-	if len(w.last) != 2 || !maps.Equal(got, want) {
+	if len(w.last) != 2 || !reflect.DeepEqual(got, want) {
 		t.Errorf("the stop recorded %+v, want both sessions and nothing owed", w.last)
 	}
 }
@@ -2542,7 +2543,7 @@ func TestARunnerThatAnsweredIsRetiredByTheNextStart(t *testing.T) {
 		ours := w.starts()[0]
 
 		at := slices.IndexFunc(w.last, func(c ClosedSession) bool { return c.Tier == ours.tier })
-		if at < 0 || w.last[at].Owed || w.last[at].GivenBack != ours.lease || len(w.stops()) != 0 {
+		if at < 0 || w.last[at].Owed || !slices.Equal(w.last[at].GivenBack, []string{ours.lease}) || len(w.stops()) != 0 {
 			t.Fatalf("the stop left %+v with %v stopped, want the gap answered and its runner named", w.last, w.stops())
 		}
 
@@ -2567,35 +2568,90 @@ func TestARunnerThatAnsweredIsRetiredByTheNextStart(t *testing.T) {
 	})
 }
 
-// A FAILED START IS TRIED FROM THAT MOMENT, before the recovery itself has heard of it.
-func TestAFailedStartIsTriedAtOnce(t *testing.T) {
+// EVERY RUNNER OF THE RECOVERY'S IS LEFT TO THE NEXT START until it is gone, not only the last, and
+// under the tier that bought it.
+func TestAStopLeavesEveryRunnerNotRetired(t *testing.T) {
+	t.Parallel()
+
+	tiers := []config.Tier{tier("a"), tier("b")}
+	r := newGapRecovery(slog.New(slog.DiscardHandler), "acme", tiers,
+		[]ClosedSession{{Tier: "a", GivenBack: []string{"1", "2", "3", "4", "5"}}})
+	r.buys("a", "ours")
+
+	if got := r.leaves("a").GivenBack; !slices.Equal(got, []string{"1", "2", "3", "4", "5", "ours"}) {
+		t.Errorf("a stop leaves %v, want all six in order", got)
+	}
+	if got := r.leaves("b").GivenBack; len(got) != 0 {
+		t.Errorf("the other tier leaves %v, want none", got)
+	}
+
+	r.retired("a job's")
+	for _, before := range []string{"1", "2", "3", "4", "5"} {
+		r.retired(before)
+	}
+	if got := r.leaves("a").GivenBack; !slices.Equal(got, []string{"ours"}) {
+		t.Errorf("once the rest are gone a stop leaves %v, want the last", got)
+	}
+	r.retired("ours")
+	if got := r.leaves("a").GivenBack; len(got) != 0 || r.gaveBack("") {
+		t.Errorf("once all are gone a stop leaves %v, want none", got)
+	}
+}
+
+// A LAUNCH OF THE RECOVERY'S IS NEVER COUNTED AS A JOB'S, though it was forgotten before it was over
+// and another bought since: one counted off would hide a job's launch under way.
+func TestARecoverysForgottenLaunchCountsForNothing(t *testing.T) {
 	t.Parallel()
 
 	r := newGapRecovery(slog.New(slog.DiscardHandler), "acme", []config.Tier{tier("a"), tier("b")}, nil)
-	r.buys("a", "ours")
+	r.launchBegan("a job's")
+	r.buys("a", "hung")
+	r.launchBegan("hung")
+	r.buys("b", "next")
+	r.retired("hung")
+	r.launchOver("a", "hung", false)
 
-	if got := r.leaves("a"); got.Tried || got.Runner != "ours" || got.GivenBack != "ours" || !got.Owed {
-		t.Errorf("while it starts a stop leaves %+v, want its runner to go on with", got)
-	}
-
-	r.launchOver("a", "ours", false)
-
-	if got := r.leaves("a"); !got.Tried || got.Runner != "" || !got.Owed {
-		t.Errorf("once it failed a stop leaves %+v, want it tried", got)
-	}
-	if got := r.leaves("b"); got.Tried || got.GivenBack != "" {
-		t.Errorf("the other tier leaves %+v, want nothing of it", got)
+	if r.begun != 1 {
+		t.Errorf("%d launches are counted under way, want the job's", r.begun)
 	}
 
-	// UNTIL IT IS GONE, whatever other runner of the tier's goes before it.
-	r.retired("a", "a job's")
-	if got := r.leaves("a").GivenBack; got != "ours" {
-		t.Errorf("another runner's end leaves %q to retire, want ours", got)
+	r.launchOver("a", "a job's", true)
+	if r.begun != 0 {
+		t.Errorf("%d launches are counted under way once it ended, want none", r.begun)
 	}
-	r.retired("a", "ours")
-	if got := r.leaves("a").GivenBack; got != "" || r.gaveBack("") {
-		t.Errorf("its own end leaves %q to retire, want nothing", got)
-	}
+}
+
+// A RUNNER THAT FAILS WHILE THE CONTROL PLANE STOPS is no tier tried, or a target of one tier would
+// begin its next start with none left to ask.
+func TestAStartThatFailsDuringTheStopIsTriedAgain(t *testing.T) {
+	t.Parallel()
+
+	synctest.Test(t, func(t *testing.T) {
+		w := newGapWorld(t)
+		w.a = w.steadyAllocator(t)
+		w.tiers = w.tiers[1:]
+		w.fails[gapSmall], w.launchFor = errNoMachine, 5*time.Second
+
+		stop := w.run(t)
+		for began := time.Now(); len(w.starts()) == 0; time.Sleep(time.Second) {
+			if time.Since(began) > 10*time.Minute {
+				t.Fatal("the recovery started nothing")
+			}
+		}
+		stop()
+
+		w.mu.Lock()
+		delete(w.fails, gapSmall)
+		w.mu.Unlock()
+
+		passes(time.Second)
+		w.run(t)
+		passes(5 * time.Minute)
+
+		if got := w.startedTiers(); !slices.Equal(got, []string{gapSmall, gapSmall}) {
+			t.Errorf("started %v, want the tier asked again", got)
+		}
+	})
 }
 
 // A SHORT STOP IN THE MIDDLE KEEPS WHAT WAS TRIED, and one after every tier failed does not, since
@@ -3008,7 +3064,7 @@ func TestOnlyARunnerGivenBackIsRetired(t *testing.T) {
 
 	back, kept, jobs := runners[0].LeaseID, runners[1].LeaseID, runners[2].LeaseID
 	l.gap = newGapRecovery(slog.New(slog.DiscardHandler), "acme", []config.Tier{tier("a")}, nil)
-	l.gap.own[back], l.gap.own[kept] = true, true
+	l.gap.own[back], l.gap.own[kept] = "a", "a"
 	l.gap.bought, l.gap.buyer, l.gap.kept = kept, "a", true
 
 	l.retireGivenBack(t.Context())
