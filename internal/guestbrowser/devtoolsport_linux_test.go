@@ -11,9 +11,11 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"strconv"
 	"strings"
 	"sync/atomic"
+	"syscall"
 	"testing"
 	"time"
 )
@@ -183,22 +185,51 @@ func TestAPipesTargetOfAnotherShapeIsNoProof(t *testing.T) {
 	}
 }
 
-// A PORT NOTHING ANSWERS AT YET IS ASKED AGAIN, and refused once the bound passes.
-func TestAPortNothingAnswersAtIsAskedAgainWithinItsBound(t *testing.T) {
-	t.Parallel()
+// heldPort is a port of the loopback that refuses connections until listen is called: bound and not
+// listening. ITS SOCKET HOLDS IT THROUGHOUT, since a port let go to be asked is one any program on
+// the machine may take (#2620).
+func heldPort(t *testing.T) (port int, listen func() (net.Listener, error)) {
+	t.Helper()
 
-	l, err := (&net.ListenConfig{}).Listen(t.Context(), "tcp", "127.0.0.1:0")
+	fd, err := syscall.Socket(syscall.AF_INET, syscall.SOCK_STREAM|syscall.SOCK_CLOEXEC|syscall.SOCK_NONBLOCK, 0)
 	if err != nil {
 		t.Fatal(err)
 	}
 
-	addr, ok := l.Addr().(*net.TCPAddr)
-	if !ok {
-		t.Fatalf("a TCP listener's address is %T", l.Addr())
+	f := os.NewFile(uintptr(fd), "a held port")
+	t.Cleanup(func() { _ = f.Close() })
+
+	if err := syscall.Bind(fd, &syscall.SockaddrInet4{Addr: [4]byte{127, 0, 0, 1}}); err != nil {
+		t.Fatal(err)
 	}
 
-	port := addr.Port
-	_ = l.Close()
+	bound, err := syscall.Getsockname(fd)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	addr, ok := bound.(*syscall.SockaddrInet4)
+	if !ok {
+		t.Fatalf("an IPv4 socket's address is %T", bound)
+	}
+
+	return addr.Port, func() (net.Listener, error) {
+		// THE LISTENER IS A COPY OF IT, so the socket is let go by both or its port still answers.
+		defer func() { _ = f.Close() }()
+
+		if err := syscall.Listen(fd, syscall.SOMAXCONN); err != nil {
+			return nil, err
+		}
+
+		return net.FileListener(f)
+	}
+}
+
+// A PORT NOTHING ANSWERS AT YET IS ASKED AGAIN, and refused once the bound passes.
+func TestAPortNothingAnswersAtIsAskedAgainWithinItsBound(t *testing.T) {
+	t.Parallel()
+
+	port, _ := heldPort(t)
 
 	f := newFakeChrome(t)
 	closed := answerPipe(t, f, pipeTarget)
@@ -260,17 +291,7 @@ func (s *stalling) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 func (s *stalling) serve(t *testing.T) (port int, listen func(after time.Duration)) {
 	t.Helper()
 
-	l, err := (&net.ListenConfig{}).Listen(t.Context(), "tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
-	}
-
-	addr, ok := l.Addr().(*net.TCPAddr)
-	if !ok {
-		t.Fatalf("a TCP listener's address is %T", l.Addr())
-	}
-
-	_ = l.Close()
+	port, open := heldPort(t)
 
 	srv := &http.Server{Handler: s, ReadHeaderTimeout: time.Minute}
 	asked, served := make(chan time.Duration, 1), make(chan struct{})
@@ -285,7 +306,7 @@ func (s *stalling) serve(t *testing.T) (port int, listen func(after time.Duratio
 
 		time.Sleep(after)
 
-		l, err := (&net.ListenConfig{}).Listen(context.WithoutCancel(t.Context()), "tcp", addr.String())
+		l, err := open()
 		if err != nil {
 			t.Errorf("the late listener: %v", err)
 
@@ -303,7 +324,7 @@ func (s *stalling) serve(t *testing.T) (port int, listen func(after time.Duratio
 		<-served
 	})
 
-	return addr.Port, func(after time.Duration) { asked <- after }
+	return port, func(after time.Duration) { asked <- after }
 }
 
 // A BOUND THAT ENDS A REQUEST IS NO ANSWER (#2620): a port that refused and then only accepted is
@@ -443,17 +464,7 @@ func TestALateListenerIsProvedAndAGarbledOneRefusedAtOnce(t *testing.T) {
 	t.Parallel()
 
 	// LATE: nothing at the port when the proof begins, Chrome's listener a moment after.
-	l, err := (&net.ListenConfig{}).Listen(t.Context(), "tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
-	}
-
-	addr, ok := l.Addr().(*net.TCPAddr)
-	if !ok {
-		t.Fatalf("a TCP listener's address is %T", l.Addr())
-	}
-
-	_ = l.Close()
+	port, open := heldPort(t)
 
 	f := newFakeChrome(t)
 	closed := answerPipe(t, f, pipeTarget)
@@ -466,7 +477,7 @@ func TestALateListenerIsProvedAndAGarbledOneRefusedAtOnce(t *testing.T) {
 	go func() {
 		time.Sleep(late)
 
-		lateL, err := (&net.ListenConfig{}).Listen(t.Context(), "tcp", addr.String())
+		lateL, err := open()
 		if err != nil {
 			listening <- err
 
@@ -491,13 +502,13 @@ func TestALateListenerIsProvedAndAGarbledOneRefusedAtOnce(t *testing.T) {
 	}()
 
 	start := time.Now()
-	err = NewEngine(Config{MicroVM: true, Launches: t.TempDir(), DevToolsPort: addr.Port}).provePort(t.Context(), b)
+	err := NewEngine(Config{MicroVM: true, Launches: t.TempDir(), DevToolsPort: port}).provePort(t.Context(), b)
 
 	if lerr := <-listening; lerr != nil {
-		t.Fatalf("the late listener could not bind its port: %v", lerr)
+		t.Fatalf("the late listener could not listen on its port: %v", lerr)
 	}
 
-	if err != nil || b.port != addr.Port || b.path != "/devtools/browser/"+browserUUID {
+	if err != nil || b.port != port || b.path != "/devtools/browser/"+browserUUID {
 		t.Errorf("a listener that came late: %v, %d %q", err, b.port, b.path)
 	}
 
