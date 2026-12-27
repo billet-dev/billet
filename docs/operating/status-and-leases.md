@@ -70,13 +70,13 @@ Such an assignment is kept, not given back: on GitHub.com nothing gives one back
 | `billet leases held` | every lease whose compute is not confirmed gone: running jobs, custody a healthy node is tending, teardowns not yet confirmed, and quarantine, each with its node, phase and age |
 | `billet leases quarantined` | only the capacity held for compute nobody has accounted for |
 | `billet leases failures --since 24h --limit 50` | jobs GitHub did not report as succeeded on leases billet's own infrastructure had disrupted |
-| `billet leases release <lease> --force` | hand the capacity back on your assertion that its compute is gone |
+| `billet leases release <lease> --force` | hand the capacity back on your assertion that its compute is gone; [check that it is](troubleshooting.md#before-you-force-a-release) first |
 
 **Custody** is compute billet cannot account for and nothing else in the process is managing: a container that survived a restart and is talking to GitHub on its own, or a launch that failed ambiguously. **Teardown** is a destroy that was asked for and not yet confirmed stopped; on EC2 a terminate request is accepted before the machine stops, so every EC2 teardown spends a minute or two here. **Quarantine** is a lease whose holder stopped heartbeating while something was running behind it; the capacity stays charged to its host, because expiry proves the control plane stopped hearing from something, never that the container stopped.
 
 A job's completion is kept until its lease ends. A node that answers "I am holding this compute" may be replaced before its teardown is recorded, so the control plane asks whichever process holds the lease next, and stops asking once a node has said it holds the lease and the ledger says teardown.
 
-Quarantine resolves itself in the ordinary case: the host destroys the compute and says so, or reports what it is actually running on its next sweep and the quarantined lease is absent from that report. `billet leases release --force` records your assertion instead. Quarantine is resolved immediately because it has no holder; a live custody holder receives the request through its next heartbeat, drops its local obligation and releases the lease itself. Force, because nothing has confirmed anything: if you are wrong, that slot is sold twice.
+Quarantine resolves itself in the ordinary case: the host destroys the compute and says so, or reports what it is actually running on its next sweep and the quarantined lease is absent from that report. `billet leases release --force` records your assertion instead. Quarantine is resolved immediately, whether or not its host is back; a live custody holder receives the request through its next heartbeat, drops its local obligation and releases the lease itself, without ending the machine. Force, because nothing has confirmed anything: if you are wrong, that slot is sold twice. So [first check that the machine that ran the job has ended](troubleshooting.md#before-you-force-a-release).
 
 ### A finished job still held
 
