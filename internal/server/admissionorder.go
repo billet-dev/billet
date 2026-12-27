@@ -158,7 +158,7 @@ type admissionQueue struct {
 	// refusedBefore is when a tier taken out of the line with its demand unmet (steppedOut)
 	// was first refused, kept until it buys or its demand is gone: its patience is not
 	// served twice.
-	refusedBefore map[string]time.Time
+	refusedBefore map[string]earlierRefusal
 	// lastRanks is the newest read of the targets' ranks any buyer brought, what the
 	// status report judges every waiter by, so it never says each of two waiters
 	// holds the other from reads taken at different times.
@@ -244,6 +244,13 @@ type waitingTier struct {
 	gap bool
 }
 
+// earlierRefusal is a refusal kept past a wait that ended unmet, and whether that wait was a
+// recovery's: neither kind takes the other's.
+type earlierRefusal struct {
+	at  time.Time
+	gap bool
+}
+
 // newAdmissionQueue builds the queue every listener of one control plane shares.
 func newAdmissionQueue(policy config.AdmissionOrder) *admissionQueue {
 	return &admissionQueue{
@@ -252,7 +259,7 @@ func newAdmissionQueue(policy config.AdmissionOrder) *admissionQueue {
 		now:           time.Now,
 		log:           slog.Default(),
 		waiting:       map[string]waitingTier{},
-		refusedBefore: map[string]time.Time{},
+		refusedBefore: map[string]earlierRefusal{},
 		launchFailed:  map[string]time.Time{},
 		oldestKept:    map[string]time.Time{},
 	}
@@ -1085,8 +1092,8 @@ func (q *admissionQueue) waits(tier string, where alloc.TierAdmission) {
 }
 
 // waitsForGap has a tier wait in the order for its target's recovery (buyForGap), at the back of
-// the line. It is no job's wait: it is not published, another recovery does not give way to it,
-// and a job that arrives on the tier begins a wait of its own.
+// the line. It is no job's wait: it is not published, another recovery may buy past it where its
+// room is left, and a job that arrives on the tier begins a wait of its own.
 func (q *admissionQueue) waitsForGap(tier string, where alloc.TierAdmission) {
 	q.recordWait(tier, where, true)
 }
@@ -1110,12 +1117,12 @@ func (q *admissionQueue) recordWait(tier string, where alloc.TierAdmission, gap 
 	if previous, ok := q.waiting[tier]; ok && previous.gap == gap {
 		previous.where = where
 		if previous.refused.IsZero() {
-			previous.refused = q.firstRefused(tier, where.At)
+			previous.refused = q.firstRefused(tier, where.At, gap)
 		}
 		q.progressed(tier, previous)
 	} else {
 		now := q.now()
-		q.waiting[tier] = waitingTier{since: now, refused: q.firstRefused(tier, where.At), where: where, progress: now,
+		q.waiting[tier] = waitingTier{since: now, refused: q.firstRefused(tier, where.At, gap), where: where, progress: now,
 			gap: gap}
 	}
 
@@ -1251,11 +1258,13 @@ func (q *admissionQueue) bought(tier string) {
 
 // firstRefused requires q.mu. It is when a tier refused at this instant was first refused
 // since it last bought, which is before it if the tier was taken out of the line meanwhile.
-func (q *admissionQueue) firstRefused(tier string, at time.Time) time.Time {
+func (q *admissionQueue) firstRefused(tier string, at time.Time, gap bool) time.Time {
 	if before, ok := q.refusedBefore[tier]; ok {
 		delete(q.refusedBefore, tier)
 
-		return before
+		if before.gap == gap {
+			return before.at
+		}
 	}
 
 	return at
@@ -1274,7 +1283,7 @@ func (q *admissionQueue) steppedOut(tier string) {
 	defer q.mu.Unlock()
 
 	if waiter, ok := q.waiting[tier]; ok && !waiter.refused.IsZero() {
-		q.refusedBefore[tier] = waiter.refused
+		q.refusedBefore[tier] = earlierRefusal{at: waiter.refused, gap: waiter.gap}
 	}
 
 	delete(q.waiting, tier)

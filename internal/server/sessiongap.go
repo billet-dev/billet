@@ -331,6 +331,8 @@ func (r *gapRecovery) buys(tier, leaseID string) {
 
 	r.asked, r.buying = "", false
 	r.buyer, r.bought, r.kept, r.failed, r.up = tier, leaseID, true, false, false
+	// ITS WAIT IS OVER, and a pass before the recovery hears of this must not begin another.
+	r.place = ""
 	r.covering = r.opens
 	r.own[leaseID] = true
 	r.notify()
@@ -378,10 +380,9 @@ func (r *gapRecovery) hasPlace() bool {
 
 // takesPlace has the first tier not tried that room could give the runner wait for it in the
 // ordinary order, and returns that tier, or none, and whether it did not before. Any other gives
-// its place up.
+// its place up, and is woken to, since its record there holds other tiers back until it reconciles.
 func (r *gapRecovery) takesPlace(tried map[string]bool) (string, bool) {
 	r.mu.Lock()
-	defer r.mu.Unlock()
 
 	previous := r.place
 	r.place = ""
@@ -394,7 +395,19 @@ func (r *gapRecovery) takesPlace(tried map[string]bool) (string, bool) {
 		}
 	}
 
-	return r.place, r.place != previous
+	place := r.place
+
+	var wake func()
+	if previous != "" && place != previous {
+		wake = r.tiers[previous].wake
+	}
+	r.mu.Unlock()
+
+	if wake != nil {
+		wake()
+	}
+
+	return place, place != previous
 }
 
 // leavesPlace gives up the place in the ordinary order, and wakes the tier that had it, whose
@@ -670,12 +683,18 @@ func (r *gapRecovery) recover(ctx context.Context, tried map[string]bool) bool {
 		said  bool
 		short time.Time // when no tier first had room to spare, since the last try
 		spoke time.Time // when fill's lack of a turn was last said
+		quiet time.Time // until when a job's runner is waited for, since the last try
+		stuck bool      // whether it was said that no tier is left that room could serve
 	)
 
 	for {
-		// A JOB'S RUNNER THAT MAY STILL LISTEN is waited for before every round, for a time.
+		if quiet.IsZero() {
+			quiet = time.Now().Add(gapQuietPatience)
+		}
+
+		// A JOB'S RUNNER THAT MAY STILL LISTEN is waited for before every round, for a time in all.
 		// NOT WHILE A TIER HAS A PLACE, which holds room back from others and so is always asked.
-		if !r.hasPlace() && !r.awaitQuiet(ctx) {
+		if !r.hasPlace() && !r.awaitQuiet(ctx, quiet) {
 			return false
 		}
 
@@ -706,7 +725,7 @@ func (r *gapRecovery) recover(ctx context.Context, tried map[string]bool) bool {
 			}
 
 			tried[label] = true
-			short = time.Time{}
+			short, quiet = time.Time{}, time.Time{}
 			r.leavesPlace()
 
 			r.log.Info("started one runner to release jobs GitHub may have stopped assigning while this control "+
@@ -757,6 +776,15 @@ func (r *gapRecovery) recover(ctx context.Context, tried map[string]bool) bool {
 						"any one job in the organization to release them",
 						"target", r.target, "waited", waited.Round(time.Second), "again_every", gapFillSays)
 				}
+			// ONE THAT FAILED AND NONE LEFT THAT CAN GROW is as good as every tier failed, though the
+			// others are asked on.
+			case label == "" && len(tried) > 0 && !stuck:
+				stuck = true
+
+				r.log.Error("jobs of this target may be waiting at GitHub with nothing to release them: the runner "+
+					"tried for them did not come online, and no host could take one on the target's other tiers; "+
+					"queue any one job in the organization to release them, and see why the runner failed",
+					"target", r.target, "tiers", r.order, "again_every", gapRetryEvery)
 			case taken && label != "":
 				r.log.Warn("no tier had room to spare for the runner that would release this target's jobs waiting "+
 					"at GitHub, so one now waits for it in the ordinary order",
@@ -880,9 +908,10 @@ func (r *gapRecovery) awaitSessions(ctx context.Context) bool {
 }
 
 // awaitQuiet waits until a job's runner listens, which is all the recovery would do, or the target
-// has no such runner to come and has neither opened a session nor run a launch for gapQuiet.
-func (r *gapRecovery) awaitQuiet(ctx context.Context) bool {
-	for until := time.Now().Add(gapQuietPatience); time.Now().Before(until); {
+// has no such runner to come and has neither opened a session nor run a launch for gapQuiet, or
+// until.
+func (r *gapRecovery) awaitQuiet(ctx context.Context, until time.Time) bool {
+	for time.Now().Before(until) {
 		r.mu.Lock()
 		released, busy, left := r.released, r.begun > 0 || len(r.started) > 0, time.Until(r.moved.Add(gapQuiet))
 		r.mu.Unlock()
@@ -1127,10 +1156,8 @@ func (l *Listener) gapTurn(ctx context.Context, admission alloc.TierAdmission) (
 
 	grows := view[l.tier].CanGrow
 
-	if !l.gap.placed(l.tier) {
-		wanted := l.order != nil && l.order.wanted(l.tier, view)
-
-		return nil, !wanted && l.order.mayBuy(l.tier, admission), grows
+	if !l.gap.placed(l.tier) && l.order != nil && l.order.wanted(l.tier, view) {
+		return nil, false, grows
 	}
 
 	if !l.order.mayBuy(l.tier, admission) {
