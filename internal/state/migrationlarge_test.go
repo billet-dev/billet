@@ -36,7 +36,9 @@ import (
 //	a new table that refers to it   2 ms      2 ms
 
 // largeTables grow with every job, session or event a deployment ever has. The reason says
-// what adds a row and whether anything takes one away.
+// what adds a row and whether anything takes one away. Where server.job_history_retention
+// is set, a finished job's rows are deleted in the end, "never deleted" or not (#2519); it
+// is off by default, so those tables are large all the same.
 var largeTables = map[string]string{
 	"job_history":              "one wide row a job, never deleted",
 	"leases":                   "one row a job, never deleted",
