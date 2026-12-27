@@ -13,7 +13,6 @@ import (
 	"github.com/billet-dev/billet/internal/config"
 	"github.com/billet-dev/billet/internal/fakeactions"
 	"github.com/billet-dev/billet/internal/nodeplane"
-	"github.com/billet-dev/billet/internal/provider"
 	"github.com/billet-dev/billet/internal/rollout"
 	"github.com/billet-dev/billet/internal/state"
 )
@@ -292,23 +291,6 @@ func (g *gatedProvider) failLaunch(err error, started bool) {
 	defer g.mu.Unlock()
 
 	g.launchErr, g.launchStarts = err, started
-}
-
-func (g *gatedProvider) Launch(ctx context.Context, spec provider.Spec) (*provider.Instance, error) {
-	g.mu.Lock()
-	failed, starts := g.launchErr, g.launchStarts
-	g.mu.Unlock()
-
-	if failed != nil && !starts {
-		return nil, failed
-	}
-
-	inst, err := g.Provider.Launch(ctx, spec)
-	if failed != nil && err == nil {
-		return nil, failed
-	}
-
-	return inst, err
 }
 
 // await waits up to thirty seconds for what a test needs to have happened.
