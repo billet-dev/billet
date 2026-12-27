@@ -6,6 +6,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -137,6 +138,26 @@ func TestAClosedSessionsRecordOfAnotherShapeIsRefused(t *testing.T) {
 				t.Errorf("read %v, want a refusal", got)
 			}
 		})
+	}
+}
+
+// A CLOSE NEVER PROVED keeps what it left, with no time.
+func TestAnUnprovedCloseIsKeptWithNoTime(t *testing.T) {
+	t.Parallel()
+
+	s := sessionsClosed{dir: t.TempDir(), uptime: upFor("one", time.Hour)}
+	if err := s.SaveClosed([]server.ClosedSession{{Tier: "a", GivenBack: []string{"lease"}}}); err != nil {
+		t.Fatal(err)
+	}
+
+	body, err := os.ReadFile(filepath.Join(s.dir, sessionsClosedName))
+	if err != nil || !strings.Contains(string(body), `"closed_uptime":0,`) {
+		t.Errorf("wrote %s, %v, want no uptime", body, err)
+	}
+
+	got, err := s.LastClosed()
+	if err != nil || len(got) != 1 || !got[0].ClosedAt.IsZero() || !slices.Equal(got[0].GivenBack, []string{"lease"}) {
+		t.Errorf("read back %+v, %v, want its lease and no time", got, err)
 	}
 }
 

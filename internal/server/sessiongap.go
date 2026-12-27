@@ -59,12 +59,12 @@ const (
 	gapFillSays = time.Hour
 )
 
-// ClosedSession is one tier's message session a planned stop proved closed.
+// ClosedSession is what a planned stop leaves the next start of one tier.
 type ClosedSession struct {
 	Tier       string
 	ScaleSetID int64
 	// ClosedAt is read before the close was asked for, so a gap counted from it is never
-	// shorter than the real one.
+	// shorter than the real one. ZERO WHERE NO CLOSE WAS PROVED, which proves no gap short.
 	ClosedAt time.Time
 	// Owed is a stop that came before its own start's gap was answered: the target's jobs may
 	// still be waiting, however short the next gap is.
@@ -1273,10 +1273,16 @@ func (l *Listener) noteOpened() {
 	l.gap.sessionOpened(l.tier, l.scaleSetID, time.Now(), l.wakeLoop, inspector)
 }
 
-// noteClosed hands on a session closed by a handoff, asked for at.
+// noteClosed hands on what a handoff that asked for its session's close at leaves the next start.
+// WHATEVER BECAME OF THE CLOSE, since the recovery's runners are there to retire either way, but
+// nothing from a controller already replaced, whose successor has its own account.
 func (l *Listener) noteClosed(outcome string, at time.Time) {
-	if l.gapClosed == nil || outcome != handoffSessionClosed {
+	if l.gapClosed == nil || l.fenced() {
 		return
+	}
+
+	if outcome != handoffSessionClosed {
+		at = time.Time{}
 	}
 
 	closed := l.gap.leaves(l.tier)

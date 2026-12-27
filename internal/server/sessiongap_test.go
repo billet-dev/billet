@@ -311,6 +311,13 @@ func (w *gapWorld) stoppedOnce(t *testing.T, want ...gapEvent) {
 	if !slices.Equal(got, wanted) {
 		t.Errorf("stopped %v, want %v, each once", got, wanted)
 	}
+
+	// AND ITS ROOM GIVEN BACK.
+	for _, lease := range wanted {
+		if held, err := w.a.Lease(t.Context(), lease); err == nil && !held.Phase.Terminal() || err != nil && !errors.Is(err, alloc.ErrLeaseNotFound) {
+			t.Errorf("the lease of %s answers %+v, %v, want it ended", lease, held, err)
+		}
+	}
 }
 
 // publishesNoDemand holds both tiers to a published count of no work waiting: what a drain, the
@@ -1128,8 +1135,8 @@ func TestAPlannedStopRecordsItsCloses(t *testing.T) {
 	})
 }
 
-// A CLOSE THAT FAILED IS NOT ONE.
-func TestAFailedCloseIsNotRecorded(t *testing.T) {
+// A CLOSE THAT FAILED HAS NO TIME, so it proves no gap short.
+func TestAFailedCloseIsRecordedWithNoTime(t *testing.T) {
 	t.Parallel()
 
 	synctest.Test(t, func(t *testing.T) {
@@ -1148,8 +1155,14 @@ func TestAFailedCloseIsNotRecorded(t *testing.T) {
 		passes(10 * time.Minute)
 		stop()
 
-		if len(w.saved) != 1 || len(w.saved[0]) != 1 || w.saved[0][0].Tier != gapLarge {
-			t.Errorf("recorded %v, want only %s", w.saved, gapLarge)
+		if len(w.saved) != 1 || len(w.saved[0]) != 2 {
+			t.Fatalf("recorded %v, want both tiers once", w.saved)
+		}
+
+		for _, c := range w.saved[0] {
+			if c.ClosedAt.IsZero() != (c.Tier == gapSmall) {
+				t.Errorf("recorded %+v, want only %s without a time", c, gapSmall)
+			}
 		}
 	})
 }
@@ -2566,6 +2579,37 @@ func TestARunnerThatAnsweredIsRetiredByTheNextStart(t *testing.T) {
 			t.Errorf("started %v, want the one", got)
 		}
 	})
+}
+
+// THOUGH ITS SESSION'S CLOSE FAILED, or it had none, a stop hands on what is still to retire, and only
+// a proved close is dated.
+func TestAStopWhoseCloseFailedHandsOnItsRunners(t *testing.T) {
+	t.Parallel()
+
+	for outcome, dated := range map[string]bool{
+		handoffSessionClosed: true, handoffSessionLeft: false, handoffSessionNone: false,
+	} {
+		var got []ClosedSession
+
+		r := newGapRecovery(slog.New(slog.DiscardHandler), "acme", []config.Tier{tier("a")}, nil)
+		r.buys("a", "ours")
+		r.giveBack("a")
+
+		l := NewListener(nil, "a", nil)
+		withSessionGapWatch(r, func(c ClosedSession) { got = append(got, c) })(l)
+		l.noteClosed(outcome, time.Now())
+
+		if len(got) != 1 || !slices.Equal(got[0].GivenBack, []string{"ours"}) || got[0].ClosedAt.IsZero() == dated {
+			t.Errorf("a session %s leaves %+v, want its runner named, and dated: %v", outcome, got, dated)
+		}
+
+		got = nil
+		l.leadershipLost = func() bool { return true }
+		l.noteClosed(outcome, time.Now())
+		if len(got) != 0 {
+			t.Errorf("a replaced controller left %+v, want nothing", got)
+		}
+	}
 }
 
 // EVERY RUNNER OF THE RECOVERY'S IS LEFT TO THE NEXT START until it is gone, not only the last, and

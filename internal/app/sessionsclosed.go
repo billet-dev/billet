@@ -148,7 +148,7 @@ func (s sessionsClosed) SaveClosed(closed []server.ClosedSession) error {
 	for _, c := range closed {
 		entry := sessionClosedJSON{Tier: c.Tier, ScaleSetID: c.ScaleSetID, Owed: c.Owed, Runner: c.Runner,
 			Tried: c.Tried, GivenBack: c.GivenBack}
-		if err == nil {
+		if err == nil && !c.ClosedAt.IsZero() {
 			entry.ClosedUptime = up - time.Since(c.ClosedAt)
 		}
 
