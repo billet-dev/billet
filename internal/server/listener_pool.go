@@ -88,6 +88,11 @@ func (l *Listener) reconcilePool(ctx context.Context, desired int) error {
 	launched := false
 	slotsTaken := false
 
+	// A JOB'S RUNNER IS NOT BOUGHT IN THE RECOVERY'S TURN, which would cost the tiers behind it two.
+	if active+borrowed < desired {
+		l.order.leavesGap(l.tier)
+	}
+
 	for active+borrowed < desired {
 		// BOUGHT ONE AT A TIME, LAUNCHED TOGETHER. Each purchase still asks the
 		// order and the allocator on its own, exactly as before; what changes is
@@ -580,6 +585,10 @@ func (l *Listener) backAssignment(ctx context.Context, requestID int64) error {
 	//
 	// AND WHATEVER REFUSES IT IS RECORDED for the decline that follows, which
 	// otherwise could not say whether the order or the allocator refused (#248).
+	//
+	// NEVER IN THE TURN OF THE RECOVERY, which began to wait before this job came.
+	l.order.leavesGap(l.tier)
+
 	where := l.admission(ctx)
 	if !l.order.mayBuy(l.tier, where) {
 		r := l.orderRefusal(where)
@@ -740,6 +749,17 @@ func (l *Listener) retirePoolMember(ctx context.Context, member alloc.PoolRunner
 		return
 	}
 
+	// ONLY THE TARGET IT IS REGISTERED ON can say it runs no job; another answers that it has no such
+	// runner, which would be taken for its withdrawal.
+	if _, ok := l.registryOf(member.GitHubTarget); !ok {
+		l.log.Error("could not retire a pool member registered on a GitHub target this control plane no longer "+
+			"serves, since only that target can say it runs no job; its capacity stays held until its machine "+
+			"ends, the target is served again, or an operator force-destroys it", "tier", l.tier,
+			"runner", member.RunnerName, "lease", member.LeaseID, "its_target", member.GitHubTarget)
+
+		return
+	}
+
 	lease, err := l.alloc.Lease(ctx, member.LeaseID)
 	if err != nil && !errors.Is(err, alloc.ErrLeaseNotFound) {
 		l.log.Error("could not read a retiring pool member's lease", "tier", l.tier,
@@ -763,7 +783,18 @@ func (l *Listener) retirePoolMember(ctx context.Context, member alloc.PoolRunner
 	}
 	job := dispatch.Job{RequestID: member.LaunchRequestID, RunnerID: member.RunnerID,
 		RunnerName: member.RunnerName}
-	if err := l.destroyCompleted(ctx, job, lease, alloc.PhaseDone); err != nil {
+	if err := l.destroyRetired(ctx, job, lease); err != nil {
+		// ITS NODE CANNOT BE ASKED YET, so nothing says the machine is gone. It is retried from its
+		// row, and renewed no more: one whose node never returns is quarantined, still charged, as a
+		// completion's is (parkUnreachable).
+		if errors.Is(err, dispatch.ErrHolderUnavailable) {
+			l.log.Warn("the node holding a pool member being retired cannot be asked yet; its capacity stays "+
+				"held and it is asked again", "tier", l.tier, "runner", member.RunnerName,
+				"lease", member.LeaseID, "error", err)
+			l.dropPoolMember(member)
+
+			return
+		}
 		if errors.Is(err, dispatch.ErrCustody) {
 			// KEPT UNTIL CUSTODY SETTLES. A recovery tombstone is the fence that
 			// stops a delayed JobStarted recreating a busy binding after the node

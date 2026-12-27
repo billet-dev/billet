@@ -7,6 +7,7 @@ import (
 	"log/slog"
 	"maps"
 	"slices"
+	"strings"
 	"sync"
 	"time"
 
@@ -113,6 +114,8 @@ type Server struct {
 	listenerClock func() time.Time
 	// restartHandoff makes an unsealed stop a handoff; see WithRestartHandoff.
 	restartHandoff bool
+	// stopAsked is whether Run's caller asked it to stop, set before any tier runs.
+	stopAsked func() bool
 	// gapStore keeps when a planned stop closed its sessions; see WithSessionGapRecovery. gaps is
 	// each tier's target's recovery, set before any listener runs, and closed what this stop closed.
 	gapStore SessionGapStore
@@ -679,6 +682,9 @@ func (s *Server) Run(ctx context.Context) error {
 
 	s.startGapRecoveries(targets, served, group.Background)
 
+	// THE CALLER'S CONTEXT, not the group's, which a tier's failure cancels too.
+	s.stopAsked = func() bool { return ctx.Err() != nil }
+
 	for i := range s.tiers {
 		t := &s.tiers[i]
 
@@ -1046,7 +1052,26 @@ func (s *Server) runTier(ctx context.Context, t *config.Tier, set *ScaleSet, pro
 		opts = append(opts, withSessionGapWatch(gap, s.noteClosedSession))
 	}
 
+	if len(s.targets) > 0 {
+		opts = append(opts, withRegistries(s.registryAt))
+	}
+
+	if s.stopAsked != nil {
+		opts = append(opts, withStopAsked(s.stopAsked))
+	}
+
 	return NewListener(s.alloc, t.Label, nil, opts...).Run(ctx)
+}
+
+// registryAt is the registry of the target at path, or nil when this control plane serves no such.
+func (s *Server) registryAt(path string) RunnerRegistry {
+	for i := range s.targets {
+		if strings.EqualFold(s.targets[i].Config.Path(), path) && s.targets[i].Provisioner != nil {
+			return s.targets[i].Provisioner
+		}
+	}
+
+	return nil
 }
 
 // openSession takes this tier's message session, waiting out one an abandoned

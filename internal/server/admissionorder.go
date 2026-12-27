@@ -1098,6 +1098,27 @@ func (q *admissionQueue) waitsForGap(tier string, where alloc.TierAdmission) {
 	q.recordWait(tier, where, true)
 }
 
+// leavesGap ends a tier's wait for its target's recovery, and what is kept of it, and leaves a job's:
+// what the tier buys next for a job is not bought in the recovery's turn.
+func (q *admissionQueue) leavesGap(tier string) {
+	if q == nil {
+		return
+	}
+
+	q.mu.Lock()
+	defer q.mu.Unlock()
+
+	if q.refusedBefore[tier].gap {
+		delete(q.refusedBefore, tier)
+	}
+
+	if !q.waiting[tier].gap {
+		return
+	}
+
+	delete(q.waiting, tier)
+}
+
 func (q *admissionQueue) recordWait(tier string, where alloc.TierAdmission, gap bool) {
 	if q == nil {
 		return

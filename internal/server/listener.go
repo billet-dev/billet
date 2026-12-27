@@ -482,7 +482,12 @@ type Listener struct {
 	// its own teardown on the same goroutine (destroyAll reads it only when not
 	// forcing, which is that teardown's call).
 	restartHandoff bool
-	handingOff     bool
+	// stopAsked says whether the whole control plane was asked to stop, or is nil for a listener
+	// that stops only when asked.
+	stopAsked func() bool
+	// registries finds the registry of another target this control plane serves, or nil.
+	registries func(target string) RunnerRegistry
+	handingOff bool
 	// gap is this tier's target's recovery from a time without sessions, and gapClosed what a
 	// handoff's proved close is told to (sessiongap.go); nil recovers nothing.
 	gap       *gapRecovery
@@ -811,8 +816,13 @@ func (l *Listener) Run(ctx context.Context) error {
 		// reclaimed once it stops being renewed, exactly as after a crash.
 		if l.handingOff {
 			closing := time.Now()
-			session := l.closeForHandoff(overall)
-			l.noteClosed(session, closing)
+			session := handoffSessionLeft
+
+			// ONLY A STOP SOMEBODY ASKED FOR closes it: another tier's failure stops this one too.
+			if l.stopAsked == nil || l.stopAsked() {
+				session = l.closeForHandoff(overall)
+				l.noteClosed(session, closing)
+			}
 
 			l.mu.Lock()
 			held, promised := len(l.held), len(l.acquiring)

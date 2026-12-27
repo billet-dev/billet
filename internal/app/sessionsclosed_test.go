@@ -1,8 +1,10 @@
 package app
 
 import (
+	"errors"
 	"os"
 	"path/filepath"
+	"runtime"
 	"testing"
 	"time"
 
@@ -12,14 +14,14 @@ import (
 func TestTheClosedSessionsAreReadBackAsWritten(t *testing.T) {
 	t.Parallel()
 
-	s := sessionsClosed{dir: t.TempDir()}
+	s := sessionsClosed{dir: t.TempDir(), uptime: upFor("boot", time.Hour)}
 
 	if got, err := s.LastClosed(); err != nil || len(got) != 0 {
 		t.Fatalf("with no record: %v, %v, want none", got, err)
 	}
 
-	at := time.Date(2026, 12, 26, 20, 0, 0, 123, time.UTC)
-	want := server.ClosedSession{Tier: "billet-4vcpu", ScaleSetID: 212, ClosedAt: at, Owed: true, Runner: "lease"}
+	at := time.Now().Add(-time.Minute)
+	want := server.ClosedSession{Tier: "billet-4vcpu", ScaleSetID: 212, ClosedAt: at, Owed: true, Runner: "lease", Tried: true}
 
 	// OVER ANOTHER, since a stop replaces the record of the one before it.
 	for _, c := range []server.ClosedSession{{Tier: "older", ScaleSetID: 1, ClosedAt: at}, want} {
@@ -30,8 +32,75 @@ func TestTheClosedSessionsAreReadBackAsWritten(t *testing.T) {
 
 	got, err := s.LastClosed()
 	if err != nil || len(got) != 1 || got[0].Tier != want.Tier || got[0].ScaleSetID != want.ScaleSetID ||
-		!got[0].ClosedAt.Equal(at) || !got[0].Owed || got[0].Runner != want.Runner {
+		got[0].ClosedAt.Sub(at).Abs() > 10*time.Second || !got[0].Owed || got[0].Runner != want.Runner || !got[0].Tried {
 		t.Errorf("read back %v, %v, want %v", got, err, want)
+	}
+}
+
+func upFor(boot string, up time.Duration) func() (string, time.Duration, error) {
+	return func() (string, time.Duration, error) { return boot, up, nil }
+}
+
+func noUptime() (string, time.Duration, error) { return "", 0, errors.New("this host says none") }
+
+// HOW LONG AGO A SESSION CLOSED IS THE KERNEL'S WORD, which no clock set back can shorten; without
+// it, of this boot at both ends, the close is kept with no time, and so proves nothing short.
+func TestHowLongAgoASessionClosedIsTheKernelsWord(t *testing.T) {
+	t.Parallel()
+
+	type clock = func() (string, time.Duration, error)
+
+	for name, c := range map[string]struct {
+		wrote, reads clock
+		want         time.Duration
+	}{
+		"six minutes on":        {wrote: upFor("one", time.Hour), reads: upFor("one", time.Hour+6*time.Minute), want: 6 * time.Minute},
+		"after a reboot":        {wrote: upFor("one", time.Hour), reads: upFor("two", 2*time.Hour)},
+		"an uptime gone back":   {wrote: upFor("one", time.Hour), reads: upFor("one", time.Minute)},
+		"none when it stopped":  {wrote: noUptime, reads: upFor("one", time.Hour)},
+		"none when it started":  {wrote: upFor("one", time.Hour), reads: noUptime},
+		"no boot named by both": {wrote: upFor("", time.Hour), reads: upFor("", time.Hour)},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			dir := t.TempDir()
+			if err := (sessionsClosed{dir: dir, uptime: c.wrote}).SaveClosed([]server.ClosedSession{
+				{Tier: "a", ScaleSetID: 1, ClosedAt: time.Now(), Owed: true},
+			}); err != nil {
+				t.Fatal(err)
+			}
+
+			got, err := (sessionsClosed{dir: dir, uptime: c.reads}).LastClosed()
+			if err != nil || len(got) != 1 || !got[0].Owed {
+				t.Fatalf("read %v, %v, want the close and what it owes", got, err)
+			}
+
+			if c.want == 0 {
+				if !got[0].ClosedAt.IsZero() {
+					t.Errorf("dated a close nothing proves, %s ago", time.Since(got[0].ClosedAt))
+				}
+
+				return
+			}
+			if ago := time.Since(got[0].ClosedAt); (ago - c.want).Abs() > 10*time.Second {
+				t.Errorf("read a close %s ago, want %s", ago, c.want)
+			}
+		})
+	}
+}
+
+// THIS HOST'S OWN UPTIME, where the kernel gives one.
+func TestTheHostsUptimeIsRead(t *testing.T) {
+	t.Parallel()
+
+	if runtime.GOOS != "linux" {
+		t.Skip("only Linux names its boot and its uptime in /proc")
+	}
+
+	boot, up, err := hostUptime()
+	if err != nil || boot == "" || up <= 0 {
+		t.Errorf("read %q, %s, %v", boot, up, err)
 	}
 }
 
@@ -43,6 +112,10 @@ func TestAClosedSessionsRecordOfAnotherShapeIsRefused(t *testing.T) {
 		"another schema": `{"schema":2,"sessions":[]}`,
 		"unknown field":  `{"schema":1,"sessions":[],"more":1}`,
 		"cut short":      `{"schema":1,"sess`,
+		"a second one":   `{"schema":1,"sessions":[]}{"schema":1,"sessions":[]}`,
+		"something more": `{"schema":1,"sessions":[]} more`,
+		"a tier twice": `{"schema":1,"sessions":[{"tier":"a","scale_set_id":1,"closed_uptime":1},` +
+			`{"tier":"a","scale_set_id":1,"closed_uptime":2}]}`,
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
@@ -52,7 +125,7 @@ func TestAClosedSessionsRecordOfAnotherShapeIsRefused(t *testing.T) {
 				t.Fatal(err)
 			}
 
-			if got, err := (sessionsClosed{dir: dir}).LastClosed(); err == nil {
+			if got, err := (sessionsClosed{dir: dir, uptime: upFor("boot", time.Hour)}).LastClosed(); err == nil {
 				t.Errorf("read %v, want a refusal", got)
 			}
 		})

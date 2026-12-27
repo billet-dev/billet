@@ -268,7 +268,7 @@ func TestAHangingCloseHoldsAHandoffOnlyForItsBound(t *testing.T) {
 		opts []Option
 		want time.Duration
 	}{
-		"the handoff's bound":   {want: handoffCloseGrace},
+		"the handoff's bound":   {want: 10 * time.Second},
 		"a shorter close grace": {opts: []Option{WithFinishGraces(time.Second, time.Minute)}, want: time.Second},
 	} {
 		t.Run(name, func(t *testing.T) {

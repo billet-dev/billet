@@ -806,7 +806,7 @@ func (c *Controller) Schedule(
 		server.WithCompletionLedger(cp.db), server.WithTargets(cp.targets...),
 		server.WithStopHandoff(), server.WithHeartbeatOverrun(c.heartbeatOverrun),
 		server.WithListenerTimings(cp.listenerTimings),
-		server.WithSessionGapRecovery(sessionsClosed{dir: cp.cfg.Server.IdentityDir}))
+		server.WithSessionGapRecovery(sessionsClosed{dir: cp.cfg.Server.IdentityDir, uptime: hostUptime}))
 
 	if opts.ForegroundLaunches {
 		serverOpts = append(serverOpts, server.WithForegroundLaunches())

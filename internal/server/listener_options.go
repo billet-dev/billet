@@ -237,6 +237,18 @@ func WithRestartHandoff() Option {
 	return func(l *Listener) { l.restartHandoff = true }
 }
 
+// withRegistries tells a listener where to withdraw a runner of another target, which its tier served
+// before its configuration moved it.
+func withRegistries(of func(target string) RunnerRegistry) Option {
+	return func(l *Listener) { l.registries = of }
+}
+
+// withStopAsked tells a listener whether its control plane was asked to stop, rather than stopped
+// by another tier's failure, which closes no session.
+func withStopAsked(asked func() bool) Option {
+	return func(l *Listener) { l.stopAsked = asked }
+}
+
 // WithLeadershipLostCheck supplies the question "has this process stopped being
 // this deployment's controller", which the teardown asks before it acts on
 // anything. Named like WithHurrySignal beside it: the listener option carries
