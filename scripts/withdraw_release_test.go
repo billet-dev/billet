@@ -491,6 +491,11 @@ func TestAWithdrawalIsRefusedUnlessEverythingAboutItHolds(t *testing.T) {
 		{"a prerelease",
 			[]string{`RELEASE_STATE={"isImmutable":true,"isPrerelease":true,"isDraft":false}`},
 			"not a published, immutable release"},
+		{"a draft",
+			[]string{`RELEASE_STATE={"isImmutable":true,"isPrerelease":false,"isDraft":true}`},
+			"not a published, immutable release"},
+		{"a draft or not, unsaid", []string{`RELEASE_STATE={"isImmutable":true,"isPrerelease":false}`},
+			"not a published, immutable release"},
 		{"a state GitHub left unsaid", []string{`RELEASE_STATE={"isImmutable":true,"isDraft":false}`},
 			"not a published, immutable release"},
 		{"a state that is no answer", []string{`RELEASE_STATE={"isImmutable":"no","isPrerelease":false,"isDraft":false}`},
@@ -1490,7 +1495,7 @@ func TestARollbackTargetIsAnotherRelease(t *testing.T) {
 		tags       []string
 		broken     bool
 	}{
-		{name: "a prerelease is newer", tags: []string{"v0", "v0.9.0", "v0.10.0", "v0.92.1", "v0.93.0-rc.1"}, want: "v0.10.0"},
+		{name: "a prerelease is newer", tags: []string{"v0", "v0.9.0", "v0.10.0", "v0.92.1", "v0.93.0-rc.1", "v9.01.0"}, want: "v0.10.0"},
 		{name: "the first release", tags: []string{"v0.92.1"}},
 		{name: "no repository", broken: true},
 	} {
@@ -1535,9 +1540,12 @@ func TestTheLatestIsMarkedApartFromTheBuild(t *testing.T) {
 			If          string            `yaml:"if"`
 			Permissions map[string]string `yaml:"permissions"`
 			Steps       []struct {
-				Run  string            `yaml:"run"`
-				With map[string]string `yaml:"with"`
+				Run      string            `yaml:"run"`
+				If       string            `yaml:"if"`
+				Continue any               `yaml:"continue-on-error"`
+				With     map[string]string `yaml:"with"`
 			} `yaml:"steps"`
+			Continue any `yaml:"continue-on-error"`
 		} `yaml:"jobs"`
 	}
 
@@ -1555,5 +1563,101 @@ func TestTheLatestIsMarkedApartFromTheBuild(t *testing.T) {
 		len(mark.Steps) == 0 || mark.Steps[0].With["ref"] != "${{ github.workflow_sha }}" ||
 		mark.Steps[len(mark.Steps)-1].Run != "scripts/mark-latest-release.sh" {
 		t.Errorf("the latest release is marked by %+v", mark)
+	}
+
+	// A MARK GITHUB REFUSED FAILS THE JOB, or v0 would move past it.
+	if last := mark.Steps[len(mark.Steps)-1]; mark.Continue != nil || last.Continue != nil || last.If != "" {
+		t.Errorf("a refused mark does not fail the job: %+v", mark)
+	}
+}
+
+// v0 FOLLOWS THE CHANNEL: its job run again for a release that was withdrawn, or that a
+// newer one replaced, moves nobody back.
+func TestTheMajorMovesOnlyToTheReleaseTheChannelNames(t *testing.T) {
+	t.Parallel()
+
+	var workflow struct {
+		Jobs map[string]struct {
+			Steps []struct {
+				Name string `yaml:"name"`
+				Run  string `yaml:"run"`
+			} `yaml:"steps"`
+		} `yaml:"jobs"`
+	}
+
+	body, err := os.ReadFile(filepath.Join("..", ".github", "workflows", "cut-release.yml"))
+	if err != nil {
+		t.Fatalf("read the workflow: %v", err)
+	}
+
+	if err := yaml.Unmarshal(body, &workflow); err != nil {
+		t.Fatalf("parse the workflow: %v", err)
+	}
+
+	script := ""
+
+	for _, step := range workflow.Jobs["advance-major"].Steps {
+		if step.Name == "Point the major tag at the accepted release" {
+			script = step.Run
+		}
+	}
+
+	if script == "" {
+		t.Fatal("no step moves the major tag")
+	}
+
+	scripts, err := filepath.Abs(".")
+	if err != nil {
+		t.Fatalf("absolute scripts path: %v", err)
+	}
+
+	for _, tc := range []struct {
+		name, names, env string
+		moves, fails     bool
+	}{
+		{name: "the release it names", names: withdrawnRelease, moves: true},
+		{name: "withdrawn since", names: earlierRelease},
+		{name: "replaced since", names: "v0.93.0"},
+		{name: "a channel not proved", names: withdrawnRelease, env: "REFUSE_MANIFEST=yes", fails: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			f := newWithdrawal(t)
+			f.publish(t, tc.names, "")
+
+			// THE TAG STARTS ON ANOTHER COMMIT than the release's, or a move shows nothing.
+			released := gitOutput(t, f.remote, "rev-parse", withdrawnRelease+"^{commit}")
+			commit(t, f.repo, "another release")
+			fixtureGit(t, f.repo, "tag", "-f", "-a", "v0", "-m", "v0")
+			fixtureGit(t, f.repo, "push", "--quiet", "--force", "origin", "refs/tags/v0")
+
+			before := gitOutput(t, f.remote, "rev-parse", "v0^{commit}")
+			if before == released {
+				t.Fatal("v0 already names the release")
+			}
+
+			if err := os.Symlink(scripts, filepath.Join(f.repo, "scripts")); err != nil {
+				t.Fatalf("link the scripts: %v", err)
+			}
+
+			step := filepath.Join(t.TempDir(), "step")
+			writeExecutable(t, step, "#!/usr/bin/env bash\n"+script)
+
+			out, err := f.run(t, step, "TAG="+withdrawnRelease, tc.env,
+				"GITHUB_STEP_SUMMARY="+filepath.Join(t.TempDir(), "summary"))
+			if (err != nil) != tc.fails {
+				t.Fatalf("err = %v:\n%s", err, out)
+			}
+
+			want := before
+			if tc.moves {
+				want = released
+			}
+
+			if got := gitOutput(t, f.remote, "rev-parse", "v0^{commit}"); got != want {
+				t.Errorf("v0 names %s, want %s:\n%s", got, want, out)
+			}
+		})
 	}
 }

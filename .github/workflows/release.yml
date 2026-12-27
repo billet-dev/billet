@@ -144,7 +144,7 @@ jobs:
           # nothing, and succeeds, when the only release is this one; a listing that
           # failed still ends the step.
           rollback_to=$(git tag --list 'v*' --sort=-v:refname | awk -v tag="${RELEASE_TAG}" \
-            '/^v[0-9]+\.[0-9]+\.[0-9]+$/ && $0 != tag && !found { found = 1; print }')
+            '/^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$/ && $0 != tag && !found { found = 1; print }')
 
           printf 'BILLET_ROLLBACK_TO=%s\n' "${rollback_to}" >> "$GITHUB_ENV"
           printf 'rollback target: %s\n' "${rollback_to:-<none: this is the first release>}"

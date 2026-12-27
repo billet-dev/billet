@@ -267,6 +267,10 @@ jobs:
   # is real and documented rather than hidden: `@v0` gets fixes without an edit
   # and can change under a consumer; a commit SHA cannot change and gets nothing.
   # Both are supported; neither is called the safe one.
+  #
+  # ONLY TO THE RELEASE THE STABLE CHANNEL NAMES NOW, read in this job each time it runs:
+  # one run again after its release was withdrawn, or after the next one was cut, would
+  # otherwise take every `@v0` consumer back to it.
   advance-major:
     name: Advance the moving major tag
     needs: [cut, release]
@@ -279,8 +283,12 @@ jobs:
         with:
           fetch-depth: 0
 
+      - name: Install cosign
+        uses: sigstore/cosign-installer@v3
+
       - name: Point the major tag at the accepted release
         env:
+          GH_TOKEN: ${{ github.token }}
           TAG: ${{ needs.cut.outputs.tag }}
         run: |
           set -euo pipefail
@@ -296,6 +304,12 @@ jobs:
               ;;
           esac
           major="${TAG%%.*}"
+
+          named=$(scripts/mark-latest-release.sh)
+          if [[ "${named}" != "${TAG}" ]]; then
+            echo "The stable channel names ${named}, not ${TAG}, so \`${major}\` stays where it is." | tee -a "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
 
           # THE COMMIT THE RELEASE WAS BUILT FROM, resolved through the tag rather
           # than from a branch tip. The minor branch can have moved since the cut —
