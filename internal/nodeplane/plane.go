@@ -91,7 +91,7 @@ type Plane struct {
 	// claims is what the plane last wrote of each node's upgrade claim (#1256).
 	claims upgradeClaims
 
-	// closedPulls is each ref-scoped repository's closed pull requests as GitHub last listed
+	// closedPulls is each repository's closed pull requests as GitHub last listed
 	// them (#1733).
 	closedPulls *server.ClosedPulls
 	// owners records which incarnation was given the launch for each lease.
@@ -1200,20 +1200,37 @@ func (p *Plane) tierFor(label string) (config.Tier, bool) {
 	return t, ok
 }
 
-// refScopedTierFor is a tier whose caches are scoped by a pull request's ref for the repository
-// owner/repository names (#1733), the first by label, with the repository as the tier spells it,
+// provenTierFor is a tier that publishes the caches of the repository owner/repository names by
+// GitHub's proof of a job's ref, so that a pull request's are kept under its own (#1733), a
+// ref-scoped one first and then the first by label, with the repository as the tier spells it,
 // and false when none is: a node is answered about no other repository, and its own spelling is
 // never what GitHub is asked by, nor what the answer is remembered under.
-func (p *Plane) refScopedTierFor(owner, repository string) (config.Tier, config.CacheSpec, bool) {
+func (p *Plane) provenTierFor(owner, repository string) (config.Tier, config.CacheSpec, bool) {
+	var (
+		found bool
+		tier  config.Tier
+		scope config.CacheSpec
+	)
+
 	for _, label := range slices.Sorted(maps.Keys(p.tiers)) {
 		spec := p.tiers[label].EffectiveCache()
-		if spec.Publish == config.CachePublishRefScoped && spec.Owner != "" &&
-			asciiFold(spec.Owner, owner) && asciiFold(spec.Repository, repository) {
+		if !spec.Publish.ByProof() || spec.Owner == "" ||
+			!asciiFold(spec.Owner, owner) || !asciiFold(spec.Repository, repository) {
+			continue
+		}
+
+		// A REF-SCOPED TIER'S APP IS THE ONE ASKED TO HOLD pull_requests: read, so where two
+		// targets' tiers serve the repository its answer is the likelier one.
+		if spec.Publish == config.CachePublishRefScoped {
 			return p.tiers[label], spec, true
+		}
+
+		if !found {
+			found, tier, scope = true, p.tiers[label], spec
 		}
 	}
 
-	return config.Tier{}, config.CacheSpec{}, false
+	return tier, scope, found
 }
 
 // asciiFold is a and b equal but for the case of ASCII letters, which is all GitHub folds in a

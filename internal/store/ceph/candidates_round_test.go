@@ -25,6 +25,7 @@ func TestASweepPassesOverAJudgementThatSpentItsBudget(t *testing.T) {
 	current := expiredGeneration(base, 'c')
 
 	c := candidateClient(t, f)
+	c.sweepOnward = supersededSweepBudget
 	c.clock = func() time.Time { return base.Add(offset) }
 	c.run = func(ctx context.Context, bin string, args []string) ([]byte, error) {
 		// EVERY JUDGEMENT OF THE SLOW CANDIDATE SPENDS THE SWEEP'S BUDGET.
@@ -191,7 +192,7 @@ func TestAnIndexNotReadWholeJudgesNoCandidate(t *testing.T) {
 		t.Errorf("EvictSuperseded = %v, want the unread index said", err)
 	}
 
-	if !f.images[candidate] || f.ranWith("rm", candidate) {
+	if !f.images[candidate] || generationRemoved(f, candidate) {
 		t.Error("a candidate was removed though the index could not be read whole")
 	}
 }
@@ -240,7 +241,7 @@ func TestAFailedFreezeRemovesTheCandidateItsCloneMade(t *testing.T) {
 				t.Fatal("a snapshot whose freeze failed succeeded")
 			}
 
-			if f.images[handle] || !f.ranWith("rm", handle) {
+			if f.images[handle] || !generationRemoved(f, handle) {
 				t.Error("the failed snapshot's cleanup kept the candidate its clone made")
 			}
 		})

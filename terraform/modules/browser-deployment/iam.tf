@@ -132,7 +132,8 @@ resource "aws_iam_role_policy" "image_builder" {
   policy = local.rendered["image-builder"]
 }
 
-# THE BUILD ROLE Lambda builds a golden's image as: it reads the code artifacts and nothing else.
+# THE BUILD ROLE Lambda builds a golden's image as: it reads the code artifacts, and writes its images'
+# logs to the groups the node made for them (#2459).
 resource "aws_iam_role" "build" {
   name        = "${var.name}-build"
   description = "billet: what Lambda builds a browser golden's image as"

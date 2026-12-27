@@ -3,20 +3,14 @@
 package efstunnel
 
 import (
-	"context"
 	"crypto/tls"
-	"errors"
 	"fmt"
 	"net"
 	"net/netip"
 	"os"
 	"strconv"
-	"strings"
-	"syscall"
 	"testing"
 	"time"
-
-	"golang.org/x/sys/unix"
 
 	"github.com/billet-dev/billet/internal/awssig"
 )
@@ -100,38 +94,20 @@ func liveTunnel(t *testing.T, e liveEnv, id Identity, noAccessPoint bool) int {
 	return addr.Port
 }
 
-// mountNFS mounts server:/ at dir with the kernel's NFS 4.1 client, through mount(2) with
-// the options a mount helper would give it (no helper is needed, and none is installed on
-// a host without nfs-common), bounded so a refusal is an answer: an error, or a mount that
-// never answered, which proves nothing.
-func mountNFS(ctx context.Context, server string, port int, dir string) (string, error) {
+// mountNFS mounts server:/ at a directory of its own with the kernel's NFS 4.1 client,
+// through mount(2) with the options a mount helper would give it (no helper is needed, and
+// none is installed on a host without nfs-common), in a process joined before this answers.
+// A refusal is an answer; a mount that did not answer in 90 seconds proves nothing.
+func mountNFS(t *testing.T, server string, port int) (mountSeen, string, error) {
+	t.Helper()
+
 	opts := fmt.Sprintf("vers=4.1,proto=tcp,port=%d,addr=%s,soft,timeo=100,retrans=1,rsize=1048576,"+
 		"wsize=1048576", port, server)
 
-	done := make(chan error, 1)
+	seen, err := mountInHelper(t.Context(), mountRequest{Source: server + ":/", Dir: t.TempDir(), FSType: "nfs4",
+		Opts: opts}, 90*time.Second)
 
-	go func() { done <- unix.Mount(server+":/", dir, "nfs4", 0, opts) }()
-
-	select {
-	case err := <-done:
-		if err != nil {
-			return opts, fmt.Errorf("mount(2): %w", err)
-		}
-
-		return opts, nil
-	case <-time.After(90 * time.Second):
-		return opts, fmt.Errorf("mount did not answer: %w", context.DeadlineExceeded)
-	case <-ctx.Done():
-		return opts, fmt.Errorf("mount did not answer: %w", ctx.Err())
-	}
-}
-
-func unmount(t *testing.T, dir string) {
-	t.Helper()
-
-	if err := unix.Unmount(dir, unix.MNT_FORCE); err != nil {
-		t.Errorf("unmount %s: %v", dir, err)
-	}
+	return seen, opts, err
 }
 
 // AN OWNER'S HOME, MOUNTED THROUGH THE TUNNEL, IS THEIRS ALONE (#1176, #1178): through the
@@ -219,52 +195,34 @@ func TestLiveAnOwnersHomeIsTheirsAlone(t *testing.T) {
 	})
 
 	t.Run("their own home", func(t *testing.T) {
-		dir := t.TempDir()
-
-		if out, err := mountNFS(t.Context(), "127.0.0.1", liveTunnel(t, e, idA, false), dir); err != nil {
-			t.Fatalf("owner A's home did not mount through its tunnel: %v: %s", err, out)
+		seen, opts, err := mountNFS(t, "127.0.0.1", liveTunnel(t, e, idA, false))
+		if err != nil || seen.Refused != "" {
+			t.Fatalf("owner A's home did not mount through its tunnel: %v: %s (%s)", err, seen.Refused, opts)
 		}
 
-		defer unmount(t, dir)
-
-		var st syscall.Stat_t
-		if err := syscall.Stat(dir, &st); err != nil {
-			t.Fatal(err)
+		if int(seen.RootUID) != e.uidA || seen.RootMode != 0o700 {
+			t.Errorf("the home's root is uid %d mode %o, want uid %d mode 700", seen.RootUID, seen.RootMode, e.uidA)
 		}
 
-		if int(st.Uid) != e.uidA || st.Mode&0o777 != 0o700 {
-			t.Errorf("the home's root is uid %d mode %o, want uid %d mode 700", st.Uid, st.Mode&0o777, e.uidA)
-		}
-
-		made := dir + "/billet-live-" + strconv.FormatInt(time.Now().UnixNano(), 36)
-		if err := os.WriteFile(made, []byte("home"), 0o600); err != nil {
-			t.Fatalf("write in the home: %v", err)
-		}
-
-		defer func() { _ = os.Remove(made) }()
-
-		if err := syscall.Stat(made, &st); err != nil || int(st.Uid) != e.uidA {
-			t.Errorf("a file made in the home is uid %d (%v), want the forced uid %d", st.Uid, err, e.uidA)
+		if int(seen.MadeUID) != e.uidA {
+			t.Errorf("a file made in the home is uid %d, want the forced uid %d", seen.MadeUID, e.uidA)
 		}
 	})
 
 	refused := func(t *testing.T, what, server string, port int) {
 		t.Helper()
 
-		dir := t.TempDir()
+		seen, opts, err := mountNFS(t, server, port)
 
-		out, err := mountNFS(t.Context(), server, port, dir)
-		if err == nil {
-			unmount(t, dir)
+		switch {
+		case err != nil:
+			// A REFUSAL IS AN ANSWER, NEVER A TIMEOUT: a mount that did not answer proves nothing.
+			t.Fatalf("%s did not answer, which proves nothing: %v (%s)", what, err, opts)
+		case seen.Refused == "":
 			t.Fatalf("%s mounted", what)
 		}
 
-		// A REFUSAL IS AN ANSWER, NEVER A TIMEOUT: a mount that did not answer proves nothing.
-		if errors.Is(err, context.DeadlineExceeded) {
-			t.Fatalf("%s did not answer, which proves nothing: %s", what, out)
-		}
-
-		t.Logf("%s was refused: %v (%s)", what, err, strings.TrimSpace(out))
+		t.Logf("%s was refused: %s (%s)", what, seen.Refused, opts)
 	}
 
 	t.Run("another owner's access point", func(t *testing.T) {

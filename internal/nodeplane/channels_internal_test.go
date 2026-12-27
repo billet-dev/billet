@@ -31,6 +31,16 @@ import (
 type nodeSide struct {
 	session *mux.Session
 	opens   atomic.Int64
+	asked   atomic.Pointer[string]
+}
+
+// open is the last open the node was asked, as the wire carries it.
+func (n *nodeSide) open() string {
+	if s := n.asked.Load(); s != nil {
+		return *s
+	}
+
+	return ""
 }
 
 func dialled(t *testing.T, incarnation string) (*channel, *nodeSide) {
@@ -38,8 +48,11 @@ func dialled(t *testing.T, incarnation string) (*channel, *nodeSide) {
 
 	a, b := net.Pipe()
 	n := &nodeSide{}
-	n.session = mux.Accept(t.Context(), b, mux.Options{}, func(context.Context, []byte) (io.ReadWriteCloser, error) {
+	n.session = mux.Accept(t.Context(), b, mux.Options{}, func(_ context.Context, open []byte) (io.ReadWriteCloser, error) {
 		n.opens.Add(1)
+
+		asked := string(open)
+		n.asked.Store(&asked)
 
 		near, far := net.Pipe()
 

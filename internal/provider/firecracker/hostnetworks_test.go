@@ -3,6 +3,8 @@ package firecracker
 import (
 	"context"
 	"net/netip"
+	"os"
+	"path/filepath"
 	"testing"
 	"time"
 )
@@ -18,10 +20,13 @@ func TestAHostNetworksChangeRewritesTheRulesOnlyWhenItMatters(t *testing.T) {
 		lost     bool
 		stale    bool
 		rewrites bool
+		// jailless takes the workspace's jail from under it, its VMM running (#2574).
+		jailless bool
 	}{
-		{"nothing they refuse changed", false, false, false},
-		{"a notice lost", true, false, true},
-		{"the networks changed", false, true, true},
+		{"nothing they refuse changed", false, false, false, false},
+		{"a notice lost", true, false, true, false},
+		{"the networks changed", false, true, true, false},
+		{"the networks changed around one with no jail", false, true, true, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -42,6 +47,15 @@ func TestAHostNetworksChangeRewritesTheRulesOnlyWhenItMatters(t *testing.T) {
 
 			if written == nil {
 				t.Fatal("a restore wrote the host's rules recording no networks, so this proves nothing")
+			}
+
+			if tc.jailless {
+				if err := os.RemoveAll(h.p.jailFor(theInstance).dir()); err != nil {
+					t.Fatal(err)
+				}
+
+				h.p.cgroupStateFn = h.p.cgroupStateOf
+				cgroupSaying(t, filepath.Join(cgroupBaseOf(t, h), h.p.execName, theInstance), "populated 1\n")
 			}
 
 			w.mu.Lock()

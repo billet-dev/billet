@@ -475,6 +475,12 @@ const evictToSettle = 15 * time.Second
 // evictToSteps bounds how many steps one EvictTo takes.
 const evictToSteps = 360
 
+// besideNodeKey marks an eviction run in a process of its own, beside the node whose jobs
+// wait for the same lock. ITS LINE NEVER SHOWS THEM (lockLine), so it lets the lock go as if
+// one always waited: 23 guests launched in a minute beside `billet cache evict`, which held the
+// lock for ten seconds of it, and five jobs lost a cache (the reference deployment, 2026-12-24).
+type besideNodeKey struct{}
+
 // EvictTo removes what pressure would, least recently used first, never a generation a
 // job holds or that was used within the hour, in short steps under the cache lock, reading
 // the pool again after each, until goal is met, a step removes nothing, or its steps run
@@ -486,6 +492,7 @@ func (c *Client) EvictTo(ctx context.Context, goal EvictGoal) (EvictToReport, er
 	if pinErr != nil {
 		return EvictToReport{}, pinErr
 	}
+	ctx = context.WithValue(ctx, besideNodeKey{}, true)
 
 	var report EvictToReport
 
@@ -523,6 +530,14 @@ func (c *Client) EvictTo(ctx context.Context, goal EvictGoal) (EvictToReport, er
 	}
 	failed := failures.err
 
+	// WHAT IS IN THE TRASH ALREADY IS NOT THIS EVICTION'S TO WAIT FOR.
+	known, err := c.trashedGenerations(ctx)
+	if err != nil {
+		report.Stopped = "the trash could not be read"
+
+		return report, err
+	}
+
 	for range evictToSteps {
 		if goal.Met(reading) {
 			report.Met = true
@@ -550,21 +565,28 @@ func (c *Client) EvictTo(ctx context.Context, goal EvictGoal) (EvictToReport, er
 		// THE TRASHED WRITERS A STEP'S GENERATIONS LEAVE HOLD MOST OF THEIR BYTES, and a
 		// round purges only before itself, so a step that reached its limit is purged here,
 		// or the next reading would not count it and the goal would be passed by two.
-		if ctx.Err() == nil {
-			if _, err := c.PurgeTrash(ctx); err != nil {
-				keep(fmt.Errorf("ceph: purge the trash after an eviction step: %w", err))
+		// AND AGAIN WHILE ANY GENERATION IS NOT DELETED YET, by this purge or the node's own.
+		var undeleted, purgeErr error
+		for started := c.now(); ; {
+			if ctx.Err() == nil {
+				_, purgeErr = c.PurgeTrash(ctx)
+			}
+
+			if ctx.Err() != nil || !sleepFor(ctx, c.fillSettle()) {
+				report.Stopped = "it was cancelled"
+
+				return report, errors.Join(ctx.Err(), failed())
+			}
+
+			undeleted = c.trashUndeleted(ctx, purgeErr, known)
+			if undeleted == nil || errors.Is(undeleted, errNothingPurged) || c.now().Sub(started) >= PurgeTimeout {
+				break
 			}
 		}
 
-		settle := evictToSettle
-		if c.evictSettle > 0 {
-			settle = c.evictSettle
-		}
-
-		if ctx.Err() != nil || !sleepFor(ctx, settle) {
-			report.Stopped = "it was cancelled"
-
-			return report, errors.Join(ctx.Err(), failed())
+		// THE LAST PURGE'S FAILURE ALONE: what an earlier one was refused, a later one deleted.
+		if purgeErr != nil {
+			keep(fmt.Errorf("ceph: purge the trash after an eviction step: %w", purgeErr))
 		}
 
 		if reading, err = c.PoolFill(ctx); err != nil {
@@ -574,6 +596,15 @@ func (c *Client) EvictTo(ctx context.Context, goal EvictGoal) (EvictToReport, er
 		}
 
 		report.After = reading
+
+		if undeleted != nil {
+			if report.Met = goal.Met(reading); report.Met {
+				return report, failed()
+			}
+			report.Stopped = "what it removed is not deleted yet, so the pool cannot say what more has to go"
+
+			return report, errors.Join(failed(), undeleted)
+		}
 
 		if goal.Stored > 0 && !reading.StoredRead {
 			report.Stopped = "`ceph df` stopped saying how many bytes the pool stores"

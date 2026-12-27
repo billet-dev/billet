@@ -437,7 +437,8 @@ func TestATagListIsReadWholeOrNotAtAll(t *testing.T) {
 			t.Parallel()
 
 			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-				if _, err := w.Write([]byte(`{"AccessPoints":[{` + point + c.tags + `}]}`)); err != nil {
+				if _, err := w.Write([]byte(`{"AccessPoints":[{` + point + c.tags + `}],"FileSystems":[{` +
+					`"FileSystemId":"fs-0123456789abcdef0"` + c.tags + `}]}`)); err != nil {
 					t.Errorf("write the answer: %v", err)
 				}
 			}))
@@ -455,6 +456,16 @@ func TestATagListIsReadWholeOrNotAtAll(t *testing.T) {
 				t.Errorf("tags %s read as %v, want %v", c.tags, ap.Tags, c.want)
 			case c.want != nil && ap.Tags == nil:
 				t.Errorf("tags %s read as no list, want %v", c.tags, c.want)
+			}
+
+			// AND A FILE SYSTEM'S, whose claim is read from them (#1209).
+			fs, err := newTestClient(srv).DescribeFileSystem(t.Context(), "fs-0123456789abcdef0")
+			if err != nil {
+				t.Fatalf("DescribeFileSystem: %v", err)
+			}
+
+			if (fs.Tags == nil) != (c.want == nil) || !maps.Equal(fs.Tags, c.want) {
+				t.Errorf("a file system's tags %s read as %v, want %v", c.tags, fs.Tags, c.want)
 			}
 		})
 	}

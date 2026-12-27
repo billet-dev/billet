@@ -51,7 +51,7 @@ func TestAnEvictionPassLetsTheLockGoEveryFewSeconds(t *testing.T) {
 	f := newCacheFake()
 	clock := time.Now()
 	run, holds := lockHolds(func(ctx context.Context, bin string, args []string) ([]byte, error) {
-		if slices.Contains(args, "rm") && !slices.Contains(args, "lock") && !slices.Contains(args, "trash") {
+		if removesGeneration(args) {
 			clock = clock.Add(removal)
 		}
 
@@ -86,6 +86,40 @@ func TestAnEvictionPassLetsTheLockGoEveryFewSeconds(t *testing.T) {
 	}
 }
 
+// AN OPERATOR'S EVICTION LETS THE LOCK GO AFTER A SECOND AND THE REMOVAL IN HAND: it runs in a
+// process of its own, so it never sees that a job of the node's waits.
+func TestAnEvictionToAGoalHoldsTheLockForASecondAtATime(t *testing.T) {
+	t.Parallel()
+
+	const removal = 600 * time.Millisecond
+
+	f, c, handles := evictToFake(t, 10)
+	clock := time.Now()
+	run, holds := lockHolds(func(ctx context.Context, bin string, args []string) ([]byte, error) {
+		if removesGeneration(args) {
+			clock = clock.Add(removal)
+		}
+
+		return f.run(ctx, bin, args)
+	}, func() time.Time { return clock })
+	c.run, c.clock, c.cacheLockRetry = run, func() time.Time { return clock }, time.Millisecond
+
+	report, err := c.EvictTo(t.Context(), EvictGoal{Fill: 0.01})
+	if err != nil || !report.Met || report.Evicted != len(handles) {
+		t.Fatalf("EvictTo = %+v, %v, want all %d taken", report, err, len(handles))
+	}
+
+	// TWO REMOVALS A HOLD: the second is in hand as the second passes.
+	if len(holds()) < len(handles)/2 {
+		t.Fatalf("it took the lock %d times for %d removals of %s", len(holds()), len(handles), removal)
+	}
+	for i, held := range holds() {
+		if held > upkeepYieldAfter+removal {
+			t.Errorf("hold %d lasted %s, want at most %s and one removal", i+1, held, upkeepYieldAfter)
+		}
+	}
+}
+
 // AN OPERATION WAITING FOR THE LOCK GETS IT WELL INSIDE A JOB'S MINUTE while a pass spends
 // its whole budget, which one hold of that budget never let it (the reference deployment,
 // December 2026: a breaker opened beside a pass that held the lock for five minutes).
@@ -98,7 +132,7 @@ func TestAnOperationTakesTheLockWhileAPassSpendsItsBudget(t *testing.T) {
 
 		var mu sync.Mutex
 		c := evictingClient(t, f, func(ctx context.Context, bin string, args []string) ([]byte, error) {
-			if slices.Contains(args, "rm") && !slices.Contains(args, "lock") && !slices.Contains(args, "trash") {
+			if removesGeneration(args) {
 				time.Sleep(2 * time.Second)
 			}
 			mu.Lock()
@@ -179,7 +213,7 @@ func TestAHoldGoesOnPastWhatItsRoundTried(t *testing.T) {
 	var handles []string
 	attempts := map[string]int{}
 	c := evictingClient(t, f, func(ctx context.Context, bin string, args []string) ([]byte, error) {
-		if slices.Contains(args, "rm") && !slices.Contains(args, "lock") && !slices.Contains(args, "trash") {
+		if removesGeneration(args) {
 			clock = clock.Add(evictionHoldLimit)
 			for _, handle := range handles {
 				if slices.Contains(args, handle) {
@@ -445,6 +479,10 @@ func TestTwoQuotaPassesLeaveOnePlan(t *testing.T) {
 		t.Fatal(err)
 	}
 
+	// ANOTHER HOST'S PASS, so its own client: one process's passes wait in one line.
+	other := cacheClient(t, f)
+	other.run, other.clock, other.cacheLockRetry = c.run, c.clock, c.cacheLockRetry
+
 	inner, releases, second := c.run, 0, false
 	c.run = func(ctx context.Context, bin string, args []string) ([]byte, error) {
 		out, err := inner(ctx, bin, args)
@@ -453,7 +491,7 @@ func TestTwoQuotaPassesLeaveOnePlan(t *testing.T) {
 			releases++
 			if releases == 2 {
 				second = true
-				if _, err := c.SetQuotaMarks(ctx, []string{"acme/api/"}, []QuotaMark{{Key: a, LastUsed: idle}}); err != nil {
+				if _, err := other.SetQuotaMarks(ctx, []string{"acme/api/"}, []QuotaMark{{Key: a, LastUsed: idle}}); err != nil {
 					t.Errorf("the second pass: %v", err)
 				}
 			}
@@ -611,7 +649,7 @@ func budgetSpentIn(t *testing.T, where string, holds int) {
 			}
 		case slices.Contains(args, "image-meta") && slices.Contains(args, "list") && taken == 2:
 			clock = clock.Add(evictionLockBudget)
-		case slices.Contains(args, "rm") && !slices.Contains(args, "trash"):
+		case removesGeneration(args):
 			clock = clock.Add(evictionHoldLimit)
 		}
 
@@ -666,7 +704,7 @@ func cancelledInARelease(t *testing.T, release time.Duration) {
 		case slices.Contains(args, "lock") && slices.Contains(args, "rm"):
 			cancel()
 			clock = clock.Add(release)
-		case slices.Contains(args, "rm") && !slices.Contains(args, "trash"):
+		case removesGeneration(args):
 			clock = clock.Add(evictionHoldLimit)
 		}
 

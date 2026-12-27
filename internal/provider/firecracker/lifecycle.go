@@ -819,17 +819,20 @@ func (p *Provider) removeLegacyCgroups(id string) error {
 }
 
 // reconcileLifecycleOnly removes records left by a process that exited before it
-// could create a durable jail, or after it had completely unwound one.
-func (p *Provider) reconcileLifecycleOnly(ctx context.Context, jails map[string]struct{}) error {
+// could create a durable jail, or after it had completely unwound one. It answers each it
+// left because its microVM is not proved ended (#2574), by name.
+func (p *Provider) reconcileLifecycleOnly(ctx context.Context, jails map[string]struct{}) (map[string]error, error) {
 	p.sweepRootRecords()
+
+	unproved := make(map[string]error)
 
 	entries, err := os.ReadDir(p.lifecycleDir())
 	if err != nil {
 		if errors.Is(err, os.ErrNotExist) {
-			return nil
+			return unproved, nil
 		}
 
-		return fmt.Errorf("firecracker: list lifecycle authority: %w", err)
+		return nil, fmt.Errorf("firecracker: list lifecycle authority: %w", err)
 	}
 
 	for _, entry := range entries {
@@ -860,6 +863,13 @@ func (p *Provider) reconcileLifecycleOnly(ctx context.Context, jails map[string]
 				continue
 			}
 		}
+		// ITS VMM MAY STILL RUN WITH ITS JAIL GONE (#2574): nothing of it is cleaned up, and its record
+		// stays for the List after its process ends.
+		if err := p.vmmGoneWithJail(id); err != nil {
+			unproved[id] = err
+
+			continue
+		}
 		if err := p.cleanupLifecycleOnly(ctx, id); err != nil {
 			// A ROOT RECORD THAT CANNOT BE READ, OR A STORE NOT PROVED THIS NODE'S, keeps the
 			// record for a person as an unreadable one is kept above: it is no inventory, and
@@ -871,11 +881,11 @@ func (p *Provider) reconcileLifecycleOnly(ctx context.Context, jails map[string]
 				continue
 			}
 
-			return fmt.Errorf("firecracker: reconcile interrupted lifecycle %s: %w", id, err)
+			return nil, fmt.Errorf("firecracker: reconcile interrupted lifecycle %s: %w", id, err)
 		}
 	}
 
-	return nil
+	return unproved, nil
 }
 
 func lifecycleOwnerOf(path string) (string, error) {

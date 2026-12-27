@@ -156,6 +156,46 @@ func cacheBreakerSnapshot(service *node.CacheService) metrics.Snapshot {
 	return metrics.Snapshot{familyCacheBreakerOpen: {{Labels: []string{store}, Value: value}}}
 }
 
+// What this node cannot account for (#2574).
+const (
+	familyNodeComputesUntold      = "billet_node_computes_not_proved_gone"
+	familyNodeInventoryUnreported = "billet_node_inventory_unreported_sweeps"
+)
+
+var nodeInventoryFamilies = []metrics.Family{
+	{Name: familyNodeComputesUntold,
+		Help: "Computes this node's backend does not list and that could not be proved gone: their capacity stays " +
+			"held. Absent until a sweep has judged them, and on a node whose compute is a cloud's."},
+	{Name: familyNodeInventoryUnreported,
+		Help: "Sweeps in a row whose inventory the control plane did not take, or that this node could not make " +
+			"whole; 0 once one is taken. While it grows, capacity held for compute that has gone is not freed."},
+}
+
+// InventoryMetrics is what this node cannot account for, read at every scrape from its runner.
+func (n *Node) InventoryMetrics() MetricsSource {
+	return MetricsSource{
+		name:     "inventory",
+		families: nodeInventoryFamilies,
+		read: func(context.Context) (metrics.Snapshot, error) {
+			runner := n.runner.Load()
+			if runner == nil {
+				return metrics.Snapshot{}, nil
+			}
+
+			return inventorySnapshot(runner.InventoryState()), nil
+		},
+	}
+}
+
+func inventorySnapshot(s node.InventoryState) metrics.Snapshot {
+	out := metrics.Snapshot{familyNodeInventoryUnreported: {{Value: float64(s.Unreported)}}}
+	if s.Known {
+		out[familyNodeComputesUntold] = []metrics.Sample{{Value: float64(s.Untold)}}
+	}
+
+	return out
+}
+
 // GitMetrics is the node's Git proxy as metrics: each request by where it was
 // answered and why, each refresh of a mirror by how it ended, and each
 // question to GitHub's API about which repository a name is (ADR-018), told by

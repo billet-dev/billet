@@ -1,0 +1,5 @@
+{
+  "prompt": "AgentTask.prompt",
+  "mode": "AgentTask.mode",
+  "interrupt": true
+}

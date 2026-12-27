@@ -184,6 +184,10 @@ func TestAWaitForAStartingSessionEndsAsWhatEndedIt(t *testing.T) {
 		"its session ended": {turn: func(vr *viewRig, _ context.CancelFunc) {
 			vr.views.startFor(0, refusal(http.StatusConflict))
 		}, want: websocket.CloseMoved},
+		// ITS SESSION RUNS ON, so the close never says it stopped (#2452).
+		"its browser taking passkeys": {turn: func(vr *viewRig, _ context.CancelFunc) {
+			vr.views.startFor(0, ErrViewPasskeys)
+		}, want: websocket.CloseRelayLost},
 		"another refusal": {turn: func(vr *viewRig, _ context.CancelFunc) {
 			vr.views.startFor(0, refusal(http.StatusNotImplemented))
 		}, want: websocket.CloseRelayLost},

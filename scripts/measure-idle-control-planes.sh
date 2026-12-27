@@ -85,7 +85,7 @@ prepare() {
         } >>/etc/hosts
     fi
 
-    docker rm -f "${pg_container}" >/dev/null 2>&1 || true
+    docker rm -f -v "${pg_container}" >/dev/null 2>&1 || true
     docker run -d --name "${pg_container}" -p 127.0.0.1:5432:5432 \
         -e POSTGRES_PASSWORD="${pg_password}" "${MEASURE_PG_IMAGE}" \
         -c "max_connections=${MEASURE_PG_MAX_CONNECTIONS}" -c shared_buffers=256MB >/dev/null

@@ -26,6 +26,8 @@ import (
 	"github.com/billet-dev/billet/internal/node/reapi"
 	"github.com/billet-dev/billet/internal/provider"
 	storecontract "github.com/billet-dev/billet/internal/store"
+
+	"golang.org/x/sys/unix"
 )
 
 const (
@@ -118,6 +120,8 @@ type CacheService struct {
 	// casFill is casFillDefault, a field so a test is not decided by the fill
 	// of the disk it runs on.
 	casFill float64
+	// statfs reads how full a filesystem is, a field so a test can say.
+	statfs func(path string, stat *unix.Statfs_t) error
 	// casCacheFill is the package's constant, a field for the same reason.
 	casCacheFill float64
 	// casPolicyEvery is how often an upload asks the kill switch, and closedSessionRetry
@@ -458,7 +462,7 @@ func NewCacheService(
 	}
 	service.remoteAPI = reapi.New(service.openRemoteAPIVolume)
 	service.git = newGitProxy(filepath.Join(stateDir, gitMirrorsDirectory))
-	service.casFill = casFillDefault
+	service.casFill, service.statfs = casFillDefault, unix.Statfs
 	service.casCacheFill = casCacheFill
 	service.casPolicyEvery = casPolicyAge
 	service.closedSessionRetry = time.Minute
@@ -1817,11 +1821,10 @@ func (s *CacheService) SettleDocker(ctx context.Context, instance string, succee
 		// store has nothing to say, and one that did published nothing, which on
 		// 2026-11-15 a node's log was silent about while its guest had given the
 		// store back before settlement opened. Which of the reasons below it was,
-		// the node cannot tell from a slot that is empty.
+		// the line does not say.
 		if sessionSetting(session, config.CacheDocker).Enabled {
-			s.log.Info("a completed job's Docker image store will not publish: none was mounted "+
-				"and still there to settle (the guest gave it back, never mounted one, or "+
-				"replaced it)", "instance", instance)
+			s.log.Info("a completed job's Docker image store will not publish: it has none to "+
+				"settle (its guest discarded it, never mounted one, or replaced it)", "instance", instance)
 		}
 
 		return nil
@@ -1852,8 +1855,8 @@ func (s *CacheService) SettleDocker(ctx context.Context, instance string, succee
 }
 
 // errNoDockerStore is awaitDockerReady's answer for a session with no Docker
-// image store, one its guest never mounted, or one replaced while settlement
-// waited: there is nothing to settle.
+// image store, one its guest never mounted or has discarded, or one replaced while
+// settlement waited: there is nothing to settle.
 var errNoDockerStore = errors.New("this session has no Docker image store")
 
 // awaitDockerReady opens the Docker store's settlement and waits for the guest
@@ -1907,8 +1910,13 @@ func (s *CacheService) awaitDockerReady(
 		// THE STORE THIS SETTLEMENT OPENED, OR NONE. A guest can discard it and
 		// ask for another while this waits, and the replacement, mounted or not,
 		// was never opened for settlement, so no readiness for it can arrive.
+		//
+		// NOR ONE THE GUEST DISCARDED, before this began or since: a discard the site's
+		// store refused leaves it in its slot for the session's cleanup, no readiness for
+		// it will come, and a publication would refuse it. Seventeen jobs torn down one
+		// after another each waited the whole window for one (#2625).
 		attachment := session.slots[0]
-		if attachment != opened {
+		if attachment != opened || attachment.Discarded {
 			session.mu.Unlock()
 
 			return nil, errNoDockerStore

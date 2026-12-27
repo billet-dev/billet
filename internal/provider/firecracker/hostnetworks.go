@@ -123,6 +123,8 @@ func (p *Provider) hostNetworksChanged(ctx context.Context, lost bool) {
 	}
 
 	instances, err := p.List(ctx)
+
+	unproved, err := provider.SplitUnproved(err)
 	if err != nil {
 		p.log.Warn("this host's networks changed, and its instances could not be listed to put the rules around "+
 			"running workspaces back for them; the next sweep does", "error", err)
@@ -130,7 +132,8 @@ func (p *Provider) hostNetworksChanged(ctx context.Context, lost bool) {
 		return
 	}
 
-	if !slices.ContainsFunc(instances, func(inst *provider.Instance) bool {
+	// ONE WITH NO JAIL MAY BE A WORKSPACE THAT RUNS (#2574), so the rules are written for it.
+	if len(unproved) == 0 && !slices.ContainsFunc(instances, func(inst *provider.Instance) bool {
 		if inst == nil || !inst.Running {
 			return false
 		}

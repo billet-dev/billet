@@ -551,6 +551,8 @@ func goldens(ctx context.Context, env cli.Env, args []string) error {
 		return showGolden(ctx, env, args[1:])
 	case "retire":
 		return retireGolden(ctx, env, args[1:])
+	case "recheck-passkeys":
+		return recheckPasskeys(ctx, env, args[1:])
 	case "cancel":
 		return cancelGolden(ctx, env, args[1:])
 	case "rebuilds":
@@ -559,7 +561,8 @@ func goldens(ctx context.Context, env cli.Env, args []string) error {
 		return goldenRequests(ctx, env, args[1:])
 	}
 
-	return fmt.Errorf("unknown goldens command %q; try ls, show, build, cancel, retire, rebuilds or requests",
+	return fmt.Errorf("unknown goldens command %q; try ls, show, build, cancel, retire, "+
+		"recheck-passkeys, rebuilds or requests",
 		args[0])
 }
 
@@ -913,6 +916,7 @@ func printGolden(out io.Writer, g workspace.Golden) {
 
 	if g.Kind == workspace.GoldenBrowser {
 		fmt.Fprintf(out, "  chrome:       %s\n", describeGoldenChrome(g.Chrome))
+		fmt.Fprintf(out, "  passkeys:     %s\n", describeGoldenPasskeys(g))
 	}
 
 	if g.Detail != "" {
@@ -933,6 +937,29 @@ func describeGoldenChrome(chrome workspace.GoldenChrome) string {
 	default:
 		return "nothing said: built before billet checked Chrome's directory, or on a backend whose build has " +
 			"no hold that checks it"
+	}
+}
+
+// describeGoldenPasskeys is whether a browser golden's Chrome refuses passkeys (#2452), as the engine
+// of a session started from it answered.
+func describeGoldenPasskeys(g workspace.Golden) string {
+	chrome := g.PasskeysProduct
+	if chrome == "" {
+		chrome = "its Chrome"
+	}
+
+	switch g.Passkeys {
+	case workspace.GoldenPasskeysRefused:
+		return "refused by " + chrome + ", as a session started from it found"
+	case workspace.GoldenPasskeysNotRefused:
+		return "NOT refused by " + chrome + ": no new interactive session and no live view of a new session runs on it; " +
+			"build another from an image whose Chrome refuses them, and retire this one, or have it asked again with " +
+			"billet workspaces goldens recheck-passkeys"
+	case workspace.GoldenPasskeysTooOld:
+		return "its engine is too old to be asked: build it again from this release's image"
+	default:
+		return "not known yet: the next session started from it asks its Chrome; if this stays, build it again from " +
+			"this release's image"
 	}
 }
 
@@ -1188,6 +1215,33 @@ func retireGolden(ctx context.Context, env cli.Env, args []string) error {
 
 	fmt.Fprintf(env.Stdout, "Retired golden %s: no new workspace starts from it, and it is removed once "+
 		"nothing restored from it is still running.\n", id)
+
+	return nil
+}
+
+// recheckPasskeys has a browser golden's next session ask its Chrome again whether it refuses
+// passkeys (#2452).
+func recheckPasskeys(ctx context.Context, env cli.Env, args []string) error {
+	fs := cli.NewFlagSet("billet workspaces goldens recheck-passkeys", env.Stdout)
+	cfgPath := cli.AddConfigFlag(fs)
+
+	id, err := oneID(fs, args, "billet workspaces goldens recheck-passkeys <golden>")
+	if err != nil {
+		return err
+	}
+
+	a, _, closeDB, err := app.OpenOperator(ctx, *cfgPath)
+	if err != nil {
+		return err
+	}
+	defer closeDB()
+
+	if err := a.ForgetPasskeys(ctx, id); err != nil {
+		return err
+	}
+
+	fmt.Fprintf(env.Stdout, "The next session started from golden %s on a host that can ask has its Chrome asked "+
+		"again whether it refuses passkeys. Until then every session may start from it.\n", id)
 
 	return nil
 }

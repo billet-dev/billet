@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"regexp"
 	"strings"
 	"time"
 
@@ -367,7 +368,7 @@ const outputWithheld = "; what its build said is withheld, since it could carry 
 // all of it, or nothing, withheld, where it could carry a token: one GitHub's tokens are shaped
 // as, a run of minScrubbed bytes of a bearer this process minted for the build, or any where the
 // build was handed a token this process did not mint (unaccounted), whose bearer nothing here
-// can match. Its caller scrubs every token the poll delivered from what is kept besides.
+// can match; or an AWS access key id or a PEM private key (otherSecret). Its caller scrubs every token the poll delivered from what is kept besides.
 //
 // A GUEST THAT ENCODED A TOKEN ON PURPOSE would pass this, as with the refused names: what keeps
 // a token from a build's guest is its removal before anything of the repository runs, and its
@@ -377,7 +378,7 @@ func keptOutput(output string, bearers []string, unaccounted bool) (string, bool
 		return "", false
 	}
 
-	if unaccounted || credentialLike(output, bearers, minScrubbed) {
+	if unaccounted || credentialLike(output, bearers, minScrubbed) || otherSecret.MatchString(output) {
 		return "", true
 	}
 
@@ -551,6 +552,12 @@ func unaccounted(hold nodeapi.GoldenHold, st *buildTokens) bool {
 
 // tokenShapes are the prefixes GitHub's tokens begin with, as a resolver lower-cases them.
 var tokenShapes = []string{"ghp_", "gho_", "ghu_", "ghs_", "ghr_", "github_pat_"}
+
+// otherSecret is the two other credentials a build is likeliest to print: an AWS access key id, a
+// long-lived one's or a temporary one's, and either end of a PEM private key, whose first may be
+// past what an output keeps. Of an output alone, never of a refused name, and in the case both are
+// written in: a region such as asia-east1 is neither. A net, never a guarantee.
+var otherSecret = regexp.MustCompile(`(?:AKIA|ASIA)[A-Z0-9]{16}|-----(?:BEGIN|END) [A-Z0-9 ]*PRIVATE KEY`)
 
 // bearerRun is how many bytes of a bearer's body running make one name a token's: few enough
 // that a name holding a piece of one is caught whatever order a guest's names are reported in,

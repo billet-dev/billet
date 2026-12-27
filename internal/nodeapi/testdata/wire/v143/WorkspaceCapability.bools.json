@@ -1,0 +1,62 @@
+{
+  "WorkspaceCapability.browsers": {
+    "store": "WorkspaceCapability.store",
+    "declared_fsid": "WorkspaceCapability.declared_fsid",
+    "browsers": true,
+    "homes": [
+      {
+        "kind": "WorkspaceCapability.homes[0].kind"
+      }
+    ],
+    "own_address": "WorkspaceCapability.own_address",
+    "volume_bytes": 99116406
+  },
+  "WorkspaceCapability.builds": {
+    "builds": true,
+    "store": "WorkspaceCapability.store",
+    "declared_fsid": "WorkspaceCapability.declared_fsid",
+    "homes": [
+      {
+        "kind": "WorkspaceCapability.homes[0].kind"
+      }
+    ],
+    "own_address": "WorkspaceCapability.own_address",
+    "volume_bytes": 99116406
+  },
+  "WorkspaceCapability.forks": {
+    "store": "WorkspaceCapability.store",
+    "declared_fsid": "WorkspaceCapability.declared_fsid",
+    "forks": true,
+    "homes": [
+      {
+        "kind": "WorkspaceCapability.homes[0].kind"
+      }
+    ],
+    "own_address": "WorkspaceCapability.own_address",
+    "volume_bytes": 99116406
+  },
+  "WorkspaceCapability.runs": {
+    "runs": true,
+    "store": "WorkspaceCapability.store",
+    "declared_fsid": "WorkspaceCapability.declared_fsid",
+    "homes": [
+      {
+        "kind": "WorkspaceCapability.homes[0].kind"
+      }
+    ],
+    "own_address": "WorkspaceCapability.own_address",
+    "volume_bytes": 99116406
+  },
+  "WorkspaceCapability.suspends": {
+    "store": "WorkspaceCapability.store",
+    "declared_fsid": "WorkspaceCapability.declared_fsid",
+    "suspends": true,
+    "homes": [
+      {
+        "kind": "WorkspaceCapability.homes[0].kind"
+      }
+    ],
+    "own_address": "WorkspaceCapability.own_address",
+    "volume_bytes": 99116406
+  }
+}

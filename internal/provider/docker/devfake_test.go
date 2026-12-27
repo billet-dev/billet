@@ -64,7 +64,7 @@ exit 0
 
 	// A BUILD THE TEST NEVER RELEASED ENDS WITH IT, never outliving its directory.
 	t.Cleanup(func() {
-		if err := os.WriteFile(filepath.Join(dir, "release"), []byte("1"), 0o600); err != nil {
+		if err := f.put("release", "1"); err != nil {
 			t.Errorf("release the fake's build: %v", err)
 		}
 	})
@@ -76,9 +76,29 @@ exit 0
 func (f *fakeDaemon) set(t *testing.T, name, body string) {
 	t.Helper()
 
-	if err := os.WriteFile(filepath.Join(f.dir, name), []byte(body), 0o600); err != nil {
+	if err := f.put(name, body); err != nil {
 		t.Fatal(err)
 	}
+}
+
+// put gives the fake name's body whole: a running script finds the file with all of it or not
+// at all. Written in place, `build` found release there and empty, and failed on `exit ""`. It
+// is made under a hidden name, which nothing of the fake's reads.
+func (f *fakeDaemon) put(name, body string) error {
+	tmp, err := os.CreateTemp(f.dir, ".put-*")
+	if err != nil {
+		return err
+	}
+
+	if _, err := tmp.WriteString(body); err != nil {
+		return errors.Join(err, tmp.Close())
+	}
+
+	if err := tmp.Close(); err != nil {
+		return err
+	}
+
+	return os.Rename(tmp.Name(), filepath.Join(f.dir, name))
 }
 
 // clear stops the fake answering name with what it was set to, or forgets the calls it recorded.

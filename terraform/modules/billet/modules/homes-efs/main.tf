@@ -76,7 +76,10 @@ resource "aws_efs_file_system" "homes" {
     prevent_destroy = true
   }
 
-  tags = local.tags
+  # WHOSE HOMES IT KEEPS (#1209), which billet reads before it gives any owner a uid and
+  # never writes. Left out while the identity is not known, and adding it later changes
+  # tags alone.
+  tags = merge(local.tags, var.deployment_id != "" ? { "billet:deployment" = var.deployment_id } : {})
 }
 
 # DENIES ONLY: without TLS, without an access point, as root, not through a mount target,

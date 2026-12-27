@@ -82,6 +82,32 @@ func containerProc(t *testing.T, pid int, cgroup string, start func() (uint64, e
 	return p
 }
 
+// AN ADOPTED CONTAINER IS MEASURED BY THE ID A LISTING GIVES IT, and docker prints a short
+// one unless asked for the whole: the cgroup names the container by its whole id, so by the
+// short one no adopted container was ever proved (#2564).
+func TestAListedContainersIDFindsItsCgroup(t *testing.T) {
+	const pid = 77
+	id := strings.Repeat("0123456789abcdef", 4)
+	p := containerProc(t, pid, "0::/system.slice/docker-"+id+".scope\n", func() (uint64, error) { return 7, nil })
+	p.docker = filepath.Join(t.TempDir(), "docker")
+	body := "#!/bin/sh\n" +
+		"[ \"$1\" = inspect ] && { echo '" + strconv.Itoa(pid) + " bridge'; exit; }\n" +
+		"id=" + id[:12] + "\n" +
+		"for a in \"$@\"; do [ \"$a\" = --no-trunc ] && id=" + id + "; done\n" +
+		"printf '%s\\tbillet-lease\\trunning\\n' \"$id\"\n"
+	if err := forkSafeWriteFile(p.docker, []byte(body), 0o700); err != nil {
+		t.Fatalf("write stub: %v", err)
+	}
+
+	found, ok, err := p.Find(t.Context(), "billet-lease")
+	if err != nil || !ok {
+		t.Fatalf("Find = %v, %v", ok, err)
+	}
+	if target, err := p.UsageTarget(t.Context(), found.ID); err != nil || target.PID != pid {
+		t.Errorf("a listed container's target = %+v, %v; want its init", target, err)
+	}
+}
+
 // A CONTAINER'S TARGET CARRIES ITS INIT'S PID AND START, AND ITS OWN eth0: the
 // sampler reads the interface through /proc/<pid>/net/dev, the container's own
 // view (no rx/tx swap), and only while the pid still started then.

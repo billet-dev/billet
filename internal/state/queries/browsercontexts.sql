@@ -113,6 +113,12 @@ UPDATE browser_context_versions
    SET plain_size = @plain_size, plain_digest = @plain_digest
  WHERE id = @id AND state = 'saving' AND plain_digest = '';
 
+-- name: ExtendBrowserContextSave :execrows
+-- A saving version's bound moved later, never sooner, once its node returned (#2557).
+UPDATE browser_context_versions
+   SET save_by = @save_by
+ WHERE id = @id AND state = 'saving' AND save_by < @save_by;
+
 -- name: SettleBrowserContextVersion :execrows
 -- A saving version made ready or failed, once.
 UPDATE browser_context_versions

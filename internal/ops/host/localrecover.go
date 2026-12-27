@@ -148,7 +148,7 @@ func runLocalRecover(ctx context.Context, env cli.Env, o recoverOptions) error {
 	archiveTargets(cfg, &target)
 
 	if reachesArchiveLedger(cfg, archive) {
-		if target.Postgres, err = archiveTargetLedger(cfg, !o.abandon); err != nil {
+		if target.Postgres, err = archiveTargetLedger(ctx, cfg, !o.abandon); err != nil {
 			return err
 		}
 	}

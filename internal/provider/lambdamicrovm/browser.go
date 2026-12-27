@@ -74,11 +74,15 @@ func (p *Provider) LaunchBrowser(
 	// ITS EGRESS MEASURED BY THE GATEWAY IT LEAVES THROUGH (#1565), before a new run is sent; a
 	// launch asked again, of a run already recorded, presents it again, which the edge refuses once
 	// it recorded one, and the gateway's address is the same either way.
+	steps := provider.NewStepTimer()
+
 	if err := p.probeEgress(ctx, spec); err != nil {
 		return nil, err
 	}
 
-	r, err := p.runFor(ctx, spec, image, version)
+	steps.Mark("egress_probe")
+
+	r, reused, err := p.runFor(ctx, spec, image, version, steps)
 	if err != nil {
 		return nil, err
 	}
@@ -94,11 +98,15 @@ func (p *Provider) LaunchBrowser(
 		return nil, fmt.Errorf("lambdamicrovm: %s's MicroVM ended before it ran (%s)", spec.Name, vm.State)
 	}
 
-	if err := p.finish(ctx, r, vm); err != nil {
+	steps.Mark("running")
+
+	if err := p.finish(ctx, r, vm, steps); err != nil {
 		return nil, err
 	}
 
-	return &provider.Instance{ID: spec.Name, Name: spec.Name, Running: true}, nil
+	return &provider.Instance{
+		ID: spec.Name, Name: spec.Name, Running: true, LaunchSteps: steps.Steps(), Reused: reused,
+	}, nil
 }
 
 // probeEgress measures spec's session's egress as it starts (#1565, ADR-062): its gateway, which every
@@ -176,24 +184,29 @@ func boundPassed(ctx context.Context) bool {
 }
 
 // runFor is spec's run, recorded: the one its record names while its MicroVM has not ended, or
-// a new one of a new token, recorded before it is sent.
-func (p *Provider) runFor(ctx context.Context, spec provider.Spec, image, version string) (*record, error) {
+// a new one of a new token, recorded before it is sent; and whether it is one whose MicroVM an
+// earlier launch had already learned.
+func (p *Provider) runFor(ctx context.Context, spec provider.Spec, image, version string, steps *provider.StepTimer,
+) (*record, bool, error) {
 	r, found, err := p.rs.get(spec.Name)
 	if err != nil {
-		return nil, err
+		return nil, false, err
 	}
 
 	if found && r.Session != spec.Browser.SessionID {
-		return nil, fmt.Errorf("lambdamicrovm: %s's record is another session's", spec.Name)
+		return nil, false, fmt.Errorf("lambdamicrovm: %s's record is another session's", spec.Name)
 	}
 
 	// A RUN BEING RELEASED IS SETTLED BELOW, never proved again first; one refused at its replay
 	// is released there, and a new run proved afresh follows it.
-	if found && r.ID == "" && !r.Releasing {
+	replayed := found && r.ID == "" && !r.Releasing
+	if replayed {
 		released, err := p.replay(ctx, r)
 		if err != nil {
-			return nil, err
+			return nil, false, err
 		}
+
+		steps.Mark("replay")
 
 		found = !released
 	}
@@ -205,7 +218,7 @@ func (p *Provider) runFor(ctx context.Context, spec provider.Spec, image, versio
 		if !ended {
 			vm, err := p.cfg.Lambda.Get(ctx, r.ID)
 			if err != nil {
-				return nil, fmt.Errorf("lambdamicrovm: read %s's MicroVM: %w", spec.Name, err)
+				return nil, false, fmt.Errorf("lambdamicrovm: read %s's MicroVM: %w", spec.Name, err)
 			}
 
 			ended = vm.State == awsmicrovm.StateTerminating || vm.State == awsmicrovm.StateTerminated
@@ -215,13 +228,15 @@ func (p *Provider) runFor(ctx context.Context, spec provider.Spec, image, versio
 		case ended:
 			// ITS TOKEN IS SPENT: the run ended, so it is settled and followed by one of a new token.
 			if err := p.settle(ctx, r); err != nil {
-				return nil, fmt.Errorf("lambdamicrovm: settle %s's ended run: %w", spec.Name, err)
+				return nil, false, fmt.Errorf("lambdamicrovm: settle %s's ended run: %w", spec.Name, err)
 			}
+
+			steps.Mark("settle")
 		case r.Image != image || r.ImageVersion != version:
-			return nil, fmt.Errorf("lambdamicrovm: %s runs %s@%s, not the %s@%s asked", spec.Name, r.Image,
+			return nil, false, fmt.Errorf("lambdamicrovm: %s runs %s@%s, not the %s@%s asked", spec.Name, r.Image,
 				r.ImageVersion, image, version)
 		default:
-			return r, nil
+			return r, !replayed, nil
 		}
 	}
 
@@ -229,31 +244,35 @@ func (p *Provider) runFor(ctx context.Context, spec provider.Spec, image, versio
 	// asked again as it is, so what it names is decided here once.
 	egress, err := p.proveConnector(ctx)
 	if err != nil {
-		return nil, err
+		return nil, false, err
 	}
+
+	steps.Mark("connector")
 
 	r, err = p.newRecord(spec, image, version, egress)
 	if err != nil {
-		return nil, err
+		return nil, false, err
 	}
 
 	// RECORDED BEFORE IT IS SENT: from here the run may exist, and only its token finds it.
 	if err := p.rs.put(r); err != nil {
-		return nil, err
+		return nil, false, err
 	}
 
 	if err := p.learnID(ctx, r); err != nil {
 		// A RUN REFUSED BEFORE IT WAS SENT never was: its record goes, and nothing started.
 		if errors.Is(err, awsmicrovm.ErrInvalidRun) {
 			if rerr := p.rs.remove(r.Name); rerr != nil {
-				return nil, errors.Join(err, rerr)
+				return nil, false, errors.Join(err, rerr)
 			}
 		}
 
-		return nil, err
+		return nil, false, err
 	}
 
-	return r, nil
+	steps.Mark("run")
+
+	return r, false, nil
 }
 
 // replay asks r's run again, its MicroVM not yet learned, once the connector version it names is
@@ -290,11 +309,13 @@ func (p *Provider) replay(ctx context.Context, r *record) (bool, error) {
 // finish hands r's session its grant over its bridge, once, and registers it at the gateway,
 // once; what was done before is recorded, and not done again. A failure after the registration
 // forgets it.
-func (p *Provider) finish(ctx context.Context, r *record, vm awsmicrovm.MicroVM) error {
+func (p *Provider) finish(ctx context.Context, r *record, vm awsmicrovm.MicroVM, steps *provider.StepTimer) error {
 	conn, err := p.conn(ctx, r, vm, microvmbridge.Interactive)
 	if err != nil {
 		return fmt.Errorf("lambdamicrovm: reach %s's bridge: %w", r.Name, err)
 	}
+
+	steps.Mark("bridge")
 
 	if !r.Granted {
 		if err := p.grant(ctx, r, conn); err != nil {
@@ -306,6 +327,8 @@ func (p *Provider) finish(ctx context.Context, r *record, vm awsmicrovm.MicroVM)
 			return err
 		}
 	}
+
+	steps.Mark("grant")
 
 	if !r.Registered {
 		d, err := digestOf(r)
@@ -326,6 +349,8 @@ func (p *Provider) finish(ctx context.Context, r *record, vm awsmicrovm.MicroVM)
 			return err
 		}
 	}
+
+	steps.Mark("register")
 
 	return nil
 }

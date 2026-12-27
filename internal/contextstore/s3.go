@@ -20,6 +20,7 @@ import (
 	"github.com/billet-dev/billet/internal/awss3"
 	"github.com/billet-dev/billet/internal/awssig"
 	"github.com/billet-dev/billet/internal/config"
+	"github.com/billet-dev/billet/internal/httptransport"
 )
 
 // The S3 actions the store performs, kept beside the code that performs them, which
@@ -126,12 +127,7 @@ func NewS3(cfg config.ObjectStoreS3, creds awscreds.Source) (*S3, error) {
 		base = strings.TrimSuffix(cfg.Endpoint, "/") + "/" + cfg.Bucket + "/"
 	}
 
-	transport, ok := http.DefaultTransport.(*http.Transport)
-	if !ok {
-		return nil, errors.New("contextstore: the default transport is not an *http.Transport")
-	}
-
-	transport = transport.Clone()
+	transport := httptransport.Shared().Clone()
 	transport.ResponseHeaderTimeout = headerTimeout
 
 	return &S3{

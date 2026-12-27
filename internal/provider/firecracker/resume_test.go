@@ -694,6 +694,85 @@ func TestAWorkspaceIsSuspendedAndResumedAgain(t *testing.T) {
 	}
 }
 
+// A RESUME'S NFS HOME IS SERVED, ITS TUNNEL GIVEN THE RESUME'S CREDENTIAL, PUSHED, AND ONLY
+// THEN IS ITS GUEST WOKEN (#1275): the tunnel an earlier attempt left holds an older
+// credential, which the guest would otherwise mount under. A credential refused pushes
+// nothing and wakes nobody.
+func TestAResumesNFSHomeIsGivenItsCredentialBeforeItIsPushed(t *testing.T) {
+	t.Parallel()
+
+	for name, refusal := range map[string]error{"given": nil, "refused": errors.New("the home's credential expired")} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			r := newResumeHarness(t, func(res *resources) {
+				res.MountedHome = mountedHomeOf(anNFSHome())
+				res.Workspace.Home = true
+			})
+
+			made, err := r.p.createNS()
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			ns, ok := made.(*fakeNS)
+			if !ok {
+				t.Fatalf("the harness makes a %T", made)
+			}
+
+			r.vmmIn(ns)
+
+			pushed := func() int {
+				r.receiver.mu.Lock()
+				defer r.receiver.mu.Unlock()
+
+				return len(r.receiver.homes)
+			}
+
+			given, woken, pushedAtWake := 0, 0, -1
+
+			r.guest.mu.Lock()
+			r.guest.onWake = func() { woken++; pushedAtWake = pushed() }
+			r.guest.mu.Unlock()
+
+			tunnel := newServedTunnel(t)
+			spec := anNFSHomeSpec(t, tunnel)
+			spec.Name = theResumed
+			spec.Workspace.Deliveries.HomeServed = func() error {
+				given++
+
+				if tunnel.count() != 1 || pushed() != 0 || woken != 0 {
+					t.Errorf("the credential was given with the tunnel served %d times, %d homes pushed and the guest "+
+						"woken %d times, want 1, 0 and 0", tunnel.count(), pushed(), woken)
+				}
+
+				return refusal
+			}
+
+			_, err = r.p.ResumeWorkspace(t.Context(), spec, r.ev, hexSealer{})
+			if !errors.Is(err, refusal) {
+				t.Fatalf("ResumeWorkspace = %v, want %v", err, refusal)
+			}
+
+			if given != 1 {
+				t.Errorf("the tunnel was given the resume's credential %d times, want once", given)
+			}
+
+			if refusal != nil {
+				if pushed() != 0 || woken != 0 {
+					t.Errorf("a refused credential pushed %d homes and woke the guest %d times", pushed(), woken)
+				}
+
+				return
+			}
+
+			if woken != 1 || pushedAtWake != 1 {
+				t.Errorf("the guest was woken %d times with %d homes pushed, want once with its own", woken, pushedAtWake)
+			}
+		})
+	}
+}
+
 // A RESUMED GUEST IS GIVEN ITS HOME AGAIN BEFORE IT IS WOKEN, AND NEVER ANOTHER (#514): its barrier
 // unmounted the home it held, so the resume pushes that home to its receiver while it is held,
 // and only then wakes it; a resume carrying no home, or another, for a guest that held one is

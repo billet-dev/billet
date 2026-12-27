@@ -52,6 +52,26 @@ func (q *Queries) EndBrowserSessionPersist(ctx context.Context, id string) (int6
 	return result.RowsAffected()
 }
 
+const extendBrowserContextSave = `-- name: ExtendBrowserContextSave :execrows
+UPDATE browser_context_versions
+   SET save_by = $1
+ WHERE id = $2 AND state = 'saving' AND save_by < $1
+`
+
+type ExtendBrowserContextSaveParams struct {
+	SaveBy string
+	ID     string
+}
+
+// A saving version's bound moved later, never sooner, once its node returned (#2557).
+func (q *Queries) ExtendBrowserContextSave(ctx context.Context, arg ExtendBrowserContextSaveParams) (int64, error) {
+	result, err := q.db.ExecContext(ctx, extendBrowserContextSave, arg.SaveBy, arg.ID)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected()
+}
+
 const failSavingVersionOfSession = `-- name: FailSavingVersionOfSession :execrows
 UPDATE browser_context_versions
    SET state = 'failed', reason = $1, settled_at = $2

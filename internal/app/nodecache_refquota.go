@@ -10,6 +10,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/billet-dev/billet/internal/deadline"
 	"github.com/billet-dev/billet/internal/node"
 	"github.com/billet-dev/billet/internal/nodeapi"
 	"github.com/billet-dev/billet/internal/nodeclient"
@@ -49,9 +50,16 @@ type refQuotaPlan struct {
 	takings    []refQuotaTaking
 	retirings  []refRetiring
 	unreadable int
+	// leave are the keys the pass could not judge, whose marks stand: an Actions cache whose
+	// pull request GitHub's list, unread or cut short, does not say is open or closed, and, where
+	// the count failed, every key a quota governs.
+	leave []ceph.QuotaMark
+	// uncounted is why the pull requests' caches could not be counted, so none is held to a
+	// quota this pass; what is retired needs no count.
+	uncounted error
 }
 
-// closedPullsAsker asks the plane which of a ref-scoped repository's pull requests GitHub lists
+// closedPullsAsker asks the plane which of a repository's pull requests GitHub lists
 // as closed (#1733): the node's client.
 type closedPullsAsker interface {
 	ClosedPullRequests(ctx context.Context, owner, repository string) (nodeapi.ClosedPullRequestsResponse, error)
@@ -60,8 +68,12 @@ type closedPullsAsker interface {
 }
 
 const (
-	// closedPullsAskTimeout bounds one repository's question to the plane, which may read GitHub.
-	closedPullsAskTimeout = 30 * time.Second
+	// closedPullsAskTimeout bounds one repository's question to the plane, which may read GitHub,
+	// up to twelve pages one after another, within two minutes.
+	closedPullsAskTimeout = 150 * time.Second
+	// closedPullsPassTimeout bounds every such question of a pass together: the pool's sweeps, the
+	// one a full pool needs among them, wait for the pass to end.
+	closedPullsPassTimeout = 5 * time.Minute
 	// closedPullsRegisterWait is how long a pass waits for its node to register before it asks:
 	// a node's first pass begins as it starts, and the next is hours away.
 	closedPullsRegisterWait = 2 * time.Minute
@@ -73,9 +85,9 @@ const (
 // closed, waiting within closedPullsRegisterWait for the registration; a plane too old, or a node
 // not registered by then, is asked nothing this pass.
 func planeAnswersClosed(ctx context.Context, closed closedPullsAsker) bool {
-	deadline := time.Now().Add(closedPullsRegisterWait)
+	until := time.Now().Add(closedPullsRegisterWait)
 
-	for closed.WireVersion() == 0 && time.Now().Before(deadline) {
+	for closed.WireVersion() == 0 && time.Now().Before(until) {
 		pause := time.NewTimer(closedPullsRegisterPoll)
 
 		select {
@@ -95,7 +107,12 @@ func planeAnswersClosed(ctx context.Context, closed closedPullsAsker) bool {
 type refRetiring struct {
 	scope, repository string
 	retire            []ceph.QuotaMark
-	couldNotTell      error
+	// judged are the keys whose pull request the list answers for: listed as closed, or absent
+	// from a list read whole.
+	judged []string
+	// bytes is what the retired keys' records say was written to them.
+	bytes        int64
+	couldNotTell error
 }
 
 // holdRefQuotas holds every scope's pull requests' ref keys to the quota recorded for it
@@ -128,6 +145,11 @@ func holdRefQuotas(ctx context.Context, storage any, namespace string, now time.
 			"repositories are held to none this pass", "unreadable", plan.unreadable)
 	}
 
+	if plan.uncounted != nil && ctx.Err() == nil {
+		log.Warn("could not count pull requests' caches, so none is held to its repository's quota this pass; "+
+			"those of closed pull requests are retired all the same", "error", plan.uncounted)
+	}
+
 	var take []ceph.QuotaMark
 
 	for _, r := range plan.retirings {
@@ -137,8 +159,9 @@ func holdRefQuotas(ctx context.Context, storage any, namespace string, now time.
 			log.Info("could not tell which of a repository's pull requests closed, so none of their caches is "+
 				"retired this pass", "repository", r.repository, "reason", r.couldNotTell)
 		case len(r.retire) > 0:
-			log.Info("retiring the caches of pull requests GitHub lists as closed", "repository", r.repository,
-				"keys", len(r.retire))
+			// WHAT STILL STANDS OF THEM, one an earlier pass marked and no sweep has reached among it.
+			log.Info("the caches of pull requests GitHub lists as closed are to go", "repository", r.repository,
+				"keys", len(r.retire), "recorded_bytes", r.bytes)
 		}
 
 		take = append(take, r.retire...)
@@ -161,13 +184,13 @@ func holdRefQuotas(ctx context.Context, storage any, namespace string, now time.
 		take = append(take, t.take...)
 	}
 
-	marked, err := holder.SetQuotaMarks(ctx, plan.scopes, take)
+	marked, err := holder.SetQuotaMarks(ctx, plan.scopes, slices.Concat(take, plan.leave))
 
 	// STOPPED AT ITS BUDGET ALONE is no failure; anything joined to it, such as the lock's
 	// release, is.
 	if onlyBudgetStop(err) {
 		log.Info("set some repositories' quota marks within the pass's budget; the next pass sets the rest",
-			"keys", marked)
+			"marked", len(marked), "of", len(take), "keys", firstKeys(marked))
 
 		return
 	}
@@ -175,7 +198,7 @@ func holdRefQuotas(ctx context.Context, storage any, namespace string, now time.
 	if err != nil {
 		if ctx.Err() == nil {
 			log.Warn("could not take repositories' pull requests' caches past their quotas; will retry",
-				"error", err, "keys", marked)
+				"error", err, "marked", len(marked), "of", len(take), "keys", firstKeys(marked))
 		}
 
 		return
@@ -183,9 +206,15 @@ func holdRefQuotas(ctx context.Context, storage any, namespace string, now time.
 
 	if len(marked) > 0 {
 		log.Info("took repositories' pull requests' caches: those of pull requests GitHub lists as closed, "+
-			"and those past their quotas, least recently used first", "keys", marked)
+			"and those past their quotas, least recently used first", "marked", len(marked), "of", len(take),
+			"keys", firstKeys(marked))
 	}
 }
+
+// loggedKeys bounds the keys one line names: a pass can mark hundreds.
+const loggedKeys = 10
+
+func firstKeys(keys []string) []string { return keys[:min(len(keys), loggedKeys)] }
 
 // planRefQuotas decides which ref keys go: first those of every pull request its plane says
 // GitHub lists as closed (#1733), then, for every scope with a recorded quota, the least
@@ -230,12 +259,16 @@ func planRefQuotas(ctx context.Context, holder refQuotaHolder, namespace string,
 		scopes[scope] = true
 	}
 
-	retired := map[string]bool{}
+	retired, judged := map[string]bool{}, map[string]bool{}
 
 	if closed != nil {
 		for _, r := range retireClosedPulls(ctx, closed, namespace, report.Keys, now) {
 			if r.couldNotTell == nil {
 				scopes[r.scope] = true
+			}
+
+			for _, key := range r.judged {
+				judged[key] = true
 			}
 
 			for _, m := range r.retire {
@@ -247,6 +280,13 @@ func planRefQuotas(ctx context.Context, holder refQuotaHolder, namespace string,
 	}
 
 	plan.scopes = slices.Sorted(maps.Keys(scopes))
+
+	for _, k := range report.Keys {
+		// NO QUOTA GOVERNS AN ACTIONS CACHE, so only the list says its mark goes or stands.
+		if _, _, ok := node.CacheKeyRef(namespace, k.Key); ok && !judged[k.Key] && !node.CacheKeyIsRef(namespace, k.Key) {
+			plan.leave = append(plan.leave, ceph.QuotaMark{Key: k.Key, Leave: true})
+		}
+	}
 
 	byScope := map[string][]ceph.KeyGenerations{}
 	var all []string
@@ -273,7 +313,14 @@ func planRefQuotas(ctx context.Context, holder refQuotaHolder, namespace string,
 
 	count, err := holder.KeyBytes(ctx, all)
 	if err != nil {
-		return refQuotaPlan{}, err
+		// WHAT IS RETIRED STANDS WITHOUT A COUNT (#1733), which reads every image of the pool and
+		// can run past its bound; what a quota marked before is not judged, and stands.
+		plan.uncounted = err
+		for _, key := range all {
+			plan.leave = append(plan.leave, ceph.QuotaMark{Key: key, Leave: true})
+		}
+
+		return plan, nil
 	}
 
 	for _, scope := range slices.Sorted(maps.Keys(byScope)) {
@@ -334,13 +381,16 @@ func planRefQuotas(ctx context.Context, holder refQuotaHolder, namespace string,
 	return plan, nil
 }
 
-// retireClosedPulls asks the plane, for each repository among keys' ref keys, which of its pull
+// retireClosedPulls asks the plane, for each repository among keys that name their ref, which of its pull
 // requests GitHub lists as closed, and retires each key their merge refs published that has a
 // pointer and was last used before GitHub was asked and not within refQuotaIdle: a job that read
 // a pointer lock-free has its grace, and a pull request reopened and used within the hour keeps
 // its caches. One reopened while the plane remembers its list (a quarter-hour), whose first job has
 // not yet used its caches, may lose them, which costs that job a cold start and nothing else: a
 // use clears a mark, and the removal asks again that nothing used the key since.
+//
+// A repository is asked about once, whatever scopes its tiers' trust gives it, and those a pass
+// has no time left to ask about within closedPullsPassTimeout are could-not-tell.
 func retireClosedPulls(ctx context.Context, closed closedPullsAsker, namespace string, keys []ceph.KeyGenerations,
 	now time.Time,
 ) []refRetiring {
@@ -353,7 +403,7 @@ func retireClosedPulls(ctx context.Context, closed closedPullsAsker, namespace s
 	repositories := map[string]string{}
 
 	for _, k := range keys {
-		scope, digest, ok := node.CacheKeyPullRequest(namespace, k.Key)
+		scope, digest, ok := node.CacheKeyRef(namespace, k.Key)
 		if !ok {
 			continue
 		}
@@ -363,17 +413,37 @@ func retireClosedPulls(ctx context.Context, closed closedPullsAsker, namespace s
 		repositories[scope] = repository
 	}
 
+	type answered struct {
+		answer nodeapi.ClosedPullRequestsResponse
+		err    error
+	}
+
 	var out []refRetiring
+
+	answers := map[string]answered{}
+
+	passing, done := context.WithTimeout(ctx, closedPullsPassTimeout)
+	defer done()
 
 	for _, scope := range slices.Sorted(maps.Keys(byScope)) {
 		r := refRetiring{scope: scope, repository: repositories[scope]}
 		owner, name, _ := strings.Cut(r.repository, "/")
 
-		asking, cancel := context.WithTimeout(ctx, closedPullsAskTimeout)
-		answer, err := closed.ClosedPullRequests(asking, owner, name)
+		a, asked := answers[r.repository]
+		if !asked {
+			// THE TIME ITSELF, since the last question can end at the pass's own bound, before the
+			// pass's context is told.
+			if a.err = deadline.Passed(passing, time.Now()); a.err == nil {
+				asking, cancel := context.WithTimeout(passing, closedPullsAskTimeout)
+				a.answer, a.err = closed.ClosedPullRequests(asking, owner, name)
 
-		cancel()
+				cancel()
+			}
 
+			answers[r.repository] = a
+		}
+
+		answer, err := a.answer, a.err
 		if err != nil {
 			r.couldNotTell = err
 			out = append(out, r)
@@ -392,9 +462,14 @@ func retireClosedPulls(ctx context.Context, closed closedPullsAsker, namespace s
 		}
 
 		for _, h := range byScope[scope] {
+			if answer.Whole || digests[h.digest] {
+				r.judged = append(r.judged, h.key.Key)
+			}
+
 			if digests[h.digest] && h.key.Current != "" && h.key.LastUsed.Before(answer.AsOf) &&
 				now.Sub(h.key.LastUsed) >= refQuotaIdle {
 				r.retire = append(r.retire, ceph.QuotaMark{Key: h.key.Key, LastUsed: h.key.LastUsed})
+				r.bytes += h.key.RecordedBytes
 			}
 		}
 

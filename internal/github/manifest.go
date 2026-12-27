@@ -21,6 +21,8 @@ import (
 	"reflect"
 	"strings"
 	"time"
+
+	"github.com/billet-dev/billet/internal/httptransport"
 )
 
 const (
@@ -976,7 +978,7 @@ func setAPIHeaders(req *http.Request) {
 
 func doWithTimeout(client *http.Client, req *http.Request) (*http.Response, error) {
 	if client == nil {
-		client = &http.Client{Timeout: requestTimout}
+		client = &http.Client{Transport: httptransport.Shared(), Timeout: requestTimout}
 	}
 
 	return client.Do(req) //nolint:wrapcheck // callers wrap with the operation name.

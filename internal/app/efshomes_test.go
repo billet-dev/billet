@@ -71,6 +71,10 @@ type fakeEFS struct {
 	noTagList bool
 	// tagLost applies a tag, then answers it failed, as a response lost after EFS took it.
 	tagLost bool
+	// fsTags is the file system's own tags, nil for no whole list answered, and fsErr fails
+	// its describe.
+	fsTags map[string]string
+	fsErr  error
 }
 
 // TagAccessPoint sets one tag on access point id, as TagResource does.
@@ -147,11 +151,12 @@ func newFakeEFS() *fakeEFS {
 		panic(err)
 	}
 
-	return &fakeEFS{points: map[string]efshome.AccessPoint{}, policy: policy, targets: []awsefs.MountTarget{
-		{ID: "fsmt-2", IP: "10.2.2.10", LifeCycleState: "available"},
-		{ID: "fsmt-1", IP: "10.2.1.10", LifeCycleState: "available"},
-		{ID: "fsmt-3", IP: "10.2.3.10", LifeCycleState: "creating"},
-	}}
+	return &fakeEFS{points: map[string]efshome.AccessPoint{}, policy: policy,
+		fsTags: map[string]string{efshome.TagDeployment: "d1"}, targets: []awsefs.MountTarget{
+			{ID: "fsmt-2", IP: "10.2.2.10", LifeCycleState: "available"},
+			{ID: "fsmt-1", IP: "10.2.1.10", LifeCycleState: "available"},
+			{ID: "fsmt-3", IP: "10.2.3.10", LifeCycleState: "creating"},
+		}}
 }
 
 func (f *fakeEFS) answer(ap efshome.AccessPoint) efshome.AccessPoint {
@@ -197,7 +202,11 @@ func (f *fakeEFS) answerListed(ap efshome.AccessPoint) efshome.AccessPoint {
 }
 
 func (f *fakeEFS) DescribeFileSystem(context.Context, string) (awsefs.FileSystem, error) {
-	return awsefs.FileSystem{ID: efsTestFS, ARN: efsTestFSARN, Encrypted: true, LifeCycleState: "available"}, nil
+	f.mu.Lock()
+	defer f.mu.Unlock()
+
+	return awsefs.FileSystem{ID: efsTestFS, ARN: efsTestFSARN, Encrypted: true, LifeCycleState: "available",
+		Tags: maps.Clone(f.fsTags)}, f.fsErr
 }
 
 func (f *fakeEFS) FileSystemPolicy(context.Context, string) (string, error) {

@@ -67,7 +67,8 @@ var (
 func IsBoot(id string) bool { return bootShape.MatchString(id) }
 
 // Mark says an idle stop may be under way on this host, begun at BeganAt on the boot BootID, of
-// the instance Instance.
+// the instance Instance. One rebuilt from the ledger names the boot it was rebuilt on, where that
+// could be read, since the stop it stands for may be a later one than the ledger's (#2536).
 type Mark struct {
 	Schema   int    `json:"schema"`
 	BootID   string `json:"boot_id"`

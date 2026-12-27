@@ -1,8 +1,10 @@
 package nodeplane
 
 import (
+	"maps"
 	"math"
 	"net/http"
+	"slices"
 	"strconv"
 	"sync"
 	"time"
@@ -66,10 +68,12 @@ func (h *handler) nodeMemory(w http.ResponseWriter, r *http.Request) {
 	}
 
 	if req.AvailableBytes < 0 || math.IsNaN(req.FullPressure) || req.FullPressure < 0 || req.FullPressure > 100 ||
-		len(req.RunningLeases) > nodeapi.MaxRunningLeases {
+		len(req.RunningLeases) > nodeapi.MaxRunningLeases || len(req.AdoptedMemory) > nodeapi.MaxRunningLeases ||
+		slices.ContainsFunc(slices.Collect(maps.Values(req.AdoptedMemory)), func(b int64) bool { return b < 0 }) {
 		writeErr(w, http.StatusBadRequest, nodeapi.CodeRefused,
-			"a memory reading needs a non-negative MemAvailable, a pressure from 0 to 100 and at most "+
-				strconv.Itoa(nodeapi.MaxRunningLeases)+" running leases")
+			"a memory reading needs a non-negative MemAvailable, a pressure from 0 to 100, at most "+
+				strconv.Itoa(nodeapi.MaxRunningLeases)+" running and as many adopted leases, and no "+
+				"adopted guest holding less than nothing")
 
 		return
 	}
@@ -79,9 +83,14 @@ func (h *handler) nodeMemory(w http.ResponseWriter, r *http.Request) {
 		running[lease] = true
 	}
 
+	adopted := make(map[string]config.ByteSize, len(req.AdoptedMemory))
+	for lease, held := range req.AdoptedMemory {
+		adopted[lease] = config.ByteSize(held)
+	}
+
 	h.plane.memory.record(r.PathValue("node"), r.Header.Get(nodeapi.HeaderIncarnation), alloc.MemoryReading{
 		Available: config.ByteSize(req.AvailableBytes), FullPressure: req.FullPressure,
-		Running: running, At: time.Now(),
+		Running: running, Adopted: adopted, At: time.Now(),
 	})
 
 	w.WriteHeader(http.StatusNoContent)

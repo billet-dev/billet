@@ -120,6 +120,8 @@ type Provider struct {
 	// launching holds a name whose launch is under way, which nothing else of the provider
 	// acts on meanwhile.
 	launching map[string]*sync.Mutex
+	// failedLogs is each failed build whose log was asked, under mu.
+	failedLogs map[string]*failedLog
 }
 
 var (

@@ -1,0 +1,11 @@
+BrowserHosts.hosts slice
+BrowserHosts.hosts[].host string
+BrowserHosts.hosts[].requests int
+BrowserHosts.hosts[].answered tag omitempty
+BrowserHosts.hosts[].answered bool
+BrowserHosts.not_hostnames tag omitempty
+BrowserHosts.not_hostnames int
+BrowserHosts.dropped tag omitempty
+BrowserHosts.dropped int
+BrowserHosts.unrecorded tag omitempty
+BrowserHosts.unrecorded string

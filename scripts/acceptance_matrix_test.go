@@ -373,6 +373,7 @@ func TestTheMatrixHostRendersAPoolsPrelude(t *testing.T) {
 		"export PRELUDE_JOIN_SERVER=10.77.0.10:7717\n",
 		"export PRELUDE_INIT_ARGS=--site=aws-us-west-2a\\ --cache-listen=10.240.0.1:7718\n",
 		"export PRELUDE_MAX_LIFETIME_MINUTES=240\n",
+		"export PRELUDE_BUDGET_SECONDS=2100\n",
 		"\nset -Eeuo pipefail\necho prepared\n",
 	} {
 		if !strings.Contains(string(got), want) {

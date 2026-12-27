@@ -306,6 +306,7 @@ type ReadOps interface {
 	ReadListenerCapacity(ctx context.Context, tier string) (ledgerdb.ListenerCapacity, error)
 	ReadNodeBarrierFence(ctx context.Context, name string) (ledgerdb.ReadNodeBarrierFenceRow, error)
 	ReadNodeCapacity(ctx context.Context, name string) (ledgerdb.ReadNodeCapacityRow, error)
+	ReadComputeNodeContact(ctx context.Context, id string) (ledgerdb.ReadComputeNodeContactRow, error)
 	ReadNodeEpoch(ctx context.Context, name string) (int64, error)
 	ReadNodeFence(ctx context.Context, name string) (ledgerdb.ReadNodeFenceRow, error)
 	ReadNodeIncarnation(ctx context.Context, name string) (string, error)
@@ -326,8 +327,9 @@ type ReadOps interface {
 	ReadIdleStop(ctx context.Context) (ledgerdb.ReadIdleStopRow, error)
 	ListIdleMissed(ctx context.Context, since string) ([]ledgerdb.IdleMissed, error)
 	ReadIdleMissedReads(ctx context.Context) (ledgerdb.ReadIdleMissedReadsRow, error)
-	CountWaitingKeepAliveSlots(ctx context.Context, arg ledgerdb.CountWaitingKeepAliveSlotsParams) (ledgerdb.CountWaitingKeepAliveSlotsRow, error)
+	ListWaitingKeepAliveSlots(ctx context.Context, arg ledgerdb.ListWaitingKeepAliveSlotsParams) ([]ledgerdb.ListWaitingKeepAliveSlotsRow, error)
 	ListFiredKeepAliveSlots(ctx context.Context, arg ledgerdb.ListFiredKeepAliveSlotsParams) ([]ledgerdb.ListFiredKeepAliveSlotsRow, error)
+	ListHeldKeepAliveSlotsFired(ctx context.Context, arg ledgerdb.ListHeldKeepAliveSlotsFiredParams) ([]ledgerdb.ListHeldKeepAliveSlotsFiredRow, error)
 	ReadRolloutNodeProgress(ctx context.Context, arg ledgerdb.ReadRolloutNodeProgressParams) (ledgerdb.ReadRolloutNodeProgressRow, error)
 	TotalUsage(ctx context.Context) (ledgerdb.TotalUsageRow, error)
 	UsageByNode(ctx context.Context) ([]ledgerdb.UsageByNodeRow, error)
@@ -454,6 +456,8 @@ type ReadOps interface {
 	// Workspace compute homes (migration 112, #1157, #1214).
 	ListComputeHomes(ctx context.Context, computeID string) ([]ledgerdb.WorkspaceComputeHome, error)
 	ListOwedClosedComputeHomes(ctx context.Context) ([]ledgerdb.WorkspaceComputeHome, error)
+	ListOwedComputeHomes(ctx context.Context) ([]ledgerdb.ListOwedComputeHomesRow, error)
+	ListSettledComputeHomes(ctx context.Context, maxRows int64) ([]ledgerdb.WorkspaceComputeHome, error)
 	CountOwedComputeHomes(ctx context.Context) (int64, error)
 	ListHomeOwners(ctx context.Context) ([]ledgerdb.ListHomeOwnersRow, error)
 	// Home removals (migration 153, #1465).
@@ -623,6 +627,8 @@ type ReadOps interface {
 	LatestBrowserKeepAliveRun(ctx context.Context, contextID string) (ledgerdb.BrowserKeepaliveRun, error)
 	LatestBrowserKeepAliveSessionRun(ctx context.Context, contextID string) (string, error)
 	CountBrowserKeepAliveStartsSince(ctx context.Context, since string) (int64, error)
+	NthNewestBrowserKeepAliveStartSince(ctx context.Context, arg ledgerdb.NthNewestBrowserKeepAliveStartSinceParams) (string, error)
+	EarliestBrowserKeepAliveAfter(ctx context.Context, after string) (ledgerdb.EarliestBrowserKeepAliveAfterRow, error)
 	// Browser sessions' live views (migration 105, #1022).
 	CountStandingBrowserLiveViews(ctx context.Context, arg ledgerdb.CountStandingBrowserLiveViewsParams) (int64, error)
 	CountBrowserLiveViewsOfSession(ctx context.Context, sessionID string) (int64, error)
@@ -716,6 +722,7 @@ type WriteOps interface {
 	InsertIdleMissed(ctx context.Context, arg ledgerdb.InsertIdleMissedParams) (int64, error)
 	PruneIdleMissed(ctx context.Context, before string) error
 	WriteIdleSlotsThrough(ctx context.Context, slotsThrough string) error
+	HoldIdleSlots(ctx context.Context, room string) error
 	WriteIdleQueueRead(ctx context.Context, at string) error
 	WriteIdleQueueFailed(ctx context.Context, at string) error
 	RecordCordonClearanceRun(ctx context.Context, arg ledgerdb.RecordCordonClearanceRunParams) (int64, error)
@@ -948,6 +955,8 @@ type WriteOps interface {
 	RecordGoldenEvidence(ctx context.Context, arg ledgerdb.RecordGoldenEvidenceParams) (int64, error)
 	RecordGoldenRevision(ctx context.Context, arg ledgerdb.RecordGoldenRevisionParams) (int64, error)
 	RecordGoldenChrome(ctx context.Context, arg ledgerdb.RecordGoldenChromeParams) (int64, error)
+	RecordGoldenPasskeys(ctx context.Context, arg ledgerdb.RecordGoldenPasskeysParams) (int64, error)
+	ForgetGoldenPasskeys(ctx context.Context, id string) (int64, error)
 	EnsureGoldenRebuild(ctx context.Context, arg ledgerdb.EnsureGoldenRebuildParams) error
 	RecordGoldenRebuildPoll(ctx context.Context, arg ledgerdb.RecordGoldenRebuildPollParams) (int64, error)
 	QueueGoldenRebuild(ctx context.Context, arg ledgerdb.QueueGoldenRebuildParams) (int64, error)
@@ -1124,6 +1133,7 @@ type WriteOps interface {
 	SetBrowserSession(ctx context.Context, arg ledgerdb.SetBrowserSessionParams) (int64, error)
 	UpsertBrowserKeepAlive(ctx context.Context, arg ledgerdb.UpsertBrowserKeepAliveParams) error
 	SetBrowserKeepAliveState(ctx context.Context, arg ledgerdb.SetBrowserKeepAliveStateParams) (int64, error)
+	RefuseBrowserKeepAliveSlot(ctx context.Context, arg ledgerdb.RefuseBrowserKeepAliveSlotParams) error
 	DeleteBrowserKeepAlive(ctx context.Context, contextID string) (int64, error)
 	DeleteBrowserKeepAlivesOfApplication(ctx context.Context, applicationID string) error
 	InsertBrowserKeepAliveRun(ctx context.Context, arg ledgerdb.InsertBrowserKeepAliveRunParams) error
@@ -1158,6 +1168,7 @@ type WriteOps interface {
 	InsertBrowserContextVersion(ctx context.Context, arg ledgerdb.InsertBrowserContextVersionParams) error
 	RecordBrowserContextVersionSaved(ctx context.Context,
 		arg ledgerdb.RecordBrowserContextVersionSavedParams) (int64, error)
+	ExtendBrowserContextSave(ctx context.Context, arg ledgerdb.ExtendBrowserContextSaveParams) (int64, error)
 	SettleBrowserContextVersion(ctx context.Context, arg ledgerdb.SettleBrowserContextVersionParams) (int64, error)
 	FailSavingVersionOfSession(ctx context.Context, arg ledgerdb.FailSavingVersionOfSessionParams) (int64, error)
 	EndBrowserSessionPersist(ctx context.Context, id string) (int64, error)

@@ -129,7 +129,7 @@ SELECT id, application_id, key_id, context_id, interactive, golden_id, state, ep
        asked, learn, identity, launch, product, idle_timeout_s, deadline, start_by,
        last_activity_at, request, release_reason, requested_by, requested_at, restore_ms,
        start_ms, created_at, started_at, ended_at, detail, persist, from_version, keep_alive_run,
-       allowed_hosts, egress_preference, strict_egress
+       allowed_hosts, egress_preference, strict_egress, passkeys_not_refused
   FROM browser_sessions
  WHERE (CAST($1 AS BIGINT) = 1 OR state NOT IN ('released', 'failed'))
  ORDER BY created_at DESC, id
@@ -186,6 +186,7 @@ func (q *Queries) ListBrowserSessions(ctx context.Context, arg ListBrowserSessio
 			&i.AllowedHosts,
 			&i.EgressPreference,
 			&i.StrictEgress,
+			&i.PasskeysNotRefused,
 		); err != nil {
 			return nil, err
 		}
@@ -205,7 +206,7 @@ SELECT id, application_id, key_id, context_id, interactive, golden_id, state, ep
        asked, learn, identity, launch, product, idle_timeout_s, deadline, start_by,
        last_activity_at, request, release_reason, requested_by, requested_at, restore_ms,
        start_ms, created_at, started_at, ended_at, detail, persist, from_version, keep_alive_run,
-       allowed_hosts, egress_preference, strict_egress
+       allowed_hosts, egress_preference, strict_egress, passkeys_not_refused
   FROM browser_sessions
  WHERE application_id = $1
    AND (CAST($2 AS BIGINT) = 1 OR state NOT IN ('released', 'failed'))
@@ -264,6 +265,7 @@ func (q *Queries) ListBrowserSessionsOfApplication(ctx context.Context, arg List
 			&i.AllowedHosts,
 			&i.EgressPreference,
 			&i.StrictEgress,
+			&i.PasskeysNotRefused,
 		); err != nil {
 			return nil, err
 		}
@@ -283,7 +285,7 @@ SELECT id, application_id, key_id, context_id, interactive, golden_id, state, ep
        asked, learn, identity, launch, product, idle_timeout_s, deadline, start_by,
        last_activity_at, request, release_reason, requested_by, requested_at, restore_ms,
        start_ms, created_at, started_at, ended_at, detail, persist, from_version, keep_alive_run,
-       allowed_hosts, egress_preference, strict_egress
+       allowed_hosts, egress_preference, strict_egress, passkeys_not_refused
   FROM browser_sessions
  WHERE state NOT IN ('released', 'failed')
  ORDER BY created_at, id
@@ -334,6 +336,7 @@ func (q *Queries) ListOpenBrowserSessions(ctx context.Context) ([]BrowserSession
 			&i.AllowedHosts,
 			&i.EgressPreference,
 			&i.StrictEgress,
+			&i.PasskeysNotRefused,
 		); err != nil {
 			return nil, err
 		}
@@ -353,7 +356,7 @@ SELECT id, application_id, key_id, context_id, interactive, golden_id, state, ep
        asked, learn, identity, launch, product, idle_timeout_s, deadline, start_by,
        last_activity_at, request, release_reason, requested_by, requested_at, restore_ms,
        start_ms, created_at, started_at, ended_at, detail, persist, from_version, keep_alive_run,
-       allowed_hosts, egress_preference, strict_egress
+       allowed_hosts, egress_preference, strict_egress, passkeys_not_refused
   FROM browser_sessions WHERE id = $1
 `
 
@@ -395,6 +398,7 @@ func (q *Queries) ReadBrowserSession(ctx context.Context, id string) (BrowserSes
 		&i.AllowedHosts,
 		&i.EgressPreference,
 		&i.StrictEgress,
+		&i.PasskeysNotRefused,
 	)
 	return i, err
 }
@@ -404,7 +408,7 @@ SELECT id, application_id, key_id, context_id, interactive, golden_id, state, ep
        asked, learn, identity, launch, product, idle_timeout_s, deadline, start_by,
        last_activity_at, request, release_reason, requested_by, requested_at, restore_ms,
        start_ms, created_at, started_at, ended_at, detail, persist, from_version, keep_alive_run,
-       allowed_hosts, egress_preference, strict_egress
+       allowed_hosts, egress_preference, strict_egress, passkeys_not_refused
   FROM browser_sessions WHERE compute_id = $1
 `
 
@@ -447,6 +451,7 @@ func (q *Queries) ReadBrowserSessionOfCompute(ctx context.Context, computeID str
 		&i.AllowedHosts,
 		&i.EgressPreference,
 		&i.StrictEgress,
+		&i.PasskeysNotRefused,
 	)
 	return i, err
 }
@@ -493,27 +498,29 @@ UPDATE browser_sessions
        last_activity_at = $5, request = $6,
        release_reason = $7, requested_by = $8,
        requested_at = $9, restore_ms = $10, start_ms = $11,
-       started_at = $12, ended_at = $13, detail = $14, epoch = epoch + 1
- WHERE id = $15 AND epoch = $16
+       started_at = $12, ended_at = $13, detail = $14,
+       passkeys_not_refused = $15, epoch = epoch + 1
+ WHERE id = $16 AND epoch = $17
 `
 
 type SetBrowserSessionParams struct {
-	State          string
-	Identity       string
-	Launch         string
-	Product        string
-	LastActivityAt string
-	Request        string
-	ReleaseReason  string
-	RequestedBy    string
-	RequestedAt    string
-	RestoreMs      int64
-	StartMs        int64
-	StartedAt      string
-	EndedAt        string
-	Detail         string
-	ID             string
-	Epoch          int64
+	State              string
+	Identity           string
+	Launch             string
+	Product            string
+	LastActivityAt     string
+	Request            string
+	ReleaseReason      string
+	RequestedBy        string
+	RequestedAt        string
+	RestoreMs          int64
+	StartMs            int64
+	StartedAt          string
+	EndedAt            string
+	Detail             string
+	PasskeysNotRefused int64
+	ID                 string
+	Epoch              int64
 }
 
 // Write a session's state and facts, fenced on its epoch.
@@ -533,6 +540,7 @@ func (q *Queries) SetBrowserSession(ctx context.Context, arg SetBrowserSessionPa
 		arg.StartedAt,
 		arg.EndedAt,
 		arg.Detail,
+		arg.PasskeysNotRefused,
 		arg.ID,
 		arg.Epoch,
 	)

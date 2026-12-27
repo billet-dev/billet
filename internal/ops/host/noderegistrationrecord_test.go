@@ -45,6 +45,7 @@ func (stubCompute) Launch(context.Context, *alloc.Lease, *nodeapi.TierSpec, disp
 func (stubCompute) Destroy(context.Context, int64) error                     { return nil }
 func (stubCompute) Recover(context.Context) error                            { return nil }
 func (stubCompute) Instances(context.Context) ([]string, error)              { return nil, nil }
+func (stubCompute) Inventory(context.Context) ([]string, error)              { return nil, nil }
 func (stubCompute) Sweep(context.Context) error                              { return nil }
 func (stubCompute) KeepAlive(ctx context.Context)                            { <-ctx.Done() }
 func (stubCompute) Tend(context.Context) error                               { return nil }

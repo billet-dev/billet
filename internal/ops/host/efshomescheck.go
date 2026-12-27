@@ -271,6 +271,16 @@ func reportEFSHomes(ctx context.Context, env cli.Env, e config.EFSHomesConfig, d
 	if aps, err := efs.AccessPoints(ctx, e.FileSystemID); err != nil {
 		errs = append(errs, fmt.Errorf("could not list %s's access points: %w", e.FileSystemID, err))
 	} else {
+		// WHOSE FILE SYSTEM IT IS, AS EVERY START JUDGES IT (#1209).
+		switch warning, err := app.JudgeEFSClaim(e, fs, aps, deployment); {
+		case err != nil:
+			errs = append(errs, err)
+		case warning != "":
+			fmt.Fprintf(env.Stdout, "         WARN %s\n", warning)
+		default:
+			fmt.Fprintf(env.Stdout, "         claimed for this deployment by its %s tag\n", efshome.TagDeployment)
+		}
+
 		// EVERY ACCESS POINT A HOME OF ONE DEPLOYMENT, AS EVERY MINT REQUIRES.
 		errs = append(errs, app.JudgeEFSAccessPoints(aps, deployment, e.FileSystemID)...)
 

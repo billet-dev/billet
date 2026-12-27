@@ -11,6 +11,7 @@ import (
 	"github.com/billet-dev/billet/internal/awscreds"
 	"github.com/billet-dev/billet/internal/awsinstance"
 	"github.com/billet-dev/billet/internal/awsscheduler"
+	"github.com/billet-dev/billet/internal/idlestopmark"
 )
 
 // idleStopHost is this EC2 host as its idle stop asks it (#2256): its instance id and region,
@@ -113,15 +114,19 @@ func (h *idleStopHost) Stop(ctx context.Context, instance string) (string, error
 const bootIDPath = "/proc/sys/kernel/random/boot_id"
 
 // thisBootID reads this boot's id: a host that stops and starts again boots anew.
-func thisBootID() (string, error) {
-	raw, err := os.ReadFile(bootIDPath)
+func thisBootID() (string, error) { return bootIDAt(bootIDPath) }
+
+// bootIDAt reads the boot id in the file at path. One the kernel would not write is unread, as the
+// converge guard has it, and never a name for a record, which would then not be written at all.
+func bootIDAt(path string) (string, error) {
+	raw, err := os.ReadFile(path)
 	if err != nil {
 		return "", fmt.Errorf("read this boot's id: %w", err)
 	}
 
 	id := strings.TrimSpace(string(raw))
-	if id == "" {
-		return "", errors.New("this boot's id is empty")
+	if !idlestopmark.IsBoot(id) {
+		return "", fmt.Errorf("%s holds no boot id", path)
 	}
 
 	return id, nil

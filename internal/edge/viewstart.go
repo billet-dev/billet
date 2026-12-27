@@ -8,6 +8,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/billet-dev/billet/internal/api"
 	"github.com/billet-dev/billet/internal/webauth"
 	"github.com/billet-dev/billet/internal/websocket"
 )
@@ -79,6 +80,12 @@ func (e *earlyReads) join() {
 	e.conn.Drop()
 	e.wg.Wait()
 }
+
+// ErrViewPasskeys is a view of a session whose golden's Chrome does not refuse passkeys (#2452),
+// told to whoever holds its token without the golden, which its mint names to the application.
+// WebSocket close reasons hold 123 bytes, which its message fits.
+var ErrViewPasskeys = &api.Refusal{Status: http.StatusConflict, Code: api.CodeConflict,
+	Message: "this session's browser does not refuse passkeys, whose dialog no live view shows, so no view opens"}
 
 // awaitStart waits for the browser of a session still starting, and answers its view's open
 // stream, or none and the close that says why. It ends with whatever ends an open view (its
@@ -177,6 +184,9 @@ func (s *Server) awaitStart(req context.Context, conn *websocket.Conn, g *webaut
 			// COULD NOT TELL, OR NOT JUST NOW, is asked again.
 		case refused.Status == http.StatusNotFound:
 			return nil, websocket.CloseAuthorisationEnded, "the live view's token or the key that minted it ended"
+		case refused == ErrViewPasskeys:
+			// THE SESSION RUNS ON (#2452), so its viewer is never told it stopped.
+			return nil, websocket.CloseRelayLost, ErrViewPasskeys.Message
 		case refused.Status == http.StatusConflict:
 			return nil, websocket.CloseMoved, "the browser session stopped running"
 		default:

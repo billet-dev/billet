@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/billet-dev/billet/internal/agentauth"
 	"github.com/billet-dev/billet/internal/awsefs"
 	"github.com/billet-dev/billet/internal/awssig"
 	"github.com/billet-dev/billet/internal/cli"
@@ -68,7 +69,8 @@ func goodCheckEFS(t *testing.T) *checkEFS {
 		t.Fatal(err)
 	}
 
-	return &checkEFS{fs: awsefs.FileSystem{ID: checkFS, ARN: checkFSARN, Encrypted: true, LifeCycleState: "available"},
+	return &checkEFS{fs: awsefs.FileSystem{ID: checkFS, ARN: checkFSARN, Encrypted: true, LifeCycleState: "available",
+		Tags: map[string]string{efshome.TagDeployment: "d1"}},
 		policy: policy, targets: []awsefs.MountTarget{{IP: "10.2.1.10", AvailabilityZone: "us-west-2a",
 			LifeCycleState: "available"}}}
 }
@@ -95,7 +97,8 @@ func TestAProvedEFSHomesFileSystemPasses(t *testing.T) {
 		t.Errorf("the check minted under %q", sts.policy)
 	}
 
-	for _, want := range []string{"policy denies 5 ways in", "mount targets 10.2.1.10", "mints from"} {
+	for _, want := range []string{"policy denies 5 ways in", "mount targets 10.2.1.10", "mints from",
+		"claimed for this deployment"} {
 		if !strings.Contains(out.String(), want) {
 			t.Errorf("the report does not say %q:\n%s", want, out.String())
 		}
@@ -134,6 +137,12 @@ func TestAnEFSHomesFileSystemBilletCannotProveFails(t *testing.T) {
 			c.points = []efshome.AccessPoint{{ID: "fsap-00000000000000001", PosixUser: &efshome.PosixUser{UID: 1000000001},
 				RootPath: "/homes/1/1", Tags: map[string]string{efshome.TagDeployment: "d2", efshome.TagHome: "1-1"}}}
 		}, "not this deployment's home"},
+		{"claimed for another deployment", func(c *checkEFS, _ *checkSTS) {
+			c.fs.Tags = map[string]string{efshome.TagDeployment: "0123456789abcdef0123456789abcdef"}
+		}, "is claimed for deployment 0123456789abcdef0123456789abcdef"},
+		{"claimed for nobody, and empty", func(c *checkEFS, _ *checkSTS) { c.fs.Tags = map[string]string{} },
+			"aws efs tag-resource --region us-west-2 --resource-id " + checkFS +
+				" --tags Key=billet:deployment,Value=d1"},
 		{"an access point forcing no uid", func(c *checkEFS, _ *checkSTS) {
 			c.points = []efshome.AccessPoint{{ID: "fsap-00000000000000001",
 				Tags: map[string]string{efshome.TagDeployment: "d1"}}}
@@ -152,6 +161,31 @@ func TestAnEFSHomesFileSystemBilletCannotProveFails(t *testing.T) {
 				t.Errorf("err = %v, want one saying %q", err, tc.want)
 			}
 		})
+	}
+}
+
+// A FILE SYSTEM NO TAG CLAIMS, HOLDING THIS DEPLOYMENT'S HOMES, PASSES WITH A WARNING (#1209)
+// naming the command that claims it.
+func TestAnUnclaimedEFSHomesFileSystemWithHomesIsWarnedOf(t *testing.T) {
+	t.Parallel()
+
+	owner := agentauth.Owner{Org: 1, User: 2}
+	efs := goodCheckEFS(t)
+	efs.fs.Tags = map[string]string{}
+	efs.points = []efshome.AccessPoint{{ID: "fsap-00000000000000001", RootPath: efshome.RootPath(owner),
+		ClientToken: efshome.ClientToken("d1", checkFS, owner, 0), PosixUser: &efshome.PosixUser{UID: 1000000001},
+		Tags: map[string]string{efshome.TagDeployment: "d1", efshome.TagHome: efshome.HomeTag(owner)}}}
+
+	var out bytes.Buffer
+
+	if _, err := reportEFSHomes(t.Context(), cli.Env{Stdout: &out}, checkEFSConfig(), "d1", false, efs,
+		&checkSTS{}); err != nil {
+		t.Fatalf("an unclaimed file system holding this deployment's homes failed: %v", err)
+	}
+
+	if s := out.String(); !strings.Contains(s, "WARN "+checkFS) || !strings.Contains(s, "aws efs tag-resource") ||
+		strings.Contains(s, "claimed for this deployment") {
+		t.Errorf("the report does not warn of the missing claim:\n%s", s)
 	}
 }
 

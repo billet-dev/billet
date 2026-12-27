@@ -118,6 +118,15 @@ type JournalLocator struct {
 	EnvironmentFile string `json:"environment_file"`
 	IdentityDir     string `json:"identity_dir"`
 	Archive         string `json:"archive"`
+	// DSNParameter is where the connection string is when no variable holds it (#2382);
+	// absent otherwise, so a journal without one reads as it always has.
+	DSNParameter LocatorParameter `json:"dsn_ssm_parameter,omitzero"`
+}
+
+// LocatorParameter names an SSM parameter, never what it holds.
+type LocatorParameter struct {
+	Region string `json:"region"`
+	Name   string `json:"name"`
 }
 
 // Provenance is who reserved the retirement and under which id: immutable.

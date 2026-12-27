@@ -14,7 +14,7 @@ import (
 // takes gives every part of a whole upgrade a time of its own, so a part left out or
 // counted twice changes the sum.
 var takes = map[string]time.Duration{
-	"preserve": 1000 * time.Hour, "stop-node": 100 * time.Hour, "read-ledger-ahead": 10 * time.Hour,
+	"preserve": 1000 * time.Hour, "download-images": 200 * time.Hour, "stop-node": 100 * time.Hour, "read-ledger-ahead": 10 * time.Hour,
 	"stop-server": time.Second, "hide-binary": 2 * time.Second, "prepare-images": 4 * time.Second,
 	"fence": 8 * time.Second, "snapshot": 16 * time.Second, "install-candidate": 32 * time.Second,
 	"migrate": 64 * time.Second, "probe": 128 * time.Second, "start-services": 256 * time.Second,
@@ -56,8 +56,8 @@ func TestAnUpgradeKeepsHowLongTheControlPlaneWasDown(t *testing.T) {
 					t.Errorf("took %s, known %v; want %s, %v (%v)", got, known, tc.want, tc.known, kept.Took)
 				}
 
-				// EVERY PART BY NAME, the two before the stop among them, as a later release reads them.
-				if want := []PartTime{{"drained", 360000}, {"read_ahead", 36000}, {"stopped", 3}, {"imaged", 4},
+				// EVERY PART BY NAME, the three before the stop among them, as a later release reads them.
+				if want := []PartTime{{"downloaded", 720000}, {"drained", 360000}, {"read_ahead", 36000}, {"stopped", 3}, {"imaged", 4},
 					{"fenced", 8}, {"snapshotted", 16}, {"installed", 32}, {"migrated", 64}, {"probed", 128},
 					{"started", 1792}}; name == "a controller" && !slices.Equal(kept.Took, want) {
 					t.Errorf("kept %v, want %v", kept.Took, want)
@@ -89,8 +89,9 @@ func TestAnUpgradeThatDidNotFinishKnowsNoDowntime(t *testing.T) {
 	}
 }
 
-// A RESUME MAY FIND THE CONTROL PLANE STOPPED, where reading ahead only adds to the downtime.
-func TestAResumedUpgradeDoesNotReadAhead(t *testing.T) {
+// A RESUME MAY FIND THE SERVICES STOPPED, where reading or downloading ahead only adds to the
+// downtime.
+func TestAResumedUpgradeDoesNothingAhead(t *testing.T) {
 	t.Parallel()
 
 	j := newJournal(t)
@@ -100,8 +101,53 @@ func TestAResumedUpgradeDoesNotReadAhead(t *testing.T) {
 	if err := run(t, j, h); err != nil {
 		t.Fatal(err)
 	}
-	if slices.Contains(h.did, "read-ledger-ahead") || !slices.Contains(h.did, "stop-server") {
+	if slices.Contains(h.did, "read-ledger-ahead") || slices.Contains(h.did, "download-images") || !slices.Contains(h.did, "stop-server") {
 		t.Errorf("a resumed upgrade did %v", h.did)
+	}
+}
+
+// loaded is a host whose service manager refuses to start what it runs already, as launchd
+// does an agent that is loaded.
+type loaded struct{ *fakeHost }
+
+func (h loaded) StartServices(context.Context) error {
+	return errors.New("already loaded and running")
+}
+
+// ENDED AS IT DOWNLOADED, AN UPGRADE TOUCHES NOTHING AND CORDONS NOTHING (#2558): both
+// services still run, so it is a rollback that starts nothing, and so is a resume of one
+// interrupted after its failure was recorded.
+func TestAnUpgradeEndedWhileItDownloadedIsRolledBack(t *testing.T) {
+	t.Parallel()
+
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+
+	j := newJournal(t)
+	h := &fakeHost{onDownload: cancel}
+
+	err := Run(ctx, Request{Journal: j, Host: loaded{h}, Log: quiet()})
+	if !errors.Is(err, ErrRolledBack) || errors.Is(err, ErrCordoned) || !errors.Is(err, context.Canceled) {
+		t.Errorf("the ended upgrade answered %v, want it rolled back", err)
+	}
+	if want := []string{"preserve", "download-images"}; !slices.Equal(h.did, want) {
+		t.Errorf("it did %v, want %v and nothing to the services", h.did, want)
+	}
+
+	kept, err := ReadJournal(j.Dir)
+	if err != nil || kept.Step != StepRolledBack || !kept.Untouched {
+		t.Fatalf("the journal holds %+v (%v), want it rolled back and untouched", kept, err)
+	}
+
+	// INTERRUPTED BETWEEN THE TWO WRITES, the journal names the failure and no decision.
+	kept.Step = StepStaged
+	resumed := &fakeHost{}
+
+	if err := Run(t.Context(), Request{Journal: kept, Host: loaded{resumed}, Log: quiet()}); !errors.Is(err, ErrRolledBack) || errors.Is(err, ErrCordoned) {
+		t.Errorf("the resume answered %v, want it rolled back", err)
+	}
+	if len(resumed.did) != 0 {
+		t.Errorf("the resume did %v, want nothing", resumed.did)
 	}
 }
 

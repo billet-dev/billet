@@ -5,6 +5,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/billet-dev/billet/internal/config"
 )
@@ -138,5 +139,104 @@ func TestAnUpgradeOnANonFirecrackerHostTouchesNoImages(t *testing.T) {
 	}
 	if len(recorded()) != 0 {
 		t.Fatalf("the candidate was run on a host with no guest images: %v", recorded())
+	}
+}
+
+// A CANDIDATE THAT DIES WITH THE REPLACEMENT'S STATUS, as a Go panic does, has named nothing,
+// and the list an earlier question left is not its answer.
+func TestAnEarlierQuestionsAnswerIsNotReadForThisOne(t *testing.T) {
+	staged, _ := stagedImagesFake(t, 2, []string{"ubuntu-2404-x64"})
+	h := firecrackerHost(staged)
+
+	if names, err := h.imagesToRefresh(t.Context(), "images", "compatible"); err != nil || len(names) != 1 {
+		t.Fatalf("the first question answered %q, %v", names, err)
+	}
+	if err := forkSafeWriteFile(staged, []byte("#!/bin/sh\nexit 2\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if names, err := h.imagesToRefresh(t.Context(), "images", "compatible"); err == nil {
+		t.Errorf("a candidate that named nothing answered %q, want could-not-tell", names)
+	}
+}
+
+// AN IMAGE STORE THAT DOES NOT ANSWER HOLDS THE UPGRADE FOR A BOUND ONLY, though what the
+// candidate started for it outlives the candidate with its output open.
+func TestAQuestionAheadOfTheStopIsBounded(t *testing.T) {
+	bound, grace := aheadQuestionBound, stagedOutputGrace
+	t.Cleanup(func() { aheadQuestionBound, stagedOutputGrace = bound, grace })
+	aheadQuestionBound, stagedOutputGrace = 100*time.Millisecond, 100*time.Millisecond
+
+	staged, _ := stagedImagesFake(t, 0, nil)
+	if err := forkSafeWriteFile(staged, []byte("#!/bin/sh\nsleep 20 &\nwait\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	var out strings.Builder
+	h := firecrackerHost(staged)
+	h.env.Stdout = &out
+
+	began := time.Now()
+	h.DownloadImages(t.Context())
+	// A FAILURE GUARD: far past both bounds and well short of what the store would take.
+	if took := time.Since(began); took > 10*time.Second {
+		t.Errorf("a store that never answered held the upgrade for %s", took)
+	}
+	if !strings.Contains(out.String(), "no guest image was downloaded ahead of the stop") {
+		t.Errorf("the upgrade said %q", out.String())
+	}
+}
+
+// AHEAD OF THE STOP THE CANDIDATE ONLY DOWNLOADS (#2558), and nothing it answers stops the
+// upgrade: the pull after the stop asks again.
+func TestAnUpgradeDownloadsItsImagesBeforeTheStop(t *testing.T) {
+	for name, tc := range map[string]struct {
+		status int
+		breaks bool
+		want   []string
+		says   string
+		never  string
+	}{
+		"the one download": {status: 2, want: []string{"ubuntu-2404-x64"},
+			says: "ubuntu-2404-arm64 will be downloaded with the services stopped", never: "not downloaded"},
+		"a candidate that cannot": {status: 2, breaks: true, want: []string{"ubuntu-2404-x64"},
+			says: "ubuntu-2404-x64 was not downloaded ahead of the stop", never: "was downloaded before"},
+		"nothing to do":  {status: 0, says: "the candidate has nothing to prepare", never: "downloaded"},
+		"could not tell": {status: 1, says: "no guest image was downloaded ahead of the stop"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			staged, recorded := stagedImagesFake(t, tc.status, []string{"ubuntu-2404-x64", "ubuntu-2404-arm64"})
+			if tc.breaks {
+				body, err := os.ReadFile(staged)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if err := forkSafeWriteFile(staged, []byte(strings.TrimSuffix(string(body), "exit 0\n")+"exit 2\n"), 0o755); err != nil {
+					t.Fatal(err)
+				}
+			}
+
+			var out strings.Builder
+			h := firecrackerHost(staged)
+			h.env.Stdout = &out
+			h.DownloadImages(t.Context())
+
+			var got []string
+			for _, line := range recorded() {
+				if name, ok := strings.CutPrefix(line, "images pull --download-only --config /etc/billet/billet.yaml "); ok {
+					got = append(got, name)
+				} else if !strings.HasPrefix(line, "images compatible --no-boot ") {
+					t.Errorf("the candidate was run as %q before the stop", line)
+				}
+			}
+			if strings.Join(got, "|") != strings.Join(tc.want, "|") {
+				t.Errorf("downloaded %q, want %q", got, tc.want)
+			}
+			if !strings.Contains(out.String(), tc.says) {
+				t.Errorf("the upgrade said %q, want %q", out.String(), tc.says)
+			}
+			if tc.never != "" && strings.Contains(out.String(), tc.never) {
+				t.Errorf("the upgrade said %q, want nothing of %q", out.String(), tc.never)
+			}
+		})
 	}
 }

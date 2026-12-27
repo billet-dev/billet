@@ -100,7 +100,9 @@ func candidateVolume(t *testing.T, c *Client, f *cacheFake, compacted bool) stor
 	if f.metadata[volume.Handle] == nil {
 		f.metadata[volume.Handle] = map[string]string{}
 	}
-	f.metadata[volume.Handle][cacheMetaPrefix+"lineage"] = strconv.Itoa(maxCacheCloneDepth - 1)
+	for field, value := range depthFields(maxCacheCloneDepth - 1) {
+		f.metadata[volume.Handle][field] = value
+	}
 
 	return volume
 }

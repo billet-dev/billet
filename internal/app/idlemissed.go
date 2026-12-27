@@ -22,7 +22,8 @@ const (
 	idleLateAfter = 5 * time.Minute
 	// idleServedEvery is how often the control plane records that it runs, so a slot that waits for
 	// room or the window while it does is not taken for one that came due while it was down. An
-	// idle stop is never begun with a slot due or nearly so, so what a stop leaves unrecorded holds none.
+	// idle stop is begun with a slot due only where the deployment's cap holds it, which the stop records
+	// itself (alloc.BeginIdleStop).
 	idleServedEvery = 5 * time.Minute
 	// idleQueueEvery is how often the dead-letter queue is read. A read that follows a start or a read
 	// that failed is confirmed by another after idleServedEvery, since a message received and not
@@ -162,7 +163,9 @@ func (m *idleMissed) run(ctx context.Context) {
 // served records that this control plane runs: NEVER BEFORE THE LATE SLOTS ARE COUNTED, which it
 // would hide.
 func (m *idleMissed) served(ctx context.Context) {
-	if err := m.ledger.KeepAlivesServed(ctx); err != nil && ctx.Err() == nil {
+	// A STOP BEGUN SINCE run looked says so itself (alloc.BeginIdleStop).
+	if err := m.ledger.KeepAlivesServed(ctx); err != nil && ctx.Err() == nil &&
+		!errors.Is(err, alloc.ErrIdleStopUnderWay) {
 		m.log.Warn("could not record that keep-alives are served; trying again", "error", err)
 	}
 }
@@ -174,7 +177,7 @@ func (m *idleMissed) countLate(ctx context.Context) bool {
 			return m.notices(alerts.NewKeepAlivesLateNotice(late.Missed, late.DueAt, m.now()))
 		})
 	if err != nil {
-		if ctx.Err() == nil {
+		if ctx.Err() == nil && !errors.Is(err, alloc.ErrIdleStopUnderWay) {
 			m.log.Warn("could not count the keep-alive slots overdue as the control plane began; trying again",
 				"error", err)
 		}

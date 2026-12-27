@@ -2,6 +2,7 @@ package app
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log/slog"
 	"net/netip"
@@ -119,6 +120,52 @@ func requireJobAccounting(p provider.Provider) error {
 	return fc.RequireJobAccounting()
 }
 
+// stoppableWait is how long a start asks again before it refuses a host for its cgroups, since a
+// host that is still booting may answer in a moment; well inside the unit's TimeoutStartSec.
+const stoppableWait = 20 * time.Second
+
+// requireStoppable refuses a Firecracker node on a host where a microVM could not be stopped through its
+// cgroup, or proved gone by it (#1212): every launch there is refused, and what one was charged would
+// never be released. It asks what each launch asks, so a host that launches starts. Every other backend
+// refuses nothing.
+func requireStoppable(ctx context.Context, p provider.Provider) error {
+	fc, ok := p.(*firecracker.Provider)
+	if !ok {
+		return nil
+	}
+
+	return provedWithin(ctx, stoppableWait, time.Second, fc.RequireStoppable)
+}
+
+// provedWithin asks prove until it answers or wait passes, and answers its last refusal with what puts
+// it right.
+func provedWithin(ctx context.Context, wait, every time.Duration, prove func() error) error {
+	deadline := time.Now().Add(wait)
+
+	for {
+		err := prove()
+		if err == nil {
+			return nil
+		}
+
+		if !time.Now().Before(deadline) {
+			return fmt.Errorf("%w; this node does not start until it can: run it on the host itself, not in a "+
+				"container or a unit with private cgroups, on kernel 5.14 or newer with cgroup v2 mounted at "+
+				"/sys/fs/cgroup, then see `billet check`", err)
+		}
+
+		again := time.NewTimer(every)
+
+		select {
+		case <-ctx.Done():
+			again.Stop()
+
+			return errors.Join(ctx.Err(), err)
+		case <-again.C:
+		}
+	}
+}
+
 // requirePageReporting refuses a Firecracker node asked for free page reporting
 // whose VMM would refuse the balloon's field (#753), so no launch is accepted that
 // would fail at its configuration. Every other node refuses nothing.
@@ -140,6 +187,10 @@ const usageCheckpointDir = "usage"
 // profile is spooled between its session's guest and the plane (#1023): a saved pack
 // for the plane to read, and a pack a start restores.
 const browserProfilesDir = "browser-profiles"
+
+// browserImageStartsFile is where, under the node's state directory, when it last started each
+// browser image is kept, for its starts' log lines alone.
+const browserImageStartsFile = "browser-image-starts.json"
 
 // The sampler reports through usage.Observer, which the usage package declares
 // and internal/metrics satisfies without either importing the other.

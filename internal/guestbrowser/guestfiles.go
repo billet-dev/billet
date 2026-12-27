@@ -300,6 +300,11 @@ const MaxHosts = 64
 // allows it too, or its verification is refused (measured 2026-12-05).
 const VerifyPageOrigin = "http://127.0.0.1"
 
+// PasskeyPageOrigin is the origin of the page Passkeys asks from (#2452), the same loopback by the
+// one name a passkey may be asked for there, which a launch held to a list allows too: it reaches
+// nothing VerifyPageOrigin does not.
+const PasskeyPageOrigin = "http://localhost"
+
 // ErrHostsInvalid is a launch's list of allowed hosts that is not one: an entry that is not an
 // exact lower-case DNS name, one named twice, or more than MaxHosts. It is ErrRequestInvalid for
 // its field.
@@ -349,7 +354,7 @@ func checkHosts(hosts []string) error {
 // policyFor is the policy a launch is started under, exactly as it is written and read back, and
 // the value each of its policies must have: the engine's own (basePolicy), and for a launch held
 // to a list of allowed hosts (#1031) Chrome's URL filters blocking every URL but those hosts'
-// (each exactly, by its leading dot, never a name below it) and the verification page's, QUIC
+// (each exactly, by its leading dot, never a name below it) and the engine's own two pages', QUIC
 // off, and WebRTC sending no UDP but through a proxy (a Firecracker session has none, and a
 // MicroVM's, the engine's relay, carries no UDP). Never DeveloperToolsAvailability: CDP is how
 // the engine verifies a launch (measured 2026-12-05).
@@ -364,7 +369,7 @@ func policyFor(hosts []string) ([]byte, map[string]string, error) {
 		return nil, nil, err
 	}
 
-	allow := []string{VerifyPageOrigin}
+	allow := []string{VerifyPageOrigin, PasskeyPageOrigin}
 	for _, h := range hosts {
 		allow = append(allow, "."+h)
 	}

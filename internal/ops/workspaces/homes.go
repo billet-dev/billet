@@ -18,7 +18,7 @@ import (
 // (#1465).
 func homes(ctx context.Context, env cli.Env, args []string) error {
 	if len(args) == 0 {
-		return errors.New("billet workspaces homes: try remove, removals or abandon")
+		return errors.New("billet workspaces homes: try remove, removals, abandon, keys or settle-key")
 	}
 
 	switch args[0] {
@@ -28,9 +28,13 @@ func homes(ctx context.Context, env cli.Env, args []string) error {
 		return homeRemovals(ctx, env, args[1:])
 	case "abandon":
 		return abandonHomeRemoval(ctx, env, args[1:])
+	case "keys":
+		return homeKeys(ctx, env, args[1:])
+	case "settle-key":
+		return settleHomeKey(ctx, env, args[1:])
 	}
 
-	return fmt.Errorf("unknown workspaces homes command %q; try remove, removals or abandon", args[0])
+	return fmt.Errorf("unknown workspaces homes command %q; try remove, removals, abandon, keys or settle-key", args[0])
 }
 
 // ownerFlags are an owner named by GitHub's numeric ids, never a login: a person who left

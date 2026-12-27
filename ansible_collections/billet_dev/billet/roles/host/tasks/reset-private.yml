@@ -54,6 +54,10 @@
     billet_cordon_salvaged: false
     billet_preparation_state_backend: ""
     billet_postgresql_install_pending: false
+    billet_ledger_parameter_binary: ""
+    billet_ledger_parameter_known: false
+    billet_ledger_parameter_named: false
+    billet_ledger_parameter_shaped: false
     billet_check_config_only: false
     billet_check_knows_config_only: false
     billet_preparation_single_controller: false

@@ -88,6 +88,16 @@ SELECT highest_release FROM nodes WHERE name = @name;
 -- differently from a host that is simply not answering.
 SELECT live FROM nodes WHERE name = @name;
 
+-- name: ReadComputeNodeContact :one
+-- Whether the deployment can currently reach the host a workspace compute was placed on, and
+-- when that host last registered, which only a registration writes.
+--
+-- A host registers again after contact was lost (its process or its control plane restarted, or
+-- it was given up as silent), and when it can do more than it had said. sql.ErrNoRows means no such compute, or no such host.
+SELECT n.live, n.last_seen_at
+  FROM workspace_computes c JOIN nodes n ON n.name = c.node
+ WHERE c.id = @compute_id;
+
 -- name: CountOutstandingLeasesOnNode :one
 -- How many leases still charge capacity against one host.
 --
@@ -332,9 +342,11 @@ SELECT total_vcpu, total_memory, ec2_shapes FROM nodes WHERE name = @name;
 
 -- name: ReadNodeRegistration :one
 -- The facts a re-registration has to be checked against, and what the process it last
--- recorded said of its guest images (#1544) and of its guest-disks rules (#1761).
+-- recorded said of its guest images (#1544), of its guest-disks rules (#1761) and of running
+-- browser sessions, and from which store (#2556).
 SELECT provider, site, ec2_shapes, codebuild_fleet, architectures,
-       incarnation, guest_images, guest_images_known, guest_disks
+       incarnation, guest_images, guest_images_known, guest_disks, runs_browsers, golden_store,
+       decommissioned_at
   FROM nodes WHERE name = @name;
 
 -- name: ListCodeBuildRegistrationPaths :many
@@ -674,8 +686,8 @@ SELECT name, live, cordoned_at, cordon_actor FROM nodes WHERE cordoned_at != '' 
 
 -- name: ListNodeOpenComputes :many
 -- Every workspace compute still charged to one host, by kind (a workspace's VMM, a golden's
--- build, a browser session): what a drain of the host names rather than waits on, since
--- only an explicit request ends one (#1673).
+-- build, a browser session): what a drain of the host names, waiting on none but the
+-- browser sessions already asked to release, since only an explicit request ends one (#1673).
 SELECT id, kind, workspace_id, golden_id, phase
   FROM workspace_computes
  WHERE node = @node AND phase NOT IN ('gone', 'refused')

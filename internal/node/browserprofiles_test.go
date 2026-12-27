@@ -701,6 +701,7 @@ type refusingLedger struct {
 	workspaceLedger
 
 	refuse error
+	// placed runs as the computes are read once an inventory was taken, which is the spools' own read.
 	placed func()
 	// reconciled counts the inventories asked of it.
 	reconciled *atomic.Int64
@@ -721,7 +722,7 @@ func (l refusingLedger) Reconcile(ctx context.Context, node string, running []st
 func (l refusingLedger) OpenWorkspaceComputeIDs(ctx context.Context, node string) (map[string]workspace.Kind,
 	error,
 ) {
-	if l.placed != nil {
+	if l.placed != nil && l.reconciled.Load() > 0 {
 		l.placed()
 	}
 
@@ -783,7 +784,7 @@ func TestAPeriodicSweepRemovesNoSpoolWithoutItsListAccepted(t *testing.T) {
 		a, node := newAllocatorWithHost(t)
 		ledger := refusingLedger{workspaceLedger: workspaceLedger{Allocator: a,
 			open: map[string]workspace.Kind{held: workspace.KindBrowserSession}},
-			placed: func() { write(t, filepath.Join(dir, placedSpool)) }}
+			reconciled: new(atomic.Int64), placed: func() { write(t, filepath.Join(dir, placedSpool)) }}
 		r := New(ledger, node, &fakeJIT{setID: 7}, newBrowsingHost(t, &fakeEngine{}), nil, WithBrowserProfiles(dir))
 		dir = spoolsOf(t, r)
 

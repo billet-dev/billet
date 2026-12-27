@@ -104,6 +104,13 @@ Every node also reads each NVMe drive of its host through smartctl, from the dri
 | `billet_node_drive_written_bytes{drive}` | the bytes the host has written to the drive, from its health log's data units of 512,000 bytes |
 | `billet_node_drive_critical_warning{drive}` | the drive's critical warning bits, 0 for none; bit 1 (0x02) is its temperature, which passes, and any other bit is the drive saying it is failing, which fails `billet check` on a root pool's drive |
 
+Every node says whether the control plane knows what it runs ([#2574](https://github.com/billet-dev/billet/issues/2574)), read from its last sweep.
+
+| Metric | What it is |
+|---|---|
+| `billet_node_computes_not_proved_gone` | how many jobs and workspaces its backend does not list and that could not be proved gone, such as a microVM [whose jail is gone](workspaces.md#a-vmm-whose-jail-is-gone); their capacity stays held, and the node's log names each at every sweep. Absent until a sweep has judged them, and on a node whose compute is a cloud's |
+| `billet_node_inventory_unreported_sweeps` | how many sweeps in a row reported nothing the control plane took, because it did not answer or refused the list; 0 once one is taken. While it grows, capacity held for compute that has gone is not freed |
+
 A node with `node.cache` whose store stands between a job and its start says whether its jobs are skipping it, read from the breaker at every scrape. It is absent on a node with no cache service.
 
 | Metric | What it is |

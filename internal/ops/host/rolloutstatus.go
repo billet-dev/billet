@@ -373,18 +373,22 @@ func escapeControl(s string) string {
 
 // ledgerDSNFrom is the connection string for a PostgreSQL ledger, from an
 // environment file when one is named and from the process environment
-// otherwise, and empty for a SQLite one.
+// otherwise, from the parameter the config names whichever is given, and empty for
+// a SQLite one.
 //
-// THE FILE IS READ WHENEVER IT IS NAMED, under the restricted grammar the
-// release inspector reads systemd environment files with, so a file outside
-// that grammar refuses on every backend rather than being read one way here
-// and another by systemd. The value is used only on PostgreSQL and reaches no
-// argument, no report and no error: it is a state.DSN, which redacts itself,
-// and the open withholds pgx's parse error, whose own masking of the password
-// misses some shapes (measured 2026-10-04).
-func ledgerDSNFrom(cfg *config.Config, environmentFile string) (state.DSN, error) {
-	if environmentFile == "" {
-		return app.LedgerDSN(cfg)
+// THE FILE IS READ WHENEVER IT IS NAMED and could hold the DSN, under the restricted
+// grammar the release inspector reads systemd environment files with, so a file outside
+// that grammar refuses on every backend rather than being read one way here and another
+// by systemd. The value is used only on PostgreSQL and reaches no argument, no report
+// and no error: it is a state.DSN, which redacts itself, and the open withholds pgx's
+// parse error, whose own masking of the password misses some shapes (measured
+// 2026-10-04).
+func ledgerDSNFrom(ctx context.Context, cfg *config.Config, environmentFile string) (state.DSN, error) {
+	// A PARAMETER IS READ WHATEVER FILE IS NAMED, which holds none of it: the role names
+	// the server's file on every PostgreSQL controller, and writes none where a parameter
+	// is all the server needs (#2382).
+	if environmentFile == "" || cfg.Server.LedgerDSNParameter() != nil {
+		return app.LedgerDSN(ctx, cfg)
 	}
 
 	postgres := cfg.Server != nil && cfg.Server.LedgerBackend() == config.StatePostgres

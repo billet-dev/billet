@@ -21,12 +21,13 @@ type lambdaMicroVMIAMFlags struct {
 //
 // The NODE role is what `billet node` runs as: it runs, reads, reaches and ends MicroVMs of its
 // deployment's own golden images, passes Lambda's ingress connector and the deployment's egress
-// connector alone, assumes the image builder to create a golden's image, and deletes its goldens'
-// images; its every MicroVM action is held to its images' owner tag, so the deployment's identity
+// connector alone, assumes the image builder to create a golden's image, deletes its goldens'
+// images, and keeps those images' log groups; its every MicroVM action is held to its images' owner tag, so the deployment's identity
 // scopes it as an ec2 node's is.
 //
 // The BUILD role (--build-role) is what Lambda builds a golden's image AS, node.lambda_microvm.
-// build.role: it reads the code artifacts and nothing else.
+// build.role: it reads the code artifacts, and writes its log to a group its node made and tagged as
+// the deployment's (#2459).
 //
 // The IMAGE BUILDER (--image-builder-role) is what the node assumes to create a golden's image,
 // node.lambda_microvm.build.builder_role: it may pass Lambda's own INTERNET_EGRESS connector an
@@ -66,12 +67,19 @@ func printLambdaMicroVMIAM(env cli.Env, cfg *config.Config, f lambdaMicroVMIAMFl
 		in.Owner = owner
 		in.LambdaMicroVMImageBuilder = &awspolicy.LambdaMicroVMImageBuilder{BuildRole: m.Build.Role}
 	case f.build:
-		if f.account != "" || f.deployment != "" || f.accountWide {
-			return errors.New("--build-role prints the build role's grant on the artifact bucket alone, and takes " +
-				"no --account, --deployment or --account-wide")
+		if f.account == "" {
+			return errors.New("--build-role needs --account: the build role writes its images' log groups, which " +
+				"are addressed by ARN.\n\n  billet init iam --build-role --account " +
+				"$(aws sts get-caller-identity --query Account --output text)")
 		}
 
-		in.LambdaMicroVMBuildRole = &awspolicy.LambdaMicroVMBuildRole{Bucket: m.Build.Bucket}
+		owner, err := resolveDeploymentOwner(cfg, f.deployment, f.accountWide)
+		if err != nil {
+			return err
+		}
+
+		in.Owner = owner
+		in.LambdaMicroVMBuildRole = &awspolicy.LambdaMicroVMBuildRole{Account: f.account, Bucket: m.Build.Bucket}
 	default:
 		if f.account == "" {
 			return errors.New("`billet init iam` needs --account for a lambda-microvm node: its images are " +

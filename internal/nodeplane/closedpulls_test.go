@@ -37,7 +37,8 @@ func (j *closedJIT) ClosedPullRequestsSince(_ context.Context, owner, repository
 	return j.answer, j.err
 }
 
-// refScopedCatalog is one tier scoping acme/api's caches by pull request, and one that does not.
+// refScopedCatalog is one tier scoping acme/api's caches by pull request, one that proves nothing
+// of acme/web's, and one that publishes acme/app's by proof, whose Actions caches are by ref.
 func refScopedCatalog() []config.Tier {
 	return []config.Tier{{
 		Label: "billet-2vcpu", Provider: config.ProviderDocker, GuestOS: config.GuestLinux,
@@ -48,6 +49,12 @@ func refScopedCatalog() []config.Tier {
 		Label: "billet-4vcpu", Provider: config.ProviderDocker, GuestOS: config.GuestLinux,
 		VCPU: 4, Memory: 8 * config.GiB, Image: "ubuntu-2404-x64", Trust: config.WorkloadUntrusted,
 		CacheScope: &config.CacheScope{Owner: "acme", Repository: "web"},
+		Cache:      &config.TierCache{Publish: config.CachePublishOff},
+	}, {
+		Label: "billet-8vcpu", Provider: config.ProviderDocker, GuestOS: config.GuestLinux,
+		VCPU: 8, Memory: 8 * config.GiB, Image: "ubuntu-2404-x64", Trust: config.WorkloadUntrusted,
+		CacheScope: &config.CacheScope{Owner: "acme", Repository: "app"},
+		Cache:      &config.TierCache{Publish: config.CachePublishDefaultBranch},
 	}}
 }
 
@@ -86,6 +93,11 @@ func TestANodeIsToldWhichOfARefScopedRepositorysPullRequestsClosed(t *testing.T)
 
 	if jit.asked.Load() != 1 {
 		t.Errorf("GitHub was asked %d times, want once, for acme/api alone", jit.asked.Load())
+	}
+
+	if _, err := c.ClosedPullRequests(t.Context(), "acme", "app"); err != nil || jit.asked.Load() != 2 {
+		t.Errorf("acme/app, whose tier keeps Actions caches by ref, = %v after %d reads, want answered", err,
+			jit.asked.Load())
 	}
 
 	refused := &closedJIT{err: server.ErrPullRequestsRefused}

@@ -48,7 +48,7 @@ func TestAHomeRemovalCommandNamesItsOwnerAndSaysWhatBecameOfIt(t *testing.T) {
 		{[]string{"remove", "--config", cfgPath, "--org", "9", "--user", "7"}, "pass --by NAME"},
 		{[]string{"remove", "--config", cfgPath, "--org", "9", "--user", "7", "--by", "ana"}, "names no backend"},
 		{[]string{"removals", "--config", cfgPath, "--org", "9"}, "--org ID --user ID"},
-		{[]string{"forget"}, "try remove, removals or abandon"},
+		{[]string{"forget"}, "try remove, removals, abandon, keys or settle-key"},
 		{[]string{"remove", "--config", cfgPath, "--org", "9", "--user", "7", "--by", strings.Repeat("a", 250)},
 			"--by is too long"},
 		{[]string{"abandon", "--config", cfgPath, "0123456789abcdef0123456789abcdef"}, "pass --by NAME"},

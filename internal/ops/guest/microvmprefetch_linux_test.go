@@ -68,6 +68,10 @@ func (e *prefetchEngine) Hosts(context.Context, string) (guestbrowser.RecordedHo
 	return guestbrowser.RecordedHosts{}, guestbrowser.ErrNotRunning
 }
 
+func (e *prefetchEngine) Steps(string) (guestbrowser.StartSteps, error) {
+	return guestbrowser.StartSteps{}, guestbrowser.ErrNotRunning
+}
+
 func (e *prefetchEngine) LaunchMode() guestbrowser.LaunchMode { return guestbrowser.LaunchesInLeaves }
 
 // AN IMAGE'S VALIDATION PASSES ONLY A CHROME PROVED TO REFUSE PASSKEYS (#2452): one that does not, and

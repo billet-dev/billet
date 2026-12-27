@@ -444,7 +444,7 @@ func Handler(log *slog.Logger, p *Plane, store LeaseStore, jit JITSource, opts .
 	mux.HandleFunc("POST /v1/nodes/{node}/poll", h.forNewWork(h.poll))
 	mux.HandleFunc("POST /v1/nodes/{node}/result", h.forNode(h.result))
 	mux.HandleFunc("POST /v1/nodes/{node}/leases/{lease}/bind", h.forNewWork(h.bind))
-	mux.HandleFunc("POST /v1/nodes/{node}/leases/{lease}/advance", h.forOwnLease(h.advance))
+	mux.HandleFunc("POST /v1/nodes/{node}/leases/{lease}/advance", answered(h.forOwnLease(h.advance)))
 	mux.HandleFunc("POST /v1/nodes/{node}/leases/{lease}/heartbeat", h.forOwnLease(h.heartbeat))
 	mux.HandleFunc("POST /v1/nodes/{node}/leases/{lease}/failure", h.forOwnLease(h.markFailure))
 	mux.HandleFunc("POST /v1/nodes/{node}/leases/{lease}/resize", h.forOwnLease(h.resize))
@@ -465,7 +465,7 @@ func Handler(log *slog.Logger, p *Plane, store LeaseStore, jit JITSource, opts .
 	// process making it would take its replacement out of the fleet.
 	mux.HandleFunc("POST /v1/nodes/{node}/withdraw", h.forNewWork(h.withdraw))
 	mux.HandleFunc("POST /v1/nodes/{node}/jit", h.forNode(h.jitConfig))
-	mux.HandleFunc("POST /v1/nodes/{node}/leases/{lease}/runner/remove", h.forOwnOrEndedLease(h.removeRunner))
+	mux.HandleFunc("POST /v1/nodes/{node}/leases/{lease}/runner/remove", answered(h.forOwnOrEndedLease(h.removeRunner)))
 	mux.HandleFunc("POST /v1/nodes/{node}/leases/{lease}/runner/recover", h.forOwnLease(h.recoverRunner))
 	mux.HandleFunc("POST /v1/nodes/{node}/renew", h.forNode(h.renew))
 	mux.HandleFunc("POST /v1/nodes/{node}/logs", h.forNode(h.logChunk))
@@ -673,6 +673,41 @@ func (h *handler) forOwnLease(next http.HandlerFunc) http.HandlerFunc {
 // says there is no durable registration to withdraw.
 func (h *handler) forOwnOrEndedLease(next http.HandlerFunc) http.HandlerFunc {
 	return h.guardLease(next, true)
+}
+
+// answered makes a route that wrote nothing answer an error, where it would answer an empty 200.
+//
+// FOR A ROUTE A NODE STARTS OR ENDS A MACHINE ON: the withdrawal of a runner, and the mark that a lease
+// is launching, without which the next sweep destroys the machine as an orphan. writeStoreErr writes
+// nothing for a call that was cancelled or ran out of time, which is right for a poll whose window
+// closed, and net/http then answers 200, which a node reads as done.
+func answered(next http.HandlerFunc) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		out := &answerWriter{ResponseWriter: w}
+		next(out, r)
+
+		if !out.wrote {
+			writeErr(w, http.StatusGatewayTimeout, "", "the control plane ran out of time; nothing is known to be done")
+		}
+	}
+}
+
+// answerWriter remembers whether an answer was begun.
+type answerWriter struct {
+	http.ResponseWriter
+
+	wrote bool
+}
+
+func (w *answerWriter) WriteHeader(status int) {
+	w.wrote = true
+	w.ResponseWriter.WriteHeader(status)
+}
+
+func (w *answerWriter) Write(b []byte) (int, error) {
+	w.wrote = true
+
+	return w.ResponseWriter.Write(b)
 }
 
 func (h *handler) guardLease(next http.HandlerFunc, admitEnded bool) http.HandlerFunc {
@@ -1692,18 +1727,18 @@ func destroysRunning(r *http.Request) []string {
 	return ids
 }
 
-// closedPullRequests answers which of a ref-scoped tier's repository's pull requests GitHub lists
-// as closed (#1733), as the plane last read them: only for a repository a ref-scoped tier caches
-// for, over the window the plane fixes, never one a node names. GitHub refusing the App the list,
+// closedPullRequests answers which of a repository's pull requests GitHub lists as closed
+// (#1733), as the plane last read them: only for a repository a tier publishes caches for by
+// proof, over the window the plane fixes, never one a node names. GitHub refusing the App the list,
 // an App without pull_requests: read, is refused; anything else that could not be read is
 // unavailable, and a node retires nothing on either.
 func (h *handler) closedPullRequests(w http.ResponseWriter, r *http.Request) {
 	owner := r.URL.Query().Get(nodeapi.ClosedPullRequestsOwnerParam)
 	repository := r.URL.Query().Get(nodeapi.ClosedPullRequestsRepositoryParam)
 
-	tier, spec, ok := h.plane.refScopedTierFor(owner, repository)
+	tier, spec, ok := h.plane.provenTierFor(owner, repository)
 	if !ok {
-		writeErr(w, http.StatusForbidden, nodeapi.CodeRefused, "no tier scopes caches by pull request for that repository")
+		writeErr(w, http.StatusForbidden, nodeapi.CodeRefused, "no tier publishes caches by proof for that repository")
 
 		return
 	}
@@ -1712,7 +1747,7 @@ func (h *handler) closedPullRequests(w http.ResponseWriter, r *http.Request) {
 
 	src, err := h.jitFor(tier)
 	if err != nil {
-		h.plane.log.Warn("could not reach the GitHub client of a ref-scoped tier to list its repository's "+
+		h.plane.log.Warn("could not reach the GitHub client of a tier to list its repository's "+
 			"closed pull requests", "tier", tier.Label, "error", err)
 		writeErr(w, http.StatusServiceUnavailable, nodeapi.CodeUnavailable, "this control plane cannot read GitHub's pull requests")
 
@@ -1738,7 +1773,7 @@ func (h *handler) closedPullRequests(w http.ResponseWriter, r *http.Request) {
 	case r.Context().Err() != nil:
 		return
 	case errors.Is(err, server.ErrPullRequestsRefused):
-		h.plane.log.Info("GitHub refused this deployment's App a ref-scoped repository's pull requests, so a "+
+		h.plane.log.Info("GitHub refused this deployment's App a repository's pull requests, so a "+
 			"closed pull request's caches go by age and quota alone until it holds pull_requests: read",
 			"owner", owner, "repository", repository)
 		writeErr(w, http.StatusForbidden, nodeapi.CodeRefused, server.ErrPullRequestsRefused.Error())

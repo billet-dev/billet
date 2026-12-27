@@ -435,9 +435,12 @@ func (p *Provider) list(ctx context.Context, filters ...string) ([]*Instance, er
 // listBy runs `docker ps` with label naming this deployment plus any extra filters: a job's owner
 // label, or a dev browser's (devOwnerLabel), which is never the other's.
 func (p *Provider) listBy(ctx context.Context, label string, filters ...string) ([]*Instance, error) {
-	args := make([]string, 0, 6+2*len(filters))
+	args := make([]string, 0, 7+2*len(filters))
 	args = append(args,
-		"ps", "--all",
+		// WHOLE IDS, since a container's cgroup names it by its whole one and UsageTarget
+		// is asked with what this answers: by the short one, no adopted container was
+		// ever proved its own cgroup's.
+		"ps", "--all", "--no-trunc",
 		"--filter", "label="+label+"="+p.owner,
 		// Tab-separated rather than JSON: the format is billet's own, so there is
 		// nothing to parse defensively, and a name cannot contain a tab.

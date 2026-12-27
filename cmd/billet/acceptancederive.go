@@ -48,11 +48,11 @@ import (
 // an acceptance run against PostgreSQL points the base config at one they made.
 var errSharedLedger = errors.New(
 	"this config's ledger is in a database billet does not operate, and an acceptance run " +
-		"cannot isolate it: server.state.postgres.dsn_env names an environment VARIABLE, so " +
+		"cannot isolate it: server.state.postgres names a variable or a parameter, not a database, so " +
 		"the derived deployment would connect to the same database — and `billet acceptance " +
 		"down` seals whatever ledger it opens. Give the acceptance run a base config naming " +
-		"its own database (a separate schema is enough; point its dsn_env at a variable " +
-		"holding that connection string), or run the acceptance against a SQLite base")
+		"its own database (a separate schema is enough; point its dsn_env or " +
+		"dsn_ssm_parameter at that connection string), or run the acceptance against a SQLite base")
 
 // rewriteForAcceptance edits the tree in place and returns the derived labels.
 func rewriteForAcceptance(root *yaml.Node, dir, prefix, listen string, fleet *acceptanceFleet) ([]string, error) {

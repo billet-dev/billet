@@ -36,6 +36,7 @@ import (
 	"github.com/billet-dev/billet/internal/config"
 	"github.com/billet-dev/billet/internal/deadline"
 	"github.com/billet-dev/billet/internal/efshome"
+	"github.com/billet-dev/billet/internal/httptransport"
 )
 
 const (
@@ -125,7 +126,7 @@ func New(region, endpoint string, creds awscreds.Source, httpClient *http.Client
 	}
 
 	if httpClient == nil {
-		httpClient = &http.Client{Timeout: timeout}
+		httpClient = &http.Client{Transport: httptransport.Shared(), Timeout: timeout}
 	}
 
 	hc := *httpClient
@@ -419,27 +420,33 @@ func (a accessPoint) words() efshome.AccessPoint {
 		}
 	}
 
-	// A TAG LIST ANSWERED WHOLE, OR NONE: a null entry, a field left out or a key twice is a list that
-	// says nothing of a tag's absence, so it is read as none answered (#1465).
-	if a.Tags != nil {
-		tags := make(map[string]string, len(*a.Tags))
-
-		for _, t := range *a.Tags {
-			if t == nil || t.Key == nil || t.Value == nil {
-				return out
-			}
-
-			if _, twice := tags[*t.Key]; twice {
-				return out
-			}
-
-			tags[*t.Key] = *t.Value
-		}
-
-		out.Tags = tags
-	}
+	out.Tags = wholeTags(a.Tags)
 
 	return out
+}
+
+// wholeTags is a TAG LIST ANSWERED WHOLE, OR NONE: a null entry, a field left out or a key twice is a
+// list that says nothing of a tag's absence, so it is read as none answered, nil (#1465).
+func wholeTags(answered *[]*answeredTag) map[string]string {
+	if answered == nil {
+		return nil
+	}
+
+	tags := make(map[string]string, len(*answered))
+
+	for _, t := range *answered {
+		if t == nil || t.Key == nil || t.Value == nil {
+			return nil
+		}
+
+		if _, twice := tags[*t.Key]; twice {
+			return nil
+		}
+
+		tags[*t.Key] = *t.Value
+	}
+
+	return tags
 }
 
 // CreateAccessPoint creates spec's access point under clientToken with tags, and
@@ -591,17 +598,20 @@ type FileSystem struct {
 	Encrypted      bool
 	LifeCycleState string
 	OwnerID        string
+	// Tags is nil where EFS answered no whole tag list, which is no tag's absence.
+	Tags map[string]string
 }
 
 // DescribeFileSystem describes one file system.
 func (c *Client) DescribeFileSystem(ctx context.Context, id string) (FileSystem, error) {
 	var out struct {
 		FileSystems []struct {
-			FileSystemID   string `json:"FileSystemId"`
-			FileSystemARN  string `json:"FileSystemArn"`
-			Encrypted      bool   `json:"Encrypted"`
-			LifeCycleState string `json:"LifeCycleState"`
-			OwnerID        string `json:"OwnerId"`
+			FileSystemID   string          `json:"FileSystemId"`
+			FileSystemARN  string          `json:"FileSystemArn"`
+			Encrypted      bool            `json:"Encrypted"`
+			LifeCycleState string          `json:"LifeCycleState"`
+			OwnerID        string          `json:"OwnerId"`
+			Tags           *[]*answeredTag `json:"Tags"`
 		} `json:"FileSystems"`
 	}
 	if err := c.call(ctx, http.MethodGet, "/file-systems", url.Values{"FileSystemId": {id}}, nil, &out); err != nil {
@@ -615,7 +625,7 @@ func (c *Client) DescribeFileSystem(ctx context.Context, id string) (FileSystem,
 	fs := out.FileSystems[0]
 
 	return FileSystem{ID: fs.FileSystemID, ARN: fs.FileSystemARN, Encrypted: fs.Encrypted,
-		LifeCycleState: fs.LifeCycleState, OwnerID: fs.OwnerID}, nil
+		LifeCycleState: fs.LifeCycleState, OwnerID: fs.OwnerID, Tags: wholeTags(fs.Tags)}, nil
 }
 
 // FileSystemPolicy is the file system's own policy. A file system with none is

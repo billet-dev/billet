@@ -428,8 +428,9 @@ func (c *Config) validateBrowsers() []error {
 type BrowserContextsConfig struct {
 	// Store is the one object store a context's versions are kept in.
 	Store BrowserContextStore `yaml:"store"`
-	// SaveTimeout bounds a persisting session's save, from its release: past it the
-	// session is released without one, its version failed. Absent, 10m.
+	// SaveTimeout bounds a persisting session's save, from its release or from its node's
+	// return since, never past an hour from the release unless it is itself longer: past that
+	// the session is released without one, its version failed. Absent, 10m.
 	SaveTimeout string `yaml:"save_timeout,omitempty"`
 	// KeepAlive lets an application keep its contexts signed in (#1032): on a schedule
 	// billet starts a short persisting session of a context, probes whether it is still

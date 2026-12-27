@@ -284,6 +284,12 @@ run "a_created_ledger_pins_what_billet_requires_of_the_server" {
     error_message = "the created parameter group must pin synchronous_commit = on, which billet checks at startup and refuses without"
   }
 
+  # A PLAN THAT IS NEVER EMPTY TEACHES PEOPLE NOT TO READ PLANS (#2381).
+  assert {
+    condition     = one([for p in aws_db_parameter_group.ledger[0].parameter : p if p.name == "synchronous_commit"]).apply_method == "pending-reboot"
+    error_message = "synchronous_commit must be declared pending-reboot, as RDS reports it, or every plan shows a change that no apply can make"
+  }
+
   # The family follows the MAJOR version. A minor in engine_version must not
   # produce `postgres18.1`, which is not a family AWS has.
   assert {

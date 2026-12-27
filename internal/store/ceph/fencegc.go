@@ -25,10 +25,6 @@ const (
 	// released between batches. About 3,000 a pass, every six hours, cleared the
 	// reference node's 21,912 in about two days.
 	fenceCollectBudget = 5 * time.Minute
-	// fenceBatchHoldMax bounds one batch's hold of the lock whatever its removals
-	// take, as eviction's own holds are bounded: a job waiting to clone gives up after
-	// a minute.
-	fenceBatchHoldMax = evictionHoldLimit
 )
 
 // issuedFence is the newest fence key may have been issued: the higher of its own
@@ -123,7 +119,7 @@ func (c *Client) collectFences(ctx context.Context, budget, retry time.Duration)
 			more  bool
 		)
 
-		err := c.withCacheLock(lockingFor(ctx, "collecting fence records"), c.now(), func(time.Time) error {
+		err := c.withCacheLock(upkeepFor(ctx, "collecting fence records"), c.now(), func(time.Time) error {
 			var err error
 			batch, more, err = c.collectFenceBatch(ctx)
 
@@ -191,7 +187,7 @@ func collectableFences(metadata map[string]string) []fenceRecord {
 
 // collectFenceBatch removes up to fenceCollectBatch fence records nothing else in
 // the index names, under the cache lock its caller holds, for at most
-// fenceBatchHoldMax, and reports whether any it could collect is left.
+// evictionHoldLimit, and reports whether any it could collect is left.
 func (c *Client) collectFenceBatch(ctx context.Context) (int, bool, error) {
 	held := c.now()
 
@@ -232,7 +228,7 @@ func (c *Client) collectFenceBatch(ctx context.Context) (int, bool, error) {
 		// BEFORE EACH REMOVAL, so one slow command cannot carry a batch past what a
 		// waiting writer is willing to wait; and never before the first, or an index slow
 		// to read would have every batch collect nothing.
-		if removed > 0 && c.now().Sub(held) >= fenceBatchHoldMax {
+		if removed > 0 && c.upkeepHeldEnough(held) {
 			return removed, true, nil
 		}
 

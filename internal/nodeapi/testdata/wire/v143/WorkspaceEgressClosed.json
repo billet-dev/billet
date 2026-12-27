@@ -1,0 +1,4 @@
+{
+  "compute": "WorkspaceEgressClosed.compute",
+  "reason": "WorkspaceEgressClosed.reason"
+}

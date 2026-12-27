@@ -1189,15 +1189,52 @@ const microVMImageHelp = "https://billet.readthedocs.io/en/latest/deploying/aws-
 	"#when-an-image-does-not-build"
 
 // endedDetail is a golden's failure whose builder its host proved ended before its capture. A
-// lambda-microvm builder is no VMM but its image, whose end carries no reason a node may read yet
-// (#2459), so its detail says where the likeliest are listed.
-func endedDetail(provider config.ProviderKind) string {
-	if provider == config.ProviderLambdaMicroVM {
-		return "its image did not build, or was deleted, before it was captured, as its host proved; the likeliest " +
-			"causes, and how to read the build's own log, are at " + microVMImageHelp
+// lambda-microvm builder is no VMM but its image, whose build says why itself (said, #2459) where its
+// log was read; its detail says where the likeliest causes are listed either way.
+func endedDetail(provider config.ProviderKind, said bool) string {
+	switch {
+	case provider == config.ProviderLambdaMicroVM && said:
+		return "its image did not build, as its host proved; the end of its build's own log is kept as its build " +
+			"output, and the likeliest causes are at " + microVMImageHelp
+	case provider == config.ProviderLambdaMicroVM:
+		return "its image did not build, or was deleted, before it was captured, as its host proved; its build's own " +
+			"log could not be read, or held nothing billet may show; the likeliest causes are at " + microVMImageHelp
 	}
 
 	return "its builder's VMM ended by itself before it was captured, as its host proved"
+}
+
+// endedOutput is what an ended lambda-microvm builder's build said, as its node reads it from the
+// build's own log (#2459): the build's word, made text and held to the rule every build's output is
+// (keptOutput), which decides nothing. Empty where its node answers none, or cannot be asked now: the
+// golden fails either way, and its node then leaves the log to expire.
+func (c *Controller) endedOutput(ctx context.Context, b workspace.Compute) string {
+	if b.Provider != config.ProviderLambdaMicroVM {
+		return ""
+	}
+
+	askCtx, cancel := context.WithTimeout(ctx, heldAskBound)
+	defer cancel()
+
+	res, _, err := c.Ask(askCtx, b.Node, nodeapi.CommandGoldenHeld,
+		nodeapi.WorkspaceCommand{Compute: b.ID, Provider: b.Provider},
+		nodeplane.WorkspaceDispatch{Incarnation: b.HolderIncarnation, Provider: b.Provider,
+			MinWire: nodeapi.VersionBuildOutput})
+	if err != nil || !res.OK || res.Workspace == nil || res.Workspace.Hold == nil ||
+		res.Workspace.Hold.State != nodeapi.HoldUnfit {
+		c.log.Warn("could not ask what a golden's failed image build said", "builder", b.ID, "node", b.Node,
+			"error", resultErr(res, err))
+
+		return ""
+	}
+
+	output, withheld := keptOutput(nodeapi.OutputText([]byte(res.Workspace.Hold.Output)), nil, false)
+	if withheld {
+		c.log.Warn("what a golden's failed image build said is withheld, since it could carry a token",
+			"builder", b.ID, "node", b.Node)
+	}
+
+	return output
 }
 
 func (c *Controller) compute(ctx context.Context, cmp workspace.Compute) error {
@@ -1234,8 +1271,10 @@ func (c *Controller) compute(ctx context.Context, cmp workspace.Compute) error {
 				"fails and its builder is stopped", "golden", g.ID, "builder", cmp.ID, "node", cmp.Node,
 				"provider", cmp.Provider)
 
-			if err := c.alloc.FailGolden(ctx, g.ID, workspace.GoldenBuilding,
-				endedDetail(cmp.Provider)); err != nil {
+			output := c.endedOutput(ctx, cmp)
+
+			if err := c.alloc.FailGoldenWithOutput(ctx, g.ID, workspace.GoldenBuilding,
+				endedDetail(cmp.Provider, output != ""), output); err != nil {
 				return err
 			}
 

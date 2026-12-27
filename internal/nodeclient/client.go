@@ -1513,9 +1513,15 @@ func (c *Client) CacheAllowed(
 // ErrPlaneTooOld is a question this node's plane is too old to be asked.
 var ErrPlaneTooOld = errors.New("nodeclient: the control plane is too old to be asked this")
 
-// ClosedPullRequests asks the plane which of a ref-scoped tier's repository's pull requests
-// GitHub lists as closed (#1733). A plane below VersionClosedPullRequests is never asked:
+// closedPullRequestsTimeout is past the two minutes the plane gives one read of the list, so a
+// slow read is answered, not asked for again at the node's next pass, hours later.
+const closedPullRequestsTimeout = 150 * time.Second
+
+// ClosedPullRequests asks the plane which of a repository's pull requests GitHub lists as
+// closed (#1733), where a tier publishes its caches by proof. A plane below VersionClosedPullRequests is never asked:
 // ErrPlaneTooOld, which retires nothing.
+//
+// It waits as long as the plane may take to read GitHub's list, closedPullRequestsTimeout.
 func (c *Client) ClosedPullRequests(ctx context.Context, owner, repository string,
 ) (nodeapi.ClosedPullRequestsResponse, error) {
 	switch v := c.WireVersion(); {
@@ -1528,8 +1534,12 @@ func (c *Client) ClosedPullRequests(ctx context.Context, owner, repository strin
 	query := url.Values{nodeapi.ClosedPullRequestsOwnerParam: {owner},
 		nodeapi.ClosedPullRequestsRepositoryParam: {repository}}
 
+	// ITS OWN BOUND, NOT do's: the plane may read a dozen pages of GitHub's list first.
+	ctx, cancel := context.WithTimeout(ctx, closedPullRequestsTimeout)
+	defer cancel()
+
 	var response nodeapi.ClosedPullRequestsResponse
-	if err := c.do(ctx, http.MethodGet, c.nodePath("/closed-pull-requests")+"?"+query.Encode(),
+	if _, err := c.doStatus(ctx, nil, http.MethodGet, c.nodePath("/closed-pull-requests")+"?"+query.Encode(),
 		nil, &response); err != nil {
 		return nodeapi.ClosedPullRequestsResponse{}, err
 	}
@@ -1916,6 +1926,8 @@ func (c *Client) ReportMemory(ctx context.Context, reading nodeapi.MemoryReportR
 		return errUnregistered
 	case wire < nodeapi.VersionMemoryGuard:
 		return nil
+	case wire < nodeapi.VersionAdoptedMemory:
+		reading.AdoptedMemory = nil
 	}
 
 	return c.do(ctx, http.MethodPost, c.nodePath("/memory"), reading, nil)
@@ -2274,16 +2286,36 @@ func (c *Client) JITConfig(
 func (c *Client) RemoveRunner(
 	ctx context.Context, leaseID string, runnerID int64, runnerName string,
 ) error {
-	return c.do(ctx, http.MethodPost, c.leasePath(leaseID, "/runner/remove"), nodeapi.RemoveRunnerRequest{
-		RunnerID: runnerID, RunnerName: runnerName,
-	}, nil)
+	return c.withdrawRunner(ctx, leaseID, nodeapi.RemoveRunnerRequest{RunnerID: runnerID, RunnerName: runnerName})
 }
 
 // EnsureRunnerRemoved resolves a restart-surviving registration by its lease
 // and withdraws it before recovered custody touches compute.
 func (c *Client) EnsureRunnerRemoved(ctx context.Context, leaseID string) error {
-	return c.do(ctx, http.MethodPost, c.leasePath(leaseID, "/runner/remove"),
-		nodeapi.RemoveRunnerRequest{}, nil)
+	return c.withdrawRunner(ctx, leaseID, nodeapi.RemoveRunnerRequest{})
+}
+
+// withdrawRunner asks for a runner's withdrawal, which only 204 says was done.
+//
+// A MACHINE IS DESTROYED ON THIS ANSWER, and GitHub's refusal to remove a runner at work is what
+// keeps one whose launch only seemed to fail. A control plane of an earlier release answers a call
+// that ran out of time with an empty 200; every one that has the route answers a withdrawal, and a
+// registration already gone, with 204.
+func (c *Client) withdrawRunner(ctx context.Context, leaseID string, req nodeapi.RemoveRunnerRequest) error {
+	ctx, cancel := context.WithTimeout(ctx, c.reqTimeout)
+	defer cancel()
+
+	status, err := c.doStatus(ctx, nil, http.MethodPost, c.leasePath(leaseID, "/runner/remove"), req, nil)
+	if err != nil {
+		return err
+	}
+
+	if status != http.StatusNoContent {
+		return fmt.Errorf("nodeclient: the control plane did not say the runner of lease %s was withdrawn "+
+			"(it answered %d)", leaseID, status)
+	}
+
+	return nil
 }
 
 // RecoverRunner asks the control plane to preserve a proven-busy legacy
@@ -2337,7 +2369,7 @@ func (c *Client) leasePath(leaseID, suffix string) string {
 
 // do performs an ordinary request under the standard deadline.
 //
-// Every caller but Poll goes through here, which is what makes the bound
+// Every caller but Poll and ClosedPullRequests goes through here, which is what makes the bound
 // universal rather than something each call site remembers.
 func (c *Client) do(ctx context.Context, method, path string, body, into any) error {
 	return c.doAt(ctx, nil, method, path, body, into)

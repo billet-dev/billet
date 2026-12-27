@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/billet-dev/billet/internal/config"
+	"github.com/billet-dev/billet/internal/node"
 	"github.com/billet-dev/billet/internal/store/ceph"
 )
 
@@ -786,5 +787,48 @@ func TestTheDrainRequestIsLatchedAtItsFirstReading(t *testing.T) {
 
 	if latchedDrainRequest(nil) != nil {
 		t.Error("no reader became a reader")
+	}
+}
+
+// WHAT A NODE CANNOT ACCOUNT FOR IS A NUMBER ONLY ONCE IT HAS LOOKED (#2574): no sweep judged is no sample,
+// never a node with nothing to say, and every sample is of a family the source declares.
+func TestTheInventoryGaugesSayNothingBeforeASweepHasJudged(t *testing.T) {
+	t.Parallel()
+
+	declared := map[string]bool{}
+	for _, f := range nodeInventoryFamilies {
+		declared[f.Name] = len(f.Labels) == 0
+	}
+
+	for name, tc := range map[string]struct {
+		state node.InventoryState
+		want  map[string]float64
+	}{
+		"not judged": {state: node.InventoryState{Untold: 2, Unreported: 3},
+			want: map[string]float64{familyNodeInventoryUnreported: 3}},
+		"judged": {state: node.InventoryState{Untold: 2, Known: true},
+			want: map[string]float64{familyNodeInventoryUnreported: 0, familyNodeComputesUntold: 2}},
+	} {
+		got := inventorySnapshot(tc.state)
+		if len(got) != len(tc.want) {
+			t.Errorf("%s: reported %v, want %v", name, got, tc.want)
+		}
+
+		for family, want := range tc.want {
+			if s := got[family]; len(s) != 1 || s[0].Value != want || !declared[family] {
+				t.Errorf("%s: %s reported %v, want %v of a declared family", name, family, s, want)
+			}
+		}
+	}
+
+	n := &Node{}
+	n.runner.Store(new(node.Runner))
+
+	if got, err := n.InventoryMetrics().read(t.Context()); err != nil || len(got[familyNodeInventoryUnreported]) != 1 {
+		t.Errorf("a node's runner is not read: %v, %v", got, err)
+	}
+
+	if got, err := (&Node{}).InventoryMetrics().read(t.Context()); err != nil || len(got) != 0 {
+		t.Errorf("a node with no runner yet reported %v, %v", got, err)
 	}
 }

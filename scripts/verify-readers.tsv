@@ -92,6 +92,7 @@ internal/guestassets/exec-env.sh	internal/provider/firecracker
 internal/guestassets/exec-env.sh	scripts
 internal/guestassets/job-completed-hook.sh	scripts
 internal/guestassets/runner-service.sh	scripts
+internal/imagesource/	scripts
 internal/imagesource/testdata/signed-manifest.json	scripts/verifyguestset
 internal/imagesource/testdata/signed-manifest.sigstore.json	scripts/verifyguestset
 internal/imagesource/trustedroot/LICENSE	scripts/mknotices
@@ -114,6 +115,7 @@ scripts/boot-guest-image.sh	internal/provider/firecracker
 scripts/build-guest-image.sh	internal/provider/firecracker
 scripts/build-guest-image.sh	internal/ops/guest
 scripts/check-guest-image.sh	internal/provider/firecracker
+scripts/install-ansible-posix.sh	actions
 scripts/kernel/LICENSE	scripts/mknotices
 scripts/kernel/NOTICE	scripts/mknotices
 scripts/kernel/check-config.sh	scripts/mknotices

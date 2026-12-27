@@ -234,6 +234,20 @@ const (
 	GoldenChromeUnverified GoldenChrome = "unverified"
 )
 
+// GoldenPasskeys is whether a browser golden's Chrome refuses passkeys, as the engine of a session
+// started from it answered (#2452): a closed set, empty for could-not-tell.
+type GoldenPasskeys string
+
+const (
+	// GoldenPasskeysRefused: every passkey request is refused at once, before a dialog opens.
+	GoldenPasskeysRefused GoldenPasskeys = "refused"
+	// GoldenPasskeysNotRefused: a page's request may open a dialog no live view shows, which takes
+	// the clicks and keys meant for the page.
+	GoldenPasskeysNotRefused GoldenPasskeys = "not_refused"
+	// GoldenPasskeysTooOld: the golden's engine is older than the question.
+	GoldenPasskeysTooOld GoldenPasskeys = "engine_too_old"
+)
+
 // GoldenKind is what a golden is restored as. The zero value is a repository's, which
 // every golden recorded before the kinds was.
 type GoldenKind string
@@ -935,6 +949,14 @@ type Golden struct {
 	// node said it (#1109): GoldenChromeVerified, GoldenChromeUnverified, or empty where nothing
 	// was said. The guest's word, never billet's proof; recorded once, never changed.
 	Chrome GoldenChrome
+	// Passkeys is whether a browser golden's Chrome refuses passkeys (#2452), and PasskeysProduct the
+	// Chrome that answered, as "Chrome/<build>", empty where it said no build. The guest's word,
+	// taken before anyone reaches its session; recorded once, until an operator has it asked again.
+	Passkeys        GoldenPasskeys
+	PasskeysProduct string
+	// PasskeysRound counts the times an operator had the golden asked again: an answer is recorded only
+	// in the round it was asked for in.
+	PasskeysRound int64
 	// Application is the application the golden was built from (#518): the canonical
 	// encoding of its repository's .billet/golden.yaml (goldenspec), read at
 	// ApplicationCommit, whose file's digest as read is ApplicationDigest. Written once,

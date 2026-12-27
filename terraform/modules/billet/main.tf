@@ -105,6 +105,7 @@ module "homes" {
   # THE FLEET'S OWN ROLE, made in this apply: its ARN is the role's, and a lookup by name
   # would find nothing at plan.
   verify_control_plane_role = false
+  deployment_id             = var.homes_deployment_id
   kms_key_arn               = var.homes_kms_key_arn
   backup_retention_days     = var.homes_backup_retention_days
   tags                      = var.tags

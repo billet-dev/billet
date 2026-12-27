@@ -1,0 +1,10 @@
+RunnerGolden.id string
+RunnerGolden.snapshot string
+RunnerGolden.evidence.deployment string
+RunnerGolden.evidence.builder string
+RunnerGolden.evidence.scope string
+RunnerGolden.evidence.disk string
+RunnerGolden.evidence.fingerprint string
+RunnerGolden.evidence.record string
+RunnerGolden.evidence.state string
+RunnerGolden.evidence.memory string

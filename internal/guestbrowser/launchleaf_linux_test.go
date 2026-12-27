@@ -142,7 +142,8 @@ func TestAMicroVMLaunchIsEndedWholeByItsLeaf(t *testing.T) {
 		}
 	}
 
-	b := &browser{id: validIdentity(), uid: testAccount, gid: testAccount, launch: launch, dir: work, home: home,
+	b := &browser{clock: newStepClock(vmstatPath), id: validIdentity(), uid: testAccount, gid: testAccount,
+		launch: launch, dir: work, home: home,
 		profile: profile, exited: make(chan struct{}), reaped: make(chan struct{}), attached: map[string]string{},
 		ready: map[string]bool{}, waiting: map[string]chan string{}, info: map[string]targetInfo{},
 		order: map[string]uint64{}}
@@ -299,7 +300,8 @@ func TestAFirecrackerLaunchIsEndedWholeByItsLeaf(t *testing.T) {
 		}
 	}
 
-	b := &browser{id: validIdentity(), uid: testAccount, gid: testAccount, launch: launch, dir: work, home: home,
+	b := &browser{clock: newStepClock(vmstatPath), id: validIdentity(), uid: testAccount, gid: testAccount,
+		launch: launch, dir: work, home: home,
 		profile: profile, exited: make(chan struct{}), reaped: make(chan struct{}), attached: map[string]string{},
 		ready: map[string]bool{}, waiting: map[string]chan string{}, info: map[string]targetInfo{},
 		order: map[string]uint64{}}

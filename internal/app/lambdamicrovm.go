@@ -14,10 +14,12 @@ import (
 
 	"github.com/billet-dev/billet/internal/archivestore"
 	"github.com/billet-dev/billet/internal/awscreds"
+	"github.com/billet-dev/billet/internal/awslogs"
 	"github.com/billet-dev/billet/internal/awsmicrovm"
 	"github.com/billet-dev/billet/internal/awssts"
 	"github.com/billet-dev/billet/internal/browsergateway"
 	"github.com/billet-dev/billet/internal/config"
+	"github.com/billet-dev/billet/internal/httptransport"
 	"github.com/billet-dev/billet/internal/imageaccept"
 	"github.com/billet-dev/billet/internal/provider"
 	"github.com/billet-dev/billet/internal/provider/ec2"
@@ -77,7 +79,7 @@ func newLambdaMicroVM(cfg *config.Config, deployment string, account func(contex
 		Gateway: gateway,
 		// NO TIMEOUT ON THE CLIENT: a bridge connection lives as long as its session; its dial
 		// is bounded by its context, and its hello by the bridge's own wait.
-		Dial:    lambdamicrovm.BridgeDialer(&http.Client{}),
+		Dial:    lambdamicrovm.BridgeDialer(&http.Client{Transport: httptransport.Shared()}),
 		Account: account,
 		Log:     slog.Default(),
 		Build: &lambdamicrovm.BuildConfig{
@@ -85,6 +87,7 @@ func newLambdaMicroVM(cfg *config.Config, deployment string, account func(contex
 			Creator: awsmicrovm.New(b.Region, "", builder, nil),
 			Put:     artifactPut(artifacts.Put),
 			Get:     artifacts.Get,
+			Logs:    awslogs.New(b.Region, awscreds.Default()),
 			// READ AT EACH BUILD, so a billet the operator replaced is the one the next image runs:
 			// a regular file, bounded, never a FIFO or a device.
 			Billet: func() ([]byte, error) {

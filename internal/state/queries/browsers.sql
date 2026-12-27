@@ -16,7 +16,7 @@ SELECT id, application_id, key_id, context_id, interactive, golden_id, state, ep
        asked, learn, identity, launch, product, idle_timeout_s, deadline, start_by,
        last_activity_at, request, release_reason, requested_by, requested_at, restore_ms,
        start_ms, created_at, started_at, ended_at, detail, persist, from_version, keep_alive_run,
-       allowed_hosts, egress_preference, strict_egress
+       allowed_hosts, egress_preference, strict_egress, passkeys_not_refused
   FROM browser_sessions WHERE id = @id;
 
 -- name: ReadBrowserSessionOfCompute :one
@@ -25,7 +25,7 @@ SELECT id, application_id, key_id, context_id, interactive, golden_id, state, ep
        asked, learn, identity, launch, product, idle_timeout_s, deadline, start_by,
        last_activity_at, request, release_reason, requested_by, requested_at, restore_ms,
        start_ms, created_at, started_at, ended_at, detail, persist, from_version, keep_alive_run,
-       allowed_hosts, egress_preference, strict_egress
+       allowed_hosts, egress_preference, strict_egress, passkeys_not_refused
   FROM browser_sessions WHERE compute_id = @compute_id;
 
 -- name: ListOpenBrowserSessions :many
@@ -34,7 +34,7 @@ SELECT id, application_id, key_id, context_id, interactive, golden_id, state, ep
        asked, learn, identity, launch, product, idle_timeout_s, deadline, start_by,
        last_activity_at, request, release_reason, requested_by, requested_at, restore_ms,
        start_ms, created_at, started_at, ended_at, detail, persist, from_version, keep_alive_run,
-       allowed_hosts, egress_preference, strict_egress
+       allowed_hosts, egress_preference, strict_egress, passkeys_not_refused
   FROM browser_sessions
  WHERE state NOT IN ('released', 'failed')
  ORDER BY created_at, id;
@@ -45,7 +45,7 @@ SELECT id, application_id, key_id, context_id, interactive, golden_id, state, ep
        asked, learn, identity, launch, product, idle_timeout_s, deadline, start_by,
        last_activity_at, request, release_reason, requested_by, requested_at, restore_ms,
        start_ms, created_at, started_at, ended_at, detail, persist, from_version, keep_alive_run,
-       allowed_hosts, egress_preference, strict_egress
+       allowed_hosts, egress_preference, strict_egress, passkeys_not_refused
   FROM browser_sessions
  WHERE (CAST(@include_ended AS BIGINT) = 1 OR state NOT IN ('released', 'failed'))
  ORDER BY created_at DESC, id
@@ -57,7 +57,7 @@ SELECT id, application_id, key_id, context_id, interactive, golden_id, state, ep
        asked, learn, identity, launch, product, idle_timeout_s, deadline, start_by,
        last_activity_at, request, release_reason, requested_by, requested_at, restore_ms,
        start_ms, created_at, started_at, ended_at, detail, persist, from_version, keep_alive_run,
-       allowed_hosts, egress_preference, strict_egress
+       allowed_hosts, egress_preference, strict_egress, passkeys_not_refused
   FROM browser_sessions
  WHERE application_id = @application_id
    AND (CAST(@include_ended AS BIGINT) = 1 OR state NOT IN ('released', 'failed'))
@@ -84,7 +84,8 @@ UPDATE browser_sessions
        last_activity_at = @last_activity_at, request = @request,
        release_reason = @release_reason, requested_by = @requested_by,
        requested_at = @requested_at, restore_ms = @restore_ms, start_ms = @start_ms,
-       started_at = @started_at, ended_at = @ended_at, detail = @detail, epoch = epoch + 1
+       started_at = @started_at, ended_at = @ended_at, detail = @detail,
+       passkeys_not_refused = @passkeys_not_refused, epoch = epoch + 1
  WHERE id = @id AND epoch = @epoch;
 
 -- name: RecordBrowserSessionActivity :execrows
