@@ -3,21 +3,21 @@
 // page asks for its token once it has loaded; this component hands it over by calling
 // the page's own function with injected script, once, and drops it. The WebView shows
 // the viewer page and nothing else: every other navigation is refused, and it keeps no
-// cookie, cache or storage.
+// cache or storage; on Android its incognito clears the cookies of every WebView of the app.
 //
 //   import BilletLiveView from "./BilletLiveView";
-//   <BilletLiveView viewerUrl={viewer_url} token={token} onEvent={(e) => ...} style={{flex: 1}} />
+//   <BilletLiveView key={id} viewerUrl={viewer_url} token={token} onEvent={(e) => ...} style={{flex: 1}} />
 //
 // Its peer dependencies are react and react-native-webview. onEvent receives what the
 // JavaScript SDK's onEvent does: connected, input (held) and ended (why, code). The
 // viewer and the token are read when the component mounts: for another session or
-// token, mount another (give it a new React key), so a token never reaches a page it
+// token, mount another (its key, the minted live view's own id, makes React do so), so a token never reaches a page it
 // was not minted for.
 
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { WebView } from "react-native-webview";
 
-import { isViewer, parseEvent, startView, step, viewerURL } from "./protocol";
+import { isViewer, messageEvent, startView, step, viewerURL } from "./protocol";
 
 // monotonic is the clock both deadlines are kept on, which a device's clock corrected
 // backwards never stretches.
@@ -28,7 +28,7 @@ export default function BilletLiveView({ viewerUrl, token, onEvent, style }) {
   const webview = useRef(null);
   // READ ONCE, AT MOUNT: a later viewerUrl or token is ignored, not mixed with these. The
   // view's state (protocol.js's step) holds the token while the hand-off waits, and
-  // nowhere after; its deadlines count from the first render.
+  // not after; its deadlines count from the first render.
   const viewer = useRef(viewerUrl);
   const view = useRef(null);
   if (view.current === null) {
@@ -39,8 +39,8 @@ export default function BilletLiveView({ viewerUrl, token, onEvent, style }) {
   const url = useMemo(() => viewerURL(viewer.current), []);
   const readyTimer = useRef(0);
   const connectTimer = useRef(0);
-  // OVER once the view's state says its WebView goes: a view the application was told had
-  // ended is not still showing, or still holding input.
+  // OVER once the view's state says its WebView goes, on the render that follows: a view the
+  // application was told had ended does not go on showing, or holding input.
   const [over, setOver] = useState(false);
 
   // DISPATCH: one input through the state machine, then what it says to do, in order.
@@ -89,12 +89,8 @@ export default function BilletLiveView({ viewerUrl, token, onEvent, style }) {
   }, [dispatch]);
 
   const onMessage = useCallback((e) => {
-    const { data, url: from } = e.nativeEvent;
-    // A MESSAGE IS THE VIEWER'S ONLY FROM THE VIEWER'S OWN ADDRESS.
-    if (!from || !isViewer(from, viewer.current)) {
-      return;
-    }
-    const ev = parseEvent(data);
+    // A MESSAGE IS THE VIEWER'S ONLY FROM THE VIEWER'S OWN ADDRESS, or its origin where that is all it says.
+    const ev = messageEvent(e.nativeEvent, viewer.current);
     if (!ev) {
       return;
     }
@@ -112,7 +108,8 @@ export default function BilletLiveView({ viewerUrl, token, onEvent, style }) {
     <WebView
       ref={webview}
       source={{ uri: url.href }}
-      originWhitelist={[url.origin]}
+      // EVERY ADDRESS IS ASKED OF isViewer: one outside this list the library opens in another app instead.
+      originWhitelist={["*"]}
       onShouldStartLoadWithRequest={(req) => isViewer(req.url, viewer.current)}
       onMessage={onMessage}
       onLoadStart={loadStarted}
