@@ -247,6 +247,10 @@ type Runner struct {
 	// backend calls between reads. Separate from mu, which guards the map itself
 	// for the brief moments it is read or written.
 	tending sync.Mutex
+
+	// overAsksBy is when the present Tend stops asking whether adopted machines' runners are over,
+	// guarded by tending. Zero, as outside one, asks nothing.
+	overAsksBy time.Time
 	// lifecycle serializes a normal completion with an external interruption for
 	// the same instance. Whichever records the outcome first owns it.
 	lifecycle sync.Mutex

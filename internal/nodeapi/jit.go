@@ -88,7 +88,8 @@ type RecoverRunnerResponse struct {
 type RunnerEndedResponse struct {
 	State string `json:"state"`
 	// Cause is what proved it over: a completion that named the runner, or its removal accepted by
-	// GitHub. Only the node's log reads it.
+	// GitHub. A closed set the node acts on: an older node reads a new cause as "cannot tell", so
+	// one is added only with a version.
 	Cause string `json:"cause,omitempty"`
 }
 

@@ -1438,7 +1438,11 @@ func (f *fakeJIT) RemoveRunner(_ context.Context, _ string, _ int64, name string
 
 func (*fakeJIT) EnsureRunnerRemoved(context.Context, string) error { return nil }
 
-func (f *fakeJIT) RunnerEnded(_ context.Context, leaseID string) (RunnerEnd, error) {
+func (f *fakeJIT) RunnerEnded(ctx context.Context, leaseID string) (RunnerEnd, error) {
+	// ONE QUESTION IS BOUNDED, or it holds up the pass that asks it.
+	if by, ok := ctx.Deadline(); !ok || time.Until(by) > time.Minute {
+		return RunnerEndUnknown, errors.New("asked with no bound")
+	}
 	f.endAsks = append(f.endAsks, leaseID)
 	if len(f.ends) == 0 {
 		return RunnerEndUnknown, nil

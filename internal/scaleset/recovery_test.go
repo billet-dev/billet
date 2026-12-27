@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
+	"strings"
 	"sync/atomic"
 	"testing"
 
@@ -112,6 +113,9 @@ func TestARunnerRemovalSaysWhatGitHubDeleted(t *testing.T) {
 				if r.Method == http.MethodGet {
 					fmt.Fprint(w, tc.listed)
 					return
+				}
+				if !strings.HasSuffix(r.URL.Path, "/79") {
+					t.Errorf("asked %s %s, want runner 79 deleted", r.Method, r.URL.Path)
 				}
 				deletes.Add(1)
 				w.WriteHeader(http.StatusNoContent)

@@ -566,6 +566,8 @@ func (r *Runner) Tend(ctx context.Context) error {
 
 	var failures []error
 
+	r.overAsksBy = time.Now().Add(runnerAskWait)
+
 	for _, c := range r.custodySnapshot() {
 		if err := r.tendOne(ctx, c); err != nil {
 			failures = append(failures, err)
@@ -844,8 +846,17 @@ func (r *Runner) tendOne(ctx context.Context, c *custody) error {
 			return nil
 		}
 
-		r.log.Warn("ending a machine whose runner is over: the process that launched it is gone, and "+
-			"the control plane said so twice",
+		// WITHDRAWN BEFORE ANYTHING IS DECIDED. GitHub refuses to remove a runner at work, and a refusal,
+		// or no answer, contradicts the two that brought it here: they are asked for again.
+		if err := r.ensureRegistrationRemoved(ctx, c); err != nil {
+			c.overInstance = ""
+
+			return fmt.Errorf("node: remove runner said to be over for lease %s; keeping its machine: %w",
+				c.leaseID, err)
+		}
+
+		r.log.Warn("ending a machine whose runner is over: nothing else will end it, and the control "+
+			"plane said so twice",
 			"name", c.name, "lease", c.leaseID, "instance", inst.ID, "why", string(end))
 
 		c.discard = true
@@ -910,7 +921,7 @@ const (
 	// runnerAskEvery is how long after one answer about a runner the next is asked for, and so how
 	// far apart the two answers that end a machine are.
 	runnerAskEvery = time.Minute
-	// runnerAskWait bounds one ask, since the same pass renews the other leases held here.
+	// runnerAskWait bounds the asks of one whole pass, which every other teardown waits behind.
 	runnerAskWait = 20 * time.Second
 )
 
@@ -922,7 +933,12 @@ func (r *Runner) runnerOver(ctx context.Context, c *custody, inst *provider.Inst
 		return RunnerEndUnknown
 	}
 
-	ask, cancel := context.WithTimeout(ctx, runnerAskWait)
+	// THE PASS HAS NO TIME LEFT TO ASK IN. It is asked on the next, and nothing is counted.
+	if !time.Now().Before(r.overAsksBy) {
+		return RunnerEndUnknown
+	}
+
+	ask, cancel := context.WithDeadline(ctx, r.overAsksBy)
 	defer cancel()
 
 	end, err := r.jit.RunnerEnded(ask, c.leaseID)

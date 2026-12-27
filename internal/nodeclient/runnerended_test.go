@@ -32,7 +32,7 @@ func TestOnlyAPlainAnswerSaysARunnerIsOver(t *testing.T) {
 		"over, newly":       {body: `{"state":"over","cause":"retired"}`, asked: 1},
 		"working":           {body: `{"state":"working","cause":"completed"}`, asked: 1},
 		"an empty object":   {body: `{}`, asked: 1},
-		"no body":           {body: "", asked: 1},
+		"no body":           {body: "", asked: 1, fails: true},
 		"no content":        {status: http.StatusNoContent, asked: 1},
 		"an error":          {body: `{"error":"no"}`, status: http.StatusInternalServerError, asked: 1, fails: true},
 		"an older plane": {version: nodeapi.VersionRunnerEnded - 1,
@@ -91,8 +91,8 @@ func TestOnlyAPlainAnswerSaysARunnerIsOver(t *testing.T) {
 				t.Errorf("RunnerEnded = %q (%v), want %q", got, err, tc.want)
 			}
 
-			if tc.fails && err == nil {
-				t.Error("an error read as an answer")
+			if (err != nil) != tc.fails {
+				t.Errorf("error = %v, want one: %t", err, tc.fails)
 			}
 
 			if n := asked.Load(); n != tc.asked {

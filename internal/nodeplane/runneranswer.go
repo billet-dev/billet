@@ -81,8 +81,8 @@ func (f runnerFacts) answer() string {
 }
 
 const (
-	// runnerAskWait bounds asking GitHub about one runner. The node renews its leases on the same
-	// pass that asks.
+	// runnerAskWait bounds asking GitHub about one runner. The node's other
+	// teardowns wait behind the pass that asks.
 	runnerAskWait = 15 * time.Second
 	// holdDecisionWait is how long after a completion a tier that holds failed jobs' machines may
 	// still be about to open the hold: the completion is recorded first, and a control plane that
@@ -175,10 +175,17 @@ func (h *handler) runnerEnded(w http.ResponseWriter, r *http.Request) {
 	started := end.Cause == alloc.RunnerRemoved && binding.Status == alloc.PoolRunnerBusy &&
 		(binding.ActualRequestID != 0 || binding.RunID != 0 || binding.JobID != "")
 
+	// NOTHING GITHUB SAYS ENDS A HELD MACHINE, and a hold can last for hours.
+	if hold == holdOpen {
+		writeJSON(w, http.StatusOK, nodeapi.RunnerEndedResponse{State: nodeapi.RunnerEndedHeld})
+
+		return
+	}
+
 	word, err := h.githubWordOn(r.Context(), pool, lease, binding, end)
 	if err != nil {
-		h.log.Warn("a runner is proved over, but GitHub could not be asked whether it is busy; its machine is "+
-			"kept until it can", "lease", leaseID, "cause", end.Cause, "error", err)
+		h.log.Warn("a runner is proved over, but GitHub gave no word on that runner; its machine is kept "+
+			"until it does", "lease", leaseID, "cause", end.Cause, "error", err)
 	}
 
 	answer := nodeapi.RunnerEndedResponse{
@@ -212,8 +219,9 @@ func (h *handler) holdOf(ctx context.Context, lease *alloc.Lease, end alloc.Runn
 		return 0, err
 	}
 
-	if tier, known := h.plane.tierFor(lease.Tier); known && tier.HoldDuration() > 0 &&
-		end.Cause == alloc.RunnerCompleted && time.Since(end.At) < holdDecisionWait {
+	// A tier no longer declared may have been one that holds.
+	if tier, known := h.plane.tierFor(lease.Tier); (!known || tier.HoldDuration() > 0) &&
+		(end.At.IsZero() || time.Since(end.At) < holdDecisionWait) {
 		return 0, nil
 	}
 

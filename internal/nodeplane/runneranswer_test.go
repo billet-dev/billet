@@ -31,11 +31,15 @@ func TestEveryAnswerAboutARunner(t *testing.T) {
 						case f == runnerFacts{asker: askerAdopted, ended: true, hold: holdNone, github: githubIdle},
 							f == runnerFacts{asker: askerAdopted, ended: true, hold: holdNone, github: githubNone}:
 							want = nodeapi.RunnerEndedOver
-							overs++
 						}
 
-						if got := f.answer(); got != want {
+						got := f.answer()
+						if got != want {
 							t.Errorf("%+v = %q, want %q", f, got, want)
+						}
+
+						if got == nodeapi.RunnerEndedOver {
+							overs++
 						}
 					}
 				}

@@ -55,9 +55,10 @@ func TestACompletionProvesOnlyTheRunnerItNamesIsOver(t *testing.T) {
 			own := holdRunning(t, l, a, tiers[0].Label, 31)
 			other := holdRunning(t, l, a, tiers[0].Label, 32)
 
-			if _, err := l.recordCompletion(t.Context(), dispatch.Job{RequestID: 31, RunID: 310, Result: "Succeeded",
-				CompletionID: 1, RunnerID: 77, RunnerName: tc.runner(own.ID, other.ID)}); err != nil {
-				t.Fatalf("recordCompletion: %v", err)
+			disposition, err := l.recordCompletion(t.Context(), dispatch.Job{RequestID: 31, RunID: 310, Result: "Succeeded",
+				CompletionID: 1, RunnerID: 77, RunnerName: tc.runner(own.ID, other.ID)})
+			if err != nil || disposition != state.PendingCompletionActionable {
+				t.Fatalf("recordCompletion = %v, %v, so this proves nothing", disposition, err)
 			}
 
 			id := func(cause string) int64 {

@@ -2,6 +2,7 @@ package node
 
 import (
 	"errors"
+	"log/slog"
 	"testing"
 	"time"
 
@@ -84,14 +85,14 @@ func TestAnAdoptedMachineIsEndedOnTwoAnswersThatItsRunnerIsOver(t *testing.T) {
 
 				// SOONER THAN A MINUTE IT IS NOT ASKED AGAIN, so no two answers are nearer than that.
 				asked := len(jit.endAsks)
-				clock = clock.Add(runnerAskEvery - time.Second)
+				clock = clock.Add(59 * time.Second)
 
 				if err := r.Tend(t.Context()); err != nil {
 					t.Fatalf("a tend too soon after %d: %v", tend, err)
 				}
 
 				if len(jit.endAsks) != asked || len(p.live) != 1 {
-					t.Fatalf("asked again %d s after an answer", int((runnerAskEvery - time.Second).Seconds()))
+					t.Fatalf("asked again 59 s after an answer")
 				}
 
 				clock = clock.Add(time.Second)
@@ -152,7 +153,8 @@ func TestAMachineWhoseRunnerIsOverIsReleasedOnlyOnTheUsualProofs(t *testing.T) {
 			}
 
 			jit := &durableFakeJIT{ensureErr: tc.ensure, fakeJIT: &fakeJIT{setID: 7,
-				ends: []endAnswer{{end: RunnerEndCompleted}, {end: RunnerEndCompleted}}}}
+				ends: []endAnswer{{end: RunnerEndCompleted}, {end: RunnerEndCompleted},
+					{end: RunnerEndCompleted}, {end: RunnerEndCompleted}}}}
 			r := New(a, host, jit, p, nil)
 			clock := time.Now()
 			r.now = func() time.Time { return clock }
@@ -165,9 +167,9 @@ func TestAMachineWhoseRunnerIsOverIsReleasedOnlyOnTheUsualProofs(t *testing.T) {
 				t.Fatalf("the first tend: %v", err)
 			}
 
-			clock = clock.Add(runnerAskEvery)
+			clock = clock.Add(time.Minute)
 
-			if err := r.Tend(t.Context()); (err != nil) != (tc.ensure != nil) {
+			if err := r.Tend(t.Context()); !errors.Is(err, tc.ensure) {
 				t.Fatalf("the second tend = %v", err)
 			}
 
@@ -181,8 +183,108 @@ func TestAMachineWhoseRunnerIsOverIsReleasedOnlyOnTheUsualProofs(t *testing.T) {
 
 			_, err := a.Lease(t.Context(), lease.ID)
 			if released := errors.Is(err, alloc.ErrLeaseNotFound); released != (tc.ensure == nil && !tc.async) {
-				t.Errorf("released %t (%v)", released, err)
+				t.Fatalf("released %t (%v)", released, err)
+			}
+
+			if tc.ensure == nil && !tc.async {
+				return
+			}
+
+			if tc.ensure != nil {
+				// GITHUB CONTRADICTED IT, so the decision is made again from the start: the removal would be
+				// accepted now, and one more answer does not end the machine. Two do.
+				jit.ensureErr = nil
+
+				for i, ends := range []bool{false, true} {
+					clock = clock.Add(time.Minute)
+
+					if err := r.Tend(t.Context()); err != nil {
+						t.Fatalf("tend %d after the refusal: %v", i+1, err)
+					}
+
+					if _, err := a.Lease(t.Context(), lease.ID); errors.Is(err, alloc.ErrLeaseNotFound) != ends {
+						t.Fatalf("answer %d after the refusal released the lease: want %t (%v)", i+1, ends, err)
+					}
+				}
+
+				return
+			}
+
+			// ONCE THE RUNNER IS WITHDRAWN THE DECISION STANDS: the teardown goes on with no third answer,
+			// is recorded as one, and ends once the backend proves it.
+			if err := r.Tend(t.Context()); err != nil {
+				t.Fatalf("a tend while the teardown waits: %v", err)
+			}
+
+			if held, err := a.Lease(t.Context(), lease.ID); err != nil || held.Phase != alloc.PhaseTeardown {
+				t.Errorf("a teardown under way is recorded %+v (%v), want teardown", held, err)
+			}
+
+			p.settle(provider.InstanceName(lease.ID))
+
+			if err := r.Tend(t.Context()); err != nil {
+				t.Fatalf("the tend after the proof: %v", err)
+			}
+
+			if _, err := a.Lease(t.Context(), lease.ID); !errors.Is(err, alloc.ErrLeaseNotFound) {
+				t.Errorf("the lease after the proof = %v, want it released", err)
+			}
+
+			if len(jit.endAsks) != 2 {
+				t.Errorf("asked %d times whether its runner is over, want the two that decided", len(jit.endAsks))
 			}
 		})
+	}
+}
+
+// AN INSTANCE ITS BACKEND NAMES BY NO ID IS NEVER ENDED ON THESE ANSWERS: two of them could not be
+// told to be about one machine.
+func TestAnInstanceWithNoIDIsNeverEndedAsOver(t *testing.T) {
+	t.Parallel()
+
+	jit := &fakeJIT{ends: []endAnswer{{end: RunnerEndCompleted}, {end: RunnerEndCompleted}}}
+	clock := time.Now()
+	r := &Runner{jit: jit, log: slog.New(slog.DiscardHandler), now: func() time.Time { return clock },
+		overAsksBy: time.Now().Add(time.Hour)}
+	c := &custody{leaseID: "l1"}
+
+	for range 2 {
+		if got := r.runnerOver(t.Context(), c, &provider.Instance{Running: true}); got != RunnerEndUnknown {
+			t.Errorf("runnerOver = %q, want cannot tell", got)
+		}
+
+		clock = clock.Add(time.Minute)
+	}
+
+	if len(jit.endAsks) != 0 {
+		t.Errorf("asked about %v", jit.endAsks)
+	}
+}
+
+// ONE PASS ASKS FOR A BOUNDED TIME, however many machines it holds, since every other teardown waits
+// behind it. A machine it had no time for is asked about on the next, with nothing counted for or
+// against it.
+func TestAPassWithNoTimeLeftAsksNothingAndCountsNothing(t *testing.T) {
+	t.Parallel()
+
+	jit := &fakeJIT{ends: []endAnswer{{end: RunnerEndCompleted}, {end: RunnerEndCompleted}}}
+	clock := time.Now()
+	r := &Runner{jit: jit, log: slog.New(slog.DiscardHandler), now: func() time.Time { return clock }}
+	c := &custody{leaseID: "l1"}
+	inst := &provider.Instance{ID: "i-1", Running: true}
+
+	for i, step := range []struct {
+		left  time.Duration
+		asked int
+		want  RunnerEnd
+	}{{time.Minute, 1, RunnerEndUnknown}, {-time.Second, 1, RunnerEndUnknown}, {time.Minute, 2, RunnerEndCompleted}} {
+		r.overAsksBy = time.Now().Add(step.left)
+
+		if got := r.runnerOver(t.Context(), c, inst); got != step.want || len(jit.endAsks) != step.asked {
+			t.Errorf("pass %d = %q after %d questions, want %q after %d", i+1, got, len(jit.endAsks), step.want,
+				step.asked)
+		}
+
+		clock = clock.Add(time.Minute)
 	}
 }
