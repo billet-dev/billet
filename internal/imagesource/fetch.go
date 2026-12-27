@@ -236,9 +236,16 @@ func (c *Client) Resolve(ctx context.Context) error {
 		verify = c.verifyChannel
 	}
 
+	// refused is what the pair before this one failed its verification on.
+	var refused error
+
 	for attempt := 1; attempt <= channelPairAttempts; attempt++ {
 		body, err = c.get(ctx, c.Source.channelURL, MaxChannelBytes)
 		if err != nil {
+			if refused != nil {
+				return unauthentic(refused, err)
+			}
+
 			return fmt.Errorf("imagesource: could not discover the current guest image: %w", err)
 		}
 
@@ -247,6 +254,10 @@ func (c *Client) Resolve(ctx context.Context) error {
 		if policy.Required {
 			signature, err = c.get(ctx, c.Source.channelBundleURL, MaxBundleBytes)
 			if err != nil {
+				if refused != nil {
+					return unauthentic(refused, err)
+				}
+
 				return fmt.Errorf("imagesource: could not authenticate the guest-image channel: %w", err)
 			}
 		}
@@ -256,6 +267,8 @@ func (c *Client) Resolve(ctx context.Context) error {
 		if attempt == channelPairAttempts {
 			return fmt.Errorf("imagesource: the guest-image channel is not authentic: %w", err)
 		}
+
+		refused = err
 	}
 
 	channel, err := ParseChannel(body, time.Now())
@@ -264,6 +277,13 @@ func (c *Client) Resolve(ctx context.Context) error {
 	}
 
 	return c.adoptChannel(channel.Tag, channel.Architectures)
+}
+
+// unauthentic is a channel whose pair failed its verification and could not be read again. Only the
+// refusal is wrapped: ErrUnavailable here would have it asked for later as if nothing had answered.
+func unauthentic(refused, again error) error {
+	return fmt.Errorf("imagesource: the guest-image channel is not authentic: %w (and asked for again: %s)",
+		refused, again.Error())
 }
 
 // Channel is what a guest channel pointer names.

@@ -192,6 +192,34 @@ func TestTheChannelIsFoundThroughOne503(t *testing.T) {
 	}
 }
 
+// A CHANNEL THAT FAILED ITS VERIFICATION IS REFUSED, though it could not be read again to be sure: what
+// the first pair said is not a source that could not be served.
+func TestAChannelRefusedAndThenUnreadableIsRefused(t *testing.T) {
+	t.Parallel()
+
+	notSigned := errors.New("not signed by billet")
+
+	for name, answers := range map[string][]http.HandlerFunc{
+		"the channel":       {saying("channel"), saying("signature"), status(http.StatusServiceUnavailable)},
+		"the signature too": {saying("channel"), saying("signature"), saying("channel"), status(http.StatusServiceUnavailable)},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			srv, _ := answering(t, answers...)
+			c := &Client{HTTP: srv.Client(), backoff: time.Millisecond,
+				Source: Source{BaseURL: srv.URL, channelURL: srv.URL + "/current.json",
+					channelBundleURL: srv.URL + "/current.bundle", channelPolicy: &Policy{Required: true}},
+				verifyChannel: func([]byte, []byte, Policy) error { return notSigned }}
+
+			err := c.Resolve(t.Context())
+			if !errors.Is(err, notSigned) || errors.Is(err, ErrUnavailable) || !strings.Contains(err.Error(), "503") {
+				t.Errorf("Resolve = %v, want the refusal, saying the 503 and not reading as one", err)
+			}
+		})
+	}
+}
+
 // tries answers every request with a 503, or what body says, and keeps when each came.
 type tries struct {
 	at   []time.Time

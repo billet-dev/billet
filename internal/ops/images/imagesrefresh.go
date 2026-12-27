@@ -208,8 +208,11 @@ func refreshFirecrackerImages(ctx context.Context, env cli.Env, cfg *config.Conf
 }
 
 // channelWaits is how long a refresh waits before it asks a channel that could not be served again. Its
-// next run is a day away, and the channel answered 503 at three nights' runs in a row (#2622). Together
-// with a pull they stay inside the unit's TimeoutStartSec.
+// next run is a day away, and the channel answered 503 at three nights' runs in a row (#2622).
+//
+// SHORT ENOUGH FOR THE SLOWEST PULL MEASURED, seventy minutes (#1577), to follow them inside the unit's
+// two-hour TimeoutStartSec, though every try hangs to its bound. A pull slower still is ended there, as one
+// that never waited can be. No lock is held while a refresh waits, so nothing else on the host waits for it.
 var channelWaits = []time.Duration{5 * time.Minute, 15 * time.Minute}
 
 // awaitImageManifest is fetchImageManifest, asked again after each of channelWaits while the source cannot
@@ -237,6 +240,11 @@ func awaitImageManifest(ctx context.Context, env cli.Env, cfg *config.Config, dr
 
 			return nil, err
 		case <-timer.C:
+		}
+
+		// BOTH MAY BE READY, and asking under an ended context would lose what failed.
+		if ctx.Err() != nil {
+			return nil, err
 		}
 
 		manifest, err = fetchImageManifest(ctx, env, cfg)

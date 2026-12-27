@@ -387,6 +387,101 @@ func TestARefreshAsksAgainForAChannelThatCouldNotBeServed(t *testing.T) {
 	}
 }
 
+// scripted answers each request with the status its path's last element is given, 503 when it has none.
+type scripted struct {
+	statuses map[string]int
+	asked    int
+}
+
+func (s *scripted) RoundTrip(req *http.Request) (*http.Response, error) {
+	s.asked++
+
+	code, ok := s.statuses[filepath.Base(req.URL.Path)]
+	if !ok {
+		code = http.StatusServiceUnavailable
+	}
+
+	return &http.Response{StatusCode: code, Status: strconv.Itoa(code), Body: http.NoBody, Request: req}, nil
+}
+
+// THE REAL LOOKUP'S FAILURE REACHES THE WAIT as what it was, from the channel and from a manifest: a lookup
+// that lost it on the way would end a refresh at its first try.
+func TestARefreshWaitsOnWhatTheRealLookupSays(t *testing.T) {
+	const mirror = "images:\n  source: https://mirror.test/images\n  signing_identity: https://example.test/publish\n" +
+		"  signing_issuer: https://issuer.example.test\n"
+
+	// A MACHINE WHOSE MANIFEST HAS A NAME OF ITS OWN, so a mirror has one to fall back from.
+	standOn(t, "aarch64")
+	own, _ := imagesource.ManifestNamesFor("aarch64")
+
+	for name, tc := range map[string]struct {
+		images   string
+		statuses map[string]int
+		asked    int
+		waited   bool
+	}{
+		"a channel that answers 503":  {asked: 9, waited: true},
+		"a channel that answers 429":  {statuses: map[string]int{"current.json": 429}, asked: 9, waited: true},
+		"a channel that is not there": {statuses: map[string]int{"current.json": 404}, asked: 1},
+		"a mirror's manifest at 503":  {images: mirror, asked: 9, waited: true},
+		"a mirror with none of its own, and then a 503": {images: mirror, statuses: map[string]int{own: 404},
+			asked: 12, waited: true},
+		"a mirror with neither": {images: mirror,
+			statuses: map[string]int{own: 404, imagesource.ManifestName: 404}, asked: 2},
+	} {
+		t.Run(name, func(t *testing.T) {
+			lookup := fetchImageManifest
+			stageRefresh(t, fakeRefreshStore{newest: older, found: true}, channelBuilt)
+			fetchImageManifest = lookup
+
+			source := &scripted{statuses: tc.statuses}
+			was := imageHTTP
+			imageHTTP = &http.Client{Transport: source}
+			t.Cleanup(func() { imageHTTP = was })
+
+			cfgPath := firecrackerRefreshConfig(t, tc.images)
+
+			synctest.Test(t, func(t *testing.T) {
+				began := time.Now()
+				if err := cmdImagesRefresh(t.Context(), processEnv(), []string{"--config", cfgPath}); err == nil {
+					t.Error("the refresh passed over a source that served nothing")
+				} else if errors.Is(err, imagesource.ErrUnavailable) != tc.waited {
+					t.Errorf("the refresh answered %v; a source that could not serve it: want %v", err, tc.waited)
+				}
+
+				if waited := time.Since(began) >= 20*time.Minute; source.asked != tc.asked || waited != tc.waited {
+					t.Errorf("it asked %d times and waited %v, want %d and %v", source.asked, waited, tc.asked, tc.waited)
+				}
+			})
+		})
+	}
+}
+
+// endedUnseen is a context that has ended and whose end a select did not choose.
+type endedUnseen struct{ context.Context }
+
+func (endedUnseen) Done() <-chan struct{} { return nil }
+func (endedUnseen) Err() error            { return context.Canceled }
+
+// A REFRESH STOPPED AS ITS WAIT ENDS says what failed, and does not ask again under an ended context.
+func TestARefreshStoppedAsItsWaitEndsKeepsWhatFailed(t *testing.T) {
+	stageRefresh(t, fakeRefreshStore{}, channelBuilt)
+
+	asked := 0
+	fetchImageManifest = func(context.Context, cli.Env, *config.Config) (*imagesource.Manifest, error) {
+		asked++
+
+		return nil, imagesource.ErrUnavailable
+	}
+
+	synctest.Test(t, func(t *testing.T) {
+		_, err := awaitImageManifest(endedUnseen{t.Context()}, processEnv(), nil, false)
+		if !errors.Is(err, imagesource.ErrUnavailable) || asked != 1 {
+			t.Errorf("it asked %d times and answered %v, want once and what failed", asked, err)
+		}
+	})
+}
+
 // A GENERATION OLDER THAN THE CHANNEL'S BUILD IS REFRESHED, THEN REAPED. A
 // generation is named for the moment it was imported, which is after the build
 // it came from, so the comparison is the whole decision.
