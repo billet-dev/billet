@@ -132,7 +132,7 @@ release:
   automatic: false
 ```
 
-If the file already has a `release:` block, add the line to it. The control plane reads the file when it starts, so restart `billet-server` if it is running.
+If the file already has a `release:` block, add the line to it. The control plane reads the file when it starts, so if it is running, restart it with one `systemctl restart billet-server`, not a stop and a later start.
 
 The timers come back when you start them, when the host boots, and when you run `billet local up`, so do not rely on them staying stopped.
 
@@ -454,7 +454,11 @@ systemctl is-active billet-server billet-node
 sudo -u billet billet status --config /etc/billet/billet.yaml        # on the control plane: the nodes are back
 ```
 
-On PostgreSQL, run that last one as `pgbillet -p User=billet /usr/bin/billet status --config /etc/billet/billet.yaml`. When all of that is right, start a control plane's timers again:
+On PostgreSQL, run that last one as `pgbillet -p User=billet /usr/bin/billet status --config /etc/billet/billet.yaml`.
+
+**If jobs stay queued at GitHub after the control plane was down**, queue any one job in the same organization. When no control plane has been connected for longer than about 45 seconds, waiting jobs can get stuck there until another one is queued ([#2629](https://github.com/billet-dev/billet/issues/2629)).
+
+When all of this is right, start a control plane's timers again:
 
 ```
 systemctl start billet-upgrade.timer billet-backup.timer
@@ -478,11 +482,14 @@ On 2026-12-27, on throwaway hosts running Ubuntu 24.04 under systemd, from the p
 | Control plane, PostgreSQL | C: the server dies after it has served | forward; back from a backup | both worked: forward kept what was written after the upgrade, back lost what was written after the backup |
 | Node, Docker | A: the candidate's probe | the old release came back, and a newer one installed over it | worked |
 | Node, Docker | B: the node does not start | forward; back | both worked |
-| Node, Docker, handoff, one GitHub job running | B: the node does not start | forward; back | both worked: the job succeeded and its lease closed once. Forward, the job finished while the node was down, so its lease reads `failed` |
-| Node, Docker, handoff, one GitHub job running | C: the node crashes 25 seconds after each start | forward; back | both worked, after the crashed process was acknowledged: the job ran on in the same container and succeeded, and its lease closed once |
+| Node, Docker, handoff, one GitHub job running | B: the node does not start | forward; back; back the quick way | all worked: the job succeeded and its lease closed once. In one forward run the job finished while the node was down, so its lease reads `failed` |
+| Node, Docker, handoff, one GitHub job running | C: the node crashes 25 seconds after each start | forward; back; back the quick way | all worked: the job ran on in the same container and succeeded, and its lease closed once. Only the quick way needed no acknowledgement |
+| Node, Docker, handoff, one GitHub job running | B: the node crashes 6 seconds after each start | back the quick way | worked, in the same way |
 | Control plane and node on one host, SQLite | B: the server does not start | forward; back | both worked |
 
-The handoff rows used test builds, because billet refuses `node.stop: handoff` on Docker. In them the node was stopped first and stayed down for about three minutes.
+The handoff rows used test builds, because billet refuses `node.stop: handoff` on Docker. Going forward and back, the node was stopped first and stayed down for about three minutes. The quick way stopped nothing first, and the old release had the job again within seconds.
+
+The steps for going back were run as they are printed here, except for recording the release, which used a local copy of the installer. The ones that replace a ledger were also run with the wrong old release named, with the ledger held open, and against another deployment's id: each stopped and left the ledger as it was. The quick way was pasted into a root shell over SSH and the connection cut at 30 different moments. The binary was always whole, and pasting the block again always finished the job.
 
 **Not rehearsed:**
 
