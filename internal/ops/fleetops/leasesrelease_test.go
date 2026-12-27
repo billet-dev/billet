@@ -1,13 +1,33 @@
 package fleetops
 
 import (
-	"errors"
+	"bytes"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/billet-dev/billet/internal/alloc"
 )
+
+const endsNoMachine = "This ends no machine. If the job's machine is still running, a second job can be\n" +
+	"started in its room. How to check: https://billet.readthedocs.io/en/latest/operating/" +
+	"troubleshooting.html#before-you-force-a-release\n\n"
+
+// atFirstWrite is a command's output that calls first before it takes anything.
+type atFirstWrite struct {
+	bytes.Buffer
+
+	first func()
+}
+
+func (w *atFirstWrite) Write(p []byte) (int, error) {
+	if w.first != nil {
+		w.first()
+		w.first = nil
+	}
+
+	return w.Buffer.Write(p)
+}
 
 // A FORCED RELEASE SAYS THAT IT ENDS NO MACHINE, before it says what it did, whether the
 // lease is released on the spot or its holder is asked (#2679).
@@ -54,30 +74,23 @@ func TestAForcedReleaseSaysItEndsNoMachine(t *testing.T) {
 				t.Fatalf("the lease is %+v (err %v), want it in %s", now, err, held.phase)
 			}
 
-			env, out := captureEnv()
+			// THE LEDGER AS THE WARNING IS WRITTEN: nothing has been done yet.
+			env, _ := captureEnv()
+			out := &atFirstWrite{first: func() {
+				now, err := a.Lease(t.Context(), lease.ID)
+				if err != nil || now.Phase != held.phase || now.ForceRelease {
+					t.Errorf("as it warns, the lease is %+v (err %v), want it untouched", now, err)
+				}
+			}}
+			env.Stdout = out
+
 			if err := cmdLeasesRelease(t.Context(), env, []string{lease.ID, "--force", "--config", cfgPath}); err != nil {
 				t.Fatalf("release: %v\n%s", err, out)
 			}
 
-			warned := strings.Index(out.String(), "This ends no machine. If the job's machine is still running")
-			did := strings.Index(out.String(), held.did)
-
-			if warned < 0 || did < 0 || warned > did || !strings.Contains(out.String(), "#before-you-force-a-release") {
-				t.Errorf("it says, warning at %d and what it did at %d:\n%s", warned, did, out)
+			if !strings.HasPrefix(out.String(), endsNoMachine+held.did) {
+				t.Errorf("it says, want the warning and then %q:\n%s", held.did, out)
 			}
 		})
-	}
-}
-
-// AND BEFORE IT ACTS, which one that fails shows: the warning is out and nothing was done.
-func TestAForcedReleaseWarnsBeforeItActs(t *testing.T) {
-	t.Parallel()
-
-	_, cfgPath := drainFixture(t)
-	env, out := captureEnv()
-
-	err := cmdLeasesRelease(t.Context(), env, []string{"no-such-lease", "--force", "--config", cfgPath})
-	if !errors.Is(err, alloc.ErrLeaseNotFound) || !strings.HasPrefix(out.String(), "This ends no machine.") {
-		t.Errorf("err = %v, want the lease not found, after the warning:\n%s", err, out)
 	}
 }
