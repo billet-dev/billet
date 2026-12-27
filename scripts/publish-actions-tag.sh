@@ -147,12 +147,13 @@ else
 	echo "$exact is already published at $commit"
 fi
 
+[ -n "$stable" ] || fail "the release the stable channel names could not be read, so $moving stays where it is; $exact is published"
+
 if [ "$(remote_ref "$major")" != "$release" ]; then
 	echo "$major is not $tag, so $moving stays where it is"
 	exit 0
 fi
 
-[ -n "$stable" ] || fail "the release the stable channel names could not be read, so $moving stays where it is; $exact is published"
 if [ "$stable" != "$tag" ]; then
 	echo "The stable channel names $stable, not $tag, so $moving stays where it is"
 	exit 0

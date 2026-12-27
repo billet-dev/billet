@@ -348,7 +348,10 @@ jobs:
         with:
           fetch-depth: 0
 
+      # Without it the channel cannot be proved: the next step publishes the exact tag,
+      # leaves the moving one and fails.
       - name: Install cosign
+        continue-on-error: true
         uses: sigstore/cosign-installer@v3
 
       - name: Tag the actions of the accepted release

@@ -448,11 +448,13 @@ func TestTheActionsTagNeverMovesToAWithdrawnRelease(t *testing.T) {
 
 	for _, tc := range []struct {
 		name, mark, says string
+		elsewhere        bool
 		moves, fails     bool
 	}{
 		{name: "the channel names it", mark: "echo " + actionsRelease, says: "actions/v0 names", moves: true},
 		{name: "it was withdrawn", mark: "echo v0.91.0", says: "The stable channel names v0.91.0, not " + actionsRelease},
 		{name: "the channel could not be read", mark: "echo v0.91.0\nexit 1", says: "could not be read", fails: true},
+		{name: "nor read once v0 names another", mark: "exit 1", elsewhere: true, says: "could not be read", fails: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -460,6 +462,10 @@ func TestTheActionsTagNeverMovesToAWithdrawnRelease(t *testing.T) {
 			f := newActionsFixture(t)
 			before := strings.TrimSpace(gitOutput(t, f.repo, "commit-tree", "-m", "the release before", actionsRelease+"^{tree}"))
 			fixtureGit(t, f.repo, "push", "--quiet", "origin", before+":refs/tags/actions/v0")
+
+			if tc.elsewhere {
+				fixtureGit(t, f.repo, "push", "--quiet", "--force", "origin", before+":refs/tags/v0")
+			}
 
 			body, err := os.ReadFile("publish-actions-tag.sh")
 			if err != nil {

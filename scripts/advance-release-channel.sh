@@ -94,7 +94,7 @@ for attempt in 1 2 3 4 5; do
 		git fetch --quiet --no-tags origin "+refs/heads/$branch:refs/billet/$branch"
 		tip=$(git rev-parse --verify "refs/billet/$branch^{commit}")
 		listing=$(git ls-tree --name-only "$tip")
-		if grep -qx withdrawn.tsv <<<"$listing"; then
+		if [[ $'\n'$listing$'\n' == *$'\n'withdrawn.tsv$'\n'* ]]; then
 			git show "$tip:withdrawn.tsv" >"$work/withdrawn"
 			gone=$(awk -F '\t' -v c="$channel" -v t="$tag" \
 				'$1 == c && $2 == t { found = 1 } END { print found + 0 }' "$work/withdrawn")

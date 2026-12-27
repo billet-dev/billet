@@ -92,7 +92,7 @@ named=$(jq -er '.tag | strings' "$work/current.json") ||
 # read is not an empty record.
 listing=$(git ls-tree --name-only "$tip") || fail "could not list the $branch branch"
 : >"$work/withdrawn"
-if grep -qx withdrawn.tsv <<<"$listing"; then
+if [[ $'\n'$listing$'\n' == *$'\n'withdrawn.tsv$'\n'* ]]; then
 	git show "$tip:withdrawn.tsv" >"$work/withdrawn"
 fi
 gone=$(awk -F '\t' -v c="$channel" -v t="$good" \

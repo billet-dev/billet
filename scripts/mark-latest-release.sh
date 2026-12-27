@@ -40,7 +40,7 @@ read_named() {
 	named=$(jq -er --arg c "$channel" 'select(.channel == $c) | .tag | strings' "$work/latest.json") || return 1
 
 	listing=$(git ls-tree --name-only "$tip") || return 1
-	if grep -qx withdrawn.tsv <<<"$listing"; then
+	if [[ $'\n'$listing$'\n' == *$'\n'withdrawn.tsv$'\n'* ]]; then
 		git show "$tip:withdrawn.tsv" >"$work/withdrawn" || return 1
 		gone=$(awk -F '\t' -v c="$channel" -v t="$named" \
 			'$1 == c && $2 == t { found = 1 } END { print found + 0 }' "$work/withdrawn") || return 1
