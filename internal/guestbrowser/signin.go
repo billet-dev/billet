@@ -90,6 +90,8 @@ type signIn struct {
 type credential struct {
 	origin, realm  string
 	user, password string
+	// by is the viewer who typed it: it is forgotten with them.
+	by *viewer
 	// until is when it is given no more, and spent that it was given.
 	until time.Time
 	spent bool
@@ -107,6 +109,10 @@ type signInCall struct {
 	params          map[string]any
 	// of is the page whose session holds a request until this is delivered.
 	of *signIns
+	// still is asked as this is written, when it is not nil: a person's answer is theirs until then.
+	// otherwise is what is sent when it says no, if anything is.
+	still     func() bool
+	otherwise func() (signInCall, bool)
 }
 
 // signInsOfLocked is the page session is of: its own session, or one of the engine's on it.
@@ -328,7 +334,7 @@ func (h *hub) deliver(ctx context.Context, c signInCall) error {
 	for range signInTries {
 		turn := false
 		cctx, cancel := context.WithTimeout(ctx, inputCallBound)
-		err = h.cdp.CallIf(cctx, func() bool { turn = true; return true }, c.session, c.method, c.params, nil)
+		err = h.cdp.CallIf(cctx, func() bool { turn = true; return c.still == nil || c.still() }, c.session, c.method, c.params, nil)
 
 		cancel()
 
@@ -339,7 +345,22 @@ func (h *hub) deliver(ctx context.Context, c signInCall) error {
 		}
 	}
 
+	if errors.Is(err, errCDPNotSent) && c.otherwise != nil {
+		if next, ok := c.otherwise(); ok {
+			return h.deliver(ctx, next)
+		}
+	}
+
 	return err
+}
+
+// forgetSignInsLocked forgets what v typed and no challenge has been given.
+func (h *hub) forgetSignInsLocked(v *viewer) {
+	for _, s := range h.signIns {
+		if g := s.given; g != nil && g.by == v {
+			g.user, g.password, s.given = "", "", nil
+		}
+	}
 }
 
 // signInSessionGone is one of the engine's sign-in sessions gone, and the sign-ins it held with it:
@@ -436,36 +457,50 @@ func (h *hub) challenged(session string, params json.RawMessage) (signInCall, bo
 	})
 	again := s.tried == p.RequestID
 
+	// asked has a person asked, and answers the command the request needs meanwhile, if one.
+	asked := func() (signInCall, bool) {
+		h.dropAsksLocked(s, func(a *signIn) bool { return a.frame == p.FrameID })
+
+		if len(s.asks) >= maxSignIns {
+			return answer(cancel)
+		}
+
+		h.dialogs++
+		s.asks = append(s.asks, &signIn{id: h.dialogs, origin: p.Challenge.Origin, realm: p.Challenge.Realm,
+			frame: p.FrameID, again: again, main: main, shown: !main, session: session, request: p.RequestID,
+			address: withoutFragment(p.Request.URL)})
+
+		if main {
+			return answer(cancel)
+		}
+
+		h.tellDialogLocked()
+
+		return signInCall{}, false
+	}
+
 	if g := s.given; main && g != nil {
 		s.given = nil
 
-		if !again && g.origin == p.Challenge.Origin && g.realm == p.Challenge.Realm && time.Now().Before(g.until) {
+		if !again && g.origin == p.Challenge.Origin && g.realm == p.Challenge.Realm && time.Now().Before(g.until) && !g.by.over() {
 			s.tried = p.RequestID
 			with := provide(g.user, g.password)
 			g.user, g.password, g.spent = "", "", true
 
-			return answer(with)
+			call := s.reply(session, p.RequestID, with)
+			call.still = func() bool { return !g.by.over() }
+			call.otherwise = func() (signInCall, bool) {
+				h.mu.Lock()
+				defer h.mu.Unlock()
+
+				return asked()
+			}
+
+			return call, true
 		}
 	}
 
-	h.dropAsksLocked(s, func(a *signIn) bool { return a.frame == p.FrameID })
-
-	if len(s.asks) >= maxSignIns {
-		return answer(cancel)
-	}
-
-	h.dialogs++
-	s.asks = append(s.asks, &signIn{id: h.dialogs, origin: p.Challenge.Origin, realm: p.Challenge.Realm,
-		frame: p.FrameID, again: again, main: main, shown: !main, session: session, request: p.RequestID,
-		address: withoutFragment(p.Request.URL)})
-
-	if main {
-		return answer(cancel)
-	}
-
-	h.tellDialogLocked()
-
-	return signInCall{}, false
+	return asked()
 }
 
 // reply is the command that answers request on session with with, on its way until it is delivered.
@@ -559,20 +594,32 @@ func (h *hub) answerSignIn(ctx context.Context, v *viewer, a dialogAnswer) bool 
 		return false
 	}
 
-	// ANSWERED ONCE, whatever becomes of it.
 	s := h.signIns[p.target]
-	h.dropAsksLocked(s, func(o *signIn) bool { return o == ask })
+	take := h.taking(v, s, ask)
 
 	switch {
 	case !ask.main:
 		with := map[string]any{"response": "CancelAuth"}
 
 		if *a.Accept {
-			s.tried = ask.request
 			with = provide(a.User, a.Password)
 		}
 
 		call := s.reply(ask.session, ask.request, with)
+		call.still = func() bool {
+			h.mu.Lock()
+			defer h.mu.Unlock()
+
+			if !take() {
+				return false
+			}
+
+			if *a.Accept {
+				s.tried = ask.request
+			}
+
+			return true
+		}
 		h.mu.Unlock()
 
 		if h.deliver(ctx, call) != nil {
@@ -580,21 +627,48 @@ func (h *hub) answerSignIn(ctx context.Context, v *viewer, a dialogAnswer) bool 
 		}
 	case *a.Accept:
 		h.mu.Unlock()
-		h.reloadSignedIn(ctx, p.session, s, ask, a)
+		h.reloadSignedIn(ctx, p.session, s, ask, given(v, ask, a), take)
 	default:
+		_ = take()
 		h.mu.Unlock()
 	}
 
 	return true
 }
 
+// taking is asked under the hub's lock as v's answer to ask is written, and says whether it may be. THE
+// ASK STAYS OPEN UNTIL THEN, so one whose viewer went first is asked of whoever holds the input next;
+// written, it was answered once, whatever becomes of it.
+func (h *hub) taking(v *viewer, s *signIns, ask *signIn) func() bool {
+	taken := false
+
+	return func() bool {
+		if v.over() || h.holder != v || !taken && !slices.Contains(s.asks, ask) {
+			return false
+		}
+
+		if !taken {
+			taken = true
+			h.dropAsksLocked(s, func(o *signIn) bool { return o == ask })
+		}
+
+		return true
+	}
+}
+
+// given is what v answered ask with, for its reload's challenge.
+func given(v *viewer, ask *signIn, a dialogAnswer) *credential {
+	return &credential{origin: ask.origin, realm: ask.realm, user: a.User, password: a.Password, by: v}
+}
+
 // signInNotDelivered says so, and names neither the site nor what a person typed.
 func (h *hub) signInNotDelivered() { h.log.Info("a sign-in's answer was not delivered") }
 
-// reloadSignedIn loads the 401 page ask was asked over again, in session, and has a for the challenge
-// that makes. THAT PAGE ALONE IS RELOADED, never one that took its place.
-func (h *hub) reloadSignedIn(ctx context.Context, session string, s *signIns, ask *signIn, a dialogAnswer) {
-	given := &credential{origin: ask.origin, realm: ask.realm, user: a.User, password: a.Password}
+// reloadSignedIn loads the 401 page ask was asked over again, in session, and has given for the
+// challenge that makes, once take says so. THAT PAGE ALONE IS RELOADED, never one that took its place.
+func (h *hub) reloadSignedIn(ctx context.Context, session string, s *signIns, ask *signIn, given *credential,
+	take func() bool,
+) {
 	forget := func() {
 		h.mu.Lock()
 		defer h.mu.Unlock()
@@ -613,7 +687,7 @@ func (h *hub) reloadSignedIn(ctx context.Context, session string, s *signIns, as
 		if given.spent || !slices.ContainsFunc(h.pages, func(q livePage) bool {
 			// A PAGE COMMITTED BEFORE IT WAS LISTED has no document named: Chrome's own check decides.
 			return q.session == session && (q.loader == ask.loader || q.loader == "")
-		}) {
+		}) || !take() {
 			return false
 		}
 

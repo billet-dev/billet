@@ -41,6 +41,8 @@ type fakeCaller struct {
 	started chan string
 	// unwritten is how many times more a command's turn to be written never comes.
 	unwritten map[string]int
+	// before is called as a command written only if something still holds gets its turn.
+	before func(method string)
 }
 
 func (f *fakeCaller) Call(_ context.Context, session, method string, params, result any) error {
@@ -84,6 +86,7 @@ func (f *fakeCaller) CallIf(ctx context.Context, still func() bool, session, met
 	gate := f.hold[method]
 	started := f.started
 	never := f.unwritten[method] > 0
+	before := f.before
 
 	if never {
 		f.unwritten[method]--
@@ -100,6 +103,10 @@ func (f *fakeCaller) CallIf(ctx context.Context, still func() bool, session, met
 		}
 
 		<-gate
+	}
+
+	if before != nil {
+		before(method)
 	}
 
 	if still != nil && !still() {

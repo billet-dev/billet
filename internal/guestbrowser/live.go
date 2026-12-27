@@ -214,6 +214,16 @@ func newViewer(input bool) *viewer {
 
 func (v *viewer) end() { v.once.Do(func() { close(v.done) }) }
 
+// over says whether v has ended, though the hub may not have been left yet.
+func (v *viewer) over() bool {
+	select {
+	case <-v.done:
+		return true
+	default:
+		return false
+	}
+}
+
 // latest leaves msg as the one waiting in slot, replacing any not yet written. Only
 // the hub sends, under its lock, so nothing races it to the slot.
 func latest(slot chan []byte, msg []byte) {
@@ -1099,6 +1109,7 @@ func (h *hub) removeLocked(v *viewer) {
 		h.holder = nil
 	}
 
+	h.forgetSignInsLocked(v)
 	v.end()
 }
 
