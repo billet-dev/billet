@@ -12,6 +12,7 @@ The failure mode of this system is a job that queues rather than an error. Start
 | the runner group grants no repository | a group with selected visibility and an empty repository list routes nothing and reports nothing; `billet check` refuses it, and a REST `PATCH` that sets visibility without re-sending repository ids clears the list | grant the repository in the group |
 | the workflow is not on the group's allowlist | the allowlist includes the ref, so `…/ci.yml@refs/heads/main` does not match a run on another branch | add the exact workflow identity |
 | `billet server` refuses to start: `a scale set billet created and no tier declares would take jobs a declared tier answers to` | billet created a scale set under that name earlier, in another runner group of the same target, on a repository of an organization target, or on the organization of a repository target, and no tier declares it any more; GitHub can give the tier's jobs to it, and nothing polls it, so they would wait there | run the `billet teardown` the message names, then start again |
+| jobs stay queued while their tier has room and nothing is logged for it | read the tier's last `telling GitHub how many jobs this tier can run` line, which the server logs at its first poll and whenever the number or its `reason=` changes. A reason that begins `its ceiling` means billet is asking for work; if `billet_listener_poll_seconds_count` also goes on rising for the tier, GitHub is answering and has assigned nothing. That was seen for 13 minutes after a restart on 2026-12-25, with GitHub's status page showing no incident ([#2629](https://github.com/billet-dev/billet/issues/2629)). Any other reason says why billet asks for nothing new, whatever the number: a seal, a drain, an admission state it could not read, or `billet server --dry-run`. The line's `github_last_said_` counts are from GitHub's last message, which can be old | where billet is asking, wait; that time GitHub assigned them as a push queued more jobs on the tier. Otherwise end what the reason names |
 | old queued runs pile up | a backlog of runs that were never assignable keeps new dispatches queued | cancel them and dispatch fresh |
 | the tier lists codebuild and names a `site` | a sited tier is confined to hosts at that site and a CodeBuild node declares none, so the tier advertises 0 with everything healthy | config load now refuses this; remove the `site` |
 | a job aimed at a stopped host waits minutes | a node that died is forgotten only by silence, about four and a half minutes; a node that stopped cleanly withdraws at once | wait, or stop nodes cleanly |
@@ -27,8 +28,8 @@ The failure mode of this system is a job that queues rather than an error. Start
 | `tiers[N].target is required` at load | the config declares several targets and a tier names none | set `target` on every tier; with one target it defaults |
 | `trust: trusted` (or `runner_group`, `workflows`, `intercept`) refused under a repository target | a repository has no runner groups, so no trusted pool can exist there | make the tier untrusted on a backend that admits it, or serve an organization target instead |
 | a node's trusted-runner-group check is refused naming wire version 21 | the node predates version 21 and the plane serves several targets, so an untargeted request cannot say which owner's group it means | upgrade the node; a one-target plane answers an older node as before |
-| on a deployment with several targets, a runner of a tier the config no longer declares cannot be removed or recovered (`names GitHub target ""`) | the runner was minted by a billet older than the one that records each runner's owner, so the plane resolves its credential through the tier catalogue, and a removed tier names no target. A runner minted since is removed and recovered on the owner it was registered on, whatever the catalogue says | declare the tier again until its runners are gone, or release the quarantined lease with `billet leases release --force` once the runner is proved gone on GitHub |
-| a runner cannot be removed or recovered because it `was registered on GitHub target "…", which this control plane has no credential for` | the target the runner was minted on was removed from the config, so its App's credential is gone, and billet never removes a runner through another owner's App | declare the target again (its App and key) until its runners are gone, or release the quarantined lease with `billet leases release --force` once the runner is proved gone on GitHub |
+| on a deployment with several targets, a runner of a tier the config no longer declares cannot be removed or recovered (`names GitHub target ""`) | the runner was minted by a billet older than the one that records each runner's owner, so the plane resolves its credential through the tier catalogue, and a removed tier names no target. A runner minted since is removed and recovered on the owner it was registered on, whatever the catalogue says | declare the tier again, on the organization or repository that minted the runner, until its runners are gone, or, once the organization or repository it was registered on no longer lists the runner and its container or VM has ended, release the quarantined lease with `billet leases release --force` ([Before you force a release](#before-you-force-a-release)) |
+| a runner cannot be removed or recovered because it `was registered on GitHub target "…", which this control plane has no credential for` | the target the runner was minted on was removed from the config, so its App's credential is gone, and billet never removes a runner through another owner's App | declare the target again (its App and key) until its runners are gone, or, once the organization or repository it was registered on no longer lists the runner and its container or VM has ended, release the quarantined lease with `billet leases release --force` ([Before you force a release](#before-you-force-a-release)) |
 | a runner cannot be removed or recovered because its owner is one that `2 of this control plane's targets serve` | two targets name the same GitHub owner and the runner's tier is gone, so nothing says whose credential removes it | declare the tier again on the target that minted it, or give the owner one target |
 | `another billet process is this deployment's controller` | a second control plane on the same deployment; on PostgreSQL, another host holds the claim | stop one, or set `server.controllers: active-passive` on both if a standby was intended |
 | `this process is no longer this deployment's controller` | the controller's database session ended and a successor claimed; the old one refuses its next write and exits without destroying anything | expected under a partition or failover; the successor re-adopts the jobs |
@@ -79,11 +80,66 @@ The failure mode of this system is a job that queues rather than an error. Start
 
 | Symptom | Cause | Fix |
 |---|---|---|
-| `billet leases held` shows a lease in `quarantine` | its holder stopped heartbeating while something was running behind it; the capacity stays charged until the host reports | it resolves on the host's next sweep; `billet leases release --force` records your assertion instead |
-| a lease in `teardown` for minutes on EC2 | `TerminateInstances` returns when the request is accepted, not when the machine stops | wait; a wedged one can be forced without stopping the node |
-| a lease in `custody` with a live holder | compute billet adopted after a restart, or an ambiguous launch | `billet leases release --force` goes through the holder |
+| `billet leases held` shows a lease in `quarantine` | its holder stopped heartbeating while something was running behind it; the capacity stays charged until the host reports | it resolves once the host's node is back and reports, or its job ends there. For a host that is never coming back, `billet leases release --force`, only once the machine that ran the job has ended ([Before you force a release](#before-you-force-a-release)) |
+| a lease in `teardown` for minutes on EC2 | `TerminateInstances` returns when the request is accepted, not when the machine stops | wait. For one that stays, look in AWS: once its instance shows as terminated, `billet leases release --force` gives the capacity back without stopping the node |
+| a lease in `custody` with a live holder | compute billet adopted after a restart, or an ambiguous launch | its job may still be running: let it finish. Once its container or VM has ended and the lease is still held, `billet leases release --force`, which goes through the holder and ends no machine ([Before you force a release](#before-you-force-a-release)) |
 | `billet drain --wait` never proves clear | a host is off, decommissioned by force, or on a protocol too old to be asked | `billet nodes decommission`, or `--without-compute-proof`, which prints a different conclusion |
 | a CodeBuild registration path shows as unswept | a node registered before wire version 18, or changed its path | upgrade the node; remove the old path's parameters by hand |
+
+### Before you force a release
+
+**First check that the machine that ran the job has ended.** `billet leases release <lease> --force` gives the job's capacity back on your word alone and ends no machine. If the job is still running, a second job can be started in the same room, and the node ends the first one when it next finds it without a lease, in the middle of its work. If that node never returns, a cloud machine simply runs on.
+
+**If the host is up or coming back, do not force.** Start its node and let it settle the lease: it knows what still runs there. Leave the lease held through a repair, an upgrade or a reboot.
+
+Force only when you can say one of these:
+
+- **Docker, Firecracker or Tart: the host is gone for good.** It was scrapped or reinstalled, or its own instance is terminated. A host that only stopped answering is not gone.
+- **EC2: the job's instance shows as terminated.** The job runs beside the host and can outlive it, so losing the host proves nothing. The instance's `Name` tag is `billet-<lease>`.
+- **CodeBuild: the job's build has ended.** It can outlive the host too. Its environment has `BILLET_INSTANCE_NAME` set to `billet-<lease>`; if several builds have that, every one of them has ended.
+- **The host is up, but its node cannot settle the lease**, as when nobody can remove the runner from GitHub any more: you found that very container or VM, `billet-<lease>`, and removed it yourself. An EC2 instance that is only stopped can start again: terminate it.
+
+**An empty list proves nothing**, nor does an error or a command that does not answer: the machine may still be starting, or you may be looking in the wrong place. `billet leases` names the node, and `billet jobs show <lease>` the backend, if it was recorded. If you cannot tell, leave the lease held. Held capacity comes back later; a job that was ended does not.
+
+What the command does depends on the lease's state in `billet leases`:
+
+- **`quarantine`:** the capacity is given back at once, even if the host is up.
+- **`custody` or `teardown`:** the command only asks the node process that holds the lease. That process takes the runner off GitHub and gives the capacity back, without ending the machine. If it is gone, the lease becomes `quarantine` within a few minutes: check again that the machine has ended, then run the command again.
+
+### A host that stopped answering
+
+A host can stop answering and still look alive: its Docker hangs, say, while its node process goes on renewing leases, so the control plane never drops it. A tier waiting for that host launches nothing until it answers.
+
+- **Signs:** jobs queue for one tier while others run, `billet status` shows that tier's advertisement as minutes old, and the control plane logs `could not retire an idle pool member; its capacity stays held` again and again, with an `error` that says a command to the host timed out. The same line with an error from GitHub is not this.
+- **Not always a fault:** a healthy host busy ending many jobs at once can also be slow to answer. Look at its node's log first; if it is still finishing work, leave it.
+
+**If the host is stuck, stop its node.** The jobs it runs go on. Not while an upgrade, a converge or an uninstall of that host is running, or while `/run/billet-node-drain` exists: those stop the node themselves, and may need its jobs to end first. What to run depends on `node.stop` in the host's `billet.yaml`, so read it first. These are for Linux, as root on that host.
+
+**With `drain`, the default, and always so for Docker:**
+
+```bash
+systemctl stop --no-block billet-node
+sleep 60
+systemctl kill -s TERM --kill-whom=main billet-node
+sleep 10
+systemctl is-active billet-node
+```
+
+The first signal alone waits for every running job, and the node counts as present all that time. The second ends the wait, and the node logs `They are LEFT RUNNING`. It also cancels a launch still under way, which the minute between them lets finish. The last command should say `inactive`; if it says `deactivating`, wait and ask again.
+
+**With `handoff`, for Firecracker, EC2 and CodeBuild:**
+
+```bash
+systemctl stop --no-block billet-node
+sleep 60
+systemctl is-active billet-node
+```
+
+One signal is normally enough: the node leaves its jobs running, logs `handing over to the next node process`, and exits once any launch it had begun is finished. If it still says `deactivating`, read the node's log: it may be finishing a launch, or waiting for its jobs because it could not tell the control plane it was leaving. `systemctl kill -s TERM --kill-whom=main billet-node` ends either wait. It cancels such a launch and leaves the running jobs running. Wait for `inactive` before you go on.
+
+**Then repair what was stuck** and run `systemctl start billet-node`. The node adopts the jobs still running and clears up after any that finished while it was away. Do not force its leases meanwhile, whatever their state: its jobs are still running.
+
+Both blocks were run as printed on 2026-12-27, each on a Docker host with a frozen Docker and a job running on GitHub: the node was `inactive` at the end of the block, the job went on, and it ended green after the repair. Docker takes only `drain`, so the `handoff` run used a test build that allows it there. Neither was tried on a stuck Firecracker host, and no steps have been tried for a Mac, whose node is a launch agent.
 
 ## Something looks wrong in the cache
 

@@ -732,6 +732,10 @@ func (s *ServerConfig) validatePostgresState() []error {
 // underscores between slashes. An ARN or a connection string is neither.
 var ssmParameterPath = regexp.MustCompile(`^(/[A-Za-z0-9_.-]+)+$`)
 
+// Validate refuses a region or a name AWS could not take, and quotes neither: what was written in
+// their place may be the connection string.
+func (p *DSNParameterConfig) Validate() error { return errors.Join(p.validate()...) }
+
 // validate quotes neither value whole: a connection string written here by mistake would be
 // printed with its password.
 func (p *DSNParameterConfig) validate() []error {

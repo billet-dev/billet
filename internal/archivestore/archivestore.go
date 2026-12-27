@@ -44,6 +44,7 @@ import (
 	"github.com/billet-dev/billet/internal/awssig"
 	"github.com/billet-dev/billet/internal/config"
 	"github.com/billet-dev/billet/internal/deployarchive"
+	"github.com/billet-dev/billet/internal/httptransport"
 )
 
 // MaxObject bounds what this package will read into memory.
@@ -148,7 +149,8 @@ func NewS3(cfg config.BackupS3Config, creds CredentialSource) (*S3, error) {
 		cfg:   cfg,
 		creds: creds,
 		http: &http.Client{
-			Timeout: requestTimeout,
+			Transport: httptransport.Shared(),
+			Timeout:   requestTimeout,
 			// A REDIRECT IS NOT FOLLOWED. The signature covers the host, so a
 			// followed redirect either fails to authenticate or sends a credential
 			// somewhere billet did not sign for; S3's own wrong-region answer is a

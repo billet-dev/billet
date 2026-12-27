@@ -97,8 +97,10 @@
 # needrestart exclusion, so nothing is installed on a host the converge then refuses, and
 # before the backup a moving pin takes (in main.yml right after it), which copies a
 # PostgreSQL ledger with the client it installs.
-# ceph-named.yml (#2398) is the last of the read-only refusals every route makes: it
+# ceph-named.yml (#2398) is a read-only refusal every route makes: it
 # compares what ceph.conf names with the declared cluster, before the first write.
+# ledger-parameter.yml (#2587) follows it and is read-only too: it reads the ledger's
+# parameter as root, so a host that could not read it later is refused before the first write.
 - name: Require the ordinary imports to retain their order
   ansible.builtin.assert:
     that:
@@ -107,7 +109,7 @@
         ['effective-config.yml', 'service-account.yml', 'upgrade-inspect.yml', 'ledger-mount-name.yml',
          'upgrade-recover.yml', 'upgrade-fresh-converge.yml', 'validate-interpreted-inputs.yml', 'gateway-decide.yml',
          'network-disable.yml',
-         'root-pool-check.yml', 'ceph-named.yml', 'retirement-node-preflight.yml', 'needrestart.yml', 'server-environment.yml',
+         'root-pool-check.yml', 'ceph-named.yml', 'ledger-parameter.yml', 'retirement-node-preflight.yml', 'needrestart.yml', 'server-environment.yml',
          'postgresql-client.yml',
          'guest-disks.yml',
          'registry-mirrors-fetch.yml',
