@@ -32,20 +32,25 @@ Its jobs run on while billet is stopped, so read this before you touch the host.
 
 **First, if the host runs only a node and its new release crashes or does not start, put the old release back.** It is the quickest safe way out, and a node has no ledger, so nothing is lost. **Do not do this on a host that also runs the control plane**: both use the same binary, and the old one cannot open the ledger the new one migrated. Recover that host's control plane instead, starting at [Which case is it](#which-case-is-it).
 
-Do not stop the node first. Put the old binary in place, then restart. `right` comes from [the block above](#name-the-upgrade-that-failed), and nothing is touched if it fails, if the host also runs a control plane, or if the old binary is already in place:
+Do not stop the node first. Put the old binary in place, then restart. `right` comes from [the block above](#name-the-upgrade-that-failed), and nothing is touched if it fails or if the host also runs a control plane:
 
 ```
 (
   set -eu
   right
   if systemctl is-enabled --quiet billet-server; then echo "this host runs a control plane"; exit 1; fi
-  billet version | grep "^billet $FAILED "
-  install -m 0755 -o root -g root "$R/preserved/billet" /usr/bin/.billet.back
-  mv /usr/bin/.billet.back /usr/bin/billet
-  systemctl restart billet-node
-  billet version
+  if billet version | grep "^billet $FAILED "; then
+    install -m 0755 -o root -g root "$R/preserved/billet" /usr/bin/.billet.back
+    mv /usr/bin/.billet.back /usr/bin/billet
+  fi
+  billet version | grep "^billet $OLD "
+  PID=$(systemctl show -p MainPID --value billet-node)
+  cmp -s "/proc/$PID/exe" /usr/bin/billet || systemctl restart billet-node
+  echo "done"
 )
 ```
+
+If it does not end with `done`, or your connection drops, paste both blocks again. It carries on from where it stopped, and does not restart a node that already runs the old release.
 
 Then check that the process running now took the jobs over, since a running service does not prove it:
 
@@ -120,7 +125,7 @@ sudo -u billet billet rollout abort --reason "<failed release> does not start" -
 
 The abort ends the decision, not the machines: a host already on the new release stays there, and one that has already begun its upgrade finishes it. Nothing automatic starts that release again while this ledger holds the abort. If the abort is refused because an upgrade still holds the ledger, run it after `--resume` instead.
 
-**If no rollout is open, nothing records that you gave the release up, and the control plane can start it again by itself.** That is so when its rollout had completed, and when you started the upgrade by hand. Turn automatic updates off in the control plane's `/etc/billet/billet.yaml` until a release with the fix is out:
+**If no rollout is open, nothing records that you gave the release up, and the control plane can start it again by itself.** That is so when its rollout had completed, and when you started the upgrade by hand. A rollout completes as soon as its last node has registered on the new release, even if that node crashes a moment later. The control plane looks for a release to start once an hour, so do not leave this for later. Turn automatic updates off in the control plane's `/etc/billet/billet.yaml` until a release with the fix is out:
 
 ```
 release:
