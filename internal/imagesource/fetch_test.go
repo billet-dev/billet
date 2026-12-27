@@ -456,7 +456,7 @@ func TestResolveDefaultSourceSurfacesChannelFailures(t *testing.T) {
 		channelURL:    srv.URL,
 		channelPolicy: &Policy{Required: false},
 		official:      true,
-	}}
+	}, backoff: time.Millisecond}
 	if err := client.Resolve(t.Context()); err == nil || !strings.Contains(err.Error(), "429") {
 		t.Fatalf("channel failure returned %v", err)
 	}
@@ -469,7 +469,7 @@ func TestFetchSurfacesAServerError(t *testing.T) {
 
 	t.Cleanup(srv.Close)
 
-	c := &Client{HTTP: srv.Client(), Source: Source{BaseURL: srv.URL}}
+	c := &Client{HTTP: srv.Client(), Source: Source{BaseURL: srv.URL}, backoff: time.Millisecond}
 
 	_, err := c.Manifest(t.Context(), Policy{})
 	if err == nil {

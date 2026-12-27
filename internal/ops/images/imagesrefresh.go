@@ -207,11 +207,57 @@ func refreshFirecrackerImages(ctx context.Context, env cli.Env, cfg *config.Conf
 	return errors.Join(append(problems, followChannel(ctx, env, store, cfg, cfgPath, configured, keep, dryRun))...)
 }
 
+// channelWaits is how long a refresh waits before it asks a channel that could not be served again. Its
+// next run is a day away, and the channel answered 503 at three nights' runs in a row (#2622).
+//
+// SHORT ENOUGH FOR THE SLOWEST PULL MEASURED, seventy minutes (#1577), to follow them inside the unit's
+// two-hour TimeoutStartSec, though every try hangs to its bound. A pull slower still is ended there, as one
+// that never waited can be. No lock is held while a refresh waits, so nothing else on the host waits for it.
+var channelWaits = []time.Duration{5 * time.Minute, 15 * time.Minute}
+
+// awaitImageManifest is fetchImageManifest, asked again after each of channelWaits while the source cannot
+// serve it. What the source did say (no image, a refusal, a signature that does not hold) is final, and a
+// dry run, which a person waits on, is asked once.
+func awaitImageManifest(ctx context.Context, env cli.Env, cfg *config.Config, dryRun bool,
+) (*imagesource.Manifest, error) {
+	manifest, err := fetchImageManifest(ctx, env, cfg)
+	if dryRun {
+		return manifest, err
+	}
+
+	for _, wait := range channelWaits {
+		if !errors.Is(err, imagesource.ErrUnavailable) {
+			return manifest, err
+		}
+
+		fmt.Fprintf(env.Stdout, "the guest image's channel could not be read, and is asked again in %s: %v\n", wait, err)
+
+		timer := time.NewTimer(wait)
+
+		select {
+		case <-ctx.Done():
+			timer.Stop()
+
+			return nil, err
+		case <-timer.C:
+		}
+
+		// BOTH MAY BE READY, and asking under an ended context would lose what failed.
+		if ctx.Err() != nil {
+			return nil, err
+		}
+
+		manifest, err = fetchImageManifest(ctx, env, cfg)
+	}
+
+	return manifest, err
+}
+
 // followChannel pulls each configured image the channel has moved past, and reaps after it.
 func followChannel(ctx context.Context, env cli.Env, store refreshStore, cfg *config.Config, cfgPath string,
 	configured []string, keep int, dryRun bool,
 ) error {
-	manifest, err := fetchImageManifest(ctx, env, cfg)
+	manifest, err := awaitImageManifest(ctx, env, cfg, dryRun)
 	if errors.Is(err, imagesource.ErrNoImageForMachine) {
 		// FINAL UNTIL THE CHANNEL MOVES, and no fault of this host's: the signed
 		// channel says its release carries no image for this machine.

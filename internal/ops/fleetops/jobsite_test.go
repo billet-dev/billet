@@ -449,7 +449,7 @@ func TestLeasePicksExactlyTheJobsNamed(t *testing.T) {
 		{[]string{"nowhere"}, "", true, "could not tell whether lease nowhere started from"},
 	} {
 		q.Leases, q.Repo = tc.leases, tc.repo
-		_, err := selectSiteJobs(current, tc.partial, q)
+		_, err := selectSiteJobs(&statsFacts{current: current, partial: tc.partial}, q)
 		if err == nil || !strings.Contains(err.Error(), tc.want) {
 			t.Errorf("selectSiteJobs(%v, repo %q, partial %v) = %v, want it refused saying %q", tc.leases, tc.repo,
 				tc.partial, err, tc.want)
@@ -457,11 +457,11 @@ func TestLeasePicksExactlyTheJobsNamed(t *testing.T) {
 	}
 
 	q.Leases, q.Repo = []string{"a"}, ""
-	if sel, err := selectSiteJobs(current, true, q); err != nil || len(sel.listed) != 1 {
+	if sel, err := selectSiteJobs(&statsFacts{current: current, partial: true}, q); err != nil || len(sel.listed) != 1 {
 		t.Errorf("a lease a partial read holds is refused: %v", err)
 	}
 	q.Leases, q.Repo = []string{"a"}, "ACME/API"
-	if sel, err := selectSiteJobs(current, false, q); err != nil || len(sel.listed) != 1 {
+	if sel, err := selectSiteJobs(&statsFacts{current: current}, q); err != nil || len(sel.listed) != 1 {
 		t.Errorf("a lease of --repo in another case is refused: %v", err)
 	}
 }

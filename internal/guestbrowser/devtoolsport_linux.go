@@ -15,6 +15,8 @@ import (
 	"strconv"
 	"syscall"
 	"time"
+
+	"github.com/billet-dev/billet/internal/deadline"
 )
 
 // ephemeralPorts is where the kernel's ephemeral range begins in a MicroVM (ip_local_port_range
@@ -40,8 +42,8 @@ var targetID = regexp.MustCompile(`^[0-9A-F]{32}$`)
 // did not list the target the engine made over its pipe, or answered what is not Chrome's.
 var errPortUnproved = errors.New("guestbrowser: the DevTools listener is not proved the pipe's Chrome's")
 
-// errNotListening is a DevTools port nothing answers at yet: a connection refused, and nothing
-// else.
+// errNotListening is a DevTools port nothing has answered at yet: a connection refused, which is
+// asked again, or, once some were, one the bound ended before a word of an answer.
 var errNotListening = errors.New("guestbrowser: nothing answers at the DevTools port yet")
 
 // provePort proves the DevTools listener at the engine's fixed port is its pipe's own Chrome
@@ -49,7 +51,8 @@ var errNotListening = errors.New("guestbrowser: nothing answers at the DevTools 
 // the port, and the browser target's path is read there and held to the engine's grammar; the
 // host and port Chrome's answer names are never dialled. The target is closed whatever is found.
 // A port nothing answers at yet is asked again within the bound; anything else is
-// could-not-tell, refused.
+// could-not-tell, refused. ONE THAT ACCEPTS AND HAS NOT ANSWERED IS WAITED FOR as long: a first
+// start whose pages are still being fetched is slow and healthy (#2620).
 func (e *Engine) provePort(ctx context.Context, b *browser) error {
 	ctx, cancel := context.WithTimeout(ctx, e.firstStart(portFileBound))
 	defer cancel()
@@ -75,8 +78,12 @@ func (e *Engine) provePort(ctx context.Context, b *browser) error {
 	wait := time.NewTimer(verifyPoll)
 	defer wait.Stop()
 
+	var refused, heard bool
+
 	for {
-		path, err := devtoolsPath(ctx, e.cfg.DevToolsPort, created.TargetID)
+		path, answered, err := devtoolsPath(ctx, e.cfg.DevToolsPort, created.TargetID)
+		heard = heard || answered
+
 		if err == nil {
 			b.port, b.path = e.cfg.DevToolsPort, path
 
@@ -84,8 +91,10 @@ func (e *Engine) provePort(ctx context.Context, b *browser) error {
 		}
 
 		if !errors.Is(err, errNotListening) {
-			return err
+			return portFailure(err, refused, heard, deadline.Passed(ctx, time.Now()))
 		}
+
+		refused = true
 
 		wait.Reset(verifyPoll)
 
@@ -96,26 +105,44 @@ func (e *Engine) provePort(ctx context.Context, b *browser) error {
 		}
 
 		// PAST ITS BOUND, never asked again: a poll and the bound can fire together.
-		if deadline, ok := ctx.Deadline(); ok && !time.Now().Before(deadline) {
-			return fmt.Errorf("%w: %w", err, context.DeadlineExceeded)
+		if ended := deadline.Passed(ctx, time.Now()); ended != nil {
+			return fmt.Errorf("%w: %w", err, ended)
 		}
 	}
 }
 
-// devtoolsClient asks Chrome's DevTools listener on the loopback, following no redirect.
-var devtoolsClient = &http.Client{Transport: chromeTransport, CheckRedirect: func(*http.Request, []*http.Request) error {
-	return http.ErrUseLastResponse
-}}
+// portFailure is what err, which ended the proof, says of the port, given whether it had refused
+// connections, whether anything was ever heard from it, and what ended its bound (nil where nothing
+// did). THE BOUND ENDING A REQUEST IS NO ANSWER (#2620): a port that had only refused is still one
+// nothing answered at. A verdict on an answer stands, whenever it came.
+func portFailure(err error, refused, heard bool, ended error) error {
+	if refused && !heard && ended != nil && (deadline.Timeout(err) || errors.Is(err, context.Canceled)) {
+		return fmt.Errorf("%w: %w", errNotListening, ended)
+	}
+
+	return err
+}
+
+// devtoolsClient asks Chrome's DevTools listener on the loopback, following no redirect. IT
+// HAS NO BOUND OF ITS OWN, and its request's context ends the wait: chromeTransport's, the CDP proxy's, is shorter than what a
+// validation's start is given (Config.FirstStart), and refused a Chrome that was only slow.
+var devtoolsClient = &http.Client{
+	Transport: &http.Transport{DisableKeepAlives: true, Proxy: nil},
+	CheckRedirect: func(*http.Request, []*http.Request) error {
+		return http.ErrUseLastResponse
+	},
+}
 
 // devtoolsPath asks the listener at port for its targets and finds target among them, then for
-// its browser target's path, which it answers if it is of the engine's grammar.
-func devtoolsPath(ctx context.Context, port int, target string) (string, error) {
+// its browser target's path, which it answers if it is of the engine's grammar; and whether the
+// listener answered anything at all.
+func devtoolsPath(ctx context.Context, port int, target string) (string, bool, error) {
 	var targets []struct {
 		ID string `json:"id"`
 	}
 
-	if err := askDevTools(ctx, port, "/json/list", &targets); err != nil {
-		return "", err
+	if heard, err := askDevTools(ctx, port, "/json/list", &targets); err != nil {
+		return "", heard, err
 	}
 
 	if !slices.ContainsFunc(targets, func(t struct {
@@ -124,55 +151,55 @@ func devtoolsPath(ctx context.Context, port int, target string) (string, error) 
 	) bool {
 		return t.ID == target
 	}) {
-		return "", fmt.Errorf("%w: it lists no target the pipe made", errPortUnproved)
+		return "", true, fmt.Errorf("%w: it lists no target the pipe made", errPortUnproved)
 	}
 
 	var version struct {
 		WebSocketDebuggerURL string `json:"webSocketDebuggerUrl"`
 	}
 
-	if err := askDevTools(ctx, port, "/json/version", &version); err != nil {
-		return "", err
+	if _, err := askDevTools(ctx, port, "/json/version", &version); err != nil {
+		return "", true, err
 	}
 
 	// ONLY THE PATH: the host and port it names are never dialled.
 	u, err := url.Parse(version.WebSocketDebuggerURL)
 	if err != nil || !validBrowserPath(u.Path) {
-		return "", fmt.Errorf("%w: its browser target's path is not of the engine's grammar", errPortUnproved)
+		return "", true, fmt.Errorf("%w: its browser target's path is not of the engine's grammar", errPortUnproved)
 	}
 
-	return u.Path, nil
+	return u.Path, true, nil
 }
 
 // askDevTools reads what the listener at port answers at path into v: a connection refused is
 // errNotListening, asked again; any other failure to ask, and an answer that is not one JSON value
-// of its bound with status 200, is errPortUnproved, refused at once.
-func askDevTools(ctx context.Context, port int, path string, v any) error {
+// of its bound with status 200, is errPortUnproved, refused at once. It says whether an answer began.
+func askDevTools(ctx context.Context, port int, path string, v any) (bool, error) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, "http://127.0.0.1:"+strconv.Itoa(port)+path, http.NoBody)
 	if err != nil {
-		return err
+		return false, err
 	}
 
 	resp, err := devtoolsClient.Do(req)
 
 	switch {
 	case errors.Is(err, syscall.ECONNREFUSED):
-		return fmt.Errorf("%w: %w", errNotListening, err)
+		return false, fmt.Errorf("%w: %w", errNotListening, err)
 	case err != nil:
 		// ANYTHING BUT A REFUSAL is no port to ask again, whatever it was.
-		return fmt.Errorf("%w: %w", errPortUnproved, err)
+		return false, fmt.Errorf("%w: %w", errPortUnproved, err)
 	}
 
 	defer func() { _ = resp.Body.Close() }()
 
 	body, err := io.ReadAll(io.LimitReader(resp.Body, maxDevToolsAnswer+1))
 	if err != nil {
-		return err
+		return true, fmt.Errorf("%w: %w", errPortUnproved, err)
 	}
 
 	if resp.StatusCode != http.StatusOK || len(body) > maxDevToolsAnswer || json.Unmarshal(body, v) != nil {
-		return fmt.Errorf("%w: %s answered %d", errPortUnproved, path, resp.StatusCode)
+		return true, fmt.Errorf("%w: %s answered %d", errPortUnproved, path, resp.StatusCode)
 	}
 
-	return nil
+	return true, nil
 }

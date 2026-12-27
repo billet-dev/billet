@@ -49,6 +49,11 @@ var ErrNotFound = errors.New("imagesource: no such artifact at this source")
 // is the bytes being wrong, and asking again fetches the same wrong bytes.
 var ErrTransfer = errors.New("imagesource: the transfer failed")
 
+// ErrUnavailable is a small document the source could not serve at any try: it could not be
+// reached, its answer broke off, or it answered 5xx or 429. Never what an answer said, so it may
+// be worth asking for again later.
+var ErrUnavailable = errors.New("imagesource: the source could not serve it")
+
 // errForbidden is a source answering 403, which an S3 bucket the reader may not
 // list, or CloudFront in front of one, answers for a key that is not there: on
 // an operator's own source it is as good as a 404 for falling back, and on
@@ -87,6 +92,14 @@ type Client struct {
 	Stall time.Duration
 
 	verifyChannel func([]byte, []byte, Policy) error
+
+	// backoff is the wait before a small document's second try, doubling after it; zero is getBackoff.
+	backoff time.Duration
+	// attempt bounds one try at a small document, its body included; zero is getBound.
+	attempt time.Duration
+	// waiting, when set, is told a failed fetch has begun its wait to try again, so a test can cancel it
+	// there.
+	waiting func()
 
 	// channelArchitectures is what the resolved channel pointer said its release
 	// carries, and channelSaid whether it said: a pointer published before the
@@ -223,9 +236,16 @@ func (c *Client) Resolve(ctx context.Context) error {
 		verify = c.verifyChannel
 	}
 
+	// refused is what the pair before this one failed its verification on.
+	var refused error
+
 	for attempt := 1; attempt <= channelPairAttempts; attempt++ {
 		body, err = c.get(ctx, c.Source.channelURL, MaxChannelBytes)
 		if err != nil {
+			if refused != nil {
+				return unauthentic(refused, err)
+			}
+
 			return fmt.Errorf("imagesource: could not discover the current guest image: %w", err)
 		}
 
@@ -234,6 +254,10 @@ func (c *Client) Resolve(ctx context.Context) error {
 		if policy.Required {
 			signature, err = c.get(ctx, c.Source.channelBundleURL, MaxBundleBytes)
 			if err != nil {
+				if refused != nil {
+					return unauthentic(refused, err)
+				}
+
 				return fmt.Errorf("imagesource: could not authenticate the guest-image channel: %w", err)
 			}
 		}
@@ -243,6 +267,8 @@ func (c *Client) Resolve(ctx context.Context) error {
 		if attempt == channelPairAttempts {
 			return fmt.Errorf("imagesource: the guest-image channel is not authentic: %w", err)
 		}
+
+		refused = err
 	}
 
 	channel, err := ParseChannel(body, time.Now())
@@ -251,6 +277,13 @@ func (c *Client) Resolve(ctx context.Context) error {
 	}
 
 	return c.adoptChannel(channel.Tag, channel.Architectures)
+}
+
+// unauthentic is a channel whose pair failed its verification and could not be read again. Only the
+// refusal is wrapped: ErrUnavailable here would have it asked for later as if nothing had answered.
+func unauthentic(refused, again error) error {
+	return fmt.Errorf("imagesource: the guest-image channel is not authentic: %w (and asked for again: %s)",
+		refused, again.Error())
 }
 
 // Channel is what a guest channel pointer names.
@@ -437,30 +470,92 @@ func (c *Client) Manifest(ctx context.Context, p Policy) (*Manifest, error) {
 	return ParseManifest(body)
 }
 
-// get retrieves a small document whole, bounded.
+// getAttempts is how many times a small document is asked for, and getBackoff the wait before the second
+// try, doubling after it: releasesource's rule (#817). The guest-image channel answered one 503 on
+// 2026-12-25, and a host's refresh gave up until its timer's next run a day later (#2622).
+const (
+	getAttempts = 3
+	getBackoff  = time.Second
+)
+
+// getBound is how long one try may take, its body included: a check asks under a context with no deadline,
+// and a body that stops arriving would hold it for good.
+const getBound = 2 * time.Minute
+
+// get retrieves a small document whole, bounded, trying again after a transport failure, a body that
+// breaks off, a 5xx or a 429 while ctx allows. A 404, a 403 and any other answer are final.
 func (c *Client) get(ctx context.Context, url string, limit int64) ([]byte, error) {
+	wait := c.backoff
+	if wait == 0 {
+		wait = getBackoff
+	}
+
+	for attempt := 1; ; attempt++ {
+		body, retry, err := c.getOnce(ctx, url, limit)
+		if err == nil || !retry {
+			return body, err
+		}
+
+		if attempt == getAttempts {
+			return nil, fmt.Errorf("%w: %w", ErrUnavailable, err)
+		}
+
+		timer := time.NewTimer(wait)
+		if c.waiting != nil {
+			c.waiting()
+		}
+
+		select {
+		case <-ctx.Done():
+			timer.Stop()
+
+			return nil, err
+		case <-timer.C:
+		}
+
+		// BOTH MAY BE READY, and a try under an ended context would lose what failed.
+		if ctx.Err() != nil {
+			return nil, err
+		}
+
+		wait *= 2
+	}
+}
+
+// getOnce is one fetch, and whether its failure is worth another.
+func (c *Client) getOnce(asked context.Context, url string, limit int64) ([]byte, bool, error) {
+	bound := c.attempt
+	if bound == 0 {
+		bound = getBound
+	}
+
+	ctx, cancel := context.WithTimeout(asked, bound)
+	defer cancel()
+
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, http.NoBody)
 	if err != nil {
-		return nil, fmt.Errorf("imagesource: could not build a request for %s: %w", url, err)
+		return nil, false, fmt.Errorf("imagesource: could not build a request for %s: %w", url, err)
 	}
 
 	resp, err := c.httpClient().Do(req)
 	if err != nil {
-		return nil, fmt.Errorf("imagesource: could not reach %s: %w", url, WithoutSignedQuery(err))
+		// A REDIRECT THE CLIENT REFUSED comes with the answer that named it, and is refused as well again.
+		return nil, asked.Err() == nil && resp == nil, fmt.Errorf("imagesource: could not reach %s: %w", url, WithoutSignedQuery(err))
 	}
 
 	defer func() { _ = resp.Body.Close() }()
 
 	if resp.StatusCode == http.StatusNotFound {
-		return nil, fmt.Errorf("%w: %s", ErrNotFound, url)
+		return nil, false, fmt.Errorf("%w: %s", ErrNotFound, url)
 	}
 
 	if resp.StatusCode == http.StatusForbidden {
-		return nil, fmt.Errorf("%w: %s answered %s", errForbidden, url, resp.Status)
+		return nil, false, fmt.Errorf("%w: %s answered %s", errForbidden, url, resp.Status)
 	}
 
 	if resp.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("imagesource: %s answered %s", url, resp.Status)
+		return nil, resp.StatusCode >= http.StatusInternalServerError || resp.StatusCode == http.StatusTooManyRequests,
+			fmt.Errorf("imagesource: %s answered %s", url, resp.Status)
 	}
 
 	// LIMIT+1 SO THAT "EXACTLY AT THE LIMIT" AND "OVER IT" ARE DISTINGUISHABLE.
@@ -468,15 +563,15 @@ func (c *Client) get(ctx context.Context, url string, limit int64) ([]byte, erro
 	// that was truncated, and silently truncating a manifest produces a parse
 	// error that blames the publisher for something the reader did.
 	body, err := io.ReadAll(io.LimitReader(resp.Body, limit+1))
-	if err != nil {
-		return nil, fmt.Errorf("imagesource: could not read %s: %w", url, err)
-	}
-
 	if int64(len(body)) > limit {
-		return nil, fmt.Errorf("imagesource: %s returned more than %d bytes", url, limit)
+		return nil, false, fmt.Errorf("imagesource: %s returned more than %d bytes", url, limit)
 	}
 
-	return body, nil
+	if err != nil {
+		return nil, asked.Err() == nil, fmt.Errorf("imagesource: could not read %s: %w", url, err)
+	}
+
+	return body, false, nil
 }
 
 // Download retrieves one asset into dir and returns the path it landed at.

@@ -148,6 +148,8 @@ The old release is running, on the ledger as it was. Nothing is lost. Once the r
 systemctl start billet-upgrade.timer billet-backup.timer        # on a control plane
 ```
 
+**If a converge made the upgrade and changed guest networking too, the node may still be stopped.** The rollback does not put guest networking back, so the converge leaves the node stopped, and its failure says so. Fix what failed and converge again, which starts the node.
+
 ## B and C: it failed after the commit
 
 Go forward if a release that fixes the problem is out. It keeps everything the ledger holds. Go back if there is none and you cannot wait.
