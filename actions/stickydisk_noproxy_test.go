@@ -36,7 +36,7 @@ func TestTheStickyDiskSendsNoTokenThroughAProxy(t *testing.T) {
 		mu.Lock()
 		defer mu.Unlock()
 
-		direct = append(direct, r.Method+" "+r.Host+r.URL.Path+" "+r.Header.Get("X-metadata-token")+
+		direct = append(direct, r.Method+" "+r.Host+r.URL.Path+" "+r.Header.Get("X-Metadata-Token")+
 			r.Header.Get("Authorization"))
 
 		answer := map[string]string{
