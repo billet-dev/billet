@@ -144,6 +144,8 @@ func (h *hub) ownSignIns(page, target string) (*signIns, string, []string) {
 	)
 
 	if was := h.signIns[target]; was != nil {
+		was.forget()
+
 		old, left = was.page, slices.Clone(was.joined)
 	}
 
@@ -388,8 +390,15 @@ func (h *hub) askedLocked(s *signIns, ask *signIn) {
 func (h *hub) forgetSignInsLocked(v *viewer) {
 	for _, s := range h.signIns {
 		if g := s.given; g != nil && g.by == v {
-			g.user, g.password, s.given = "", "", nil
+			s.forget()
 		}
+	}
+}
+
+// forget drops what s keeps of what a person typed, from whatever still points to it too.
+func (s *signIns) forget() {
+	if g := s.given; g != nil {
+		g.user, g.password, s.given = "", "", nil
 	}
 }
 
@@ -406,7 +415,7 @@ func (h *hub) signInSessionGone(session string) {
 
 	s.joined = slices.DeleteFunc(s.joined, func(o string) bool { return o == session })
 	s.taking = slices.DeleteFunc(s.taking, func(o string) bool { return o == session })
-	h.dropAsksLocked(s, func(a *signIn) bool { return !a.main && a.session == session })
+	h.dropAsksLocked(s, func(a *signIn) bool { return (!a.main || a.giving) && a.session == session })
 }
 
 // signInsGone forgets the sign-ins of the page whose own session is page, never those of one attached
@@ -420,6 +429,7 @@ func (h *hub) signInsGone(page string) []string {
 		return nil
 	}
 
+	s.forget()
 	delete(h.signIns, s.target)
 	h.tellDialogLocked()
 
@@ -633,7 +643,7 @@ func (h *hub) answerSignIn(ctx context.Context, v *viewer, a dialogAnswer) bool 
 	h.mu.Lock()
 
 	p, ok := h.currentLocked()
-	if !ok || p.dialog != nil || !v.input || h.holder != v || p.target != a.Page {
+	if !ok || p.dialog != nil || !v.input || h.holder != v || !h.lastsLocked(v) || p.target != a.Page {
 		h.mu.Unlock()
 
 		return false
@@ -752,18 +762,6 @@ func (h *hub) reloadSignedIn(ctx context.Context, session string, s *signIns, as
 
 	var err error
 
-	// ANSWERED ONCE IT WAS WRITTEN, as a frame's is, and still open if the last try was not.
-	defer func() {
-		if !written || errors.Is(err, errCDPClosed) {
-			return
-		}
-
-		h.mu.Lock()
-		defer h.mu.Unlock()
-
-		h.askedLocked(s, ask)
-	}()
-
 	// A PAGE READ AS COMMITTED IS NOT YET CHROME'S OWN CURRENT ONE for a moment, and a reload naming it
 	// is refused (measured 2026-12-22, 85 µs after): asked again while it is still the page's.
 	for try := range 1 + signInReloads {
@@ -777,8 +775,13 @@ func (h *hub) reloadSignedIn(ctx context.Context, session string, s *signIns, as
 
 		cancel()
 
-		// ONE WRITTEN WHOSE REPLY IS LATE may load yet, and is never sent again.
+		// ONE WRITTEN WHOSE REPLY IS LATE may load yet, and is never sent again: it was answered. One
+		// Chrome refused every time loads nothing, and its sign-in stays open.
 		if err == nil || written && errors.Is(err, context.DeadlineExceeded) {
+			h.mu.Lock()
+			h.askedLocked(s, ask)
+			h.mu.Unlock()
+
 			return
 		}
 
