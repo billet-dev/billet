@@ -141,13 +141,13 @@ SELECT node, phase FROM rollout_nodes
  WHERE rollout_id = @rollout_id ORDER BY node;
 
 -- name: ListJobOutcomesByMinute :many
--- What became of the jobs queued in a window, by the minute it became known, the host
--- and the provider: started, failed to launch before a job started, or lost by billet
--- after one did. A job still waiting, and one GitHub took back before it started, is in
--- none. The words are alloc.LaunchFailedReason and lease's disruptions; one an outside
--- party or an operator's own limit caused is not billet's failure and is not here. A host
--- billet stopped hearing from may be running its job still, so that one is lost only once
--- GitHub says it did not succeed.
+-- What became of the jobs queued in a window, by the minute it was queued in, the minute
+-- it became known, the host and the provider: started, failed to launch before a job
+-- started, or lost by billet after one did. A job still waiting, and one GitHub took back
+-- before it started, is in none. The words are alloc.LaunchFailedReason and lease's
+-- disruptions; one an outside party or an operator's own limit caused is not billet's
+-- failure and is not here. A host billet stopped hearing from may be running its job still,
+-- so that one is lost only once GitHub says it failed, and from then.
 --
 -- AN OPEN LEASE ANSWERS FOR A FAILURE THE HISTORY DOES NOT HOLD YET: a job's row is given
 -- its failure only when its lease closes, and a launch that failed keeps its lease until
@@ -160,37 +160,50 @@ SELECT node, phase FROM rollout_nodes
 -- host that refuses before it begins is the other signal's, as one that starts nothing.
 -- One whose runner GitHub never registered is counted, and counted apart too: a release
 -- that broke registering looks the same here as GitHub not answering.
-SELECT node, provider, CAST(at_minute AS TEXT) AS at_minute, CAST(SUM(started) AS BIGINT) AS started,
+--
+-- ONE WHOSE RUNNER GITHUB HAD REGISTERED may close as failed with no reason, and that is
+-- its word for it: the listener gives none, since a reason is what other passes act on.
+-- WHATEVER ELSE A ROW SAYS, a job GitHub gave a start or a result is no failed launch.
+SELECT node, provider, CAST(queued_minute AS TEXT) AS queued_minute,
+       CAST(at_minute AS TEXT) AS at_minute, CAST(SUM(started) AS BIGINT) AS started,
        CAST(SUM(launch_failed) AS BIGINT) AS launch_failed,
        CAST(SUM(unregistered) AS BIGINT) AS unregistered, CAST(SUM(lost) AS BIGINT) AS lost
   FROM (
     SELECT COALESCE(s.node, '') AS node,
            s.chosen_provider AS provider,
+           CAST(substr(s.queued_at, 1, 16) AS TEXT) AS queued_minute,
            CAST(substr(s.started_at, 1, 16) AS TEXT) AS at_minute, 1 AS started, 0 AS launch_failed, 0 AS unregistered, 0 AS lost
       FROM job_history s
      WHERE s.queued_at >= @since AND s.queued_at < @until AND COALESCE(s.started_at, '') <> ''
     UNION ALL
     SELECT COALESCE(f.node, '') AS node,
            f.chosen_provider AS provider,
-           CAST(substr(COALESCE(NULLIF(f.custody_at, ''), NULLIF(f.teardown_at, ''), f.finished_at), 1, 16) AS TEXT) AS at_minute,
+           CAST(substr(f.queued_at, 1, 16) AS TEXT) AS queued_minute,
+           CAST(substr(CASE WHEN 'billet:launch-failed' IN (f.failure_reason, COALESCE(l.failure_reason, ''))
+                            THEN COALESCE(NULLIF(f.custody_at, ''), NULLIF(f.teardown_at, ''), f.finished_at)
+                            ELSE f.finished_at END, 1, 16) AS TEXT) AS at_minute,
            0 AS started, 1 AS launch_failed,
            CASE WHEN f.registered_at = '' THEN 1 ELSE 0 END AS unregistered, 0 AS lost
       FROM job_history f
       LEFT JOIN leases l ON l.id = f.lease_id
      WHERE f.queued_at >= @since AND f.queued_at < @until AND COALESCE(f.started_at, '') = ''
-       AND f.launched_at <> ''
-       AND 'billet:launch-failed' IN (f.failure_reason, COALESCE(l.failure_reason, ''))
-       AND COALESCE(NULLIF(f.custody_at, ''), NULLIF(f.teardown_at, ''), f.finished_at, '') <> ''
+       AND f.launched_at <> '' AND f.result = ''
+       AND (('billet:launch-failed' IN (f.failure_reason, COALESCE(l.failure_reason, ''))
+             AND COALESCE(NULLIF(f.custody_at, ''), NULLIF(f.teardown_at, ''), f.finished_at, '') <> '')
+            OR (COALESCE(f.conclusion, '') = 'failed' AND f.failure_reason = '' AND f.registered_at <> ''
+                AND COALESCE(f.finished_at, '') <> ''))
     UNION ALL
     SELECT COALESCE(d.node, '') AS node,
            d.chosen_provider AS provider,
-           CAST(substr(d.disrupted_at, 1, 16) AS TEXT) AS at_minute, 0 AS started, 0 AS launch_failed,
-           0 AS unregistered, 1 AS lost
+           CAST(substr(d.queued_at, 1, 16) AS TEXT) AS queued_minute,
+           CAST(substr(CASE WHEN d.disruption = 'node-forgotten' AND d.result_at > d.disrupted_at
+                            THEN d.result_at ELSE d.disrupted_at END, 1, 16) AS TEXT) AS at_minute,
+           0 AS started, 0 AS launch_failed, 0 AS unregistered, 1 AS lost
       FROM job_history d
      WHERE d.queued_at >= @since AND d.queued_at < @until AND COALESCE(d.started_at, '') <> ''
        AND d.disrupted_at <> ''
        AND (d.disruption IN ('guest-absent', 'root-pool-full', 'egress-unrestored')
-            OR (d.disruption = 'node-forgotten' AND d.result NOT IN ('', 'succeeded')))
+            OR (d.disruption = 'node-forgotten' AND LOWER(d.result) = 'failed'))
   ) AS outcomes
- GROUP BY node, provider, at_minute
- ORDER BY at_minute, node, provider;
+ GROUP BY node, provider, queued_minute, at_minute
+ ORDER BY at_minute, queued_minute, node, provider;

@@ -30,7 +30,9 @@ type watching struct {
 	// that nobody publishes it any more.
 	others     *int
 	othersDead bool
-	measured   []alloc.MeasuredRoom
+	// othersCovered is that another tier's runners serve all it has waiting.
+	othersCovered bool
+	measured      []alloc.MeasuredRoom
 	// answers is how each host answers its launches, and launching the hosts that carry one
 	// out all the time.
 	answers   map[string]nodeplane.HostLaunches
@@ -40,6 +42,7 @@ type watching struct {
 	err       error
 	rollout   string
 	steps     []rollout.WatchStep
+	stepsErr  error
 	// skipped is how many steps the last look did not ask about again.
 	skipped int
 }
@@ -70,8 +73,13 @@ func newWatching() *watching {
 					at = at.Add(-time.Hour)
 				}
 
+				covered := 0
+				if w.othersCovered {
+					covered = *w.others
+				}
+
 				queues = append(queues, alloc.TierQueue{Tier: "wide", ObservedAt: at.Format(time.RFC3339Nano),
-					Listener: alloc.ListenerCapacity{Unstarted: w.others, AnsweredAt: at.Format(time.RFC3339Nano)}})
+					Listener: alloc.ListenerCapacity{Unstarted: w.others, Borrowed: covered, AnsweredAt: at.Format(time.RFC3339Nano)}})
 			}
 
 			return queues, nil
@@ -102,7 +110,7 @@ func newWatching() *watching {
 				}
 			}
 
-			return &rollout.Rollout{ID: w.rollout, TargetVersion: "v0.93.0"}, w.steps, nil
+			return &rollout.Rollout{ID: w.rollout, TargetVersion: "v0.93.0"}, w.steps, w.stepsErr
 		},
 		release: "v0.93.0", now: func() time.Time { return w.clock },
 		log:  slog.New(slog.NewTextHandler(&w.log, nil)),
@@ -480,6 +488,9 @@ func TestAnOldAnswerSaysNothing(t *testing.T) {
 		"silent, then not": {time.Minute, func(at time.Time) nodeplane.HostLaunches {
 			return nodeplane.HostLaunches{Silent: at, Carried: at.Add(time.Second)}
 		}, false},
+		"silent, then refused": {givenBackFor + time.Minute, func(at time.Time) nodeplane.HostLaunches {
+			return nodeplane.HostLaunches{Silent: at, Refused: at.Add(time.Second)}
+		}, false},
 		"nothing was ever sent": {0, func(time.Time) nodeplane.HostLaunches { return nodeplane.HostLaunches{} }, false},
 	} {
 		w := newWatching()
@@ -489,5 +500,68 @@ func TestAnOldAnswerSaysNothing(t *testing.T) {
 		if err != nil || (got["epyc-1"] == idleAsked) != tc.want {
 			t.Errorf("%s: expected %v, %v, want it named = %v", name, got, err, tc.want)
 		}
+	}
+}
+
+// A HOST THAT WAS SENT WORK IS NAMED though its tier's room cannot be read.
+func TestARoomThatCannotBeReadHidesNoLaunch(t *testing.T) {
+	t.Parallel()
+
+	w := newWatching()
+	w.err, w.answers = errors.New("no answer"), sent("epyc-1")
+	w.pass(t.Context(), 6*time.Minute)
+
+	if !strings.Contains(w.log.String(), stuckSaid) {
+		t.Errorf("it was hidden:\n%s", &w.log)
+	}
+}
+
+// A TIER ANOTHER'S RUNNERS SERVE WAITS FOR NO HOST, so none is kept for it.
+func TestACoveredTierKeepsNoHost(t *testing.T) {
+	t.Parallel()
+
+	w := newWatching()
+	w.holds, w.others, w.othersCovered = true, new(int), true
+	*w.others = 1
+	w.pass(t.Context(), 6*time.Minute)
+
+	if !strings.Contains(w.log.String(), stuckSaid) {
+		t.Errorf("a tier that waits for nothing hid it:\n%s", &w.log)
+	}
+}
+
+// A LOOK THAT SAID NOTHING BETWEEN TWO THAT DID breaks the row, however close they were.
+func TestOnlyLooksInARowAreCounted(t *testing.T) {
+	t.Parallel()
+
+	w := newWatching()
+
+	// A LATE LOOK, ONE THAT READS NOTHING, AND ONE ON TIME are 58 seconds apart at most.
+	for range 30 {
+		w.look(t.Context())
+		w.clock = w.clock.Add(29 * time.Second)
+		w.stale = true
+		w.look(t.Context())
+		w.stale = false
+		w.clock = w.clock.Add(29 * time.Second)
+	}
+
+	if w.log.Len() != 0 {
+		t.Errorf("looks that were not in a row named a host:\n%s", &w.log)
+	}
+}
+
+// WHAT WAS JUDGED IS SAID though another step could not be read.
+func TestAVerdictIsSaidBesideAnUnreadStep(t *testing.T) {
+	t.Parallel()
+
+	w := newWatching()
+	w.waiting, w.stepsErr = 0, errors.New("no answer")
+	w.steps = []rollout.WatchStep{{Verdict: rollout.WatchUnknown},
+		{Host: "epyc-1", Verdict: rollout.WatchHolds, Until: w.clock}}
+	w.look(t.Context())
+
+	if got := w.log.String(); !strings.Contains(got, "step=epyc-1 verdict=holds") || !strings.Contains(got, "could not read") {
+		t.Errorf("want the verdict and what could not be read:\n%s", got)
 	}
 }

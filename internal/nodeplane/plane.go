@@ -453,6 +453,8 @@ type abandonedCmd struct {
 	// leaseID is a launch's lease, for a late failure, which ends that lease's
 	// ownership and no other of its request's.
 	leaseID string
+	// tier is a launch's, for the report of what its host answered.
+	tier string
 	// fenced is a command dispatched to one process (pending.expectedIncarnation), whose
 	// late answer is accepted only from the process that took it (#2362).
 	fenced bool
@@ -507,12 +509,21 @@ func (n *node) rememberAbandoned(cmd nodeapi.Command, takenBy string, at time.Ti
 		entry.leaseID = cmd.Lease.ID
 		n.abandoned[cmd.ID] = entry
 	}
+	if cmd.Tier != nil {
+		entry := n.abandoned[cmd.ID]
+		entry.tier = cmd.Tier.Label
+		n.abandoned[cmd.ID] = entry
+	}
 }
 
 // pending is a command and the caller waiting for its result.
 type pending struct {
 	cmd  nodeapi.Command
 	done chan nodeapi.CommandResult
+	// answered is told what a queued launch's end says of its host, nil for one that was never
+	// queued, and timedOut that its whole time passed. For the report alone (launchRecord).
+	answered func(launchAnswer)
+	timedOut bool
 	// expectedProvider is the immutable backend placement selected. Registration
 	// may update the node object before this command is queued; dispatch refuses
 	// that stale choice rather than sending one backend's launch shape to another.
@@ -4344,6 +4355,10 @@ func (p *Plane) rememberLateLocked(key lateResult, entry abandonedCmd) {
 func (p *Plane) settleAbandonedLocked(
 	nodeName string, entry abandonedCmd, res nodeapi.CommandResult,
 ) error {
+	if entry.kind == nodeapi.CommandLaunch && !res.Draining {
+		p.launchAnsweredLate(entry.tier, nodeName, res.OK)
+	}
+
 	switch {
 	case entry.kind == nodeapi.CommandDestroy && res.OK &&
 		p.ownedByLocked(entry.requestID, nodeName, entry.incarnation):

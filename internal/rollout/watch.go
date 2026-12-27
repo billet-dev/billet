@@ -81,24 +81,46 @@ type WatchStep struct {
 }
 
 // watchReadWithin bounds each read the report makes, and each is a transaction of its own:
-// a ledger may have one connection for every read of the control plane's, and the report
-// must not keep it from what places a job.
-const watchReadWithin = 5 * time.Second
+// a ledger may have one connection for every read of the control plane's, so this is how
+// long the report may keep it from what places a job. watchReadOf is how much of the jobs
+// one read covers.
+const (
+	watchReadWithin = time.Second
+	watchReadOf     = time.Hour
+)
+
+// Watcher judges the steps of a rollout, and of whichever one follows it. IT KEEPS WHAT IS
+// USUAL, which ended where the rollout began and is read once, and where it stopped, so a
+// look that ran out of time goes on from there in the next. For one goroutine.
+type Watcher struct {
+	s       *Store
+	rollout string
+	usual   [watchUsualDays]usualDay
+	next    int
+}
+
+// NewWatcher begins a watch.
+func (s *Store) NewWatcher() *Watcher { return &Watcher{s: s} }
 
 // Watch judges a rollout's steps by what the ledger holds of its jobs, or answers no steps
 // where nothing has moved. It changes nothing. A step decided names is not judged again and
-// is answered WatchUnknown; decided may be nil.
-func (s *Store) Watch(ctx context.Context, r *Rollout, decided func(host string) bool) ([]WatchStep, error) {
-	now := s.now().UTC()
+// is answered WatchUnknown; decided may be nil. WITH AN ERROR IT STILL ANSWERS THE STEPS IT
+// JUDGED, the others WatchUnknown.
+func (w *Watcher) Watch(ctx context.Context, r *Rollout, decided func(host string) bool) ([]WatchStep, error) {
+	now := w.s.now().UTC()
 
 	began, err := time.Parse(time.RFC3339Nano, r.CreatedAt)
 	if err != nil {
 		return nil, fmt.Errorf("rollout: read when %s began: %w", r.ID, err)
 	}
 
+	if w.rollout != r.ID {
+		w.rollout, w.usual, w.next = r.ID, [watchUsualDays]usualDay{}, 0
+	}
+
 	var steps []WatchStep
 
-	if err := s.watchRead(ctx, func(ctx context.Context, q state.ReadOps) error {
+	if err := w.s.watchRead(ctx, func(ctx context.Context, q state.ReadOps) error {
 		var err error
 
 		steps, err = watchSteps(ctx, q, r, began)
@@ -108,37 +130,90 @@ func (s *Store) Watch(ctx context.Context, r *Rollout, decided func(host string)
 		return nil, err
 	}
 
-	var (
-		before []outcome
-		usual  bool
-	)
+	hours := map[time.Time][]outcome{}
 
 	for i := range steps {
-		step := &steps[i]
+		at := (w.next + i) % len(steps)
+
+		step := &steps[at]
 		if step.From.IsZero() || (decided != nil && decided(step.Host)) {
 			continue
 		}
 
-		// THE USUAL SHARE ENDS WHERE THE ROLLOUT BEGAN, so what the release does is never
-		// part of what it is compared with.
-		if !usual {
-			if before, err = s.outcomes(ctx, began.Add(-watchUsualDays*24*time.Hour), began); err != nil {
-				return nil, err
-			}
+		if err := w.judge(ctx, step, hours, began, now); err != nil {
+			// THE NEXT LOOK BEGINS PAST IT, so one that is never read hides no other.
+			w.next = at + 1
 
-			usual = true
+			return steps, err
 		}
-
-		// EACH STEP READS ITS OWN JOBS, those queued once it had settled.
-		since, err := s.outcomes(ctx, step.From, step.From.Add(watchMost))
-		if err != nil {
-			return nil, err
-		}
-
-		judgeStep(step, since, before, began, now)
 	}
 
+	w.next = 0
+
 	return steps, nil
+}
+
+// judge reads what one step is judged by, and judges it. hours are the reads this look has
+// made, which steps close together share.
+func (w *Watcher) judge(ctx context.Context, step *WatchStep, hours map[time.Time][]outcome, began, now time.Time) error {
+	// THE USUAL SHARE ENDS WHERE THE ROLLOUT BEGAN, so what the release does is never part of
+	// what it is compared with.
+	for day := range w.usual {
+		if w.usual[day] != nil {
+			continue
+		}
+
+		until := began.Add(-time.Duration(day) * 24 * time.Hour)
+
+		before, err := w.s.outcomes(ctx, until.Add(-24*time.Hour), until)
+		if err != nil {
+			return err
+		}
+
+		w.usual[day] = usualOf(before, began)
+	}
+
+	end := step.From.Add(watchMost)
+
+	var since []outcome
+
+	for at := step.From.Truncate(watchReadOf); at.Before(end) && at.Before(now); at = at.Add(watchReadOf) {
+		read, ok := hours[at]
+		if !ok {
+			var err error
+			if read, err = w.s.outcomes(ctx, at, at.Add(watchReadOf)); err != nil {
+				return err
+			}
+
+			hours[at] = read
+		}
+
+		// EACH STEP HAS ITS OWN JOBS, those queued once it had settled.
+		for _, o := range read {
+			if !o.queued.Before(step.From) && o.queued.Before(end) && (step.Host == "" || o.node == step.Host) {
+				since = append(since, o)
+			}
+		}
+	}
+
+	slices.SortStableFunc(since, func(a, b outcome) int { return a.at.Compare(b.at) })
+
+	// ITS OWN JOBS SAY WHAT IT RAN, before a registration that may be gone or another
+	// machine's of the same name.
+	if step.Host != "" {
+		for i := range since {
+			if since[i].provider != "" {
+				step.provider = since[i].provider
+
+				break
+			}
+		}
+	}
+
+	step.Usual, step.UsualDays = usualShare(&w.usual, step.provider)
+	judgeStep(step, since, now)
+
+	return nil
 }
 
 // watchRead is one bounded read of the report's.
@@ -147,6 +222,12 @@ func (s *Store) watchRead(ctx context.Context, read func(context.Context, state.
 	defer cancel()
 
 	return s.db.View(ctx, func(tx state.Querier) error { return read(ctx, state.ReadQueries(tx)) })
+}
+
+// countedFrom is when a step that moved at at begins to count: a whole minute, since what
+// became of a job is read by the minute.
+func countedFrom(at time.Time) time.Time {
+	return at.Add(watchSettle + time.Minute - 1).Truncate(time.Minute)
 }
 
 // watchSteps is what has moved, the control plane first and each host in the order it did.
@@ -166,7 +247,7 @@ func watchSteps(ctx context.Context, q state.ReadOps, r *Rollout, began time.Tim
 
 		if at, perr := time.Parse(time.RFC3339Nano, mark.RecordedAt); err == nil && perr == nil &&
 			version.Same(mark.Release, r.TargetVersion) && !at.Before(began) {
-			step.From = at.Add(watchSettle)
+			step.From = countedFrom(at)
 		}
 
 		steps = append(steps, step)
@@ -191,7 +272,7 @@ func watchSteps(ctx context.Context, q state.ReadOps, r *Rollout, began time.Tim
 
 		step := WatchStep{Host: nodes[i].Node, Verdict: WatchUnknown, provider: provider}
 		if at, err := time.Parse(time.RFC3339Nano, nodes[i].UpdatedAt); err == nil {
-			step.From = at.Add(watchSettle)
+			step.From = countedFrom(at)
 		}
 
 		hosts = append(hosts, step)
@@ -205,7 +286,7 @@ func watchSteps(ctx context.Context, q state.ReadOps, r *Rollout, began time.Tim
 // outcome is what became of some jobs in one minute.
 type outcome struct {
 	node, provider        string
-	at                    time.Time
+	queued, at            time.Time
 	started, failed, lost int
 	// unregistered is how many of failed no runner was registered for.
 	unregistered int
@@ -215,7 +296,8 @@ type outcome struct {
 // they are compared as text, and one with its zeros trimmed sorts after its own second.
 func watchStamp(t time.Time) string { return t.UTC().Format("2006-01-02T15:04:05.000000000Z07:00") }
 
-// outcomes is what became of the jobs queued from since until until, by minute.
+// outcomes is what became of the jobs queued from since until until, by the minutes they
+// were queued in and it was known in.
 func (s *Store) outcomes(ctx context.Context, since, until time.Time) ([]outcome, error) {
 	var rows []ledgerdb.ListJobOutcomesByMinuteRow
 
@@ -233,12 +315,14 @@ func (s *Store) outcomes(ctx context.Context, since, until time.Time) ([]outcome
 	out := make([]outcome, 0, len(rows))
 
 	for i := range rows {
+		queued, qerr := time.Parse("2006-01-02T15:04", rows[i].QueuedMinute)
 		at, err := time.Parse("2006-01-02T15:04", rows[i].AtMinute)
-		if err != nil {
-			return nil, fmt.Errorf("rollout: read when a job's outcome was known: %w", err)
+
+		if err := errors.Join(qerr, err); err != nil {
+			return nil, fmt.Errorf("rollout: read when a job was queued and its outcome known: %w", err)
 		}
 
-		out = append(out, outcome{node: rows[i].Node, provider: rows[i].Provider, at: at,
+		out = append(out, outcome{node: rows[i].Node, provider: rows[i].Provider, queued: queued, at: at,
 			started: int(rows[i].Started), failed: int(rows[i].LaunchFailed),
 			unregistered: int(rows[i].Unregistered), lost: int(rows[i].Lost)})
 	}
@@ -247,21 +331,17 @@ func (s *Store) outcomes(ctx context.Context, since, until time.Time) ([]outcome
 }
 
 // judgeStep walks a step's jobs minute by minute and stops where the rule would have
-// decided. since are its jobs' outcomes in order, and before those of the days that ended
-// where the rollout began.
-func judgeStep(step *WatchStep, since, before []outcome, began, now time.Time) {
+// decided. since are its jobs' outcomes in the order they were known.
+func judgeStep(step *WatchStep, since []outcome, now time.Time) {
 	step.Need = watchJobs
 	if step.provider == "tart" {
 		step.Need = watchMacJobs
 	}
 
-	// A HOST IS COMPARED WITH ITS KIND: a Mac's usual share is not a Linux host's.
-	step.Usual, step.UsualDays = usualShare(before, step.provider, began)
-
 	step.Verdict = WatchWaiting
 	end := step.From.Add(watchMost)
 
-	for at := step.From.Truncate(time.Minute); at.Before(end); at = at.Add(time.Minute) {
+	for at := step.From; at.Before(end); at = at.Add(time.Minute) {
 		// A MINUTE STILL RUNNING is read in the next look, whole.
 		until := at.Add(time.Minute)
 		if until.After(now) {
@@ -271,13 +351,10 @@ func judgeStep(step *WatchStep, since, before []outcome, began, now time.Time) {
 		step.Until = until
 
 		for len(since) > 0 && !since[0].at.After(at) {
-			if o := since[0]; step.Host == "" || o.node == step.Host {
-				step.Jobs += o.started + o.failed
-				step.LaunchFailed += o.failed
-				step.Unregistered += o.unregistered
-				step.Lost += o.lost
-			}
-
+			step.Jobs += since[0].started + since[0].failed
+			step.LaunchFailed += since[0].failed
+			step.Unregistered += since[0].unregistered
+			step.Lost += since[0].lost
 			since = since[1:]
 		}
 
@@ -308,28 +385,43 @@ func (s *WatchStep) worse() bool {
 		float64(failures) >= math.Max(watchShare, watchTimes*s.Usual)*float64(s.Jobs)
 }
 
-// usualShare is the median share of failures over the days that ended at began, of one
-// provider's jobs or of all, and how many days had enough of them.
-func usualShare(before []outcome, provider string, began time.Time) (float64, int) {
-	var jobs, failures [watchUsualDays]int
+// usualDay is one day's jobs and failures by provider, nil until it is read.
+type usualDay map[string]struct{ jobs, failures int }
+
+// usualOf counts a day's outcomes, those known before the rollout began.
+func usualOf(before []outcome, began time.Time) usualDay {
+	out := usualDay{}
 
 	for i := range before {
-		o := &before[i]
-
-		day := int(began.Sub(o.at) / (24 * time.Hour))
-		if !o.at.Before(began) || day >= watchUsualDays || (provider != "" && o.provider != provider) {
-			continue
+		if o := &before[i]; o.at.Before(began) {
+			day := out[o.provider]
+			day.jobs += o.started + o.failed
+			day.failures += o.failed + o.lost
+			out[o.provider] = day
 		}
-
-		jobs[day] += o.started + o.failed
-		failures[day] += o.failed + o.lost
 	}
 
+	return out
+}
+
+// usualShare is the median share of failures of the days before the rollout, of one
+// provider's jobs or of all, and how many days had enough of them. A HOST IS COMPARED WITH
+// ITS KIND: a Mac's usual share is not a Linux host's.
+func usualShare(days *[watchUsualDays]usualDay, provider string) (float64, int) {
 	var shares []float64
 
-	for day := range jobs {
-		if jobs[day] >= watchUsualJobs {
-			shares = append(shares, float64(failures[day])/float64(jobs[day]))
+	for _, day := range days {
+		jobs, failures := 0, 0
+
+		for of, n := range day {
+			if provider == "" || of == provider {
+				jobs += n.jobs
+				failures += n.failures
+			}
+		}
+
+		if jobs >= watchUsualJobs {
+			shares = append(shares, float64(failures)/float64(jobs))
 		}
 	}
 

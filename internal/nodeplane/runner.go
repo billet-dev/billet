@@ -257,10 +257,10 @@ func (r *Runner) Launch(ctx context.Context, lease *alloc.Lease, job dispatch.Jo
 		pend.minWire = max(pend.minWire, nodeapi.VersionDockerVerified)
 	}
 
-	answered, sent := r.plane.launchSent(tier.Label, n.name), time.Now()
-
 	res, err := r.plane.dispatch(ctx, n, pend)
-	answered(r.plane.launchAnswerOf(pend, res, err, time.Since(sent) >= r.plane.commandTimeout))
+	if pend.answered != nil {
+		pend.answered(r.plane.launchAnswerOf(pend, res, err))
+	}
 
 	if err != nil {
 		return err
@@ -299,9 +299,9 @@ func (r *Runner) Launch(ctx context.Context, lease *alloc.Lease, job dispatch.Jo
 
 // launchAnswerOf is what a launch's end says of the host it was sent to. ONE LEFT UNTAKEN
 // FOR ITS WHOLE TIME is silence too: a host that has stopped takes no command.
-func (p *Plane) launchAnswerOf(pend *pending, res nodeapi.CommandResult, err error, timedOut bool) launchAnswer {
+func (p *Plane) launchAnswerOf(pend *pending, res nodeapi.CommandResult, err error) launchAnswer {
 	switch {
-	case errors.Is(err, dispatch.ErrCustody), timedOut && err != nil:
+	case err != nil && pend.timedOut:
 		return launchSilent
 	case err != nil:
 		return launchUntaken
@@ -1040,6 +1040,10 @@ func (p *Plane) queueLocked(ctx context.Context, n *node, pend *pending) error {
 
 	n.queue = append(n.queue, pend)
 
+	if pend.cmd.Kind == nodeapi.CommandLaunch && pend.cmd.Tier != nil {
+		pend.answered = p.launchSent(pend.cmd.Tier.Label, n.name)
+	}
+
 	// Non-blocking, because the channel is a signal rather than a queue: a node
 	// already awake will drain everything, and one that is not will find the work
 	// on its next poll.
@@ -1065,6 +1069,8 @@ func (p *Plane) waitDispatched(
 	case <-ctx.Done():
 		return p.settle(n, pend, ctx.Err())
 	case <-timer.C:
+		pend.timedOut = true
+
 		return p.settle(n, pend,
 			fmt.Errorf("node %s did not answer within %s", n.name, p.commandTimeout))
 	}

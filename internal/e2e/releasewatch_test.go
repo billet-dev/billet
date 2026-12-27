@@ -5,8 +5,6 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
-	"log/slog"
-	"regexp"
 	"strings"
 	"testing"
 	"time"
@@ -100,12 +98,13 @@ func failingReleaseIsHeld(t *testing.T, started bool) {
 		return
 	}
 
-	// ITS COMPUTE IS PROVED GONE, so each lease ends, as the failure it was.
+	// ITS COMPUTE IS PROVED GONE, so each lease ends, as the failure it was. WITH NO REASON,
+	// which the pass that looks for jobs GitHub stopped offering would act on.
 	await(t, "each failed launch's lease to end as failed", func() bool {
 		var failed int
 		if err := s.db.View(t.Context(), func(tx state.Querier) error {
 			return tx.QueryRowContext(t.Context(), `SELECT COUNT(*) FROM leases WHERE phase = 'failed'
-				AND failure_reason = '`+alloc.LaunchFailedReason+`'`).Scan(&failed)
+				AND failure_reason = ''`).Scan(&failed)
 		}); err != nil {
 			t.Fatalf("count the failed leases: %v", err)
 		}
@@ -114,46 +113,15 @@ func failingReleaseIsHeld(t *testing.T, started bool) {
 	})
 }
 
-// THE REASON IS A REPORT, NEVER A CONDITION: a failed launch whose reason is refused, or
-// hangs, has already given its room back, and the next runner starts in it.
-func TestAFailedLaunchGivesItsRoomBackWhateverBecomesOfItsReason(t *testing.T) {
-	for name, fault := range map[string]string{
-		"refused": `SELECT RAISE(ABORT, 'refused');`,
-		// A JOIN THAT NEVER ENDS, so only the write's own bound does.
-		"hangs": `SELECT RAISE(ABORT, 'it ended') WHERE (SELECT COUNT(*) FROM schema_migrations a, schema_migrations b,
-			schema_migrations c, schema_migrations d, schema_migrations e WHERE a.version + b.version +
-			c.version + d.version + e.version < 0) = 0;`,
-	} {
-		t.Run(name, func(t *testing.T) { failedLaunchGivesItsRoomBack(t, fault) })
-	}
-}
-
-var unexplainedLaunch = regexp.MustCompile(`could not record that a launch failed.* lease=(\S+)`)
-
-func failedLaunchGivesItsRoomBack(t *testing.T, fault string) {
-	t.Helper()
-
+// A FAILED LAUNCH GIVES ITS ROOM BACK, and the next runner starts in it.
+func TestAFailedLaunchGivesItsRoomBack(t *testing.T) {
 	const request int64 = 6051
-
-	// THE LISTENER LOGS TO THE PROCESS'S DEFAULT.
-	logs, before := &lockedBuffer{}, slog.Default()
-	slog.SetDefault(slog.New(slog.NewTextHandler(logs, nil)))
-	t.Cleanup(func() { slog.SetDefault(before) })
 
 	// ROOM FOR ONE RUNNER, so a second starts only in what the first gave back.
 	s, _, gate := simulatedStack(t, overTheWire, withConfigure(func(c *config.Config) {
 		c.Server.MaxVCPU, c.Server.MaxMemory = 2, 2*config.GiB
 	}))
 	gate.failLaunch(errors.New("the kernel would not boot"), true)
-
-	if err := s.db.Tx(t.Context(), func(tx *sql.Tx) error {
-		_, err := tx.ExecContext(t.Context(), `CREATE TRIGGER reason_fails BEFORE UPDATE OF failure_reason ON leases
-			WHEN NEW.failure_reason = '`+alloc.LaunchFailedReason+`' BEGIN `+fault+` END`)
-
-		return err
-	}); err != nil {
-		t.Fatalf("break the reason's write: %v", err)
-	}
 
 	stop := s.run(t)
 	defer stop()
@@ -164,31 +132,17 @@ func failedLaunchGivesItsRoomBack(t *testing.T, fault string) {
 	s.plane.queue(fakeactions.StatisticsJSON(0, 1),
 		fakeactions.JobJSON("JobAssigned", request, "push", simulatedTier))
 
-	// THE LOG NAMES THE LEASE whose reason was tried and not written.
-	var lease string
-
-	await(t, "a launch's reason to fail to be written", func() bool {
-		found := unexplainedLaunch.FindStringSubmatch(logs.String())
-		if found != nil {
-			lease = found[1]
+	await(t, "a failed launch's lease to end", func() bool {
+		var failed int
+		if err := s.db.View(t.Context(), func(tx state.Querier) error {
+			return tx.QueryRowContext(t.Context(), `SELECT COUNT(*) FROM leases WHERE phase = 'failed'`).Scan(&failed)
+		}); err != nil {
+			t.Fatalf("count the failed leases: %v", err)
 		}
 
-		return found != nil
+		return failed > 0
 	})
 	gate.failLaunch(nil, false)
-
-	var phase, reason string
-	if err := s.db.View(t.Context(), func(tx state.Querier) error {
-		return tx.QueryRowContext(t.Context(), `SELECT phase, failure_reason FROM leases WHERE id = $1`, lease).
-			Scan(&phase, &reason)
-	}); err != nil {
-		t.Fatalf("read lease %s: %v", lease, err)
-	}
-
-	if phase != string(alloc.PhaseFailed) || reason != "" {
-		t.Errorf("the lease is %s for %q, want it failed with no reason", phase, reason)
-	}
-
 	s.awaitOneRunning(t)
 }
 
@@ -201,7 +155,7 @@ func newestSteps(t *testing.T, store *rollout.Store) []rollout.WatchStep {
 		t.Fatalf("History = %+v, %v, want one rollout", newest, err)
 	}
 
-	steps, err := store.Watch(t.Context(), &newest[0], nil)
+	steps, err := store.NewWatcher().Watch(t.Context(), &newest[0], nil)
 	if err != nil {
 		t.Fatalf("Watch: %v", err)
 	}

@@ -663,7 +663,7 @@ func printRolloutNodes(env cli.Env, nodes []rollout.Node) {
 // printWatch says what the release watch makes of the rollout just printed (#2611). It never
 // fails the command: the report is of what already happened, and holds nothing.
 func printWatch(ctx context.Context, env cli.Env, store *rollout.Store, r *rollout.Rollout) {
-	steps, err := store.Watch(ctx, r, nil)
+	steps, err := store.NewWatcher().Watch(ctx, r, nil)
 	if err != nil {
 		fmt.Fprintf(env.Stdout, "\nrelease watch unavailable: %v\n", err)
 

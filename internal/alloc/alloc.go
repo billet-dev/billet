@@ -2270,7 +2270,19 @@ func (a *Allocator) ReleaseFailed(ctx context.Context, leaseID string, epoch int
 			// the retry lands; the caller still knows why, and the fact is as true
 			// as it was a TTL ago. Written onto both rows where nothing explains
 			// the failure yet; a reason already there stands.
-			return explainFailureTx(ctx, tx, leaseID, reason)
+			if lease.FailureReason == "" {
+				q := state.WriteQueries(tx)
+				if err := q.BackfillFailureReason(ctx,
+					ledgerdb.BackfillFailureReasonParams{FailureReason: reason, ID: leaseID}); err != nil {
+					return fmt.Errorf("alloc: explain the failure of lease %s: %w", leaseID, err)
+				}
+				if err := q.BackfillLeaseFailureReason(ctx,
+					ledgerdb.BackfillLeaseFailureReasonParams{FailureReason: reason, ID: leaseID}); err != nil {
+					return fmt.Errorf("alloc: explain the failure of lease %s: %w", leaseID, err)
+				}
+			}
+
+			return nil
 		}
 
 		if lease.FailureReason == "" {
@@ -2289,29 +2301,6 @@ func (a *Allocator) ReleaseFailed(ctx context.Context, leaseID string, epoch int
 
 		return a.archive(ctx, tx, lease, PhaseFailed)
 	})
-}
-
-// ExplainLaunchFailure records that a lease which has closed as failed was a launch that
-// failed, where nothing explains it yet. FOR THE REPORT ALONE: an open lease is left as it
-// is, so this neither returns capacity nor tells recovery anything.
-func (a *Allocator) ExplainLaunchFailure(ctx context.Context, leaseID string) error {
-	return a.db.Tx(ctx, func(tx *sql.Tx) error { return explainFailureTx(ctx, tx, leaseID, LaunchFailedReason) })
-}
-
-// explainFailureTx writes reason onto both rows of a lease that closed as failed without one.
-func explainFailureTx(ctx context.Context, tx *sql.Tx, leaseID, reason string) error {
-	q := state.WriteQueries(tx)
-
-	if err := q.BackfillFailureReason(ctx,
-		ledgerdb.BackfillFailureReasonParams{FailureReason: reason, ID: leaseID}); err != nil {
-		return fmt.Errorf("alloc: explain the failure of lease %s: %w", leaseID, err)
-	}
-	if err := q.BackfillLeaseFailureReason(ctx,
-		ledgerdb.BackfillLeaseFailureReasonParams{FailureReason: reason, ID: leaseID}); err != nil {
-		return fmt.Errorf("alloc: explain the failure of lease %s: %w", leaseID, err)
-	}
-
-	return nil
 }
 
 // NodeRegistration is what a host tells the ledger about itself.

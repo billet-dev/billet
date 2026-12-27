@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"time"
 
 	"github.com/billet-dev/billet/internal/alloc"
 	"github.com/billet-dev/billet/internal/dispatch"
@@ -276,15 +275,15 @@ func (l *Listener) launchSettled(ctx context.Context, lease *alloc.Lease, job di
 				"tier", l.tier, "request", job.RequestID, "lease", lease.ID, "error", retireErr)
 			return false, nil
 		}
-		// A JOB THAT STARTED ON IT says what became of the lease; one that ran none failed.
+		// A JOB THAT STARTED ON IT says what became of the lease; one that ran none failed. WITH
+		// NO REASON: this one transaction is all that stands between the launch and its room, and a
+		// reason would steer what reads one (jobstranded.sql). The release report reads the outcome.
 		outcome := alloc.PhaseDone
 		if binding.ActualRequestID == 0 && binding.RunID == 0 && binding.JobID == "" {
 			outcome = alloc.PhaseFailed
 		}
 		binding.Status = alloc.PoolRunnerRetiring
-		if l.retireMember(registrationCtx, binding, outcome) && outcome == alloc.PhaseFailed {
-			l.explainFailedLaunch(ctx, lease, job)
-		}
+		l.retireMember(registrationCtx, binding, outcome)
 		return false, nil
 	}
 	if !errors.Is(bindingErr, alloc.ErrLeaseNotFound) {
@@ -384,19 +383,4 @@ func (l *Listener) leaseFor(requestID int64) *alloc.Lease {
 	}
 
 	return nil
-}
-
-// launchReasonWithin bounds the write of a failed launch's reason.
-const launchReasonWithin = 2 * time.Second
-
-// explainFailedLaunch records why a lease that has closed failed. AFTER ITS CAPACITY IS
-// BACK, on a bound of its own, and only for a report: nothing waits on it or retries it.
-func (l *Listener) explainFailedLaunch(ctx context.Context, lease *alloc.Lease, job dispatch.Job) {
-	ctx, cancel := withoutCancelWithin(ctx, launchReasonWithin)
-	defer cancel()
-
-	if err := l.alloc.ExplainLaunchFailure(ctx, lease.ID); err != nil {
-		l.log.Warn("could not record that a launch failed; its history will not say why it ended",
-			"tier", l.tier, "request", job.RequestID, "lease", lease.ID, "error", err)
-	}
 }

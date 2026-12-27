@@ -3,6 +3,7 @@ package rollout
 import (
 	"database/sql"
 	"fmt"
+	"slices"
 	"testing"
 	"time"
 
@@ -70,9 +71,11 @@ func (w *watched) runs(host, provider string) {
 
 // The outcomes a test gives its jobs.
 const (
-	ran       = `started_at = $1, finished_at = $1`
-	red       = `started_at = $1, finished_at = $1, result = 'failed', result_at = $1`
-	missed    = `launched_at = $1, finished_at = $1, failure_reason = 'billet:launch-failed'`
+	ran    = `started_at = $1, finished_at = $1`
+	red    = `started_at = $1, finished_at = $1, result = 'failed', result_at = $1`
+	missed = `launched_at = $1, finished_at = $1, failure_reason = 'billet:launch-failed'`
+	// unsaid is a launch that failed once GitHub had registered its runner.
+	unsaid    = `launched_at = $1, registered_at = $1, finished_at = $1, conclusion = 'failed'`
 	refused   = `finished_at = $1, failure_reason = 'billet:launch-failed'`
 	stranded  = `launched_at = $1, finished_at = $1, failure_reason = 'billet:launch-failed', stranded = 'stranded', stranded_at = $1`
 	lost      = `started_at = $1, finished_at = $1, disruption = 'guest-absent', disrupted_at = $1`
@@ -104,7 +107,7 @@ func (w *watched) look(at time.Time) []WatchStep {
 
 	w.at = at
 
-	steps, err := w.s.Watch(w.t.Context(), w.r, nil)
+	steps, err := w.s.NewWatcher().Watch(w.t.Context(), w.r, nil)
 	if err != nil || len(steps) != 2 || steps[0].Host != "" || steps[1].Host != "epyc-1" {
 		w.t.Fatalf("Watch = %+v, %v, want the control plane and epyc-1", steps, err)
 	}
@@ -155,6 +158,17 @@ func TestAReleaseIsJudgedByItsOwnFailures(t *testing.T) {
 		{name: "a launch GitHub's offer outlived counts too", put: func(w *watched) {
 			w.add(5, settled, "epyc-1", "firecracker", stranded)
 		}, at: 2 * time.Minute, controller: WatchHolds, host: WatchHolds, jobs: 5, bad: 5},
+		{name: "one that failed after its runner was registered counts with no reason", put: func(w *watched) {
+			w.add(5, settled, "epyc-1", "firecracker", unsaid)
+		}, at: 2 * time.Minute, controller: WatchHolds, host: WatchHolds, jobs: 5, bad: 5},
+		{name: "but not where a job ran on it after all", put: func(w *watched) {
+			w.add(5, settled, "epyc-1", "firecracker", unsaid+`, result = 'succeeded'`)
+			w.add(5, settled, "epyc-1", "firecracker", missed+`, result = 'failed'`)
+			w.add(5, settled, "epyc-1", "firecracker", unsaid+`, started_at = $1`)
+		}, at: 2 * time.Minute, controller: WatchWaiting, host: WatchWaiting, jobs: 5},
+		{name: "nor a runner let go that failed nothing", put: func(w *watched) {
+			w.add(5, settled, "epyc-1", "firecracker", `launched_at = $1, registered_at = $1, finished_at = $1, conclusion = 'done'`)
+		}, at: 2 * time.Minute, controller: WatchWaiting, host: WatchWaiting},
 		{name: "five lost jobs hold", put: func(w *watched) { w.add(5, settled, "epyc-1", "firecracker", lost) },
 			at: 2 * time.Minute, controller: WatchHolds, host: WatchHolds, jobs: 5, bad: 5},
 		{name: "five jobs of a host not heard from say nothing yet", put: func(w *watched) {
@@ -164,8 +178,12 @@ func TestAReleaseIsJudgedByItsOwnFailures(t *testing.T) {
 			w.add(5, settled, "epyc-1", "firecracker", forgotten+`, result = 'succeeded'`)
 		}, at: 2 * time.Minute, controller: WatchWaiting, host: WatchWaiting, jobs: 5},
 		{name: "and hold where they did not", put: func(w *watched) {
-			w.add(5, settled, "epyc-1", "firecracker", forgotten+`, result = 'failed'`)
+			w.add(5, settled, "epyc-1", "firecracker", forgotten+`, result = 'failed', result_at = $1`)
 		}, at: 2 * time.Minute, controller: WatchHolds, host: WatchHolds, jobs: 5, bad: 5},
+		{name: "a word billet does not know, or a cancellation, is no loss", put: func(w *watched) {
+			w.add(5, settled, "epyc-1", "firecracker", forgotten+`, result = 'canceled', result_at = $1`)
+			w.add(5, settled, "epyc-1", "firecracker", forgotten+`, result = 'neutral', result_at = $1`)
+		}, at: 2 * time.Minute, controller: WatchWaiting, host: WatchWaiting, jobs: 10},
 		{name: "a reclaimed machine is not billet's", put: func(w *watched) { w.add(50, settled, "epyc-1", "ec2", reclaimed) },
 			at: watchLeast, controller: WatchGoesOn, host: WatchGoesOn, jobs: 50},
 		{name: "failures before it settled", put: func(w *watched) {
@@ -306,8 +324,106 @@ func TestADecidedStepIsNotJudgedAgain(t *testing.T) {
 	w.add(5, noon.Add(watchSettle), "epyc-1", "firecracker", missed)
 	w.at = noon.Add(watchSettle + 2*time.Minute)
 
-	steps, err := w.s.Watch(t.Context(), w.r, func(host string) bool { return host == "" })
+	steps, err := w.s.NewWatcher().Watch(t.Context(), w.r, func(host string) bool { return host == "" })
 	if err != nil || len(steps) != 2 || steps[0].Verdict != WatchUnknown || steps[1].Verdict != WatchHolds {
 		t.Errorf("Watch = %+v, %v, want the host alone judged", steps, err)
+	}
+}
+
+// A LOSS IS DATED BY WHEN IT WAS KNOWN, so what GitHub says after a verdict does not turn it.
+func TestALossKnownLaterDoesNotTurnAVerdict(t *testing.T) {
+	t.Parallel()
+
+	w := newWatched(t)
+	settled := noon.Add(watchSettle)
+	w.add(45, settled, "epyc-1", "firecracker", ran)
+	w.add(5, settled, "epyc-1", "firecracker", forgotten)
+
+	if got := w.look(settled.Add(watchLeast))[1].Verdict; got != WatchGoesOn {
+		t.Fatalf("judged %s before GitHub said anything, want it to go on", got)
+	}
+
+	w.exec(`UPDATE job_history SET result = 'failed', result_at = $1 WHERE disruption = 'node-forgotten'`,
+		watchStamp(settled.Add(40*time.Minute)))
+
+	if got := w.look(settled.Add(time.Hour))[1]; got.Verdict != WatchGoesOn || got.Lost != 0 {
+		t.Errorf("a later word turned the verdict: %+v", got)
+	}
+}
+
+// COUNTING BEGINS AND ENDS ON WHOLE MINUTES, so a failure after the last one is not in it.
+func TestAStepCountsWholeMinutes(t *testing.T) {
+	t.Parallel()
+
+	w := newWatched(t)
+	w.exec(`UPDATE rollout_nodes SET updated_at = $1 WHERE node = 'epyc-1'`, ts(noon.Add(10*time.Second)))
+
+	from := noon.Add(watchSettle + time.Minute)
+	w.add(1, from.Add(-time.Second), "epyc-1", "firecracker", missed)
+	w.add(3, from, "epyc-1", "firecracker", ran)
+	w.add(1, from.Add(time.Hour), "epyc-1", "firecracker",
+		`launched_at = $1, failure_reason = 'billet:launch-failed', finished_at = '`+watchStamp(from.Add(watchMost+30*time.Second))+`'`)
+
+	if got := w.look(from.Add(watchMost + time.Hour))[1]; !got.From.Equal(from) || got.Verdict != WatchTooFew || got.Jobs != 3 {
+		t.Errorf("the step is %+v, want three jobs from %s and too few", got, from)
+	}
+}
+
+// ITS JOBS SAY WHAT A HOST RAN, whatever is registered under its name since.
+func TestAStepKeepsTheProviderItsJobsHad(t *testing.T) {
+	t.Parallel()
+
+	w := newWatched(t)
+	w.add(20, noon.Add(watchSettle), "epyc-1", "tart", ran)
+
+	if got := w.look(noon.Add(watchSettle + watchLeast))[1]; got.Need != watchMacJobs || got.Verdict != WatchGoesOn {
+		t.Errorf("the step is %+v, want it judged as the Mac it was", got)
+	}
+}
+
+// A STEP THAT CANNOT BE READ hides no other: what was judged is answered with the error,
+// and the next look begins past it.
+func TestAnUnreadStepHidesNoOther(t *testing.T) {
+	t.Parallel()
+
+	w := newWatched(t)
+	settled := noon.Add(watchSettle)
+	w.exec(`UPDATE rollout_nodes SET phase = 'committed', updated_at = $1 WHERE node = 'epyc-2'`,
+		ts(noon.Add(3*time.Hour)))
+	w.add(5, settled.Add(3*time.Hour), "epyc-2", "firecracker", missed)
+	// THE FIRST TWO STEPS' FIRST HOUR holds a job whose minute is no time.
+	w.add(1, settled, "epyc-1", "firecracker", `started_at = 'never'`)
+	w.at = settled.Add(3*time.Hour + 2*time.Minute)
+
+	watcher := w.s.NewWatcher()
+
+	var got []WatchVerdict
+
+	for range 3 {
+		steps, err := watcher.Watch(t.Context(), w.r, nil)
+		if err == nil || len(steps) != 3 {
+			t.Fatalf("Watch = %+v, %v, want three steps and an error", steps, err)
+		}
+
+		got = append(got, steps[2].Verdict)
+	}
+
+	if !slices.Equal(got, []WatchVerdict{WatchUnknown, WatchUnknown, WatchHolds}) {
+		t.Errorf("the third step was judged %v, want it reached at the third look", got)
+	}
+}
+
+// WHAT IS USUAL IS WHAT WAS BEFORE THE ROLLOUT: its own failures raise no bar for it.
+func TestUsualIsOfBeforeTheRolloutAlone(t *testing.T) {
+	t.Parallel()
+
+	day := usualOf([]outcome{
+		{at: noon.Add(-time.Minute), provider: "tart", started: 10},
+		{at: noon, provider: "tart", started: 10, lost: 10},
+		{at: noon.Add(time.Minute), provider: "tart", failed: 10},
+	}, noon)
+
+	if got := day["tart"]; got.jobs != 10 || got.failures != 0 {
+		t.Errorf("the day holds %+v, want the ten jobs from before alone", got)
 	}
 }
