@@ -533,6 +533,32 @@ func TestRetirementsRunBesideEachOther(t *testing.T) {
 	}
 }
 
+// AND WHAT THEY SHARE IS LOCKED AT EVERY TOUCH, which a retirement's own writes to the ledger put too
+// far apart for the race detector to see.
+func TestWhatRetirementsRememberIsLocked(t *testing.T) {
+	t.Parallel()
+
+	l := holderListener(t, &holderRunner{})
+
+	var wg sync.WaitGroup
+	for range 8 {
+		wg.Go(func() {
+			for range 200 {
+				l.longOutOfReach("lease")
+				l.provedGone("lease")
+				l.isProvedGone("lease")
+				l.answered("lease")
+				l.forgetRetired("lease")
+			}
+		})
+	}
+	wg.Wait()
+
+	if len(l.outOfReach) != 0 || len(l.gone) != 0 {
+		t.Errorf("%v are out of reach and %v gone, want none", l.outOfReach, l.gone)
+	}
+}
+
 // THE LEASE'S EPOCH IS THE FENCE, so the one it holds is what its node is asked under.
 func TestARetirementNamesItsLeasesEpoch(t *testing.T) {
 	t.Parallel()
