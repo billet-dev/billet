@@ -49,6 +49,7 @@ type sessionClosedJSON struct {
 	Owed         bool          `json:"owed,omitempty"`
 	Runner       string        `json:"runner,omitempty"`
 	Tried        bool          `json:"tried,omitempty"`
+	GivenBack    string        `json:"given_back,omitempty"`
 }
 
 // hostUptime is this boot's id and how long it has run, suspended or not.
@@ -123,7 +124,8 @@ func (s sessionsClosed) LastClosed() ([]server.ClosedSession, error) {
 
 		seen[c.Tier] = true
 
-		last := server.ClosedSession{Tier: c.Tier, ScaleSetID: c.ScaleSetID, Owed: c.Owed, Runner: c.Runner, Tried: c.Tried}
+		last := server.ClosedSession{Tier: c.Tier, ScaleSetID: c.ScaleSetID, Owed: c.Owed, Runner: c.Runner,
+			Tried: c.Tried, GivenBack: c.GivenBack}
 		if dated && c.ClosedUptime > 0 && c.ClosedUptime <= up {
 			last.ClosedAt = now.Add(c.ClosedUptime - up)
 		}
@@ -144,7 +146,8 @@ func (s sessionsClosed) SaveClosed(closed []server.ClosedSession) error {
 	}
 
 	for _, c := range closed {
-		entry := sessionClosedJSON{Tier: c.Tier, ScaleSetID: c.ScaleSetID, Owed: c.Owed, Runner: c.Runner, Tried: c.Tried}
+		entry := sessionClosedJSON{Tier: c.Tier, ScaleSetID: c.ScaleSetID, Owed: c.Owed, Runner: c.Runner,
+			Tried: c.Tried, GivenBack: c.GivenBack}
 		if err == nil {
 			entry.ClosedUptime = up - time.Since(c.ClosedAt)
 		}

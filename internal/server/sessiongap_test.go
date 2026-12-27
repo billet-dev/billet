@@ -51,6 +51,8 @@ type gapWorld struct {
 	offline   bool
 	busy      bool
 	refused   int
+	// unwithdrawn is how many removals GitHub has yet to fail.
+	unwithdrawn int
 	// leases is each launch by its request, news a tier's next count of assigned jobs, and inspect,
 	// when set, what GitHub says of a runner whose machine is up.
 	leases  map[int64]gapEvent
@@ -198,6 +200,11 @@ func (w *gapWorld) RemoveRunner(_ context.Context, _ int64, name string) error {
 		w.refused++
 
 		return fmt.Errorf("remove %s: %w", name, ErrRunnerBusy)
+	}
+	if w.unwithdrawn > 0 {
+		w.unwithdrawn--
+
+		return errors.New("HTTP 502")
 	}
 
 	return nil
@@ -2440,6 +2447,7 @@ func TestAJobDoesNotSpendTheRecoverysTurn(t *testing.T) {
 	for name, buy := range map[string]func(*Listener) error{
 		"counted":  func(l *Listener) error { return l.reconcilePool(t.Context(), 1) },
 		"assigned": func(l *Listener) error { return l.backAssignment(t.Context(), 7) },
+		"offered":  func(l *Listener) error { return l.buyForOffers(t.Context(), 1) },
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
@@ -2492,6 +2500,102 @@ func TestATierWithNoCountIsRecovered(t *testing.T) {
 		// NOR DOES IT KEEP IT, with no message to say that it is one too many.
 		w.stoppedOnce(t, w.starts()...)
 	})
+}
+
+// ITS RUNNER IS RETIRED THOUGH THE FIRST TRY FAILED, by empty polls alone.
+func TestATierWithNoCountRetiresItsRunnerUntilItIsGone(t *testing.T) {
+	t.Parallel()
+
+	synctest.Test(t, func(t *testing.T) {
+		w := newGapWorld(t)
+		w.unwithdrawn = 2
+		w.newSession = func(string) Session { return &fakeSession{longPoll: 50 * time.Second} }
+		w.run(t)
+		passes(10 * time.Minute)
+
+		if w.unwithdrawn != 0 {
+			t.Fatal("GitHub failed no removal, so nothing was tried again")
+		}
+		w.stoppedOnce(t, w.starts()...)
+	})
+}
+
+// A STOP IN THE MINUTE ITS RUNNER LISTENS leaves the next start to retire it, twice over, though the
+// gap is answered and no session says how many jobs there are.
+func TestARunnerThatAnsweredIsRetiredByTheNextStart(t *testing.T) {
+	t.Parallel()
+
+	synctest.Test(t, func(t *testing.T) {
+		w := newGapWorld(t)
+		w.a = w.steadyAllocator(t)
+		w.newSession = func(string) Session { return &fakeSession{longPoll: 50 * time.Second} }
+
+		stop := w.run(t)
+		for began := time.Now(); len(w.starts()) == 0; time.Sleep(time.Second) {
+			if time.Since(began) > 10*time.Minute {
+				t.Fatal("the recovery started nothing")
+			}
+		}
+		passes(gapRunnerListens / 2)
+		stop()
+
+		ours := w.starts()[0]
+
+		at := slices.IndexFunc(w.last, func(c ClosedSession) bool { return c.Tier == ours.tier })
+		if at < 0 || w.last[at].Owed || w.last[at].GivenBack != ours.lease || len(w.stops()) != 0 {
+			t.Fatalf("the stop left %+v with %v stopped, want the gap answered and its runner named", w.last, w.stops())
+		}
+
+		// A STOP BEFORE IT IS RETIRED hands it on again.
+		w.mu.Lock()
+		w.unwithdrawn = 1000
+		w.mu.Unlock()
+		stop = w.run(t)
+		passes(2 * time.Minute)
+		stop()
+
+		w.mu.Lock()
+		w.unwithdrawn = 0
+		w.mu.Unlock()
+		w.run(t)
+		passes(5 * time.Minute)
+
+		w.stoppedOnce(t, ours)
+		if got := w.starts(); len(got) != 1 {
+			t.Errorf("started %v, want the one", got)
+		}
+	})
+}
+
+// A FAILED START IS TRIED FROM THAT MOMENT, before the recovery itself has heard of it.
+func TestAFailedStartIsTriedAtOnce(t *testing.T) {
+	t.Parallel()
+
+	r := newGapRecovery(slog.New(slog.DiscardHandler), "acme", []config.Tier{tier("a"), tier("b")}, nil)
+	r.buys("a", "ours")
+
+	if got := r.leaves("a"); got.Tried || got.Runner != "ours" || got.GivenBack != "ours" || !got.Owed {
+		t.Errorf("while it starts a stop leaves %+v, want its runner to go on with", got)
+	}
+
+	r.launchOver("a", "ours", false)
+
+	if got := r.leaves("a"); !got.Tried || got.Runner != "" || !got.Owed {
+		t.Errorf("once it failed a stop leaves %+v, want it tried", got)
+	}
+	if got := r.leaves("b"); got.Tried || got.GivenBack != "" {
+		t.Errorf("the other tier leaves %+v, want nothing of it", got)
+	}
+
+	// UNTIL IT IS GONE, whatever other runner of the tier's goes before it.
+	r.retired("a", "a job's")
+	if got := r.leaves("a").GivenBack; got != "ours" {
+		t.Errorf("another runner's end leaves %q to retire, want ours", got)
+	}
+	r.retired("a", "ours")
+	if got := r.leaves("a").GivenBack; got != "" || r.gaveBack("") {
+		t.Errorf("its own end leaves %q to retire, want nothing", got)
+	}
 }
 
 // A SHORT STOP IN THE MIDDLE KEEPS WHAT WAS TRIED, and one after every tier failed does not, since
@@ -2907,9 +3011,7 @@ func TestOnlyARunnerGivenBackIsRetired(t *testing.T) {
 	l.gap.own[back], l.gap.own[kept] = true, true
 	l.gap.bought, l.gap.buyer, l.gap.kept = kept, "a", true
 
-	if err := l.retireGivenBack(t.Context()); err != nil {
-		t.Fatal(err)
-	}
+	l.retireGivenBack(t.Context())
 
 	left, err := a.PoolRunners(t.Context(), "a")
 	if err != nil {
@@ -3026,4 +3128,12 @@ func TestANewRecoverysWaitKeepsNothingOfTheLast(t *testing.T) {
 	if got := q.waiting["ours"].refused; !got.Equal(first.Add(time.Hour)) {
 		t.Errorf("the next recovery's wait was refused first at %v, want its own first refusal", got)
 	}
+}
+
+func (r *gapRecovery) hasTried(tier string) bool { return r.leaves(tier).Tried }
+
+func (r *gapRecovery) owes(tier string) (bool, string) {
+	left := r.leaves(tier)
+
+	return left.Owed, left.Runner
 }

@@ -856,10 +856,11 @@ func (l *Listener) retirePoolMember(ctx context.Context, member alloc.PoolRunner
 // forgetRetired drops what is kept of a lease between the tries of its member's retirement.
 func (l *Listener) forgetRetired(leaseID string) {
 	l.mu.Lock()
-	defer l.mu.Unlock()
-
 	delete(l.gone, leaseID)
 	delete(l.outOfReach, leaseID)
+	l.mu.Unlock()
+
+	l.gap.retired(l.tier, leaseID)
 }
 
 // provedGone records that nothing runs for a lease any more, so a retirement whose next step failed

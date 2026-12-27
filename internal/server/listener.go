@@ -1289,6 +1289,10 @@ func (l *Listener) Run(ctx context.Context) error {
 					return stopping(ctx, err)
 				}
 			}
+			// NO POOL PASS RUNS WITHOUT A COUNT, and none need ever come.
+			if l.observed == nil && !l.messageHeld() {
+				l.retireGivenBack(pollCtx)
+			}
 			// THE ADVERTISEMENT IS NOT A FLOOR UNDER THE ESCROW ANY MORE. It is a
 			// steady ceiling that nothing backs (steadyAdvertisement), so keeping
 			// escrow up to it would hold idle capacity forever — #116 again. What

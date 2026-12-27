@@ -72,8 +72,11 @@ type ClosedSession struct {
 	// Runner is the lease of the runner this tier had started to answer it, or empty, for the
 	// next start to go on with rather than start another.
 	Runner string
-	// Tried is this tier's runner having failed in a recovery the stop came in the middle of.
+	// Tried is this tier's runner having failed in the recovery Owed says is not over.
 	Tried bool
+	// GivenBack is the lease of the last runner this tier started for a recovery, or empty: the next
+	// start retires it if it is still there, since no count of jobs need ever call it surplus.
+	GivenBack string
 }
 
 // SessionGapStore keeps what a planned stop closed for the next start on this host.
@@ -156,6 +159,8 @@ type gapTier struct {
 	grows, heard bool
 	// tried is that its runner failed in the recovery under way, for a stop to record.
 	tried bool
+	// lease is the last runner it bought for a recovery, this start's or one before.
+	lease string
 	// openedAt is when its session was open; closedAt when the last start's was closed, zero
 	// unless that is proved of the set it serves now.
 	openedAt time.Time
@@ -181,6 +186,12 @@ func newGapRecovery(log *slog.Logger, target string, tiers []config.Tier, last [
 		tier := &gapTier{}
 		if at := slices.IndexFunc(last, func(c ClosedSession) bool { return c.Tier == label }); at >= 0 {
 			tier.last = &last[at]
+		}
+
+		// THIS DEPLOYMENT'S OWN, whatever the gap was: it is idle, and may be the only slot's.
+		if tier.last != nil && tier.last.GivenBack != "" {
+			tier.lease = tier.last.GivenBack
+			r.own[tier.lease] = true
 		}
 
 		r.tiers[label] = tier
@@ -286,6 +297,10 @@ func (r *gapRecovery) launchOver(tier, leaseID string, started bool) {
 	switch {
 	case leaseID == r.bought:
 		r.failed, r.up = !started, started
+		// WITH ITS FAILURE, or a stop in between would have the next start try it again.
+		if t := r.tiers[r.buyer]; t != nil && !started {
+			t.tried = true
+		}
 	case r.own[leaseID]:
 	default:
 		r.begun--
@@ -353,6 +368,7 @@ func (r *gapRecovery) buys(tier, leaseID string) {
 	r.place = ""
 	r.covering = r.opens
 	r.own[leaseID] = true
+	r.tiers[tier].lease = leaseID
 	r.notify()
 	r.mu.Unlock()
 
@@ -491,6 +507,22 @@ func (r *gapRecovery) gaveBack(leaseID string) bool {
 	return len(r.own) > 1 || len(r.own) == 1 && (!r.kept || !r.own[r.bought])
 }
 
+// retired forgets a runner of the recovery's that is gone, its row with it.
+func (r *gapRecovery) retired(tier, leaseID string) {
+	if r == nil {
+		return
+	}
+
+	r.mu.Lock()
+	defer r.mu.Unlock()
+
+	if t := r.tiers[tier]; t != nil && t.lease == leaseID {
+		t.lease = ""
+	}
+
+	delete(r.own, leaseID)
+}
+
 // failedOn records that tier's runner was tried and released nothing.
 func (r *gapRecovery) failedOn(tier string) {
 	r.mu.Lock()
@@ -515,20 +547,19 @@ func (r *gapRecovery) forgetsTried() {
 	}
 }
 
-// hasTried reports whether a stop now comes in the middle of a recovery that tried tier.
-func (r *gapRecovery) hasTried(tier string) bool {
+// leaves is what a stop now leaves the next start, read at once.
+func (r *gapRecovery) leaves(tier string) ClosedSession {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 
-	return r.tiers[tier].tried
+	owed, runner := r.owesLocked(tier)
+
+	return ClosedSession{Owed: owed, Runner: runner, Tried: r.tiers[tier].tried, GivenBack: r.tiers[tier].lease}
 }
 
-// owes reports whether a stop now leaves this target's gap unanswered, and the lease of the
-// runner tier had started to answer it.
-func (r *gapRecovery) owes(tier string) (bool, string) {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-
+// owesLocked reports whether a stop now leaves this target's gap unanswered, and the lease of the
+// runner tier had started to answer it. It requires r.mu.
+func (r *gapRecovery) owesLocked(tier string) (bool, string) {
 	if r.ruledOut || r.answered || r.released {
 		return false, ""
 	}
@@ -1246,13 +1277,12 @@ func (l *Listener) noteClosed(outcome string, at time.Time) {
 		return
 	}
 
-	owed, runner := l.gap.owes(l.tier)
-
+	closed := l.gap.leaves(l.tier)
+	closed.Tier, closed.ScaleSetID, closed.ClosedAt = l.tier, l.scaleSetID, at
 	// CLOSED WHILE IT WAS BEING REOPENED: the set had none for longer than this close says.
-	owed = owed || l.recoverCause != nil
+	closed.Owed = closed.Owed || l.recoverCause != nil
 
-	l.gapClosed(ClosedSession{Tier: l.tier, ScaleSetID: l.scaleSetID, ClosedAt: at, Owed: owed, Runner: runner,
-		Tried: owed && l.gap.hasTried(l.tier)})
+	l.gapClosed(closed)
 }
 
 // buyForGap buys and launches the runner this target's recovery asks this tier for, and reports
@@ -1328,9 +1358,7 @@ func (l *Listener) answerGapUncounted(ctx context.Context) error {
 		l.order.leavesGap(l.tier)
 	}
 
-	if err := l.retireGivenBack(ctx); err != nil {
-		return err
-	}
+	l.retireGivenBack(ctx)
 
 	if !l.gap.wants(l.tier) {
 		return nil
@@ -1349,15 +1377,19 @@ func (l *Listener) answerGapUncounted(ctx context.Context) error {
 
 // retireGivenBack retires this tier's runners the recovery started and gave back, where no count of
 // jobs lets a pool pass find them surplus. ONLY THOSE, since a tier with no count says nothing of any
-// other, and GitHub refuses to remove one that runs a job.
-func (l *Listener) retireGivenBack(ctx context.Context) error {
+// other, and GitHub refuses to remove one that runs a job. ASKED AGAIN AFTER EVERY EMPTY POLL, so
+// what fails here is tried again and stops nothing.
+func (l *Listener) retireGivenBack(ctx context.Context) {
 	if l.alloc == nil || !l.gap.gaveBack("") {
-		return nil
+		return
 	}
 
 	runners, err := l.alloc.PoolRunners(ctx, l.tier)
 	if err != nil {
-		return fmt.Errorf("server: read runner pool for %s to retire the recovery's runner: %w", l.tier, err)
+		l.log.Warn("could not read the runner pool to retire the runner started to release waiting jobs; it is "+
+			"read again after the next poll", "tier", l.tier, "error", err)
+
+		return
 	}
 
 	for i := range runners {
@@ -1383,8 +1415,6 @@ func (l *Listener) retireGivenBack(ctx context.Context) error {
 
 		l.retirePoolMember(ctx, runners[i])
 	}
-
-	return nil
 }
 
 // gapTurn reports whether the recovery may buy its runner on this tier now, the waiting tiers
