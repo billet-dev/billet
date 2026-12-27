@@ -246,12 +246,13 @@ func ends(p map[string]any) bool {
 }
 
 // followGesture keeps what an input event for document ev, in session, did to the gestures begun:
-// reached says it was written to Chrome, which did not refuse it, and visit is the page's as it was. An
+// reached says it was written to Chrome, which did not refuse it, told the sessions the end of what it
+// began goes to, and visit is the page's as it was. An
 // end that did not is owed, as one that is no click and no tap; so is the end of what goes on where a
 // new beginning did not, or that one's end would pass for it and be a tap the page never had the start
 // of (#2504). Under the input lock.
 func (h *hub) followGesture(v *viewer, session string, visit uint64, ev inputTarget, method string, params any,
-	reached bool,
+	reached bool, told []string,
 ) {
 	p, ok := params.(map[string]any)
 	if !ok {
@@ -264,7 +265,7 @@ func (h *hub) followGesture(v *viewer, session string, visit uint64, ev inputTar
 	case reached && begins(p):
 		h.gestures = append(slices.DeleteFunc(h.gestures, same),
 			gesture{by: v, began: p, session: session, visit: visit, doc: ev.doc, method: method, button: p["button"],
-				frames: h.toldOf(session, method)})
+				frames: told})
 	case reached && ends(p):
 		h.gestures = slices.DeleteFunc(h.gestures, same)
 	case ends(p):

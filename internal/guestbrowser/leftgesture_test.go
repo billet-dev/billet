@@ -22,8 +22,10 @@ type inputCaller struct {
 	// silent is a session that answers no input event before its context ends, and unwrite part of the
 	// session and the parameters of a command not written the next time.
 	silent, unwrite string
-	// before runs once an input command waits to be written.
-	before func()
+	// before runs once an input command waits to be written, and after once one was, before its answer.
+	before, after func()
+	// gone is a session Chrome refuses every command to.
+	gone string
 }
 
 func (f *inputCaller) CallIf(ctx context.Context, still func() bool, session, method string, params, result any) error {
@@ -63,8 +65,16 @@ func (f *inputCaller) CallIf(ctx context.Context, still func() bool, session, me
 		f.sent = append(f.sent, fmt.Sprintf("%s %v", session, p["type"]))
 	}
 
-	silent := session == f.silent
+	silent, gone := session == f.silent, session == f.gone
 	f.mu.Unlock()
+
+	if f.after != nil {
+		f.after()
+	}
+
+	if gone {
+		return fmt.Errorf("CDP: %w", errCDPRefused)
+	}
 
 	if silent {
 		<-ctx.Done()
@@ -680,7 +690,12 @@ func TestAFrameThatCameLaterIsNotTold(t *testing.T) {
 
 	synctest.Test(t, func(t *testing.T) {
 		h, f, v := leftHub(t)
+
+		// ONE COMES AS THE PAGE HEARS THE PRESS, and one after it.
+		f.after = func() { h.frameAttached("F1", "S1") }
 		press(t, h, v, "mousePressed", 1)
+
+		f.after = nil
 		_ = f.took()
 
 		h.frameAttached("F2", "S1")
@@ -748,6 +763,36 @@ func TestAnEventThatWaitedPastItsVisitIsNotSent(t *testing.T) {
 
 		if got := f.took(); len(got) != 0 || len(h.gestures) != 0 {
 			t.Errorf("the page was sent %q with %d gestures going on, want neither", got, len(h.gestures))
+		}
+	})
+}
+
+// A FRAME THAT WENT is told once, and holds up nothing.
+func TestAFrameThatWentIsToldOnce(t *testing.T) {
+	t.Parallel()
+
+	synctest.Test(t, func(t *testing.T) {
+		h, f, v := leftHub(t)
+		h.frameAttached("F1", "S1")
+		press(t, h, v, "mousePressed", 1)
+		_ = f.took()
+
+		f.mu.Lock()
+		f.gone = "F1"
+		f.mu.Unlock()
+
+		h.removePage("F1", "")
+		h.addPage("S2", "T2", "https://b.example/", "")
+		synctest.Wait()
+		time.Sleep(3 * leftEndRetry)
+		synctest.Wait()
+
+		got := f.took()
+		slices.Sort(got)
+
+		want := []string{"F1 mouseReleased 0 at -1,-1", "S1 Input.cancelDragging", "S1 mouseReleased 0 at -1,-1"}
+		if !slices.Equal(got, want) || len(h.gestures) != 0 {
+			t.Errorf("Chrome was sent %q with %d gestures left, want %q and none", got, len(h.gestures), want)
 		}
 	})
 }

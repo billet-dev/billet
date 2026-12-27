@@ -1224,7 +1224,7 @@ func (h *hub) dispatch(ctx context.Context, v *viewer, ev inputTarget, method st
 		h.mu.Unlock()
 
 		if holds {
-			h.followGesture(v, session, visit, ev, method, params, false)
+			h.followGesture(v, session, visit, ev, method, params, false, nil)
 		}
 
 		return
@@ -1234,7 +1234,7 @@ func (h *hub) dispatch(ctx context.Context, v *viewer, ev inputTarget, method st
 
 	if !h.settleGestures(v, ev, method, p, func(g *gesture) bool { return h.sendNeutral(ctx, session, ev, g, still) }) {
 		h.pokeLeft()
-		h.followGesture(v, session, visit, ev, method, params, false)
+		h.followGesture(v, session, visit, ev, method, params, false, nil)
 
 		return
 	}
@@ -1251,9 +1251,11 @@ func (h *hub) dispatch(ctx context.Context, v *viewer, ev inputTarget, method st
 	cctx, send, done := h.sending(ctx, session, ev, inputCallBound, still)
 	defer done()
 
+	// READ BEFORE IT IS WRITTEN: a frame the page adds as it hears a press had nothing down.
+	told := h.toldOf(session, method)
 	wrote, err := send(session, method, params)
 	reached = wrote && !errors.Is(err, errCDPRefused)
-	h.followGesture(v, session, visit, ev, method, params, reached)
+	h.followGesture(v, session, visit, ev, method, params, reached, told)
 
 	if errors.Is(err, errCDPNotSent) || errors.Is(context.Cause(cctx), errDialogOpened) {
 		return

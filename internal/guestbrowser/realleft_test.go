@@ -127,16 +127,38 @@ func (r *realEngine) endsWhatIsLeft(t *testing.T, v *viewer, first, in string) {
 		return slices.DeleteFunc(strings.Split(said, "|"), func(s string) bool { return s == "" })
 	}
 
+	// settled is what the page has heard once it has heard all of want, or three seconds have passed,
+	// and nothing more for half a second.
+	settled := func(want []string) []string {
+		t.Helper()
+
+		var got []string
+		for by := time.Now().Add(3 * time.Second); time.Now().Before(by) && len(got) < len(want); time.Sleep(50 * time.Millisecond) {
+			got = append(got, heard()...)
+		}
+
+		for {
+			time.Sleep(500 * time.Millisecond)
+
+			more := heard()
+			if len(more) == 0 {
+				return got
+			}
+
+			got = append(got, more...)
+		}
+	}
+
 	finger := map[string]any{"x": 50, "y": 50, "id": 1}
+	tap := []string{"a touchstart", "a touchend", "a mousedown", "a mouseup", "a click"}
 
 	// A FRAME JUST LOADED is given no touch for a moment: tapped until it hears a whole tap.
 	for by := time.Now().Add(10 * time.Second); ; {
 		at := shown(first)
 		touch(at, "touchStart", finger)
 		touch(at, "touchEnd")
-		time.Sleep(500 * time.Millisecond)
 
-		if slices.Contains(heard(), "a click") {
+		if slices.Contains(settled(tap), "a click") {
 			break
 		}
 
@@ -168,32 +190,22 @@ func (r *realEngine) endsWhatIsLeft(t *testing.T, v *viewer, first, in string) {
 		h.choose(v, r.targetOf(t, other))
 		_ = shown(other)
 
-		var got []string
-		for by := time.Now().Add(3 * time.Second); time.Now().Before(by) && len(got) < len(c.want); time.Sleep(50 * time.Millisecond) {
-			got = append(got, heard()...)
-		}
-
-		time.Sleep(300 * time.Millisecond)
-
-		if got = append(got, heard()...); !slices.Equal(got, c.want) {
+		if got := settled(c.want); !slices.Equal(got, c.want) {
 			t.Errorf("%s: the page left heard %q, want %q", c.name, got, c.want)
 		}
 
 		// BACK ON IT, it hears a touch's cancel and nothing more, and then A TAP IS A TAP.
 		h.choose(v, r.targetOf(t, first))
 		at := shown(first)
-		time.Sleep(500 * time.Millisecond)
 
-		if got := heard(); !slices.Equal(got, c.back) {
+		if got := settled(c.back); !slices.Equal(got, c.back) {
 			t.Errorf("%s: seen again the page heard %q, want %q", c.name, got, c.back)
 		}
 
 		touch(at, "touchStart", finger)
 		touch(at, "touchEnd")
-		time.Sleep(500 * time.Millisecond)
 
-		tap := []string{"a touchstart", "a touchend", "a mousedown", "a mouseup", "a click"}
-		if got := heard(); !slices.Equal(got, tap) {
+		if got := settled(tap); !slices.Equal(got, tap) {
 			t.Errorf("%s: back on the page a tap was heard as %q, want %q", c.name, got, tap)
 		}
 
