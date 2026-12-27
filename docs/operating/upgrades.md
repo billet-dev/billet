@@ -16,6 +16,8 @@ journalctl -u billet-backup.service -n 20    # names the archive it wrote
 systemctl list-timers billet-backup.timer    # when the daily one runs next
 ```
 
+The first command must succeed. On PostgreSQL, the archive it names must also hold `ledger/billet.pgdump`: without it, the backup cannot bring the ledger back.
+
 Three things make that safe to leave alone. A rollout drains every host for as long as its work takes and never ends a job. A candidate is verified before it is committed and rolled back when it is not. And the ledger refuses to be served by a release older than the newest that has served it, so an unattended update cannot go backwards (see [Downgrades](#downgrades)).
 
 To turn it off:
