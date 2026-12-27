@@ -31,7 +31,7 @@ func TestAKeptAssignmentIsCoveredOnlyByItsOwnScaleSetsRunners(t *testing.T) {
 		"another set":                                                {set: 8, owner: "acme", read: smallSet},
 		"its set's id under another owner":                           {set: 7, owner: "other", read: smallSet},
 		"a set not recorded":                                         {owner: "acme", read: smallSet, want: KeptCover{Active: 1, Claimed: 1, Busy: 1}},
-		"a set not recorded, another owner":                          {owner: "other", read: smallSet, want: KeptCover{Active: 1, Claimed: 1, Busy: 1}},
+		"a set not recorded, another owner":                          {owner: "other", read: smallSet},
 		"its set, an owner not recorded":                             {set: 7, read: smallSet, want: KeptCover{Active: 1, Claimed: 1, Busy: 1}},
 		"a reader naming no set":                                     {set: 8, owner: "acme", read: KeptSet{}, want: KeptCover{Active: 1, Claimed: 1, Busy: 1}},
 		"no pool record, a set not recorded":                         {noPool: true, read: smallSet, want: KeptCover{Active: 1}},

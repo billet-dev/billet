@@ -399,6 +399,96 @@ func TestATierRetiresItsIdleRunnerOfTheSetItLeft(t *testing.T) {
 	}
 }
 
+// A TIER MOVED TO ANOTHER TARGET RETIRES ITS IDLE RUNNER OF THE OLD ONE (#2666), whose set may have the
+// new set's own number, or none recorded: counted as serving, it left the new target's job waiting.
+// One the ledger puts on this target, however it is spelled, or on none, stays.
+func TestATierRetiresItsIdleRunnerOfTheTargetItLeft(t *testing.T) {
+	t.Parallel()
+
+	for name, tc := range map[string]struct {
+		set   int64
+		owner string
+		left  bool
+	}{
+		"the same number on the old target": {set: setY, owner: "old-org", left: true},
+		"no set recorded on the old target": {owner: "old-org", left: true},
+		"this target spelled otherwise":     {set: setY, owner: "New-Org"},
+		"no target recorded":                {set: setY},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			st := stageSwapAs(t, tc.set, tc.owner, "", setX)
+			WithGitHubTarget("new-org")(st.after)
+
+			// AS THE NODE PLANE RECORDS IT, on the pool's row beside the lease.
+			if err := st.a.RegisterPoolRunner(t.Context(), alloc.PoolRunner{LeaseID: st.runner.LeaseID, Tier: swapA,
+				LaunchRequestID: st.runner.LaunchRequestID, RunnerName: st.runner.RunnerName,
+				GitHubTarget: tc.owner}); err != nil {
+				t.Fatal(err)
+			}
+
+			here, there := &targetRegistry{}, &targetRegistry{}
+			WithRunnerRegistry(here)(st.after)
+			withRegistries(func(path string) RunnerRegistry {
+				if path == tc.owner {
+					return there
+				}
+
+				return nil
+			})(st.after)
+
+			if err := st.after.reconcilePool(t.Context(), 1); err != nil {
+				t.Fatalf("the moved tier's reconcile: %v", err)
+			}
+
+			st.after.waitForLaunches(t)
+
+			runners, err := st.a.PoolRunners(t.Context(), swapA)
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			bought := slices.ContainsFunc(runners, func(r alloc.PoolRunner) bool { return r.LeaseID != st.runner.LeaseID })
+			_, err = st.a.PoolRunnerByName(t.Context(), st.runner.RunnerName)
+
+			if retired := errors.Is(err, alloc.ErrLeaseNotFound); bought != tc.left || retired != tc.left {
+				t.Errorf("bought %t and retired %t (%v), want both %t", bought, retired, err, tc.left)
+			}
+
+			// WITHDRAWN WHERE IT IS REGISTERED, never from the target the tier serves now.
+			if (there.asked > 0) != tc.left || here.asked != 0 {
+				t.Errorf("asked its old target %d times and the new %d", there.asked, here.asked)
+			}
+		})
+	}
+}
+
+// A RUNNER THAT SERVES THE TIER IS NOT RETIRED beside one that does not: what was not recorded, on
+// either side, or is only spelled another way, says nothing.
+func TestARunnerLeftItsTiersSetOnlyOnWhatIsRecorded(t *testing.T) {
+	t.Parallel()
+
+	for name, tc := range map[string]struct {
+		target string
+		reg    alloc.LeaseRegistration
+		left   bool
+	}{
+		"nothing recorded":            {target: "acme"},
+		"this set of this target":     {target: "acme", reg: alloc.LeaseRegistration{ScaleSetID: setY, Owner: "acme"}},
+		"its target spelled another":  {target: "acme", reg: alloc.LeaseRegistration{ScaleSetID: setY, Owner: "Acme"}},
+		"its target not recorded":     {target: "acme", reg: alloc.LeaseRegistration{ScaleSetID: setY}},
+		"a tier that names no target": {reg: alloc.LeaseRegistration{ScaleSetID: setY, Owner: "acme"}},
+		"another set":                 {target: "acme", reg: alloc.LeaseRegistration{ScaleSetID: setX, Owner: "acme"}, left: true},
+		"this number elsewhere":       {target: "acme", reg: alloc.LeaseRegistration{ScaleSetID: setY, Owner: "old"}, left: true},
+		"no set, elsewhere":           {target: "acme", reg: alloc.LeaseRegistration{Owner: "old"}, left: true},
+	} {
+		if got := (&Listener{scaleSetID: setY, githubTarget: tc.target}).leftSet(tc.reg); got != tc.left {
+			t.Errorf("%s: left is %t, want %t", name, got, tc.left)
+		}
+	}
+}
+
 // AND A BUSY ONE FINISHES ITS JOB, WHILE ITS TIER BUYS FOR ITS NEW SET (#2376): a runner of the set the
 // tier left serves none of the new set's work, so it does not hold back a purchase for it (#1199's
 // shape), and it is not retired under its job.
