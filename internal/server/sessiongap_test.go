@@ -45,6 +45,7 @@ type gapWorld struct {
 	stuck     bool
 	log       bytes.Buffer
 	up        map[string]bool
+	proved    map[string]bool
 	assigned  map[string]int
 	fails     map[string]error
 	openAfter map[string]time.Duration
@@ -77,6 +78,8 @@ type gapEvent struct {
 	tier  string
 	lease string
 	at    time.Duration
+	// gone is that a stop came after one that had already proved the machine gone.
+	gone bool
 }
 
 func newGapWorld(t *testing.T) *gapWorld {
@@ -163,12 +166,17 @@ func (w *gapWorld) Destroy(_ context.Context, request int64) error {
 	defer w.mu.Unlock()
 
 	event := w.leases[request]
-	event.at = time.Since(w.began)
+	event.at, event.gone = time.Since(w.began), w.proved[event.lease]
 	w.stopped = append(w.stopped, event)
 
 	if w.stuck {
 		return errors.New("the machine is not proved gone")
 	}
+
+	if w.proved == nil {
+		w.proved = map[string]bool{}
+	}
+	w.proved[event.lease] = true
 
 	delete(w.up, namedByGitHub+event.lease)
 
@@ -297,8 +305,17 @@ func (w *gapWorld) charged(t *testing.T, n int) bool {
 func (w *gapWorld) stoppedOnce(t *testing.T, want ...gapEvent) {
 	t.Helper()
 
+	// ONE MORE STOP OF A MACHINE ALREADY PROVED GONE IS THE HEARTBEAT'S, until #2688 ends it: a
+	// pass between a retired runner's release and the listener letting go of it takes the lease for
+	// lost, and has it destroyed again. Never of one not proved gone, and never a third.
 	var got, wanted []string
+	again := map[string]bool{}
 	for _, e := range w.stops() {
+		if e.gone && !again[e.lease] {
+			again[e.lease] = true
+
+			continue
+		}
 		got = append(got, e.lease)
 	}
 	for _, e := range want {
@@ -308,15 +325,7 @@ func (w *gapWorld) stoppedOnce(t *testing.T, want ...gapEvent) {
 	slices.Sort(got)
 	slices.Sort(wanted)
 
-	// ONE REPEAT A RUNNER IS THE HEARTBEAT'S (#2688): a pass between a retired runner's release and the
-	// listener letting go of it takes the lease for lost, and asks once more for a machine already
-	// proved gone.
-	stops := map[string]int{}
-	for _, lease := range got {
-		stops[lease]++
-	}
-	repeated := slices.ContainsFunc(wanted, func(lease string) bool { return stops[lease] > 2 })
-	if !slices.Equal(slices.Compact(slices.Clone(got)), wanted) || repeated {
+	if !slices.Equal(got, wanted) {
 		t.Errorf("stopped %v, want %v, each once", got, wanted)
 	}
 
