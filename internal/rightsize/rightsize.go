@@ -164,7 +164,10 @@ func Thresholds() string {
 type Report struct {
 	From, Until time.Time
 	Partial     bool
-	Jobs        []Job
+	// DeletedThrough is the latest finish of a job a retention deleted, where the window
+	// begins before it; zero otherwise. Whoever builds the report sets it.
+	DeletedThrough time.Time
+	Jobs           []Job
 }
 
 // Job is one job's figures on its current tier and what they recommend.
