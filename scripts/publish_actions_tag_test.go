@@ -176,7 +176,8 @@ func (f actionsFixture) publish(t *testing.T, tag string, env ...string) (string
 
 	cmd := exec.CommandContext(t.Context(), script)
 	cmd.Dir = f.repo
-	cmd.Env = append(append(fixtureGitEnv(), "RELEASE_TAG="+tag, "GITHUB_REPOSITORY=acme/billet",
+	cmd.Env = append(append(fixtureGitEnv(), "RELEASE_TAG="+tag, "STABLE_RELEASE="+tag,
+		"GITHUB_REPOSITORY=acme/billet",
 		"PATH="+f.tools+string(os.PathListSeparator)+os.Getenv("PATH")), env...)
 	out, err := cmd.CombinedOutput()
 
@@ -435,6 +436,101 @@ func TestTheMovingActionsTagFollowsTheMajor(t *testing.T) {
 			t.Errorf("after %s, actions/v0 names %s, want v0's release %s", tag, got, newest)
 		}
 	}
+}
+
+// A WITHDRAWN RELEASE IS NOT WHERE THE MOVING TAG GOES, though v0 still names it: the job
+// that moves actions/v0 failed after v0 moved, the release was withdrawn, and the job was
+// run again. It runs the workflow's own step, so the channel is asked there.
+func TestTheActionsTagNeverMovesToAWithdrawnRelease(t *testing.T) {
+	t.Parallel()
+
+	run := publishActionsStep(t)
+
+	for _, tc := range []struct {
+		name, mark, says string
+		moves, fails     bool
+	}{
+		{name: "the channel names it", mark: "echo " + actionsRelease, says: "actions/v0 names", moves: true},
+		{name: "it was withdrawn", mark: "echo v0.91.0", says: "The stable channel names v0.91.0, not " + actionsRelease},
+		{name: "the channel could not be read", mark: "echo v0.91.0\nexit 1", says: "could not be read", fails: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			f := newActionsFixture(t)
+			before := strings.TrimSpace(gitOutput(t, f.repo, "commit-tree", "-m", "the release before", actionsRelease+"^{tree}"))
+			fixtureGit(t, f.repo, "push", "--quiet", "origin", before+":refs/tags/actions/v0")
+
+			body, err := os.ReadFile("publish-actions-tag.sh")
+			if err != nil {
+				t.Fatalf("read the script: %v", err)
+			}
+
+			dir := filepath.Join(f.repo, "scripts")
+			if err := os.MkdirAll(dir, 0o750); err != nil {
+				t.Fatalf("make %s: %v", dir, err)
+			}
+
+			writeExecutable(t, filepath.Join(dir, "publish-actions-tag.sh"), string(body))
+			writeExecutable(t, filepath.Join(dir, "mark-latest-release.sh"), "#!/bin/bash\n"+tc.mark+"\n")
+
+			cmd := exec.CommandContext(t.Context(), "bash", "-c", run)
+			cmd.Dir = f.repo
+			cmd.Env = append(fixtureGitEnv(), "RELEASE_TAG="+actionsRelease, "GITHUB_REPOSITORY=acme/billet",
+				"GITHUB_STEP_SUMMARY="+filepath.Join(t.TempDir(), "summary"),
+				"PATH="+f.tools+string(os.PathListSeparator)+os.Getenv("PATH"))
+
+			out, err := cmd.CombinedOutput()
+			if (err != nil) != tc.fails || !strings.Contains(string(out), tc.says) {
+				t.Fatalf("the step answered %v, want a failure %v saying %q:\n%s", err, tc.fails, tc.says, out)
+			}
+
+			exact := f.at(t, "actions/"+actionsRelease)
+			if exact == "" {
+				t.Fatalf("the release's own tag was not published:\n%s", out)
+			}
+
+			want := before
+			if tc.moves {
+				want = exact
+			}
+
+			if got := f.at(t, "actions/v0"); got != want {
+				t.Errorf("actions/v0 names %s, want %s", got, want)
+			}
+		})
+	}
+}
+
+// publishActionsStep is the script of the workflow's step that publishes the actions' tag.
+func publishActionsStep(t *testing.T) string {
+	t.Helper()
+
+	body, err := os.ReadFile(filepath.Join("..", ".github", "workflows", "cut-release.yml"))
+	if err != nil {
+		t.Fatalf("read cut-release workflow: %v", err)
+	}
+
+	var doc struct {
+		Jobs map[string]struct {
+			Steps []struct {
+				Run string `yaml:"run"`
+			} `yaml:"steps"`
+		} `yaml:"jobs"`
+	}
+	if err := yaml.Unmarshal(body, &doc); err != nil {
+		t.Fatalf("parse cut-release workflow: %v", err)
+	}
+
+	for _, step := range doc.Jobs["publish-actions"].Steps {
+		if strings.Contains(step.Run, "scripts/publish-actions-tag.sh") {
+			return step.Run
+		}
+	}
+
+	t.Fatal("publish-actions has no step that runs publish-actions-tag.sh")
+
+	return ""
 }
 
 // A TAG MADE SINCE THE LISTING IS NOT OVERWRITTEN: the push of an exact tag is

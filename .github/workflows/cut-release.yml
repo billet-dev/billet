@@ -348,6 +348,9 @@ jobs:
         with:
           fetch-depth: 0
 
+      - name: Install cosign
+        uses: sigstore/cosign-installer@v3
+
       - name: Tag the actions of the accepted release
         env:
           RELEASE_TAG: ${{ needs.cut.outputs.tag }}
@@ -356,4 +359,8 @@ jobs:
         run: |
           set -euo pipefail
           git fetch --force origin "refs/tags/${RELEASE_TAG}:refs/tags/${RELEASE_TAG}"
+          # Read here, each time this runs: the release can have been withdrawn since
+          # the major reached it. The exact tag is published whatever this answers.
+          STABLE_RELEASE=$(scripts/mark-latest-release.sh) || STABLE_RELEASE=
+          export STABLE_RELEASE
           scripts/publish-actions-tag.sh | tee -a "$GITHUB_STEP_SUMMARY"
