@@ -13,6 +13,7 @@ import (
 	"github.com/billet-dev/billet/internal/alloc"
 	"github.com/billet-dev/billet/internal/config"
 	"github.com/billet-dev/billet/internal/provider/docker"
+	"github.com/billet-dev/billet/internal/state/ledgertest"
 	"github.com/billet-dev/billet/internal/webauth"
 )
 
@@ -41,9 +42,7 @@ func TestTheDevPlaneServesItsShapes(t *testing.T) {
 	dir := t.TempDir()
 	dirs := devDirs(dir)
 
-	if err := os.MkdirAll(dirs.server, 0o700); err != nil {
-		t.Fatal(err)
-	}
+	ledgertest.Seed(t, dirs.server)
 
 	listen := freeDevListen(t)
 	o := DevBrowsersOptions{Dir: dir, Listen: listen, Owner: "developer"}

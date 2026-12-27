@@ -35,6 +35,7 @@ import (
 	"github.com/billet-dev/billet/internal/awscreds"
 	"github.com/billet-dev/billet/internal/awsjson"
 	"github.com/billet-dev/billet/internal/awssig"
+	"github.com/billet-dev/billet/internal/httptransport"
 )
 
 const (
@@ -112,7 +113,7 @@ func New(region, endpoint string, creds awscreds.Source) *Client {
 		endpoint = awsjson.EndpointFor("servicequotas", region)
 	}
 
-	httpClient := &http.Client{Timeout: apiTimeout}
+	httpClient := &http.Client{Transport: httptransport.Shared(), Timeout: apiTimeout}
 	httpClient.CheckRedirect = func(req *http.Request, _ []*http.Request) error {
 		return fmt.Errorf("%w to host %q", errRedirected, req.URL.Hostname())
 	}

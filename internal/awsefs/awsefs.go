@@ -36,6 +36,7 @@ import (
 	"github.com/billet-dev/billet/internal/config"
 	"github.com/billet-dev/billet/internal/deadline"
 	"github.com/billet-dev/billet/internal/efshome"
+	"github.com/billet-dev/billet/internal/httptransport"
 )
 
 const (
@@ -125,7 +126,7 @@ func New(region, endpoint string, creds awscreds.Source, httpClient *http.Client
 	}
 
 	if httpClient == nil {
-		httpClient = &http.Client{Timeout: timeout}
+		httpClient = &http.Client{Transport: httptransport.Shared(), Timeout: timeout}
 	}
 
 	hc := *httpClient

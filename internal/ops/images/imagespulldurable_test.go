@@ -753,6 +753,7 @@ func (p *recordingPublisher) RemoveDeadPublishLock(_ context.Context, cookie, _ 
 type publishedGeneration struct {
 	image, rawPath, machine, runnerVersion, kernel, guestContract string
 	components                                                    *ceph.GenerationComponents
+	owedBy                                                        string
 	completionRootOwner                                           string
 }
 
@@ -795,6 +796,7 @@ func (p *recordingPublisher) ImportCompletedGeneration(
 	_ context.Context,
 	image, rawPath, machine, runnerVersion, kernel, guestContract string,
 	components *ceph.GenerationComponents,
+	owedBy string,
 	_ time.Time,
 ) (string, error) {
 	// BEFORE THE LOCK THIS FAKE TAKES FOR ITS OWN BOOKKEEPING, so a hook is free to
@@ -808,7 +810,7 @@ func (p *recordingPublisher) ImportCompletedGeneration(
 
 	p.seen = append(p.seen, publishedGeneration{
 		image: image, rawPath: rawPath, machine: machine, runnerVersion: runnerVersion,
-		kernel: kernel, guestContract: guestContract, components: components,
+		kernel: kernel, guestContract: guestContract, components: components, owedBy: owedBy,
 	})
 
 	if p.fails {

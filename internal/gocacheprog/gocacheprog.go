@@ -35,6 +35,8 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
+
+	"github.com/billet-dev/billet/internal/httptransport"
 )
 
 // Config says where the helper keeps its files and which node it asks.
@@ -232,7 +234,7 @@ func newHelper(cfg Config) (*helper, error) {
 		return nil, fmt.Errorf("gocacheprog: prepare %s: %w", cfg.Dir, err)
 	}
 	if cfg.Client == nil {
-		cfg.Client = &http.Client{Timeout: 2 * time.Minute}
+		cfg.Client = &http.Client{Transport: httptransport.Shared(), Timeout: 2 * time.Minute}
 	}
 	if cfg.Log == nil {
 		cfg.Log = io.Discard

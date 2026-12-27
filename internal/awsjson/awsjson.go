@@ -39,6 +39,7 @@ import (
 	"github.com/billet-dev/billet/internal/awscreds"
 	"github.com/billet-dev/billet/internal/awssig"
 	"github.com/billet-dev/billet/internal/config"
+	"github.com/billet-dev/billet/internal/httptransport"
 )
 
 // ContentType is what AWS JSON 1.1 requires. It is SIGNED, so a mismatch between
@@ -251,7 +252,7 @@ func (c Client) LogValue() slog.Value { return slog.StringValue(c.String()) }
 func New(name, region string, creds awscreds.Source) *Client {
 	return &Client{
 		name:   name,
-		http:   &http.Client{Timeout: APITimeout},
+		http:   &http.Client{Transport: httptransport.Shared(), Timeout: APITimeout},
 		region: region,
 		creds:  boxCreds(creds),
 	}

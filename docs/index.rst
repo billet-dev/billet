@@ -73,6 +73,7 @@
    operating/sealing
    operating/compatibility
    operating/upgrades
+   operating/failed-upgrade
    operating/backup-restore-recover
    operating/draining-and-stopping
    operating/ca-rotation
