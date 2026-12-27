@@ -24,10 +24,12 @@ import (
 	"github.com/billet-dev/billet/internal/cli"
 	"github.com/billet-dev/billet/internal/config"
 	"github.com/billet-dev/billet/internal/deployarchive"
+	"github.com/billet-dev/billet/internal/durablefile"
 	"github.com/billet-dev/billet/internal/hostupgrade"
 	"github.com/billet-dev/billet/internal/initconfig"
 	"github.com/billet-dev/billet/internal/lifeops"
 	"github.com/billet-dev/billet/internal/nodeapi"
+	"github.com/billet-dev/billet/internal/nodeending"
 	"github.com/billet-dev/billet/internal/provenance"
 	"github.com/billet-dev/billet/internal/provider/firecracker"
 	"github.com/billet-dev/billet/internal/regularfile"
@@ -2044,6 +2046,9 @@ type systemdHost struct {
 	staged   string
 	inspect  *lifeops.Inspector
 	converge *lifeops.Converger
+	// journal remembers a drain request this upgrade wrote, so a run that carries on one
+	// that died during the drain withdraws it.
+	journal *hostupgrade.Journal
 }
 
 // ledgerHost is the half of a host transaction that has nothing to do with the
@@ -2100,6 +2105,7 @@ func newSystemdHost(env cli.Env, cfg *config.Config, cfgPath, staged string,
 		staged:     staged,
 		inspect:    inspector,
 		converge:   lifeops.NewConverger(inspector),
+		journal:    journal,
 	}
 }
 
@@ -2155,17 +2161,108 @@ const uplinkRestartBound = 3*time.Minute + lifecycleDeadlineMargin
 // TimeoutStopSec kill ended exits 0 too. A drain is required when an operation
 // asked for one. An unproved stop fails the step, so the transaction rolls back
 // with nothing installed and leaves the node stopped for an acknowledgement.
-func (h *systemdHost) StopNode(ctx context.Context) error {
+//
+// WITH DRAIN, THE NODE IS ASKED TO (#2644): whether it hands over is the running
+// process's to decide, so the request is made whatever the configuration on disk says.
+func (h *systemdHost) StopNode(ctx context.Context, drain bool) error {
 	if h.cfg == nil || h.cfg.Node == nil {
 		return h.stop(ctx, nodeUnit)
 	}
 
-	how, err := stopNodeProved(ctx, h.converge, h.inspect, h.cfg, drainRequestedAt(nodeDrainRequestFile))
+	// NOTHING THIS UPGRADE BOOTS CAN MEET A GUEST ON A HOST WITH NO GUEST IMAGES, so one that
+	// launches elsewhere still hands over, a resumed run that never asked about images too.
+	drain = drain && h.bootsGuestImages()
+
+	// WITHDRAWN HOWEVER THE STOP ENDS: a node proved drained needs it no more, and one
+	// that was not is started over by nothing here that needs it to drain. A run that died
+	// left its own, which this withdraws too.
+	mine := h.drainRequest()
+	defer func() {
+		if err := withdrawNodeDrain(nodeDrainRequestFile, mine); err != nil {
+			fmt.Fprintf(h.env.Stdout, "  %v; until it is removed, every stop of this node drains\n", err)
+		}
+	}()
+
+	// WHOEVER ASKED, the running node drains.
+	asked := drainRequestedAt(nodeDrainRequestFile)
+	if (drain || asked) && h.journal != nil && h.journal.Resumed {
+		if err := h.canDrain(ctx); err != nil {
+			return err
+		}
+	}
+
+	if drain && !asked {
+		if err := requestNodeDrainAs(nodeDrainRequestFile, mine); err != nil {
+			return err
+		}
+	}
+
+	how, err := stopNodeProved(ctx, h.converge, h.inspect, h.cfg, drain || asked)
 	if err != nil {
 		return err
 	}
 
 	fmt.Fprintf(h.env.Stdout, "  %s\n", how)
+
+	return nil
+}
+
+// drainRequest is what this upgrade writes as its request that the node drain, which names it
+// by its recovery directory so that it withdraws its own request and never another's.
+func (h *systemdHost) drainRequest() string {
+	if h.journal == nil {
+		return "drain for a host upgrade\n"
+	}
+
+	return "drain for the host upgrade in " + h.journal.Dir + "\n"
+}
+
+// canDrain refuses to ask a running node to drain while this host's control plane is stopped,
+// as a run that died after stopping it leaves the two when somebody starts the node again: a
+// drain waits for its control plane, and this upgrade is what would start it.
+func (h *systemdHost) canDrain(ctx context.Context) error {
+	if h.cfg.Server == nil {
+		return nil
+	}
+
+	node, err := h.inspect.UnitProperties(ctx, nodeUnit, nodeUnitProperties...)
+	if err != nil {
+		return fmt.Errorf("ask systemd whether %s runs: %w", nodeUnit, err)
+	}
+
+	server, err := h.inspect.UnitProperties(ctx, serverUnit, nodeUnitProperties...)
+	if err != nil {
+		return fmt.Errorf("ask systemd whether %s runs: %w", serverUnit, err)
+	}
+
+	// Only a node proved gone needs no drain, and only a server proved gone rules one out.
+	nodeGone, _ := nodeUnitFrom(node).NoProcess()
+	serverGone, _ := nodeUnitFrom(server).NoProcess()
+
+	if nodeGone != nodeending.Proved && serverGone == nodeending.Proved {
+		return fmt.Errorf("%s runs and %s is stopped, so the node could not finish the drain this upgrade "+
+			"needs; nothing was stopped", nodeUnit, serverUnit)
+	}
+
+	return nil
+}
+
+// ProveDrained judges what the stopped node left here, before a guest image may be booted.
+func (h *systemdHost) ProveDrained(ctx context.Context, byRecord bool) error {
+	if h.cfg == nil || h.cfg.Node == nil || !h.bootsGuestImages() {
+		return nil
+	}
+
+	j := judgeNodeStop(ctx, h.inspect, h.cfg, "", true)
+
+	switch {
+	case j.Verdict != nodeending.Proved:
+		return fmt.Errorf("no guest image is booted beside what %s may have left: that it drained is %s: %s%s",
+			nodeUnit, j.Answer, j.Why, acknowledgeRemedy(j))
+	case byRecord && j.Proof == nodeending.ProofSystemd:
+		return fmt.Errorf("no guest image is booted beside what %s may have left: only systemd speaks for its "+
+			"stop, which a handoff passes too: %s", nodeUnit, j.Why)
+	}
 
 	return nil
 }
@@ -2304,11 +2401,33 @@ func preservedPaths() []string {
 
 // HideBinary removes the installed executable.
 func (h *systemdHost) HideBinary(_ context.Context) error {
-	if err := os.Remove(installedBinary); err != nil && !os.IsNotExist(err) {
-		return fmt.Errorf("hide %s: %w", installedBinary, err)
+	return hideBinary(durablefile.Installer{}, installedBinary)
+}
+
+// hideBinary removes an executable, on the disk before the journal says so: after a power loss
+// that brought it back, a node could start behind a step that says none can.
+func hideBinary(disk durablefile.Installer, path string) error {
+	if err := os.Remove(path); err != nil && !os.IsNotExist(err) {
+		return fmt.Errorf("hide %s: %w", path, err)
+	}
+
+	if err := disk.SyncDirectory(filepath.Dir(path)); err != nil {
+		return fmt.Errorf("hide %s: %w", path, err)
 	}
 
 	return nil
+}
+
+// BinaryHidden reports whether the installed executable is gone.
+func (h *systemdHost) BinaryHidden() (bool, error) { return binaryGone(installedBinary) }
+
+func binaryGone(path string) (bool, error) {
+	_, err := os.Lstat(path)
+	if errors.Is(err, os.ErrNotExist) {
+		return true, nil
+	}
+
+	return false, err
 }
 
 // Fence makes already-open operator handles refuse transactions.
@@ -2620,10 +2739,13 @@ func (h *systemdHost) PrepareImages(ctx context.Context) error {
 // --download-only refuses the flag, and every failure is only said: PrepareImages asks
 // again and downloads what is missing.
 //
+// TRUE ONLY WHERE THE CANDIDATE ANSWERED THAT NOTHING IS NEEDED (#2644), or this host
+// boots no such guest: then nothing asks again, and the node may hand its guests over.
+//
 // NOTHING IS BOOTED HERE, since a compatibility boot runs beside the node's jobs and
 // promotes what passes. And ONE DOWNLOAD SERVES THEM ALL: a release publishes one image a
 // machine, whatever name a tier gives it, and the first pull to import it removes the parts.
-func (h *systemdHost) DownloadImages(ctx context.Context) {
+func (h *systemdHost) DownloadImages(ctx context.Context) bool {
 	// BOUNDED, since it reads the image store and boots nothing, and a store that does not
 	// answer must not hold back an upgrade that needs nothing of it yet.
 	asking, answered := context.WithTimeout(ctx, aheadQuestionBound)
@@ -2633,11 +2755,11 @@ func (h *systemdHost) DownloadImages(ctx context.Context) {
 	if err != nil {
 		fmt.Fprintf(h.env.Stdout, "  no guest image was downloaded ahead of the stop: %v\n", err)
 
-		return
+		return false
 	}
 
 	if len(names) == 0 {
-		return
+		return true
 	}
 
 	fmt.Fprintf(h.env.Stdout, "  downloading %s while this host still serves\n", names[0])
@@ -2649,7 +2771,7 @@ func (h *systemdHost) DownloadImages(ctx context.Context) {
 		fmt.Fprintf(h.env.Stdout, "  %s was not downloaded ahead of the stop, so its pull downloads "+
 			"what is missing with the services stopped: %v\n", names[0], err)
 
-		return
+		return false
 	}
 
 	fmt.Fprintf(h.env.Stdout, "  %s was downloaded before the services stop (%s)\n", names[0],
@@ -2659,13 +2781,20 @@ func (h *systemdHost) DownloadImages(ctx context.Context) {
 		fmt.Fprintf(h.env.Stdout, "  its pull uses that download up, so %s will be downloaded with the "+
 			"services stopped\n", strings.Join(names[1:], ", "))
 	}
+
+	return false
+}
+
+// bootsGuestImages reports whether this host's node boots billet's guest images from a store,
+// the only ones an upgrade asks about, pulls or boots.
+func (h *systemdHost) bootsGuestImages() bool {
+	return h.cfg.Node != nil && h.cfg.Node.Provider == config.ProviderFirecracker && h.cfg.Node.Ceph != nil
 }
 
 // imagesToRefresh is each image this host boots that needs a generation the candidate
 // accepts, as the candidate says when it is asked.
 func (h *systemdHost) imagesToRefresh(ctx context.Context, ask ...string) ([]string, error) {
-	if h.cfg.Node == nil || h.cfg.Node.Provider != config.ProviderFirecracker ||
-		h.cfg.Node.Ceph == nil {
+	if !h.bootsGuestImages() {
 		return nil, nil
 	}
 

@@ -84,7 +84,7 @@ func TestTheLaunchdHostStopsAndStartsTheAgentsInOrder(t *testing.T) {
 	h, agents := macHost(t, both)
 
 	for _, step := range []func(context.Context) error{
-		h.StopNode, h.StopServer, h.StartServices,
+		func(ctx context.Context) error { return h.StopNode(ctx, false) }, h.StopServer, h.StartServices,
 	} {
 		if err := step(t.Context()); err != nil {
 			t.Fatalf("step: %v", err)
@@ -109,7 +109,7 @@ func TestTheLaunchdHostStopsAndStartsTheAgentsInOrder(t *testing.T) {
 	h, agents = macHost(t, nodeOnly)
 
 	for _, step := range []func(context.Context) error{
-		h.StopNode, h.StopServer, h.StartServices,
+		func(ctx context.Context) error { return h.StopNode(ctx, false) }, h.StopServer, h.StartServices,
 		func(ctx context.Context) error { return h.Fence(ctx, "test") },
 		func(ctx context.Context) error { return h.SnapshotLedger(ctx, "/nowhere") },
 		func(ctx context.Context) error { return h.RestoreLedger(ctx, "/nowhere") },
@@ -168,7 +168,7 @@ func TestTheLaunchdHostRefusesAnUnprovedStop(t *testing.T) {
 	h, agents := macHost(t, &config.Config{Node: &config.NodeConfig{}})
 	agents.unproved = true
 
-	err := h.StopNode(t.Context())
+	err := h.StopNode(t.Context(), false)
 	if err == nil || !strings.Contains(err.Error(), "not proved stopped") {
 		t.Fatalf("an unproved stop was accepted: %v", err)
 	}
@@ -227,7 +227,9 @@ func TestTheLaunchdHostRefreshesImagesOnlyForTart(t *testing.T) {
 
 	out.Reset()
 	h.env.Stdout = &out
-	h.DownloadImages(t.Context())
+	if h.DownloadImages(t.Context()) {
+		t.Error("a Mac settled its images before the stop, so nothing asks after a long drain")
+	}
 	if out.Len() != 0 {
 		t.Errorf("a docker node said %q before the stop, want no pull", out.String())
 	}
