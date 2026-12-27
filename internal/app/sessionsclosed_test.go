@@ -21,9 +21,9 @@ func TestTheClosedSessionsAreReadBackAsWritten(t *testing.T) {
 	at := time.Date(2026, 12, 26, 20, 0, 0, 123, time.UTC)
 	want := server.ClosedSession{Tier: "billet-4vcpu", ScaleSetID: 212, ClosedAt: at, Owed: true, Runner: "lease"}
 
-	// Twice, since a stop replaces the record of the one before it.
-	for range 2 {
-		if err := s.SaveClosed([]server.ClosedSession{want}); err != nil {
+	// OVER ANOTHER, since a stop replaces the record of the one before it.
+	for _, c := range []server.ClosedSession{{Tier: "older", ScaleSetID: 1, ClosedAt: at}, want} {
+		if err := s.SaveClosed([]server.ClosedSession{c}); err != nil {
 			t.Fatal(err)
 		}
 	}

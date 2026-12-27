@@ -33,6 +33,9 @@ const (
 	// gapQuiet is how long after the last session opened, or the last launch ended, a target
 	// starts nothing before the recovery does.
 	gapQuiet = 10 * time.Second
+	// gapQuietPatience bounds the wait for that quiet, which launches that hang or keep failing
+	// would never give.
+	gapQuietPatience = 5 * time.Minute
 	// gapAnswerPatience bounds a tier's answer to the recovery's ask: past a whole long poll,
 	// for a listener that cannot be woken in one.
 	gapAnswerPatience = 90 * time.Second
@@ -92,6 +95,8 @@ type gapRecovery struct {
 	// answered is this start's gap released, or never long. A STOP BEFORE THAT SAYS SO beside its
 	// closes, or the next start would find a short gap and leave the jobs waiting.
 	answered bool
+	// ruledOut is a target that is owed nothing, whatever opens.
+	ruledOut bool
 	// resumed is the tier whose runner, started by the control plane before this one, is bought.
 	resumed string
 	// asked is the tier asked for a runner, until it answers or the ask is withdrawn.
@@ -103,6 +108,12 @@ type gapRecovery struct {
 	failed bool // its launch ended with nothing started
 	up     bool // its launch ended with its machine running
 	kept   bool // whether the pool must keep it
+	buying bool // the tier asked is buying it, so the ask is not withdrawn
+	// opens counts the tiers whose session opened, covering how many had when the runner bought was,
+	// and covered how many a recovery is done for: one that opens later is owed one of its own.
+	opens    int
+	covering int
+	covered  int
 
 	changed chan struct{}
 }
@@ -196,6 +207,9 @@ func (r *gapRecovery) sessionOpened(tier string, scaleSetID int64, at time.Time,
 
 	t.opened, t.wake, t.inspec = true, wake, inspector
 
+	r.opens++
+	r.answered = false
+
 	t.openedAt = at
 
 	if t.last != nil && scaleSetID != 0 && t.last.ScaleSetID == scaleSetID {
@@ -258,21 +272,28 @@ func (r *gapRecovery) wants(tier string) bool {
 	return r.asked == tier
 }
 
-// buys names the lease tier bought for the recovery, before it is launched. It reports false
-// when the ask was withdrawn meanwhile, and the lease is then the pool's like any other.
-func (r *gapRecovery) buys(tier, leaseID string) bool {
+// claims reports whether tier is still asked, and from here the ask is its own until buys or
+// declines: a runner bought after its ask was withdrawn would be retired before it had listened,
+// and its start taken for the release.
+func (r *gapRecovery) claims(tier string) bool {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 
-	if r.asked != tier {
-		return false
-	}
+	r.buying = r.asked == tier
 
-	r.asked, r.buyer, r.bought, r.kept, r.failed, r.up = "", tier, leaseID, true, false, false
+	return r.buying
+}
+
+// buys names the lease tier bought for the ask it claimed, before it is launched.
+func (r *gapRecovery) buys(tier, leaseID string) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+
+	r.asked, r.buying = "", false
+	r.buyer, r.bought, r.kept, r.failed, r.up = tier, leaseID, true, false, false
+	r.covering = r.opens
 	r.own[leaseID] = true
 	r.notify()
-
-	return true
 }
 
 // declines answers an ask with no runner: the tier has no room for one now.
@@ -281,7 +302,7 @@ func (r *gapRecovery) declines(tier string) {
 	defer r.mu.Unlock()
 
 	if r.asked == tier {
-		r.asked = ""
+		r.asked, r.buying = "", false
 		r.notify()
 	}
 }
@@ -308,7 +329,7 @@ func (r *gapRecovery) owes(tier string) (bool, string) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 
-	if r.answered {
+	if r.ruledOut || r.answered || r.released {
 		return false, ""
 	}
 
@@ -319,11 +340,36 @@ func (r *gapRecovery) owes(tier string) (bool, string) {
 	return true, r.bought
 }
 
-func (r *gapRecovery) answer() {
+// answer records what the last stop left as released, for the tiers whose sessions were open when
+// the runner that did it was bought.
+func (r *gapRecovery) answer(covered int) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 
-	r.answered = true
+	r.covered = covered
+	r.answered = covered == r.opens
+}
+
+// answeredByARelease reports whether a runner of the target's own started since its last session
+// opened, which answers it.
+func (r *gapRecovery) answeredByARelease() bool {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+
+	if r.released {
+		r.answered, r.covered = true, r.opens
+	}
+
+	return r.released
+}
+
+// rulesOut ends a recovery that is not to run: nothing is owed, and a runner recorded under
+// another target's is not kept.
+func (r *gapRecovery) rulesOut() {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+
+	r.ruledOut, r.kept = true, false
 }
 
 // giveBack hands the recovery's runner to the pool, which retires it as any surplus idle runner,
@@ -354,7 +400,8 @@ func (r *gapRecovery) wait(ctx context.Context, d time.Duration) bool {
 	return ctx.Err() == nil
 }
 
-// run answers this start's gap, once: one runner of the target's, each tier tried at most once.
+// run answers this start's gap: one runner of the target's, and one more for each time a tier's
+// session opens after it was bought, since a set with none then may not have been released.
 func (r *gapRecovery) run(ctx context.Context) {
 	if !r.awaitSessions(ctx) {
 		return
@@ -362,7 +409,7 @@ func (r *gapRecovery) run(ctx context.Context) {
 
 	short := r.provedShort()
 	if short && !r.owed() {
-		r.answer()
+		r.answer(r.opened())
 
 		return
 	}
@@ -370,38 +417,120 @@ func (r *gapRecovery) run(ctx context.Context) {
 	tried := make(map[string]bool, len(r.order))
 
 	if r.resumed != "" {
-		// ONLY OVER A GAP PROVED SHORT IS IT THE SAME RECOVERY. After a long one the runner was up
-		// through it, and only one that starts was measured to release anything.
-		if !short {
-			r.giveBack(r.resumed)
-		} else {
-			tried[r.resumed] = true
+		done, ok := r.resume(ctx, short)
+		if !ok {
+			return
+		}
 
-			if listened, ok := r.watch(ctx, r.resumed, r.bought); listened || !ok {
-				return
-			}
+		tried[r.resumed] = done == resumeFailed
+
+		if done == resumeListened && !r.awaitLate(ctx) {
+			return
 		}
 	}
 
+	for r.recover(ctx, tried) && r.awaitLate(ctx) {
+		clear(tried)
+	}
+}
+
+func (r *gapRecovery) opened() int {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+
+	return r.opens
+}
+
+// awaitLate waits for a tier whose session opened too late for the recovery before it, and
+// reports false when there is none to come, or ctx ended.
+func (r *gapRecovery) awaitLate(ctx context.Context) bool {
+	for {
+		r.mu.Lock()
+		late, all := r.opens > r.covered, r.opens == len(r.order)
+		r.mu.Unlock()
+
+		if late || all {
+			return late
+		}
+
+		if !r.wait(ctx, gapOpenPatience) {
+			return false
+		}
+	}
+}
+
+// What resume made of the last control plane's runner.
+const (
+	resumeNotCounted = iota
+	resumeListened
+	resumeFailed
+)
+
+// resume goes on with the runner the last control plane started, and reports false in ok once ctx
+// ends. IT COUNTS ONLY IF IT IS SEEN TO COME ONLINE: over a long gap, or online or gone at the
+// first look, it may have begun to listen while no session was open, and no such runner was ever
+// measured to release anything. It is given back then, and its tier may be asked for another.
+func (r *gapRecovery) resume(ctx context.Context, short bool) (done int, ok bool) {
+	r.mu.Lock()
+	inspector := r.tiers[r.resumed].inspec
+	r.covering = r.opens
+	r.mu.Unlock()
+
+	offline := false
+
+	for until := time.Now().Add(gapAnswerPatience); short && inspector != nil && time.Now().Before(until); {
+		state, err := r.inspect(ctx, inspector, r.bought)
+		if err == nil {
+			offline = state.Present && !state.Online && !state.Busy
+
+			break
+		}
+
+		if !r.wait(ctx, gapInspectEvery) {
+			return resumeNotCounted, false
+		}
+	}
+
+	if !offline {
+		r.giveBack(r.resumed)
+
+		return resumeNotCounted, ctx.Err() == nil
+	}
+
+	listened, ok := r.watch(ctx, r.resumed, r.bought)
+	if listened {
+		return resumeListened, ok
+	}
+
+	return resumeFailed, ok
+}
+
+// recover starts one runner of the target's, each tier not tried yet tried at most once, and
+// reports false once ctx ends.
+func (r *gapRecovery) recover(ctx context.Context, tried map[string]bool) bool {
 	if !r.awaitQuiet(ctx) {
-		return
+		return false
 	}
 
 	for said := false; ; {
+		// ASKED WHATEVER WAS TRIED: a runner started for a job while the last tier's failed answers
+		// this, and pause below returns at once for it.
+		if r.answeredByARelease() {
+			return true
+		}
+
 		for _, label := range r.order {
 			if tried[label] {
 				continue
 			}
 
-			if r.isReleased() {
-				r.answer()
-
-				return
+			if r.answeredByARelease() {
+				return true
 			}
 
 			leaseID, ok := r.ask(ctx, label)
 			if !ok {
-				return
+				return false
 			}
 
 			if leaseID == "" {
@@ -415,32 +544,53 @@ func (r *gapRecovery) run(ctx context.Context) {
 				"target", r.target, "tier", label, "lease", leaseID)
 
 			if listened, ok := r.watch(ctx, label, leaseID); listened || !ok {
-				return
+				return ok
 			}
 		}
 
-		if len(tried) == len(r.order) && !r.isReleased() {
+		if r.answeredByARelease() {
+			return true
+		}
+
+		if r.exhausted(tried) {
 			r.log.Error("jobs of this target may be waiting at GitHub with nothing to release them: this control "+
 				"plane was away for longer than is proved safe, and the runner it tried on every tier did not come "+
 				"online; queue any one job in the organization to release them, and see why the runners failed",
 				"target", r.target, "tiers", r.order)
 
-			return
+			return true
 		}
 
-		if !said && !r.isReleased() {
+		if !said {
 			said = true
 
-			r.log.Warn("jobs of this target may be waiting at GitHub, and no tier has room now for the one runner "+
-				"that would release them; it is asked for again until there is, and a runner started for any job, "+
-				"or any one job queued in the organization, releases them too",
+			r.log.Warn("jobs of this target may be waiting at GitHub, and no tier has room to spare now for the "+
+				"one runner that would release them; it is asked for again until there is, and a runner started "+
+				"for any job, or any one job queued in the organization, releases them too",
 				"target", r.target, "again_every", gapRetryEvery)
 		}
 
 		if !r.pause(ctx, gapRetryEvery) {
-			return
+			return false
 		}
 	}
+}
+
+// exhausted reports whether every tier with a session was tried, which ends this recovery with
+// nothing released: a tier that opens later begins another.
+func (r *gapRecovery) exhausted(tried map[string]bool) bool {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+
+	for label, t := range r.tiers {
+		if t.opened && !tried[label] {
+			return false
+		}
+	}
+
+	r.covered = r.opens
+
+	return true
 }
 
 // owed reports whether the last stop left this target's gap unanswered.
@@ -533,7 +683,7 @@ func (r *gapRecovery) awaitSessions(ctx context.Context) bool {
 // awaitQuiet waits until the target started a runner of its own, which is all the recovery
 // would do, or has neither opened a session nor run a launch for gapQuiet.
 func (r *gapRecovery) awaitQuiet(ctx context.Context) bool {
-	for {
+	for until := time.Now().Add(gapQuietPatience); time.Now().Before(until); {
 		r.mu.Lock()
 		released, busy, left := r.released, r.begun > 0, time.Until(r.moved.Add(gapQuiet))
 		r.mu.Unlock()
@@ -546,10 +696,12 @@ func (r *gapRecovery) awaitQuiet(ctx context.Context) bool {
 			left = gapQuiet
 		}
 
-		if !r.wait(ctx, left) {
+		if !r.wait(ctx, min(left, time.Until(until))) {
 			return false
 		}
 	}
+
+	return ctx.Err() == nil
 }
 
 func (r *gapRecovery) isReleased() bool {
@@ -569,7 +721,7 @@ func (r *gapRecovery) ask(ctx context.Context, label string) (string, bool) {
 		return "", true
 	}
 
-	r.asked, r.bought, r.kept, r.failed, r.up = label, "", false, false, false
+	r.asked, r.buying, r.bought, r.kept, r.failed, r.up = label, false, "", false, false, false
 	wake := t.wake
 	r.mu.Unlock()
 
@@ -580,7 +732,7 @@ func (r *gapRecovery) ask(ctx context.Context, label string) (string, bool) {
 	for {
 		r.mu.Lock()
 		answered := r.asked == ""
-		if !answered && (r.released || !time.Now().Before(deadline)) {
+		if !answered && !r.buying && (r.released || !time.Now().Before(deadline)) {
 			r.asked, answered = "", true
 		}
 		bought := r.bought
@@ -590,7 +742,8 @@ func (r *gapRecovery) ask(ctx context.Context, label string) (string, bool) {
 			return bought, true
 		}
 
-		if !r.wait(ctx, time.Until(deadline)) {
+		// A PURCHASE UNDER WAY ENDS THE ASK ITSELF, however late it is.
+		if !r.wait(ctx, max(time.Until(deadline), time.Second)) {
 			return "", false
 		}
 	}
@@ -601,7 +754,7 @@ func (r *gapRecovery) ask(ctx context.Context, label string) (string, bool) {
 // recovery's for the next start to go on with.
 func (r *gapRecovery) watch(ctx context.Context, label, leaseID string) (listened, ok bool) {
 	r.mu.Lock()
-	inspector := r.tiers[label].inspec
+	inspector, covering := r.tiers[label].inspec, r.covering
 	r.mu.Unlock()
 
 	began := time.Now()
@@ -636,10 +789,11 @@ func (r *gapRecovery) watch(ctx context.Context, label, leaseID string) (listene
 		if !now.Before(next) {
 			next = now.Add(gapInspectEvery)
 
-			if online.IsZero() && r.listened(ctx, inspector, leaseID, up) {
+			// NOT BEFORE ITS MACHINE RAN: it is registered first, and cannot listen until then.
+			if online.IsZero() && up && r.listened(ctx, inspector, leaseID) {
 				online = time.Now()
 				// GitHub was measured to release the jobs about a second after one listens.
-				r.answer()
+				r.answer(covering)
 			}
 		}
 
@@ -649,20 +803,24 @@ func (r *gapRecovery) watch(ctx context.Context, label, leaseID string) (listene
 	}
 }
 
-// listened asks GitHub whether the runner holds the connection a job is delivered over, or did:
-// it is registered before its machine starts, and one gone since its machine ran took a job and
+// listened asks GitHub whether a runner whose machine runs holds the connection a job is delivered
+// over, or did: it is registered before its machine starts, and one gone since took a job and
 // ended. A question that failed says nothing and is asked again.
-func (r *gapRecovery) listened(ctx context.Context, inspector RunnerInspector, leaseID string, up bool) bool {
+func (r *gapRecovery) listened(ctx context.Context, inspector RunnerInspector, leaseID string) bool {
 	if inspector == nil {
 		return false
 	}
 
+	state, err := r.inspect(ctx, inspector, leaseID)
+
+	return err == nil && (state.Online || state.Busy || !state.Present)
+}
+
+func (r *gapRecovery) inspect(ctx context.Context, inspector RunnerInspector, leaseID string) (RunnerState, error) {
 	asking, cancel := context.WithTimeout(ctx, gapInspectWithin)
 	defer cancel()
 
-	state, err := inspector.InspectRunner(asking, provider.InstanceName(leaseID), 0)
-
-	return err == nil && (state.Online || state.Busy || (up && !state.Present))
+	return inspector.InspectRunner(asking, provider.InstanceName(leaseID), 0)
 }
 
 // withSessionGapWatch joins a listener to its target's recovery and hands closed each session a
@@ -688,6 +846,10 @@ func (l *Listener) noteClosed(outcome string, at time.Time) {
 	}
 
 	owed, runner := l.gap.owes(l.tier)
+
+	// CLOSED WHILE IT WAS BEING REOPENED: the set had none for longer than this close says.
+	owed = owed || l.recoverCause != nil
+
 	l.gapClosed(ClosedSession{Tier: l.tier, ScaleSetID: l.scaleSetID, ClosedAt: at, Owed: owed, Runner: runner})
 }
 
@@ -695,8 +857,7 @@ func (l *Listener) noteClosed(outcome string, at time.Time) {
 // whether it did. Called with this tier's demand met.
 //
 // NEVER A WAITER, AND NEVER AHEAD OF ONE. It is bought only while no tier waits for room it
-// could take, and never recorded as demand, so it
-// holds the line against no tier, orders no rented host, and is not work a drain waits for.
+// could take, and never recorded as demand, so it holds the line against no tier, orders no rented host, and is not work a drain waits for.
 func (l *Listener) buyForGap(ctx context.Context, owes bool, admission alloc.TierAdmission) (bool, error) {
 	if !l.gap.wants(l.tier) {
 		return false, nil
@@ -709,11 +870,15 @@ func (l *Listener) buyForGap(ctx context.Context, owes bool, admission alloc.Tie
 	// ITS OWN WORK COMES FIRST, and the runner started for that is as good. AND NOTHING WHERE THE
 	// DEPLOYMENT TAKES NO WORK, asked here so an ask repeated every minute of a long seal says
 	// nothing.
-	if owes || promised || !l.admitting(ctx) || l.isDraining() || l.isQuiesced() || l.order.wanted(l.tier, admission) ||
+	if owes || promised || !l.admitting(ctx) || l.isDraining() || l.isQuiesced() || l.gapRoomWanted(ctx) ||
 		!l.order.mayBuy(l.tier, admission) ||
 		(l.backgroundLaunches && l.launchRoom() == 0) {
 		l.gap.declines(l.tier)
 
+		return false, nil
+	}
+
+	if !l.gap.claims(l.tier) {
 		return false, nil
 	}
 
@@ -733,6 +898,24 @@ func (l *Listener) buyForGap(ctx context.Context, owes bool, admission alloc.Tie
 	l.gap.buys(l.tier, lease.ID)
 
 	return true, l.launchPool(ctx, []poolLaunch{{lease: lease, job: job}})
+}
+
+// gapRoomWanted reports whether a tier waits for room the recovery's runner could take, read
+// afresh for every tier, whatever the order's policy reads for itself.
+func (l *Listener) gapRoomWanted(ctx context.Context) bool {
+	if l.order == nil {
+		return false
+	}
+
+	view, err := l.alloc.AdmissionView(ctx)
+	if err != nil {
+		l.log.Warn("could not read what other tiers wait for, so the runner that would release jobs waiting at "+
+			"GitHub is not bought now", "tier", l.tier, "error", err)
+
+		return true
+	}
+
+	return l.order.wanted(l.tier, view)
 }
 
 // startGapRecoveries makes each target's recovery, for the listeners to be joined to, and runs
@@ -767,7 +950,7 @@ func (s *Server) startGapRecoveries(targets map[string]Target, served map[string
 		}
 
 		if served != nil && !served[path] {
-			r.answer()
+			r.rulesOut()
 
 			continue
 		}

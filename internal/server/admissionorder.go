@@ -629,19 +629,26 @@ func (q *admissionQueue) readHold(tier string, candidates []alloc.HoldCandidate,
 	q.planHolds()
 }
 
-// wanted reports whether any other tier waits for room this one's purchase could take, however
-// lately it was refused and whether or not it holds the line: for a purchase no job is waiting
-// for, which gives way to every one that is.
-func (q *admissionQueue) wanted(tier string, where alloc.TierAdmission) bool {
-	if q == nil {
-		return false
-	}
-
+// wanted reports whether another tier waits for room tier's purchase could take, however lately
+// it was refused and whether or not it holds the line: for a purchase no job is waiting for, which
+// gives way to every one that is. A waiter nothing could be given to now does not count: one whose
+// listener has stalled, whose launches are failing, or that could not grow.
+func (q *admissionQueue) wanted(tier string, view map[string]alloc.TierAdmission) bool {
 	q.mu.Lock()
 	defer q.mu.Unlock()
 
+	now := q.now()
+
 	for label := range q.waiting {
-		if label != tier && competes(where, q.waiting[label].where) {
+		if label == tier || !holdsTheLine(q.waiting[label], now) {
+			continue
+		}
+
+		if failed, failing := q.launchFailed[label]; failing && now.Sub(failed) < LaunchBackoff {
+			continue
+		}
+
+		if where := view[label]; where.CanGrow && competes(view[tier], where) {
 			return true
 		}
 	}
