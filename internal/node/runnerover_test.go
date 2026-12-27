@@ -220,6 +220,10 @@ func TestAMachineWhoseRunnerIsOverIsReleasedOnlyOnTheUsualProofs(t *testing.T) {
 				t.Errorf("a teardown under way is recorded %+v (%v), want teardown", held, err)
 			}
 
+			if len(p.destroyAttempts) != 2 {
+				t.Errorf("the backend was asked to stop it %d times, want again on the second tend", len(p.destroyAttempts))
+			}
+
 			p.settle(provider.InstanceName(lease.ID))
 
 			if err := r.Tend(t.Context()); err != nil {
@@ -245,7 +249,7 @@ func TestAnInstanceWithNoIDIsNeverEndedAsOver(t *testing.T) {
 	jit := &fakeJIT{ends: []endAnswer{{end: RunnerEndCompleted}, {end: RunnerEndCompleted}}}
 	clock := time.Now()
 	r := &Runner{jit: jit, log: slog.New(slog.DiscardHandler), now: func() time.Time { return clock },
-		overAsksBy: time.Now().Add(time.Hour)}
+		overAsksBy: time.Now().Add(30 * time.Second)}
 	c := &custody{leaseID: "l1"}
 
 	for range 2 {
