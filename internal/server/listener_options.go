@@ -88,6 +88,12 @@ func WithRunnerRegistry(registry RunnerRegistry) Option {
 	return func(l *Listener) { l.registry = registry }
 }
 
+// withRegistries tells a listener where to withdraw a runner of another target, which its tier served
+// before its configuration moved it.
+func withRegistries(of func(target string) RunnerRegistry) Option {
+	return func(l *Listener) { l.registries = of }
+}
+
 // WithCompletionStore makes result delivery and its capacity settlement durable
 // across listener restarts.
 func WithCompletionStore(db *state.DB) Option {
@@ -235,12 +241,6 @@ func WithHurrySignal(c <-chan struct{}) Option {
 // for good is sealing it first (`billet drain`, `local down`).
 func WithRestartHandoff() Option {
 	return func(l *Listener) { l.restartHandoff = true }
-}
-
-// withRegistries tells a listener where to withdraw a runner of another target, which its tier served
-// before its configuration moved it.
-func withRegistries(of func(target string) RunnerRegistry) Option {
-	return func(l *Listener) { l.registries = of }
 }
 
 // withStopAsked tells a listener whether its control plane was asked to stop, rather than stopped
