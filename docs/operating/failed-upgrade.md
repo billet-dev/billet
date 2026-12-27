@@ -38,6 +38,8 @@ Leave the node running, and abort the rollout on the control plane. If `billet h
 
 **What you see when the new node crashes.** systemd starts it again 5 seconds later and does not give up, so `systemctl is-active billet-node` changes between `active` and `activating`, and each new process that gets as far as registering takes the jobs over again until it crashes. That keeps the gaps short. Stopping the unit makes the gap last until you start a node, which is why the steps above replace the binary first. After a crash, billet's own commands (`billet local up`, `billet host-upgrade --resume`) refuse to start the node until you [acknowledge it](#when-the-node-is-refused-a-start). systemd's restart does not ask.
 
+**A job that finishes while the node is down is not lost.** GitHub has its result, and billet records it. When a node runs again it removes the stopped machine and closes the lease, which may then read `failed` although the job reads `succeeded`. The job's result is the one that counts.
+
 **What would kill or hold up running jobs:**
 
 - **Rebooting the host kills them**, unless they run on EC2 or CodeBuild.
