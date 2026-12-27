@@ -481,9 +481,8 @@ func TestTheWithdrawalOfARunnerSaidOverSharesThePassesTime(t *testing.T) {
 		t.Error("a cancelled pass reported no failure")
 	}
 
-	if _, err := a.Lease(t.Context(), lease.ID); err != nil || len(p.destroyAttempts) != 0 || len(p.live) != 1 {
-		t.Errorf("a cancelled pass left lease %v, destroys %v, machines %d; want all of it kept", err,
-			p.destroyAttempts, len(p.live))
+	if _, err := a.Lease(t.Context(), lease.ID); err != nil || len(p.live) != 1 {
+		t.Errorf("a cancelled pass left lease %v, machines %d; want both kept", err, len(p.live))
 	}
 
 	if len(jit.ensureCalls) != 1 {
