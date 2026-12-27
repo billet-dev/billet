@@ -9,6 +9,7 @@ import (
 
 	"github.com/billet-dev/billet/internal/alloc"
 	"github.com/billet-dev/billet/internal/config"
+	"github.com/billet-dev/billet/internal/dispatch"
 	"github.com/billet-dev/billet/internal/provider"
 )
 
@@ -476,12 +477,112 @@ func TestTheWithdrawalOfARunnerSaidOverSharesThePassesTime(t *testing.T) {
 
 	clock = clock.Add(time.Minute)
 
-	// THE CANCELLED PASS DESTROYS NOTHING, so its own error is of no interest here.
 	if err := r.Tend(pass); err == nil {
-		t.Error("a cancelled pass ended the machine")
+		t.Error("a cancelled pass reported no failure")
+	}
+
+	if _, err := a.Lease(t.Context(), lease.ID); err != nil || len(p.destroyAttempts) != 0 || len(p.live) != 1 {
+		t.Errorf("a cancelled pass left lease %v, destroys %v, machines %d; want all of it kept", err,
+			p.destroyAttempts, len(p.live))
 	}
 
 	if len(jit.ensureCalls) != 1 {
 		t.Fatalf("withdrawn %d times, want once", len(jit.ensureCalls))
+	}
+}
+
+// WHAT WAS KNOWN OF THE MACHINE BEFORE IS NOT KNOWN OF ITS REPLACEMENT: neither a late notice naming the
+// old instance nor the proof that it stopped touches the new one. IT IS NOT KEPT FOR EVER EITHER: its own
+// notice, or its job's completion, still ends it and releases its lease.
+func TestAReplacementIsKnownOnlyByItself(t *testing.T) {
+	t.Parallel()
+
+	for name, end := range map[string]func(t *testing.T, r *Runner, p *fakeProvider, c *custody, before, now string){
+		"a notice": func(t *testing.T, r *Runner, p *fakeProvider, _ *custody, before, now string) {
+			t.Helper()
+
+			err := r.handleInterruption(t.Context(), &provider.InterruptionNotice{InstanceID: before, Action: "terminate"})
+			if !errors.Is(err, errInterruptionNotOwned) || len(p.live) != 1 {
+				t.Errorf("a notice naming the machine before = %v, with %d left; want it nobody's", err, len(p.live))
+			}
+
+			if err := r.handleInterruption(t.Context(),
+				&provider.InterruptionNotice{InstanceID: now, Action: "terminate"}); err != nil {
+				t.Errorf("its own notice: %v", err)
+			}
+		},
+		"a completion": func(t *testing.T, r *Runner, p *fakeProvider, c *custody, _, _ string) {
+			t.Helper()
+
+			p.destroyErr = errors.New("the daemon did not answer")
+
+			if err := r.Destroy(t.Context(), c.requestID); !errors.Is(err, dispatch.ErrCustody) || len(p.live) != 1 {
+				t.Errorf("a completion whose destroy failed = %v, with %d left; want its lease held here", err, len(p.live))
+			}
+
+			p.destroyErr = nil
+
+			if err := r.Destroy(t.Context(), c.requestID); err != nil {
+				t.Errorf("the completion again: %v", err)
+			}
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			p := &fakeProvider{kind: config.ProviderDocker, asyncTeardown: true}
+			a, host := newAllocatorWithHost(t)
+			lease := assignedLease(t, a)
+
+			if err := New(a, host, &fakeJIT{setID: 7}, p, nil).Launch(t.Context(), lease, dockerSpec(),
+				Job{RequestID: 11, Event: "push"}); err != nil {
+				t.Fatalf("Launch: %v", err)
+			}
+
+			over := endAnswer{end: RunnerEndCompleted}
+			r := New(a, host, &fakeJIT{setID: 7, ends: []endAnswer{over, over}}, p, nil)
+			clock := time.Now()
+			r.now = func() time.Time { return clock }
+
+			if err := r.Recover(t.Context()); err != nil {
+				t.Fatalf("Recover: %v", err)
+			}
+
+			for range 2 {
+				if err := r.Tend(t.Context()); err != nil {
+					t.Fatalf("Tend: %v", err)
+				}
+
+				clock = clock.Add(time.Minute)
+			}
+
+			r.mu.Lock()
+			entry := r.custody[lease.ID]
+			r.mu.Unlock()
+
+			if entry == nil || entry.endInstance == "" {
+				t.Fatalf("the machine was not condemned, so this proves nothing: %+v", entry)
+			}
+
+			// AS A STOP THE BACKEND PROVED LEAVES IT while its release is still owed.
+			entry.unconfirmed.Store(false)
+
+			instance := provider.InstanceName(lease.ID)
+			before := p.live[instance].ID
+			next := *p.live[instance]
+			next.ID += "-again"
+			p.live[instance] = &next
+			p.asyncTeardown = false
+
+			if err := r.Tend(t.Context()); err != nil || len(p.live) != 1 {
+				t.Fatalf("the tend that finds the replacement: %v, with %d left", err, len(p.live))
+			}
+
+			end(t, r, p, entry, before, next.ID)
+
+			if _, err := a.Lease(t.Context(), lease.ID); !errors.Is(err, alloc.ErrLeaseNotFound) || len(p.live) != 0 {
+				t.Errorf("afterwards the lease = %v, with %d left; want both gone", err, len(p.live))
+			}
+		})
 	}
 }

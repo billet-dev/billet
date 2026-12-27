@@ -829,6 +829,11 @@ func (r *Runner) tendOne(ctx context.Context, c *custody) error {
 		c.discard, c.registrationRemoved, c.asked = false, false, false
 		c.endInstance, c.overInstance = "", ""
 
+		// NOTHING KNOWN OF THE OTHER IS TRUE OF THIS ONE: a late notice naming that instance must not end
+		// it, and a proof that instance stopped would let a failed destroy of this one read as done.
+		c.instance = inst.ID
+		c.unconfirmed.Store(true)
+
 		return nil
 	}
 
