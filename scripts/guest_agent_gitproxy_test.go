@@ -1,6 +1,7 @@
 package scripts_test
 
 import (
+	"context"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -10,6 +11,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 )
 
 // A FETCH OF github.com REACHES THE NODE PAST THE JOB'S PROXY (#2686), which would read the
@@ -67,6 +69,13 @@ func TestAGitHubFetchReachesTheNodePastTheJobsProxy(t *testing.T) {
 			}))
 			defer node.Close()
 
+			// ANOTHER PORT OF THE SAME HOST, which git reaches only through the proxy.
+			elsewhere := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				t.Errorf("git asked %s%s with no proxy", r.Host, r.URL.Path)
+				http.NotFound(w, r)
+			}))
+			defer elsewhere.Close()
+
 			dir := t.TempDir()
 
 			billet := filepath.Join(dir, "billet")
@@ -96,15 +105,21 @@ func TestAGitHubFetchReachesTheNodePastTheJobsProxy(t *testing.T) {
 				key, _, _ := strings.Cut(strings.ToUpper(kv), "=")
 
 				return strings.HasPrefix(key, "GIT_") || strings.HasSuffix(key, "_PROXY")
-			}), append(named(proxy.URL), "HOME="+dir, "GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_GLOBAL="+gitconfig,
+				// HTTPS GOES TO THE PROXY IN EVERY CASE, so a fetch the rewrite missed is refused
+				// there and never leaves this host.
+			}), append(named(proxy.URL), "https_proxy="+proxy.URL, "HOME="+dir, "GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_GLOBAL="+gitconfig,
 				"GIT_TERMINAL_PROMPT=0")...)
 
 			// NEITHER REPOSITORY IS THERE, so each fails, and what was asked is the answer.
-			for _, repository := range []string{"https://github.com/o/r", "http://192.0.2.1/control"} {
-				cmd := exec.CommandContext(t.Context(), git, "ls-remote", repository)
-				cmd.Dir, cmd.Env = dir, env
+			for _, repository := range []string{"https://github.com/o/r", elsewhere.URL + "/control"} {
+				ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
+				cmd := exec.CommandContext(ctx, git, "ls-remote", repository)
+				cmd.Dir, cmd.Env, cmd.WaitDelay = dir, env, time.Second
+				out, err := cmd.CombinedOutput()
 
-				if out, err := cmd.CombinedOutput(); err == nil {
+				cancel()
+
+				if err == nil {
 					t.Fatalf("ls-remote %s found a repository: %s", repository, out)
 				}
 			}
@@ -112,7 +127,7 @@ func TestAGitHubFetchReachesTheNodePastTheJobsProxy(t *testing.T) {
 			mu.Lock()
 			defer mu.Unlock()
 
-			if !slices.Equal(proxied, []string{"192.0.2.1/control/info/refs"}) {
+			if !slices.Equal(proxied, []string{elsewhere.Listener.Addr().String() + "/control/info/refs"}) {
 				t.Errorf("the proxy was asked for %q, want the control fetch alone", proxied)
 			}
 

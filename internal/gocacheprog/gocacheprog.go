@@ -227,8 +227,8 @@ type helper struct {
 }
 
 // nodeTransport asks the node with NO PROXY, whatever the job's environment names (#2686):
-// the node's address is the guest's own, so a proxy could not reach it, and would read the
-// job's cache token.
+// a guest reaches its node directly, most often at an address of its own over plain HTTP,
+// where a proxy could not reach it and would read the job's cache token.
 var nodeTransport = directTransport()
 
 func directTransport() *http.Transport {
