@@ -8,6 +8,7 @@ import (
 	neturl "net/url"
 	"strings"
 	"testing"
+	"time"
 )
 
 // A FETCH THAT FAILS AFTER A REDIRECT DOES NOT REPORT THE SIGNED URL.
@@ -38,7 +39,7 @@ func TestAFailedFetchDoesNotReportTheSignedRedirect(t *testing.T) {
 	}))
 	t.Cleanup(srv.Close)
 
-	c := &Client{HTTP: srv.Client(), Source: Source{BaseURL: srv.URL}}
+	c := &Client{HTTP: srv.Client(), Source: Source{BaseURL: srv.URL}, backoff: time.Millisecond}
 
 	_, err = c.get(t.Context(), srv.URL+"/"+ManifestName, MaxManifestBytes)
 	if err == nil {
