@@ -351,7 +351,8 @@
           - billet_top_level_names.index('Claim the host upgrade without replacing another transaction') < billet_top_level_names.index('Durably publish the active host-upgrade pointer before live mutation')
           - billet_top_level_names.index('Durably publish the active host-upgrade pointer before live mutation') < billet_top_level_names.index('Upgrade billet as one recoverable host transaction')
           - billet_top_level_names.index('Prove this transaction owns the host before live mutation') < billet_top_level_names.index('Upgrade billet as one recoverable host transaction')
-          - billet_top_level_names.index('Prove every configured guest image is compatible with the candidate binary') < billet_top_level_names.index('Upgrade billet as one recoverable host transaction')
+          - billet_top_level_names.index('Ask which guest images the candidate needs, booting none while the host serves') < billet_top_level_names.index('Download the compatible guest needed while the host still serves')
+          - "'Prove every configured guest image is compatible with the candidate binary' not in billet_top_level_names"
           - billet_top_level_names.index('Refuse a transaction outside the exclusion') < billet_top_level_names.index('Download the compatible guest needed while the host still serves')
           - billet_top_level_names.index('Download the compatible guest needed while the host still serves') < billet_top_level_names.index("Stage this transaction's atomic host-upgrade claim")
           - billet_top_level_names.index('Download the compatible guest needed while the host still serves') < billet_top_level_names.index('Claim the host upgrade inside the converge guard')
@@ -414,8 +415,10 @@
     - name: Require drain, fencing, snapshot, migration, and commit ordering
       ansible.builtin.assert:
         that:
-          - billet_upgrade_names.index('Gracefully stop the billet node before changing its guest contract') < billet_upgrade_names.index('Pull, boot-verify, and promote every compatible guest needed')
-          - billet_top_level_names.index('Refuse service link states rollback cannot reproduce exactly') < billet_top_level_names.index('Prove every configured guest image is compatible with the candidate binary')
+          - billet_upgrade_names.index("Prove the transaction's node stop by the node's own ending") < billet_upgrade_names.index('Prove every configured guest image is compatible with the candidate binary')
+          - billet_upgrade_names.index('Prove every configured guest image is compatible with the candidate binary') < billet_upgrade_names.index('Pull, boot-verify, and promote every compatible guest needed')
+          - billet_upgrade_names.index('Gracefully stop the billet node before changing its guest contract') < billet_upgrade_names.index("Prove the transaction's node stop by the node's own ending")
+          - billet_top_level_names.index('Refuse service link states rollback cannot reproduce exactly') < billet_top_level_names.index('Ask which guest images the candidate needs, booting none while the host serves')
           - "'transient' not in (billet_service_link_guard['ansible.builtin.assert'].that | join(' '))"
           - billet_upgrade_names.index('Pull, boot-verify, and promote every compatible guest needed') < billet_upgrade_names.index('Gracefully stop the billet server after compute has drained')
           - billet_upgrade_names.index('Gracefully stop the billet server after compute has drained') < billet_upgrade_names.index('Fence the ledger against operator commands during migration and rollback')

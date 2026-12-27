@@ -40,6 +40,8 @@ type gatedProvider struct {
 	inventoryReads atomic.Int64
 
 	mu sync.Mutex
+	// launched is the name of every instance asked for, whatever became of it.
+	launched []string
 	// hold, when set, is what a Destroy waits on before delegating; entered is
 	// signalled once when a Destroy reaches the gate.
 	hold    chan struct{}
@@ -77,6 +79,27 @@ type gatedProvider struct {
 }
 
 // LaunchBrowser records the session's egress as its node asked for it, and launches it.
+func (g *gatedProvider) Launch(ctx context.Context, spec provider.Spec) (*provider.Instance, error) {
+	g.mu.Lock()
+	g.launched = append(g.launched, spec.Name)
+	g.mu.Unlock()
+
+	return g.Provider.Launch(ctx, spec)
+}
+
+// launches answers how many times each instance was asked for.
+func (g *gatedProvider) launches() map[string]int {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+
+	n := make(map[string]int, len(g.launched))
+	for _, name := range g.launched {
+		n[name]++
+	}
+
+	return n
+}
+
 func (g *gatedProvider) LaunchBrowser(ctx context.Context, spec provider.Spec, snapshot string,
 	want provider.SnapshotEvidence,
 ) (*provider.Instance, error) {
