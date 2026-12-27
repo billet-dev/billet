@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"log/slog"
 	"slices"
-	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -47,12 +46,16 @@ func retiredMember(t *testing.T, l *Listener, a *alloc.Allocator) alloc.PoolRunn
 type holderRunner struct {
 	a      *alloc.Allocator
 	holder error
-	asked  []string
-	plain  int
+	// mu guards what it was asked.
+	mu    sync.Mutex
+	asked []string
+	plain int
 	// target is the one its runners are recorded on.
 	target string
 	// fails is what a launch answers once its runner is registered.
 	fails error
+	// unregistered is a launch that failed before its runner was registered.
+	unregistered bool
 	// ends runs as a machine is ended through its holder.
 	ends func()
 }
@@ -60,6 +63,10 @@ type holderRunner struct {
 func (r *holderRunner) Launch(ctx context.Context, lease *alloc.Lease, job dispatch.Job) error {
 	if err := r.a.Bind(ctx, lease.ID, lease.Epoch, lease.TargetNode); err != nil {
 		return err
+	}
+
+	if r.unregistered {
+		return r.fails
 	}
 
 	if err := r.a.RegisterPoolRunner(ctx, alloc.PoolRunner{LeaseID: lease.ID, Tier: lease.Tier,
@@ -71,6 +78,9 @@ func (r *holderRunner) Launch(ctx context.Context, lease *alloc.Lease, job dispa
 }
 
 func (r *holderRunner) Destroy(context.Context, int64) error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+
 	r.plain++
 
 	return nil
@@ -79,6 +89,9 @@ func (r *holderRunner) Destroy(context.Context, int64) error {
 func (r *holderRunner) DestroyCompletedBound(_ context.Context, request int64, result, leaseID, node string, epoch int64,
 	outcome alloc.Phase, _ dispatch.CacheAuthority,
 ) error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+
 	r.asked = append(r.asked, holderAsk(request, leaseID, node, epoch, outcome, result))
 
 	if r.ends != nil {
@@ -155,11 +168,15 @@ func TestARetirementWaitsForTheNodeThatHoldsTheMachine(t *testing.T) {
 }
 
 type targetRegistry struct {
+	mu    sync.Mutex
 	err   error
 	asked int
 }
 
 func (r *targetRegistry) RemoveRunner(context.Context, int64, string) error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+
 	r.asked++
 
 	return r.err
@@ -316,7 +333,7 @@ func TestARetirementOutOfReachForLongSaysWhatToEnd(t *testing.T) {
 			t.Errorf("said it %d times after another failure, want once", got)
 		}
 
-		// ITS HOLDER'S ANSWER ENDS THE WAIT, so the next one is measured from its own start.
+		// CUSTODY AND GITHUB'S WORD THAT IT IS BUSY END THE WAIT, so the next one is measured from its own start.
 		for i, answer := range []error{dispatch.ErrCustody, ErrRunnerBusy} {
 			r.holder = answer
 			said()
@@ -425,30 +442,94 @@ func TestAMachineProvedGoneWaitsForNoHolder(t *testing.T) {
 	if len(r.asked) != 1 || r.plain != 1 {
 		t.Errorf("asked %v by holder and %d by request, want one of each", r.asked, r.plain)
 	}
+	if len(l.gone) != 0 {
+		t.Errorf("still remembers %v once it is forgotten", l.gone)
+	}
 }
 
-// RETIREMENTS RUN BESIDE EACH OTHER, a failed launch's on its own goroutine and the pool's on the poll's.
-func TestWhatIsOutOfReachIsSafeToRecordFromSeveralLaunches(t *testing.T) {
+// WHAT A FAILED LAUNCH PROVED OUTLIVES A LEDGER THAT FAILS IT THERE: its row is still an idle member's,
+// whose retirement then waits for no holder.
+func TestAFailedLaunchIsProvedGoneThoughItsRowCannotBeRead(t *testing.T) {
+	t.Parallel()
+
+	r := &holderRunner{holder: dispatch.ErrHolderUnavailable, fails: errors.New("started, then confirmed destroyed")}
+	l := holderListener(t, r, WithRunnerRegistry(&targetRegistry{}))
+	grace := l.releaseGrace
+	l.releaseGrace = time.Nanosecond
+
+	if err := l.reconcilePool(t.Context(), 1); err != nil {
+		t.Fatal(err)
+	}
+
+	held, err := r.a.PoolRunners(t.Context(), l.tier)
+	if err != nil || len(held) != 1 || held[0].Status != alloc.PoolRunnerIdle {
+		t.Fatalf("the pool holds %v, %v, want its row still idle", held, err)
+	}
+
+	l.releaseGrace = grace
+	if err := r.a.RetirePoolRunner(t.Context(), held[0].LeaseID); err != nil {
+		t.Fatal(err)
+	}
+	l.retirePoolMember(t.Context(), held[0])
+
+	if _, err := r.a.Lease(t.Context(), held[0].LeaseID); !errors.Is(err, alloc.ErrLeaseNotFound) {
+		t.Errorf("its lease answers %v, want it released", err)
+	}
+	if len(r.asked) != 0 {
+		t.Errorf("asked %v by holder, want none", r.asked)
+	}
+}
+
+// AN ORDINARY FAILED LAUNCH, which registered nothing, leaves nothing remembered.
+func TestAFailedLaunchWithNoRunnerIsForgotten(t *testing.T) {
+	t.Parallel()
+
+	r := &holderRunner{unregistered: true, fails: errors.New("no image")}
+	l := holderListener(t, r)
+
+	if err := l.reconcilePool(t.Context(), 1); err != nil {
+		t.Fatal(err)
+	}
+	if len(l.gone) != 0 {
+		t.Errorf("still remembers %v, want nothing", l.gone)
+	}
+}
+
+// RETIREMENTS RUN BESIDE EACH OTHER, a failed launch's on its own goroutine and the pool's on the poll's:
+// a race run finds what they share unguarded.
+func TestRetirementsRunBesideEachOther(t *testing.T) {
 	t.Parallel()
 
 	r := &holderRunner{}
-	l := holderListener(t, r)
-
-	var wg sync.WaitGroup
-	for i := range 8 {
-		wg.Go(func() {
-			id := strconv.Itoa(i)
-			for range 200 {
-				l.longOutOfReach(id)
-				l.provedGone(id)
-				l.answered(id)
-			}
-		})
+	l := holderListener(t, r, WithRunnerRegistry(&targetRegistry{}))
+	if err := l.reconcilePool(t.Context(), 4); err != nil {
+		t.Fatal(err)
 	}
-	wg.Wait()
 
-	if len(l.outOfReach) != 0 || len(l.gone) != 8 {
-		t.Errorf("%d are out of reach and %d gone, want none and eight", len(l.outOfReach), len(l.gone))
+	members, err := r.a.PoolRunners(t.Context(), l.tier)
+	if err != nil || len(members) != 4 {
+		t.Fatalf("the pool holds %v, %v, want four", members, err)
+	}
+
+	for _, answer := range []error{dispatch.ErrHolderUnavailable, dispatch.ErrCustody, dispatch.ErrHolderUnavailable,
+		ErrRunnerBusy, dispatch.ErrHolderUnavailable, nil} {
+		r.holder = answer
+
+		var wg sync.WaitGroup
+		for i := range members {
+			if err := r.a.RetirePoolRunner(t.Context(), members[i].LeaseID); err != nil && answer != nil {
+				t.Logf("claim again: %v", err)
+			}
+			wg.Go(func() { l.retirePoolMember(t.Context(), members[i]) })
+		}
+		wg.Wait()
+	}
+
+	if left, err := r.a.PoolRunners(t.Context(), l.tier); err != nil || len(left) != 0 {
+		t.Errorf("the pool holds %v, %v, want every member retired", left, err)
+	}
+	if len(l.outOfReach) != 0 || len(l.gone) != 0 {
+		t.Errorf("still remembers %v and %v", l.outOfReach, l.gone)
 	}
 }
 
