@@ -1,0 +1,165 @@
+---
+# One case of guest-images-transaction.yml: a host serving on its installed billet, a
+# transaction claimed and journaled over it, then the role's own tasks, and what they did.
+- name: Forget how the case before ended
+  ansible.builtin.set_fact:
+    billet_images_failed: ''
+
+- name: Remove the host of the case before
+  ansible.builtin.file:
+    path: "{{ billet_images_host }}"
+    state: absent
+  become: true
+
+- name: Lay out the host and its claimed transaction
+  ansible.builtin.file:
+    path: "{{ billet_images_host }}/{{ item }}"
+    state: directory
+    mode: "0755"
+  loop: [bin, etc, units, run-units, server, recovery, upgrades/active]
+
+- name: Claim the transaction inside the guard
+  ansible.builtin.file:
+    src: "{{ billet_images_host }}/recovery"
+    dest: "{{ billet_images_host }}/upgrades/active/recovery"
+    state: link
+
+- name: Write the host's files and the transaction's copies of them
+  ansible.builtin.copy:
+    content: "{{ item.content }}"
+    dest: "{{ billet_images_host }}/{{ item.path }}"
+    mode: "{{ item.mode | default('0644') }}"
+  loop:
+    - path: host.json
+      content: >-
+        {{ {'case': billet_images_case, 'log': [], 'guests': true,
+            'units': {'billet-server.service': {'active': true, 'enabled': true, 'invocation': 'aaaa0001'},
+                      'billet-node.service': {'active': true, 'enabled': true, 'invocation': 'bbbb0001'}}} | to_json }}
+    - {path: bin/systemctl, mode: "0755", content: "{{ billet_images_program | replace('TOOL', 'systemctl') }}"}
+    - {path: bin/systemd-cgls, mode: "0755", content: "{{ billet_images_program | replace('TOOL', 'systemd-cgls') }}"}
+    - {path: bin/sync, mode: "0755", content: "{{ billet_images_program | replace('TOOL', 'sync') }}"}
+    - {path: installed, mode: "0755", content: "{{ billet_images_program | replace('TOOL', 'previous') }}"}
+    - {path: recovery/billet.previous, mode: "0755", content: "{{ billet_images_program | replace('TOOL', 'previous') }}"}
+    - {path: recovery/billet.candidate, mode: "0755", content: "{{ billet_images_program | replace('TOOL', 'candidate') }}"}
+    - {path: etc/billet.yaml, content: "previous\n"}
+    - {path: recovery/billet.yaml.previous, content: "previous\n"}
+    - {path: recovery/billet.yaml.candidate, content: "candidate\n"}
+    - {path: units/billet-server.service, content: "previous\n"}
+    - {path: recovery/billet-server.service.previous, content: "previous\n"}
+    - {path: units/billet-node.service, content: "previous\n"}
+    - {path: recovery/billet-node.service.previous, content: "previous\n"}
+  loop_control:
+    label: "{{ item.path }}"
+  vars:
+    billet_images_program: |
+      #!/bin/sh
+      exec python3 '{{ playbook_dir }}/guest-images-transaction-fake.py' TOOL '{{ billet_images_host }}/host.json' "$@"
+
+- name: Run the role's tasks for this case
+  environment:
+    PATH: "{{ billet_images_host }}/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
+  vars:
+    billet_binary_upgrade: true
+    billet_firecracker_enabled: true
+    billet_server_should_run: true
+    billet_node_should_run: true
+    billet_upgrade_recovery_dir: "{{ billet_images_host }}/recovery"
+    billet_exclusion_root: "{{ billet_images_host }}/upgrades"
+    billet_candidate_server_state_dir: "{{ billet_images_host }}/server"
+    billet_previous_node_state_dir: "{{ billet_images_host }}/node"
+    billet_previous_config: {node: {name: node-1}}
+    billet_node_drain_owed_path: "{{ billet_images_host }}/etc/node-drain-owed"
+    billet_provenance_path: "{{ billet_images_host }}/installed.json"
+    billet_recovery_service_user: root
+    billet_recovery_service_group: root
+    billet_ledger_volume_id: ''
+    billet_ledger_wait_seconds: 1
+    billet_service_state_before_upgrade: {results: [{rc: 0}, {rc: 0}]}
+    billet_candidate_config_compare: {rc: 0}
+    billet_upgrade_manifest:
+      binary_existed: true
+      server_was_active: true
+      node_was_active: true
+      candidate_server_active: true
+      candidate_node_active: true
+      server_enablement: enabled
+      node_enablement: enabled
+      inputs:
+        - {path: "{{ billet_images_host }}/etc/billet.yaml", backup: billet.yaml.previous, existed: true, owner: root, group: root, mode: "0640"}
+        - {path: "{{ billet_images_host }}/units/billet-server.service", backup: billet-server.service.previous, existed: true, owner: root, group: root, mode: "0644"}
+        - {path: "{{ billet_images_host }}/units/billet-node.service", backup: billet-node.service.previous, existed: true, owner: root, group: root, mode: "0644"}
+  block:
+    - name: Hold the host by this transaction, with no drain owed
+      ansible.builtin.set_fact:
+        billet_upgrade_claim_shape: guard-pointer
+        billet_node_drain_owed_dir: ''
+
+    - name: Run the role's tasks
+      ansible.builtin.include_tasks: "{{ billet_images_work.path }}/tasks/images.yml"
+  rescue:
+    - name: Note how the transaction ended
+      ansible.builtin.set_fact:
+        billet_images_failed: "{{ ansible_failed_result.msg | default('failed') }}"
+
+- name: Read what was done to the host
+  ansible.builtin.slurp:
+    src: "{{ billet_images_host }}/{{ item }}"
+  loop: [host.json, installed, recovery/billet.previous, etc/billet.yaml]
+  register: billet_images_read
+  become: true
+
+- name: Look for what a transaction leaves
+  ansible.builtin.stat:
+    path: "{{ billet_images_host }}/{{ item }}"
+    follow: false
+  loop: [upgrades/active/recovery, server/billet.maintenance, drain-request]
+  register: billet_images_left
+  become: true
+
+- name: Hold the case to what was done, in order
+  vars:
+    billet_images_after: "{{ billet_images_read.results[0].content | b64decode | from_json }}"
+  ansible.builtin.assert:
+    that:
+      - billet_images_after.log == billet_images_case.log
+      - billet_images_after.log | select('search', '(with a boot|--verify).*while the node serves') | list | length == 0
+      # AND BESIDE NO GUEST A STOPPED NODE LEFT.
+      - billet_images_after.log | select('search', 'beside its guests') | list | length == 0
+    fail_msg: >-
+      {{ billet_images_case.name }}: {{ billet_images_after.log | to_json }}, and it must be
+      {{ billet_images_case.log | to_json }}. The transaction said: {{ billet_images_failed }}
+
+- name: Hold a case that goes on to a transaction still under way
+  ansible.builtin.assert:
+    that:
+      - billet_images_failed == ''
+      - billet_images_left.results[0].stat.exists
+    fail_msg: "{{ billet_images_case.name }}: the transaction ended: {{ billet_images_failed }}"
+  when:
+    - billet_images_case.rolled_back is not defined
+    - billet_images_case.held is not defined
+
+- name: Hold a stop nothing proved to a host left for a person
+  ansible.builtin.assert:
+    that:
+      - billet_images_failed | length > 0
+      - billet_images_left.results[0].stat.exists
+    fail_msg: "{{ billet_images_case.name }}: the transaction said: {{ billet_images_failed }}"
+  when: billet_images_case.held is defined
+
+- name: Hold a refused case to a host serving as it was
+  vars:
+    billet_images_after: "{{ billet_images_read.results[0].content | b64decode | from_json }}"
+  ansible.builtin.assert:
+    that:
+      - "'before its durable commit; the previous binary, configuration' in billet_images_failed"
+      - billet_images_after.units['billet-server.service'].active and billet_images_after.units['billet-node.service'].active
+      - billet_images_after.units['billet-server.service'].enabled and billet_images_after.units['billet-node.service'].enabled
+      - billet_images_read.results[1].content == billet_images_read.results[2].content
+      - billet_images_read.results[3].content | b64decode == 'previous\n'
+      - billet_images_left.results | map(attribute='stat.exists') | select | list | length == 0
+    fail_msg: >-
+      {{ billet_images_case.name }}: units {{ billet_images_after.units | to_json }}, left
+      {{ billet_images_left.results | selectattr('stat.exists') | map(attribute='item') | list | to_json }}.
+      The transaction said: {{ billet_images_failed }}
+  when: billet_images_case.rolled_back is defined
