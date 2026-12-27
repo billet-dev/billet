@@ -50,6 +50,16 @@ jobs:
       # To read CI's runs on the candidate commit for the report.
       actions: read
     steps:
+      # BEFORE A BRANCH OR A TAG IS MADE. release.yml builds for a run on main alone, so a cut
+      # started from another branch would leave a tag nothing ever builds. In the shell, since
+      # GitHub's own comparison ignores case.
+      - name: Refuse a cut that is not from main
+        run: |
+          if [[ $GITHUB_REF != refs/heads/main ]]; then
+            printf 'start Cut Release from main, not %s: only a run on main builds a release\n' "$GITHUB_REF" >&2
+            exit 1
+          fi
+
       - uses: actions/checkout@v6
         with:
           ref: main
@@ -241,6 +251,8 @@ jobs:
     # annotation and no log to read. The button simply stops working, and the last
     # person to press it is whoever finds out.
     permissions:
+      # The withdrawal's job alone uses it, and GitHub refuses the dispatch without it.
+      actions: read
       attestations: read
       contents: write
       id-token: write

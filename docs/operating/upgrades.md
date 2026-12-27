@@ -34,7 +34,7 @@ billet rollout status
 
 A rollout is a decision, not a script. Run `start` twice and you get the rollout that is already running, not a second one. A control-plane restart resumes the same rollout against the same digest. If the channel advances while a rollout is underway, the rollout does not move — it is pinned to the digest it resolved, which is the whole reason the digest is what gets persisted, and the automatic starter starts nothing over an open one. The one exception is a rollout the fleet has been moved past: when the control plane runs a release newer than an open rollout's target (an operator moved it by hand while the rollout waited), that rollout can never end forwards, so the starter finishes it as aborted with the reason `superseded` on its record and the next tick starts the channel's target.
 
-**What an automatic start refuses.** It never downgrades: a channel names only immutable releases and its publisher refuses to move it backwards, and a pin older than the running release is a decision `billet rollout start --version <tag> --allow-downgrade` makes by name. Before v0.9.2 that refusal, `billet host-upgrade`'s own and the ledger's watermark all held only for a development build: a release binary reported its version as `0.9.1` and every comparison against a channel's `v0.9.1` was "could not tell", so a stale rollout to v0.9.0 downgraded a control plane an operator had just moved to v0.9.1 (2026-09-05). From v0.9.2 a release reports itself as its tag and the two spellings order against each other. It never restarts a target an operator aborted: `billet rollout abort` records a reason against exactly those bytes, and the channel moving on to a different release is what ends that. It never starts over a fleet that already runs the target, and a host that reports no release counts as not on it. Each refusal is logged once every six hours rather than every tick.
+**What an automatic start refuses.** It never downgrades: a channel that names an older release again has withdrawn the newer one ([Withdrawing a release](#withdrawing-a-release)) and moves nobody back, and a pin older than the running release is a decision `billet rollout start --version <tag> --allow-downgrade` makes by name. Before v0.9.2 that refusal, `billet host-upgrade`'s own and the ledger's watermark all held only for a development build: a release binary reported its version as `0.9.1` and every comparison against a channel's `v0.9.1` was "could not tell", so a stale rollout to v0.9.0 downgraded a control plane an operator had just moved to v0.9.1 (2026-09-05). From v0.9.2 a release reports itself as its tag and the two spellings order against each other. It never restarts a target an operator aborted: `billet rollout abort` records a reason against exactly those bytes, and the channel moving on to a different release is what ends that. It never starts over a fleet that already runs the target, and a host that reports no release counts as not on it. Each refusal is logged once every six hours rather than every tick.
 
 To install an exact release instead, and follow nothing:
 
@@ -52,6 +52,26 @@ release:
 ```
 
 A node checks at startup that its absolute `node.state_dir` path leaves room for the generated socket name: the whole Unix socket pathname must fit in 107 bytes on Linux or 103 bytes on macOS. With the current 39-byte suffix and separator, that leaves 68 or 64 bytes for the state directory. A longer path is refused with a diagnostic naming the limit before the node starts or its upgrade probe succeeds.
+
+## Withdrawing a release
+
+A published release cannot be changed or taken back, but the `stable` channel can stop naming it ([#2611](https://github.com/billet-dev/billet/issues/2611)). billet's maintainers do that by hand with the `Withdraw Release` workflow, which points the channel back at an earlier published release and marks that one as GitHub's latest. The workflow previews first and then waits for a reviewer to approve it, which stops a withdrawal made by mistake or by something automatic. It does not stop anyone who holds a reviewer's credentials: GitHub cannot tell a reviewer's click from a program signed in as them. What it means depends on where a deployment is:
+
+| Your deployment | What happens |
+| --- | --- |
+| Has not started the withdrawn release | It never starts it. One older than the release the channel went back to updates to that one. |
+| Is partway through a rollout to it | **The rollout goes on until somebody ends it**: run `billet rollout abort --reason withdrawn` on the control plane. billet does not yet notice a withdrawal in the middle of a rollout ([#2619](https://github.com/billet-dev/billet/issues/2619)), and while the rollout is open no other release starts, the fix included. A host already upgraded stays upgraded. |
+| Already runs it | It stays there. The control plane logs that the channel names an older release, and the next newer release moves it. |
+
+**What the released versions do when they read it.** Every version up to v0.92 reads a withdrawal as what it is on the channel, a signed statement that names an older release, and none knows that a newer one was withdrawn. The automatic starter reads the channel once an hour while no rollout is open. It updates a deployment that is older than the release named, does nothing where the fleet already runs it, and never moves one back. With a rollout open it does not read the channel at all, which is why that rollout has to be ended by hand. After the abort the withdrawn release does not start again by itself, and the fix starts once the channel names it.
+
+The statement that withdraws a release lasts ten days, as every one does. The fix replaces it, and until there is one the maintainers run the same withdrawal again, which renews the statement and names nothing new. If it does run out, nothing stops: a deployment goes on running what it has and a rollout already under way goes on, but no update starts by itself, a rollout or a host upgrade that names the channel is refused until the channel can be read again, and one that names a version still works.
+
+A withdrawn release never returns to the channel. If it was withdrawn by mistake, the maintainers publish the same code under a new version, and deployments take that by themselves with nothing to clear. To take the withdrawn release on one deployment anyway, run `billet rollout start --version <release>`: a rollout to a version you name does not follow the channel, and a person who names one is taken to mean it.
+
+Nothing goes back by itself, because an older release refuses a ledger a newer one has served (see [Downgrades](#downgrades)). A converge that follows the channel through `billet_release_channel` is refused the same way, unless `billet_allow_downgrade` is set.
+
+`billet host-upgrade` and `billet rollout start --version` still install a withdrawn release when you name it, and the `v0` and `actions/v0` tags do not move back: a workflow that uses them and needs the earlier actions names an exact tag until the fix is out.
 
 ## Releases before v0.6.1 cannot verify a release
 
@@ -556,7 +576,7 @@ BILLET_CHANNEL=candidate curl -fsSL .../install.sh | sh
 BILLET_VERSION=v0.4.0 curl -fsSL .../install.sh | sh  # exact, consults no channel
 ```
 
-If it cannot read the channel it falls back to GitHub's `releases/latest` and says so. Refusing to install at all over a pointer would be worse on a machine that has no billet yet and so no way to be told why; the integrity check is the checksum, which is unchanged either way.
+If it cannot read the channel it falls back to GitHub's `releases/latest`, which a withdrawal moves back too, and says so. Refusing to install at all over a pointer would be worse on a machine that has no billet yet and so no way to be told why; the integrity check is the checksum, which is unchanged either way.
 
 **The Ansible role** takes `billet_release_channel`, and it is opt-in against the role's default. The role's own rule is that a converge must be deterministic, and that rule is right: with a channel set, the same playbook installs different binaries on different days and does it through a real drain and restart. Prefer a rollout, which resolves once so every host converges on the same digest.
 

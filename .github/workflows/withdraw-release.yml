@@ -1,0 +1,95 @@
+name: Withdraw Release
+
+# Points the signed `stable` channel back at an earlier release (#2611). By hand
+# only, and in two presses, as Cut Release is: the first writes a preview and
+# changes nothing; the second takes the line the preview ended with. Run again for the
+# same two releases, it renews the statement for ten more days.
+#
+# release.yml does the signing, because every deployed billet accepts a channel
+# statement from that workflow alone. scripts/withdraw-release.sh holds the rules.
+on:
+  workflow_dispatch:
+    inputs:
+      bad:
+        description: 'The release to withdraw, which stable names now (or the one already withdrawn, to renew it), e.g. v0.92.0'
+        required: true
+        type: string
+      good:
+        description: 'The earlier release to go back to, e.g. v0.91.0'
+        required: true
+        type: string
+      reason:
+        description: 'Why, in one line. It is public.'
+        required: true
+        type: string
+      confirm:
+        description: 'Leave blank to preview. To withdraw it, paste the line the preview printed.'
+        required: false
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  preview:
+    name: Say what withdrawing it does
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    outputs:
+      confirmed: ${{ steps.preview.outputs.confirmed }}
+    permissions:
+      # To read who must approve it.
+      actions: read
+      attestations: read
+      contents: read
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          fetch-depth: 0
+
+      # To read the manifest of the release gone back to as a deployment does.
+      - uses: actions/setup-go@v6
+        with:
+          go-version-file: go.mod
+          cache: true
+
+      # To check that the release gone back to is signed.
+      - name: Install cosign
+        uses: sigstore/cosign-installer@v3
+
+      - name: Preview
+        id: preview
+        env:
+          # Through the environment, never into the script: they are typed by hand.
+          BAD: ${{ inputs.bad }}
+          GOOD: ${{ inputs.good }}
+          REASON: ${{ inputs.reason }}
+          CONFIRM: ${{ inputs.confirm }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          scripts/withdraw-release.sh | tee -a "$GITHUB_STEP_SUMMARY"
+
+  withdraw:
+    needs: preview
+    if: needs.preview.outputs.confirmed == 'true'
+    # CUT RELEASE'S OWN GROUP: a release advances the channel as its last step, and the two
+    # must not move it at once. ONLY ONCE THE PREVIEW TOOK THE CONFIRMATION: GitHub keeps one
+    # run waiting in a group and cancels it for a newer one, which could be a release, and a
+    # preview or a mistyped confirmation moves nothing. The signing job checks it again.
+    concurrency:
+      group: cut-release
+      cancel-in-progress: false
+    uses: ./.github/workflows/release.yml
+    with:
+      tag: ${{ inputs.good }}
+      withdraw: ${{ inputs.bad }}
+      reason: ${{ inputs.reason }}
+      confirm: ${{ inputs.confirm }}
+    # release.yml's jobs' own permissions: a caller that grants less is refused
+    # before any job starts.
+    permissions:
+      actions: read
+      attestations: read
+      contents: write
+      id-token: write

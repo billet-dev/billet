@@ -19,6 +19,21 @@ on:
         description: The tag to build.
         required: true
         type: string
+      # Set by withdraw-release.yml alone. It builds nothing: it points the channel
+      # back at `tag`, here because this workflow is the only signer a deployment
+      # accepts (#2611).
+      withdraw:
+        description: The release to withdraw, going back to `tag`. Empty to build `tag`.
+        required: false
+        type: string
+      reason:
+        description: Why it is withdrawn.
+        required: false
+        type: string
+      confirm:
+        description: The line the withdrawal's preview printed.
+        required: false
+        type: string
 
 permissions:
   contents: read
@@ -34,7 +49,16 @@ jobs:
     # so no token is minted and no certificate exists to present. The other half
     # of the guard pins the source repository extension in the verifier, including
     # when an older tagged copy of this workflow lacks the caller guard.
-    if: github.repository == 'billet-dev/billet'
+    #
+    # AND ONLY FOR MAIN, OR THIS FILE'S OWN TAG PUSH. A workflow on another branch or tag
+    # can call this one at main, and what it built would be signed as main's.
+    # `workflow_ref` names the workflow the run started from, never this one when called, so
+    # the first step asks who a signature would name.
+    if: >-
+      github.repository == 'billet-dev/billet'
+      && (github.ref == 'refs/heads/main'
+      || startsWith(github.workflow_ref, 'billet-dev/billet/.github/workflows/release.yml@refs/tags/v'))
+      && !inputs.withdraw
     runs-on: ubuntu-latest
     timeout-minutes: 30
     permissions:
@@ -48,6 +72,25 @@ jobs:
       # against rather than pinning a public key it would then have to distribute.
       id-token: write
     steps:
+      # A TAG'S OWN COPY OF THIS FILE CAN CALL THIS ONE AT MAIN, which the condition above
+      # cannot tell from the tag's own run, and main's signature is the one that withdraws a
+      # release. The token cosign would sign with says which file and ref it names. BEFORE
+      # ANYTHING OF THE TAG'S IS CHECKED OUT. THE REF IS COMPARED HERE and in no condition,
+      # which would take a branch named Main for main: GitHub's comparisons ignore case.
+      - name: Refuse to sign another ref's run as main
+        run: |
+          set -euo pipefail
+          if [[ $GITHUB_REF == refs/heads/main ]]; then
+            exit 0
+          fi
+          signer=$(curl -fsS --retry 3 -H "Authorization: bearer ${ACTIONS_ID_TOKEN_REQUEST_TOKEN}" \
+            "${ACTIONS_ID_TOKEN_REQUEST_URL}&audience=billet-release" \
+            | jq -er '.value | split(".")[1] | gsub("-"; "+") | gsub("_"; "/") | @base64d | fromjson | .job_workflow_ref')
+          if [[ $signer != "${GITHUB_REPOSITORY}/.github/workflows/release.yml@${GITHUB_REF}" ]]; then
+            printf 'this run of %s would sign as %s\n' "$GITHUB_REF" "$signer" >&2
+            exit 1
+          fi
+
       - uses: actions/checkout@v6
         with:
           # The TAG, whichever way we got here. When called, the caller has just
@@ -123,14 +166,13 @@ jobs:
 
       # A workflow_call can build a maintained release branch whose tree predates
       # this helper. Read it from the immutable commit that defined this job,
-      # never from moving main or from the release being verified.
+      # never from moving main or from the release being verified. Whole, for the
+      # channel's rules too, which build the statement with Go.
       - name: Check out release verification code
         uses: actions/checkout@v6
         with:
           ref: ${{ github.workflow_sha }}
           path: .billet-release-tools
-          sparse-checkout: scripts/verify-release-attestation.sh
-          sparse-checkout-cone-mode: false
           persist-credentials: false
 
       # Release immutability is a repository setting rather than workflow YAML.
@@ -152,8 +194,62 @@ jobs:
       # names the newest release, so a v0.3.27 cut after v0.4.0 exists publishes
       # its artifacts and leaves the pointer alone; deployments pinned to that
       # series install it by exact version.
+      #
+      # BY THIS WORKFLOW'S RULES, NOT THE RELEASE'S: a maintained branch can carry an
+      # older copy, which does not know that a channel moved back reads as a withdrawal.
+      # GOTOOLCHAIN because that code may ask for a newer Go than the release does.
       - name: Advance the stable channel
         env:
+          GOTOOLCHAIN: auto
           GH_TOKEN: ${{ github.token }}
           RELEASE_TAG: ${{ inputs.tag || github.ref_name }}
-        run: scripts/advance-release-channel.sh
+        run: .billet-release-tools/scripts/advance-release-channel.sh
+
+  withdraw:
+    name: Point the stable channel back
+    # Only in this repository, for the release job's reason, and only for a caller on
+    # main: another branch's workflow can call this one, and the checkout below would
+    # then be that branch's own copy of the checks.
+    if: github.repository == 'billet-dev/billet' && github.ref == 'refs/heads/main' && inputs.withdraw
+    # WAITS FOR A REVIEWER. withdraw-release.sh refuses before this job when the
+    # environment has none, since GitHub would then run it unasked.
+    environment: release-withdrawal
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      # To read who approved this run, and who must.
+      actions: read
+      attestations: read
+      contents: write
+      id-token: write
+    steps:
+      # A BRANCH NAMED Main PASSES THE CONDITION ABOVE, whose comparison ignores case, and
+      # the checkout below would be its own.
+      - name: Refuse a caller that is not on main
+        run: '[[ $GITHUB_REF == refs/heads/main ]]'
+
+      # MAIN'S CODE, never the withdrawn release's or the one gone back to.
+      - uses: actions/checkout@v6
+        with:
+          ref: ${{ github.workflow_sha }}
+          fetch-depth: 0
+
+      - uses: actions/setup-go@v6
+        with:
+          go-version-file: go.mod
+          cache: true
+
+      - name: Install cosign
+        uses: sigstore/cosign-installer@v3
+
+      - name: Withdraw it
+        env:
+          BAD: ${{ inputs.withdraw }}
+          GOOD: ${{ inputs.tag }}
+          REASON: ${{ inputs.reason }}
+          CONFIRM: ${{ inputs.confirm }}
+          WITHDRAW: "yes"
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          scripts/withdraw-release.sh | tee -a "$GITHUB_STEP_SUMMARY"

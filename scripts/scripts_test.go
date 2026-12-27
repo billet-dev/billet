@@ -109,7 +109,7 @@ func TestReleaseWorkflowVerifiesThePublishedReleaseAfterGoReleaser(t *testing.T)
 	for _, required := range []string{
 		"ref: ${{ github.workflow_sha }}",
 		"path: .billet-release-tools",
-		"sparse-checkout: scripts/verify-release-attestation.sh",
+		"persist-credentials: false",
 	} {
 		if !strings.Contains(checkoutStep, required) {
 			t.Fatalf("release helper checkout is missing %q", required)
