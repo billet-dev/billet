@@ -503,10 +503,18 @@ func TestALossIsKnownNoSoonerThanItsStart(t *testing.T) {
 			t.Fatalf("outcomes: %v", err)
 		}
 
+		lost := 0
+
 		for _, o := range rows {
+			lost += o.lost
+
 			if o.lost > 0 && !o.at.Equal(started) {
 				t.Errorf("%s: %d losses at %s, want %s", became, o.lost, o.at, started)
 			}
+		}
+
+		if lost != 5 {
+			t.Errorf("%s: %d losses, want 5", became, lost)
 		}
 	}
 }
