@@ -379,11 +379,15 @@ On 2026-12-27, on throwaway hosts running Ubuntu 24.04 under systemd, from the p
 | Control plane, PostgreSQL | C: the server dies after it has served | forward; back from a backup | both worked: forward kept what was written after the upgrade, back lost what was written after the backup |
 | Node, Docker | A: the candidate's probe | the old release came back, and a newer one installed over it | worked |
 | Node, Docker | B: the node does not start | forward; back | both worked |
+| Node, Docker, handoff, one GitHub job running | B: the node does not start | forward; back | both worked: the job succeeded and its lease closed once. Forward, the job finished while the node was down, so its lease reads `failed` |
+| Node, Docker, handoff, one GitHub job running | C: the node crashes 25 seconds after each start | forward; back | both worked, after the crashed process was acknowledged: the job ran on in the same container and succeeded, and its lease closed once |
 | Control plane and node on one host, SQLite | B: the server does not start | forward; back | both worked |
+
+The handoff rows used test builds, because billet refuses `node.stop: handoff` on Docker. In them the node was stopped first and stayed down for about three minutes.
 
 **Not rehearsed:**
 
-- A node with a job running. By default an upgrade waits until its jobs have finished, so a failure after the commit finds none. A node with `node.stop: handoff` leaves its jobs running across the upgrade, and these steps have not been tried on one.
+- Handoff on Firecracker, the backend it is for. What this page says about running jobs losing name lookups, with `node.monitoring.flows` or an egress list, comes from reading the code.
 - A Firecracker, Tart, EC2 or CodeBuild node. A Mac's services are launch agents, so these commands do not apply to it.
 - Going back on a node with a job that the new release itself started. The old release has only been seen taking over jobs it started.
 - A PostgreSQL deployment with a standby.
