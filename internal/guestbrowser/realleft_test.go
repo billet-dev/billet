@@ -40,13 +40,51 @@ func TestRealChromeEndsWhatIsLeftDownOnAPage(t *testing.T) {
 
 	first := r.page(t, "http://"+siteAddr+"/field")
 
-	var ok bool
-	r.eval(t, first, leftPage, &ok)
-
 	h := r.running(t).hub
 	v, _ := h.join(true)
 
 	defer h.leave(v)
+
+	var ok bool
+	r.eval(t, first, leftPage, &ok)
+
+	t.Run("the page's own", func(t *testing.T) { r.endsWhatIsLeft(t, v, first, first) })
+
+	// IN A FRAME OF ANOTHER SITE, over the whole page: Chrome keeps it apart, and tells it only by its own
+	// session.
+	r.eval(t, first, `new Promise((done) => {
+		document.documentElement.innerHTML = "<body style='margin:0'><iframe style='position:fixed;inset:0;width:100%;height:100%;border:0'></iframe>";
+		const f = document.querySelector("iframe");
+		f.onload = () => done(true);
+		f.src = "`+strings.Replace("http://"+siteAddr, "127.0.0.1", "localhost", 1)+`/field";
+	})`, &ok)
+
+	frame := ""
+
+	for by := time.Now().Add(10 * time.Second); frame == "" && time.Now().Before(by); time.Sleep(20 * time.Millisecond) {
+		h.mu.Lock()
+		for f, page := range h.frames {
+			if page == first {
+				frame = f
+			}
+		}
+		h.mu.Unlock()
+	}
+
+	if frame == "" {
+		t.Fatal("the frame of another site has no session")
+	}
+
+	r.eval(t, frame, leftPage, &ok)
+	t.Run("a frame's of another site", func(t *testing.T) { r.endsWhatIsLeft(t, v, first, frame) })
+}
+
+// endsWhatIsLeft leaves something down on page first for v, each kind in turn, and asks in, its own
+// session or its frame's, what it heard.
+func (r *realEngine) endsWhatIsLeft(t *testing.T, v *viewer, first, in string) {
+	t.Helper()
+
+	h := r.running(t).hub
 
 	// shown waits until session's page takes input, and answers where it is sent.
 	shown := func(session string) inputTarget {
@@ -84,7 +122,7 @@ func TestRealChromeEndsWhatIsLeftDownOnAPage(t *testing.T) {
 		t.Helper()
 
 		var said string
-		r.eval(t, first, `heard.splice(0).join("|")`, &said)
+		r.eval(t, in, `heard.splice(0).join("|")`, &said)
 
 		return slices.DeleteFunc(strings.Split(said, "|"), func(s string) bool { return s == "" })
 	}

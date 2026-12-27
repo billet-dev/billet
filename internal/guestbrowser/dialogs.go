@@ -6,6 +6,7 @@ import (
 	"errors"
 	"maps"
 	"slices"
+	"sync"
 	"unicode/utf8"
 )
 
@@ -222,8 +223,9 @@ func (h *hub) answerDialog(ctx context.Context, v *viewer, payload []byte) {
 type gesture struct {
 	by      *viewer
 	session string
-	// doc is one page's alone: no two documents in a browser share a number.
+	// doc is one page's alone: no two documents in a browser share a number. visit is its page's then.
 	doc    uint64
+	visit  uint64
 	method string
 	button any
 	// began is what its beginning was sent with, and end the end that came and was not sent, or nil
@@ -240,10 +242,13 @@ func ends(p map[string]any) bool {
 }
 
 // followGesture keeps what an input event for document ev, in session, did to the gestures begun:
-// reached says it was written to Chrome, which did not refuse it. An end that did not is owed, as one that is no click and no
-// tap; so is the end of what goes on where a new beginning did not, or that one's end would pass for
-// it and be a tap the page never had the start of (#2504). Under the input lock.
-func (h *hub) followGesture(v *viewer, session string, ev inputTarget, method string, params any, reached bool) {
+// reached says it was written to Chrome, which did not refuse it, and visit is the page's as it was. An
+// end that did not is owed, as one that is no click and no tap; so is the end of what goes on where a
+// new beginning did not, or that one's end would pass for it and be a tap the page never had the start
+// of (#2504). Under the input lock.
+func (h *hub) followGesture(v *viewer, session string, visit uint64, ev inputTarget, method string, params any,
+	reached bool,
+) {
 	p, ok := params.(map[string]any)
 	if !ok {
 		return
@@ -254,7 +259,7 @@ func (h *hub) followGesture(v *viewer, session string, ev inputTarget, method st
 	switch {
 	case reached && begins(p):
 		h.gestures = append(slices.DeleteFunc(h.gestures, same),
-			gesture{by: v, began: p, session: session, doc: ev.doc, method: method, button: p["button"]})
+			gesture{by: v, began: p, session: session, visit: visit, doc: ev.doc, method: method, button: p["button"]})
 	case reached && ends(p):
 		h.gestures = slices.DeleteFunc(h.gestures, same)
 	case ends(p):
@@ -263,12 +268,14 @@ func (h *hub) followGesture(v *viewer, session string, ev inputTarget, method st
 			g := h.gestures[i]
 			g.end = neutralEnd(p)
 			h.gestures = append(slices.Delete(h.gestures, i, i+1), g)
+			h.pokeLeft()
 		}
 	case begins(p):
 		if i := slices.IndexFunc(h.gestures, same); i >= 0 && h.gestures[i].end == nil {
 			g := h.gestures[i]
 			g.end = neutralEnd(g.began)
 			h.gestures = append(slices.Delete(h.gestures, i, i+1), g)
+			h.pokeLeft()
 		}
 	}
 }
@@ -336,31 +343,70 @@ func neutralEnd(of map[string]any) map[string]any {
 // outside is a place left of and above every page.
 const outside = -1
 
-// sendNeutral sends g's end through send, and says whether it was written. A DRAG IS CANCELLED FIRST:
-// Chrome drops one whose button is let go, wherever that is (measured as neutralEnd's was). With no
-// drag going on the cancel does nothing.
-func sendNeutral(send func(string, any) (bool, error), g gesture) bool {
-	if g.method == mouseEvent {
-		if wrote, _ := send("Input.cancelDragging", nil); !wrote { //nolint:errcheck // one not written is owed still
-			return false
+// sendNeutral sends g's end to document ev in session while still, and says whether it was written.
+// EACH COMMAND HAS leftEndBound, so an end is written though its page answered nothing before it.
+//
+// A DRAG IS CANCELLED FIRST: Chrome drops one whose button is let go, wherever that is. With none going
+// on the cancel does nothing, and only the left button drags. A BUTTON IS LET GO IN EVERY FRAME OF
+// ANOTHER SITE TOO: which of them has it down is not known, and one is told only by its own session. One
+// that had none down hears a button let go that was pressed elsewhere. (Measured as neutralEnd's was.)
+func (h *hub) sendNeutral(ctx context.Context, session string, ev inputTarget, g gesture, still func() bool) bool {
+	once := func(frames []string, method string, params any) bool {
+		_, send, done := h.sending(ctx, session, ev, leftEndBound, still)
+		defer done()
+
+		// AT ONCE, so many frames are waited for no longer than one.
+		var others sync.WaitGroup
+		defer others.Wait()
+
+		for _, f := range frames {
+			others.Go(func() { _, _ = send(f, method, params) }) //nolint:errcheck // the page's own says whether it is owed still
 		}
+
+		wrote, _ := send(session, method, params) //nolint:errcheck // one not written is owed still
+
+		return wrote
 	}
 
-	wrote, _ := send(g.method, g.end) //nolint:errcheck // one not written is owed still
+	if g.method != mouseEvent {
+		return once(nil, g.method, g.end)
+	}
 
-	return wrote
+	if g.button == "left" && !once(nil, "Input.cancelDragging", nil) {
+		return false
+	}
+
+	h.mu.Lock()
+
+	var frames []string
+
+	for f, page := range h.frames {
+		if page == session {
+			frames = append(frames, f)
+		}
+	}
+	h.mu.Unlock()
+
+	return once(frames, g.method, g.end)
 }
 
 // settleGestures sends document ev the ends owed to it before p, v's next event, through send, which
 // says whether one was written, and forgets the gestures of documents gone. One begun by a viewer
-// who has lost input since is owed its end too: that viewer may send it none. So is a button p
+// who has lost input since, or before the view last moved off its page, is owed its end too: it may be
+// sent none. So is a button p
 // presses again, whose release never came; a touch begun again is another finger of the same one.
 // It says whether all were sent: past one that was not, nothing is, p included. Under the input lock.
 func (h *hub) settleGestures(v *viewer, ev inputTarget, method string, p map[string]any, send func(gesture) bool) bool {
+	visit := uint64(0)
+
 	h.mu.Lock()
 	h.gestures = slices.DeleteFunc(h.gestures, func(g gesture) bool {
 		return !slices.ContainsFunc(h.pages, func(p livePage) bool { return p.session == g.session && p.doc == g.doc })
 	})
+
+	if i := slices.IndexFunc(h.pages, func(p livePage) bool { return p.doc == ev.doc }); i >= 0 {
+		visit = h.pages[i].visit
+	}
 	h.mu.Unlock()
 
 	endedFirst := func() {
@@ -384,7 +430,7 @@ func (h *hub) settleGestures(v *viewer, ev inputTarget, method string, p map[str
 		g := &h.gestures[i]
 
 		again := method == mouseEvent && begins(p) && g.is(ev, method, p)
-		if g.doc == ev.doc && g.end == nil && (g.by != v || again) {
+		if g.doc == ev.doc && g.end == nil && (g.by != v || g.visit != visit || again) {
 			g.end = neutralEnd(g.began)
 		}
 	}
@@ -440,73 +486,69 @@ func (h *hub) watchLeft(ctx context.Context) {
 
 // endLeft ends the presses and touches whose own end will not come: those on a page the view has gone
 // from, whose viewer has forgotten them, those of a viewer who no longer holds input, and one whose end
-// came under a dialog since closed (#2612). A page left thinking a finger is down takes the next touch on it for that finger moving. EACH END IS NO CLICK
-// AND NO TAP. It says whether each was written; a page with a dialog open is asked of again as that closes.
+// came and was not sent (#2612). A page left thinking a finger is down takes the next touch on it for
+// that finger moving. EACH END IS NO CLICK AND NO TAP. It says whether each was written; a page with a
+// dialog open is asked of again as that closes. The input lock is let go between pages.
 func (h *hub) endLeft(ctx context.Context) bool {
+	h.lockInput()
+	docs := make([]uint64, 0, len(h.gestures))
+
+	for _, g := range h.gestures {
+		if !slices.Contains(docs, g.doc) {
+			docs = append(docs, g.doc)
+		}
+	}
+	h.unlockInput()
+
+	ended := true
+
+	for _, doc := range docs {
+		if !h.endLeftOn(ctx, doc) {
+			ended = false
+		}
+	}
+
+	return ended
+}
+
+// endLeftOn is endLeft for document doc.
+func (h *hub) endLeftOn(ctx context.Context, doc uint64) bool {
 	h.lockInput()
 	defer h.unlockInput()
 
 	type leaving struct {
 		ev      inputTarget
 		session string
-		// but is whose gestures there go on, or nil.
-		but *viewer
+		// holder is whose gestures there go on, those begun since the view last came to it.
+		holder *viewer
 	}
 
-	// THE PAGE WANTED AND THE ONE CAST are both watched: they differ for a moment as the view changes.
-	pageLocked := func(g gesture) (leaving, bool) {
-		i := slices.IndexFunc(h.pages, func(p livePage) bool { return p.session == g.session && p.doc == g.doc })
+	page := func() (leaving, bool) {
+		h.mu.Lock()
+		defer h.mu.Unlock()
+
+		i := slices.IndexFunc(h.pages, func(p livePage) bool { return p.doc == doc })
 		if i < 0 || h.pages[i].dialog != nil {
 			return leaving{}, false
 		}
 
 		p := h.pages[i]
-		l := leaving{ev: inputTarget{page: p.target, doc: p.doc}, session: p.session}
 
-		if now, ok := h.currentLocked(); ok && now.session == p.session || h.casting == p.session {
-			l.but = h.holder
-		}
-
-		return l, true
+		return leaving{ev: inputTarget{page: p.target, doc: p.doc}, session: p.session, holder: h.holder}, true
 	}
 
-	var all []leaving
-
-	h.mu.Lock()
-	for _, g := range h.gestures {
-		if l, ok := pageLocked(g); ok && !slices.Contains(all, l) {
-			all = append(all, l)
-		}
-	}
-	h.mu.Unlock()
-
-	ended := true
-
-	for _, l := range all {
-		still := func(g gesture) func() bool {
-			return func() bool {
-				h.mu.Lock()
-				defer h.mu.Unlock()
-
-				now, ok := pageLocked(g)
-
-				return ok && now == l
-			}
-		}
-
-		if !h.settleGestures(l.but, l.ev, "", nil, func(g gesture) bool {
-			// ONE BOUND A COMMAND, so an end is written though its page did not answer the last; and one
-			// written is never sent again, whatever its page answers.
-			return sendNeutral(func(method string, params any) (bool, error) {
-				_, send, done := h.sending(ctx, l.session, l.ev, leftEndBound, still(g))
-				defer done()
-
-				return send(method, params)
-			}, g)
-		}) {
-			ended = false
-		}
+	l, ok := page()
+	if !ok {
+		return true
 	}
 
-	return ended
+	still := func() bool {
+		now, ok := page()
+
+		return ok && now == l
+	}
+
+	return h.settleGestures(l.holder, l.ev, "", nil, func(g gesture) bool {
+		return h.sendNeutral(ctx, l.session, l.ev, g, still)
+	})
 }

@@ -153,6 +153,9 @@ type livePage struct {
 	painted   bool
 	// dialog is the one its script has open, or nil (#2452).
 	dialog *liveDialog
+	// visit counts the times the cast has moved on from it: what is down on it is of the visit it was
+	// begun in, and is left once that one is over, though the page is watched again (#2612).
+	visit uint64
 }
 
 // frameHold is how the first frame read after a commit of the cast page is taken (#2155): it may
@@ -275,6 +278,8 @@ type hub struct {
 	joined   uint64
 	selected string
 	casting  string
+	// lastCast is the page cast last, none being cast since perhaps.
+	lastCast string
 	last     []byte
 	world    int64
 	// retry is the backoff of the screencast that did not start on retrySession, not to
@@ -369,6 +374,15 @@ func (h *hub) castingLocked() (livePage, bool) {
 func (h *hub) castLocked(session string) {
 	h.casting = session
 	h.forgetDocumentLocked()
+
+	if session != "" && session != h.lastCast {
+		if i := slices.IndexFunc(h.pages, func(p livePage) bool { return p.session == h.lastCast }); i >= 0 {
+			h.pages[i].visit++
+		}
+
+		h.lastCast = session
+	}
+
 	h.pokeLeft()
 
 	// A CAST STARTED IS NO COMMIT: its first frame is taken as it is read (#2155).
@@ -1186,7 +1200,8 @@ func (h *hub) dispatch(ctx context.Context, v *viewer, ev inputTarget, method st
 	defer h.unlockInput()
 
 	h.mu.Lock()
-	session := h.casting
+	now, _ := h.castingLocked()
+	session, visit := h.casting, now.visit
 	h.mu.Unlock()
 
 	// ONE CHECK UNDER ONE LOCK, of the session the event goes to as well as its page and
@@ -1198,7 +1213,7 @@ func (h *hub) dispatch(ctx context.Context, v *viewer, ev inputTarget, method st
 		p, ok := h.castingLocked()
 
 		return ok && p.session == session && p.shown && p.dialog == nil && v.input && h.holder == v &&
-			ev.page == p.target && ev.doc == p.doc
+			ev.page == p.target && ev.doc == p.doc && p.visit == visit
 	}
 
 	if !still() {
@@ -1208,19 +1223,16 @@ func (h *hub) dispatch(ctx context.Context, v *viewer, ev inputTarget, method st
 		h.mu.Unlock()
 
 		if holds {
-			h.followGesture(v, session, ev, method, params, false)
+			h.followGesture(v, session, visit, ev, method, params, false)
 		}
 
 		return
 	}
 
-	cctx, send, done := h.sending(ctx, session, ev, inputCallBound, still)
-	defer done()
-
 	p, _ := params.(map[string]any) //nolint:errcheck // text is no gesture's, and is none here
 
-	if !h.settleGestures(v, ev, method, p, func(g gesture) bool { return sendNeutral(send, g) }) {
-		h.followGesture(v, session, ev, method, params, false)
+	if !h.settleGestures(v, ev, method, p, func(g gesture) bool { return h.sendNeutral(ctx, session, ev, g, still) }) {
+		h.followGesture(v, session, visit, ev, method, params, false)
 
 		return
 	}
@@ -1234,9 +1246,12 @@ func (h *hub) dispatch(ctx context.Context, v *viewer, ev inputTarget, method st
 		params = h.masked(ev, method, p)
 	}
 
-	wrote, err := send(method, params)
+	cctx, send, done := h.sending(ctx, session, ev, inputCallBound, still)
+	defer done()
+
+	wrote, err := send(session, method, params)
 	reached = wrote && !errors.Is(err, errCDPRefused)
-	h.followGesture(v, session, ev, method, params, reached)
+	h.followGesture(v, session, visit, ev, method, params, reached)
 
 	if errors.Is(err, errCDPNotSent) || errors.Is(context.Cause(cctx), errDialogOpened) {
 		return
@@ -1249,9 +1264,10 @@ func (h *hub) dispatch(ctx context.Context, v *viewer, ev inputTarget, method st
 }
 
 // sending begins the writing of input to document ev in session, within bound and while still: it
-// answers the context its writes have, how each is sent, and what ends it. Under the input lock.
+// answers the context its writes have, how each is sent, to that session or one of its frames', and
+// what ends it. Under the input lock.
 func (h *hub) sending(ctx context.Context, session string, ev inputTarget, bound time.Duration, still func() bool) (
-	context.Context, func(string, any) (bool, error), func(),
+	context.Context, func(string, string, any) (bool, error), func(),
 ) {
 	// CHECKED AGAIN WHEN IT IS WRITTEN: a commit the engine read while the event waited
 	// for the pipe has made it the last document's.
@@ -1275,7 +1291,7 @@ func (h *hub) sending(ctx context.Context, session string, ev inputTarget, bound
 	}
 
 	// send says whether the event was written, whatever became of its reply: still is asked as it is.
-	send := func(method string, params any) (bool, error) {
+	send := func(to, method string, params any) (bool, error) {
 		var (
 			wrote bool
 			at    time.Time
@@ -1293,7 +1309,7 @@ func (h *hub) sending(ctx context.Context, session string, ev inputTarget, bound
 			}
 
 			return wrote
-		}, session, method, params, nil)
+		}, to, method, params, nil)
 
 		// A WRITE THAT FAILED wrote nothing Chrome will act on.
 		if wrote && errors.Is(err, errCDPClosed) {
