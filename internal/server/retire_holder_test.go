@@ -7,7 +7,9 @@ import (
 	"fmt"
 	"log/slog"
 	"slices"
+	"strconv"
 	"strings"
+	"sync"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -51,6 +53,8 @@ type holderRunner struct {
 	target string
 	// fails is what a launch answers once its runner is registered.
 	fails error
+	// ends runs as a machine is ended through its holder.
+	ends func()
 }
 
 func (r *holderRunner) Launch(ctx context.Context, lease *alloc.Lease, job dispatch.Job) error {
@@ -76,6 +80,10 @@ func (r *holderRunner) DestroyCompletedBound(_ context.Context, request int64, r
 	outcome alloc.Phase, _ dispatch.CacheAuthority,
 ) error {
 	r.asked = append(r.asked, holderAsk(request, leaseID, node, epoch, outcome, result))
+
+	if r.ends != nil {
+		r.ends()
+	}
 
 	return r.holder
 }
@@ -299,14 +307,32 @@ func TestARetirementOutOfReachForLongSaysWhatToEnd(t *testing.T) {
 			}
 		}
 
-		// ANOTHER ANSWER ENDS THE WAIT, so the next one is measured from its own start.
-		r.holder = errors.New("its teardown failed")
+		// A FAILURE THAT IS NO ANSWER OF ITS HOLDER'S does not say it again.
+		r.holder = errors.New("GitHub answered 502")
 		said()
 		r.holder = dispatch.ErrHolderUnavailable
-		said()
 		time.Sleep(outOfReachReport)
-		if got := said(); got != 2 {
-			t.Errorf("said it %d times once out of reach again, want 2", got)
+		if got := said(); got != 1 {
+			t.Errorf("said it %d times after another failure, want once", got)
+		}
+
+		// ITS HOLDER'S ANSWER ENDS THE WAIT, so the next one is measured from its own start.
+		for i, answer := range []error{dispatch.ErrCustody, ErrRunnerBusy} {
+			r.holder = answer
+			said()
+			r.holder = dispatch.ErrHolderUnavailable
+			said()
+			time.Sleep(outOfReachReport)
+			if got := said(); got != i+2 {
+				t.Errorf("said it %d times once out of reach again after %v, want %d", got, answer, i+2)
+			}
+		}
+
+		// AND ITS END LEAVES NOTHING of it.
+		r.holder = nil
+		said()
+		if len(l.outOfReach) != 0 || len(l.gone) != 0 {
+			t.Errorf("still remembers %v and %v once it is forgotten", l.outOfReach, l.gone)
 		}
 	})
 }
@@ -317,23 +343,36 @@ func TestAFailedLaunchsRegistrationHoldsNoRoom(t *testing.T) {
 	t.Parallel()
 
 	here := &targetRegistry{}
-	r := &holderRunner{holder: dispatch.ErrHolderUnavailable, fails: errors.New("its image is not here")}
+	r := &holderRunner{holder: dispatch.ErrHolderUnavailable, fails: errors.New("started, then confirmed destroyed")}
 	l := holderListener(t, r, WithRunnerRegistry(here))
+	here.err = errors.New("GitHub answered 502")
 
 	if err := l.reconcilePool(t.Context(), 1); err != nil {
 		t.Fatal(err)
 	}
 
+	held, err := r.a.PoolRunners(t.Context(), l.tier)
+	if err != nil || len(held) != 1 {
+		t.Fatalf("the pool holds %v, %v while its withdrawal fails, want it kept", held, err)
+	}
+
+	// ITS RETRY KNOWS NOTHING RUNS, though no node can be asked.
+	here.err = nil
+	l.retirePoolMember(t.Context(), held[0])
+
 	runners, err := r.a.PoolRunners(t.Context(), l.tier)
 	if err != nil || len(runners) != 0 {
 		t.Errorf("the pool holds %v, %v, want none", runners, err)
 	}
-	if open, err := r.a.ActiveRunnerLeases(t.Context(), l.tier); err != nil || open != 0 {
-		t.Errorf("%d leases, %v, are still charged, want none", open, err)
+	if _, err := r.a.Lease(t.Context(), held[0].LeaseID); !errors.Is(err, alloc.ErrLeaseNotFound) {
+		t.Errorf("its lease answers %v, want it released", err)
 	}
-	if here.asked != 1 || r.plain != 1 || len(r.asked) != 0 {
-		t.Errorf("withdrew it %d times, and asked %d by request and %v by holder, want one, one and none",
+	if here.asked != 2 || r.plain != 1 || len(r.asked) != 0 {
+		t.Errorf("withdrew it %d times, and asked %d by request and %v by holder, want two, one and none",
 			here.asked, r.plain, r.asked)
+	}
+	if len(l.gone) != 0 {
+		t.Errorf("still remembers %v once it is forgotten", l.gone)
 	}
 }
 
@@ -358,5 +397,73 @@ func TestARowWhoseLeaseIsOverIsForgottenWithoutItsTarget(t *testing.T) {
 
 	if runners, err := r.a.PoolRunners(t.Context(), l.tier); err != nil || len(runners) != 0 {
 		t.Errorf("the pool holds %v, %v, want its row gone", runners, err)
+	}
+}
+
+// A MACHINE ITS NODE ENDED, whose room could not be released then, waits for no holder: the plane
+// dropped it on that answer.
+func TestAMachineProvedGoneWaitsForNoHolder(t *testing.T) {
+	t.Parallel()
+
+	ctx, stop := context.WithCancel(t.Context())
+	r := &holderRunner{ends: stop}
+	l := holderListener(t, r, WithRunnerRegistry(&targetRegistry{}))
+	member := retiredMember(t, l, r.a)
+
+	l.retirePoolMember(ctx, member)
+
+	if _, err := r.a.Lease(t.Context(), member.LeaseID); err != nil {
+		t.Fatalf("its lease answers %v, want its release to have failed", err)
+	}
+
+	r.holder = dispatch.ErrHolderUnavailable
+	l.retirePoolMember(t.Context(), member)
+
+	if _, err := r.a.Lease(t.Context(), member.LeaseID); !errors.Is(err, alloc.ErrLeaseNotFound) {
+		t.Errorf("its lease answers %v, want it released", err)
+	}
+	if len(r.asked) != 1 || r.plain != 1 {
+		t.Errorf("asked %v by holder and %d by request, want one of each", r.asked, r.plain)
+	}
+}
+
+// RETIREMENTS RUN BESIDE EACH OTHER, a failed launch's on its own goroutine and the pool's on the poll's.
+func TestWhatIsOutOfReachIsSafeToRecordFromSeveralLaunches(t *testing.T) {
+	t.Parallel()
+
+	r := &holderRunner{}
+	l := holderListener(t, r)
+
+	var wg sync.WaitGroup
+	for i := range 8 {
+		wg.Go(func() {
+			id := strconv.Itoa(i)
+			for range 200 {
+				l.longOutOfReach(id)
+				l.provedGone(id)
+				l.answered(id)
+			}
+		})
+	}
+	wg.Wait()
+
+	if len(l.outOfReach) != 0 || len(l.gone) != 8 {
+		t.Errorf("%d are out of reach and %d gone, want none and eight", len(l.outOfReach), len(l.gone))
+	}
+}
+
+// THE LEASE'S EPOCH IS THE FENCE, so the one it holds is what its node is asked under.
+func TestARetirementNamesItsLeasesEpoch(t *testing.T) {
+	t.Parallel()
+
+	r := &holderRunner{}
+	l := holderListener(t, r)
+	held := &alloc.Lease{ID: "lease", Node: "node", Epoch: 7}
+
+	if err := l.destroyRetired(t.Context(), dispatch.Job{RequestID: 3}, held); err != nil {
+		t.Fatal(err)
+	}
+	if want := []string{holderAsk(3, "lease", "node", 7, alloc.PhaseDone, "")}; !slices.Equal(r.asked, want) {
+		t.Errorf("asked %v, want %v", r.asked, want)
 	}
 }
