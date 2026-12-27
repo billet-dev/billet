@@ -615,7 +615,7 @@ Not measured: a signed-in Claude Code or Codex session through a cut; how often 
 | 90 s | yes, reading what the lost one wrote | 25 a file | from 1.4 s before the cut to 3.4 s after it began | 1 |
 | 360 s | no | 25 a file | from 1.4 s before the cut to 3.4 s after it began | 1 |
 
-- **The one synced line had been reported saved.** Its `fsync` answered success once the home was back, 114.9 s and 476.2 s after the cut began, and the line was not in the file. The run recorded no more of it than that, so it does not say whether that was the line under way through the outage, as in the runs of 2026-12-23, or the next one; the test now prints which. No line whose `fsync` had finished before a cut was lost.
+- **The one synced line had been reported saved.** Its `fsync` answered success once the home was back, 114.9 s and 476.2 s after the cut began, and the line was not in the file. The run recorded no more of it than that, so it does not say whether that was the line under way through the outage, as in the runs of 2026-12-23, or the next one; the test now prints which. What loses it is open in [#2684](https://github.com/billet-dev/billet/issues/2684). No line whose `fsync` had finished before a cut was lost.
 - **What an owner was told:** not answering, 64 s and 60 s into the two cuts; reconnected, 30 s after the short cut's end and about 2 minutes after the long one's. Restarting the agent as the message says cleared it.
 - **The agent's process was the same one** before and after both cuts, never restarted. All three files were saved to again afterwards, each of the two that were not synced after a single failed write.
 - **The second workspace waited** 62.9 s for the first of the lost one's files, and not at all for the other two after it.
