@@ -1945,6 +1945,43 @@ func TestOtherLaunchesDoNotStretchTheWait(t *testing.T) {
 	})
 }
 
+// OUT OF ITS TURN IT BUYS ONLY WHAT LEAVES ROOM for the one ahead, which waits for four of the
+// host's cores.
+func TestTheRecoveryLeavesRoomForTheOneAhead(t *testing.T) {
+	t.Parallel()
+
+	for name, c := range map[string]struct {
+		cores, want int
+	}{"room for both": {cores: 6, want: 1}, "room for one": {cores: 5}} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			ahead, ours := tierOf("ahead-tier", 4), tierOf("our-tier", 2)
+			ahead.Memory, ours.Memory = config.GiB, config.GiB
+
+			log, listeners := fairListeners(t, []config.Tier{ahead, ours},
+				alloc.Limits{MaxVCPU: 32, MaxMemory: 64 * config.GiB}, []alloc.NodeRegistration{host("host", c.cores)})
+			l := listeners[1]
+			l.gap = newGapRecovery(slog.New(slog.DiscardHandler), "acme", []config.Tier{ours}, nil)
+			l.gap.sessionOpened(ours.Label, 1, time.Now(), func() {}, nil)
+			l.gap.asked, l.gap.place = ours.Label, ours.Label
+			waitingInOrder(l.order, waiterAt{ahead.Label, listeners[0].admission(t.Context())})
+
+			admission := l.admission(t.Context())
+			if l.order.mayBuy(ours.Label, admission) {
+				t.Fatal("it is this tier's turn, so nothing is left for anyone")
+			}
+
+			if bought, err := l.buyForGap(t.Context(), false, admission); err != nil || bought != (c.want == 1) {
+				t.Errorf("bought %v, %v, want %v", bought, err, c.want == 1)
+			}
+			if got := startedTiers(log)[ours.Label]; got != c.want {
+				t.Errorf("started %d, want %d", got, c.want)
+			}
+		})
+	}
+}
+
 // A PLACED TIER IS ASKED WHATEVER ELSE RUNS, since its place holds room back from others.
 func TestAPlacedTierIsAskedWhileALaunchHangs(t *testing.T) {
 	t.Parallel()
