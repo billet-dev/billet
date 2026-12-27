@@ -13,7 +13,7 @@ Nothing. A deployment that says nothing in `release:` follows the signed `stable
 ```
 systemctl start billet-backup.service       # as root on the control plane
 journalctl -u billet-backup.service -n 20    # names the archive it wrote
-systemctl is-enabled billet-backup.timer     # whether the daily one runs
+systemctl list-timers billet-backup.timer    # when the daily one runs next
 ```
 
 Three things make that safe to leave alone. A rollout drains every host for as long as its work takes and never ends a job. A candidate is verified before it is committed and rolled back when it is not. And the ledger refuses to be served by a release older than the newest that has served it, so an unattended update cannot go backwards (see [Downgrades](#downgrades)).
