@@ -483,6 +483,10 @@ type Listener struct {
 	// forcing, which is that teardown's call).
 	restartHandoff bool
 	handingOff     bool
+	// gap is this tier's target's recovery from a time without sessions, and gapClosed what a
+	// handoff's proved close is told to (sessiongap.go); nil recovers nothing.
+	gap       *gapRecovery
+	gapClosed func(ClosedSession)
 
 	// leadershipLost answers whether this process has stopped being this
 	// deployment's controller. Nil outside the control plane; see
@@ -806,7 +810,9 @@ func (l *Listener) Run(ctx context.Context) error {
 		// own at once, and nothing is released, as WithRestartHandoff says. The escrow is
 		// reclaimed once it stops being renewed, exactly as after a crash.
 		if l.handingOff {
+			closing := time.Now()
 			session := l.closeForHandoff(overall)
+			l.noteClosed(session, closing)
 
 			l.mu.Lock()
 			held, promised := len(l.held), len(l.acquiring)
@@ -896,6 +902,8 @@ func (l *Listener) Run(ctx context.Context) error {
 			return err
 		}
 	}
+
+	l.noteOpened()
 
 	if err := l.refreshAdoptedCapacity(ctx); err != nil {
 		l.noteStop(ctx)

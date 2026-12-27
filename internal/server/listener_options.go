@@ -227,11 +227,12 @@ func WithHurrySignal(c <-chan struct{}) Option {
 // 2026-09-04), and what it assigned stays the scale set's through a close and a reopen
 // ten seconds later, an unacknowledged message included (U10, 2026-12-25). AFTER SOME
 // MINUTES WITH NO SESSION IT IS NOT: GitHub holds the waiting jobs back until something
-// else happens in the organization (U11, 2026-12-26, #2629). Only the destroys this
-// listener already owes, for jobs GitHub has concluded, still run. A SEALED or UNREADABLE admission keeps the drain: an
-// operator who sealed asked for the deployment to stop taking work, and a stop
-// that cannot prove otherwise is not entitled to call itself a restart. Stopping a
-// deployment for good is sealing it first (`billet drain`, `local down`).
+// else happens in the organization (U11, 2026-12-26), which the next start sees to
+// (sessiongap.go, #2629). Only the destroys this listener already owes, for jobs GitHub
+// has concluded, still run. A SEALED or UNREADABLE admission keeps the drain: an
+// operator who sealed asked for the deployment to stop taking work, and a stop that
+// cannot prove otherwise is not entitled to call itself a restart. Stopping a deployment
+// for good is sealing it first (`billet drain`, `local down`).
 func WithRestartHandoff() Option {
 	return func(l *Listener) { l.restartHandoff = true }
 }

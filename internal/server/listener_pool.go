@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"slices"
 	"sync"
 	"time"
 
@@ -41,6 +42,11 @@ func (l *Listener) reconcilePool(ctx context.Context, desired int) error {
 		}
 	}
 	l.recheckReinstated(ctx, runners)
+
+	// ASKED BEFORE THE RUNNERS ARE READ: a launch that ends after this has registered its member
+	// by the read below or is still counted as launching, never neither.
+	keep := l.gap.keeps()
+	keepLaunching := keep != "" && l.launchInFlight(keep)
 
 	// A RECONCILIATION THAT CANNOT READ ITS RUNNERS LEAVES THIS TIER'S DEBT UNKNOWN, which
 	// no other tier's urgent assignment goes past, rather than what it last said.
@@ -230,7 +236,19 @@ func (l *Listener) reconcilePool(ctx context.Context, desired int) error {
 		l.refreshKept(ctx, cover, true)
 	}
 
+	// THE RUNNER A LONG TIME WITHOUT SESSIONS IS ANSWERED WITH (#2629), bought only once this
+	// tier's own demand is met, and after that demand is published without it.
+	if bought, err := l.buyForGap(ctx, active+borrowed < desired, admission); bought || err != nil {
+		return err
+	}
+
 	surplus := active - desired
+	if keepLaunching || (keep != "" && slices.ContainsFunc(runners, func(m alloc.PoolRunner) bool {
+		return m.LeaseID == keep && m.Status == alloc.PoolRunnerIdle
+	})) {
+		surplus--
+	}
+
 	if surplus <= 0 {
 		claims := l.offline.claims
 		l.retireOfflineMembers(ctx, runners)
@@ -243,7 +261,7 @@ func (l *Listener) reconcilePool(ctx context.Context, desired int) error {
 		invalidated := !l.demandKnown
 		l.mu.Unlock()
 
-		if invalidated || (surplus == 0 && desired > 0) {
+		if invalidated || (active == desired && desired > 0) {
 			l.recountDemand(ctx, desired)
 		}
 
@@ -264,7 +282,7 @@ func (l *Listener) reconcilePool(ctx context.Context, desired int) error {
 			break
 		}
 		if runners[i].Status != alloc.PoolRunnerIdle || l.launchInFlight(runners[i].LeaseID) ||
-			l.cleanupOwns(runners[i].LaunchRequestID) {
+			l.cleanupOwns(runners[i].LaunchRequestID) || runners[i].LeaseID == keep {
 			continue
 		}
 		// ATTEMPTED IS ENOUGH: a claim whose answer was lost may have been made.

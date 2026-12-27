@@ -113,6 +113,12 @@ type Server struct {
 	listenerClock func() time.Time
 	// restartHandoff makes an unsealed stop a handoff; see WithRestartHandoff.
 	restartHandoff bool
+	// gapStore keeps when a planned stop closed its sessions; see WithSessionGapRecovery. gaps is
+	// each tier's target's recovery, set before any listener runs, and closed what this stop closed.
+	gapStore SessionGapStore
+	gaps     map[string]*gapRecovery
+	closedMu sync.Mutex
+	closed   []ClosedSession
 
 	// leadershipLost reports that this process has stopped being this
 	// deployment's controller, so no listener may act on what it holds. Nil
@@ -582,6 +588,9 @@ func (s *Server) Run(ctx context.Context) error {
 		return s.runWithoutJobs(ctx, group)
 	}
 
+	// READ BEFORE THIS START RECORDS ITS OWN.
+	served := s.servedTargets(ctx)
+
 	sets, targets, err := s.reconcile(ctx)
 	if err != nil {
 		// A STOP DURING STARTUP IS A STOP, asked of the same rule as the listeners'
@@ -668,6 +677,8 @@ func (s *Server) Run(ctx context.Context) error {
 		return nil
 	})
 
+	s.startGapRecoveries(targets, served, group.Background)
+
 	for i := range s.tiers {
 		t := &s.tiers[i]
 
@@ -682,7 +693,10 @@ func (s *Server) Run(ctx context.Context) error {
 	// live is never a stop: every tier returning a cancellation while nobody
 	// asked this process to stop is a failure, and reporting it as a clean stop
 	// would leave the service manager nothing to restart.
-	if errs := group.Wait(); !allStopped(ctx, errs) {
+	errs := group.Wait()
+	s.saveClosedSessions()
+
+	if !allStopped(ctx, errs) {
 		return errors.Join(errs...)
 	}
 
@@ -1026,6 +1040,10 @@ func (s *Server) runTier(ctx context.Context, t *config.Tier, set *ScaleSet, pro
 
 	if set != nil {
 		opts = append(opts, WithScaleSetID(set.ID))
+	}
+
+	if gap := s.gaps[t.Label]; gap != nil {
+		opts = append(opts, withSessionGapWatch(gap, s.noteClosedSession))
 	}
 
 	return NewListener(s.alloc, t.Label, nil, opts...).Run(ctx)

@@ -398,7 +398,11 @@ The mark is raised even when there is nothing to install: finding the release al
 
 When a tier has had no message session for some minutes, GitHub does not offer its waiting jobs to the new session. They stay queued, with billet polling and room free, until something else happens in the same organization. Measured on 2026-12-26: a gap of 45 seconds caused no wait, and a gap of 6 minutes always did ([U11](../reference/records/assignment-protocol.md#what-github-did)). An upgrade that copies and migrates a large ledger can take longer than that.
 
-Queuing any one job in the organization releases them all, within a few seconds in every run. The next push does it by itself. To avoid waiting for one, start a small workflow once the log says `opened this tier's message session` for every tier. A job queued before then does not help. If the waiting jobs are not assigned within a minute, queue one more, then cancel and re-run the ones that still wait.
+Billet releases them itself. A control plane that starts without proof that its target's sessions were away for less than 45 seconds starts one runner there, once every tier has its session and nothing has started on the target for ten seconds. GitHub was measured to release every waiting job in the organization within seconds of any one runner starting. The runner is an ordinary one on the target's smallest tier with room, on your own hosts before a rented one. It takes a job if GitHub gives it one, and is otherwise retired a minute after GitHub shows it online. A runner started for a job does the same, and then no other is started. The log says `started one runner to release jobs GitHub may have stopped assigning`.
+
+The proof is the record a planned stop leaves in `sessions-closed.json` in the server's identity directory, so a control plane that was killed, or that takes over on another host, starts the runner even when its gap was short. A sealed deployment starts none.
+
+If the log says `no tier of this target could start a runner`, queue any one job in the organization: that releases them all too, within a few seconds in every run. The next push does it by itself. If the waiting jobs are not assigned within a minute, queue one more, then cancel and re-run the ones that still wait.
 
 ## After it is killed, a control plane waits for its own session
 
