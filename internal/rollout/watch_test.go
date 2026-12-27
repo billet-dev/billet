@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"fmt"
+	"log/slog"
 	"slices"
 	"testing"
 	"time"
@@ -584,5 +585,69 @@ func TestALookEndsWithItsTime(t *testing.T) {
 	hours := map[time.Time]map[string][]outcome{noon: {}, noon.Add(time.Hour): {}}
 	if err := watcher.judge(ctx, &WatchStep{From: noon.Add(watchSettle)}, hours, began, ended); err == nil {
 		t.Error("a look that was over went on")
+	}
+}
+
+// A VERDICT CHANGES NOTHING (#2611): with every step saying it would hold, looking writes
+// nothing, the next host is told all the same, and the rollout completes.
+func TestAReleaseThatWouldHoldGoesOnAllTheSame(t *testing.T) {
+	t.Parallel()
+
+	w := newWatched(t)
+	w.add(5, noon.Add(watchSettle), "epyc-1", "firecracker", lost)
+
+	hold := func() {
+		t.Helper()
+
+		for _, step := range w.look(noon.Add(watchSettle + 2*time.Minute)) {
+			if step.Verdict != WatchHolds {
+				t.Fatalf("a step says %+v, want it to hold", step)
+			}
+		}
+	}
+
+	held := func() string {
+		t.Helper()
+
+		r, err := w.s.Open(t.Context())
+		if err != nil {
+			t.Fatalf("Open: %v", err)
+		}
+
+		nodes, err := w.s.Nodes(t.Context(), r.ID)
+		if err != nil {
+			t.Fatalf("Nodes: %v", err)
+		}
+
+		return fmt.Sprintf("%+v %+v", *r, nodes)
+	}
+
+	before := held()
+
+	hold()
+
+	if after := held(); after != before {
+		t.Errorf("a look changed the rollout from %s to %s", before, after)
+	}
+
+	fleet := &fakeFleet{}
+	fleet.set("epyc-1", targetVersion, 14, true)
+	fleet.set("epyc-2", "v0.3.26", 14, true)
+
+	told := &fakeDispatcher{}
+	c := NewCoordinator(w.s, fleet, told, targetVersion, 14, WithCoordinatorLogger(slog.New(slog.DiscardHandler)))
+
+	tick(t, c)
+
+	if !slices.Equal(told.told, []string{"epyc-2"}) {
+		t.Fatalf("told %v, want the next host", told.told)
+	}
+
+	fleet.set("epyc-2", targetVersion, 14, true)
+	hold()
+	tick(t, c)
+
+	if last, err := w.s.History(t.Context(), 1); err != nil || len(last) != 1 || last[0].State != StateCompleted {
+		t.Errorf("the rollout is %+v (%v), want it completed", last, err)
 	}
 }
