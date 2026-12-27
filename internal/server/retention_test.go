@@ -15,7 +15,6 @@ import (
 	"github.com/billet-dev/billet/internal/alloc"
 	"github.com/billet-dev/billet/internal/config"
 	"github.com/billet-dev/billet/internal/state"
-	"github.com/billet-dev/billet/internal/state/ledgertest"
 	"github.com/billet-dev/billet/internal/usage"
 )
 
@@ -164,11 +163,7 @@ func TestARetentionPassRetiresOnlyWhatIsPastIt(t *testing.T) {
 func TestAPassNumbersFinishedLeasesPastOneBatch(t *testing.T) {
 	t.Parallel()
 
-	db, err := state.Open(t.Context(), ledgertest.Dir(t))
-	if err != nil {
-		t.Fatalf("state.Open: %v", err)
-	}
-	t.Cleanup(func() { _ = db.Close() })
+	db := openState(t)
 
 	a, err := alloc.New(db, alloc.Limits{MaxVCPU: 16, MaxMemory: 64 * config.GiB},
 		[]config.Tier{tier("billet-4vcpu-a")})
@@ -227,11 +222,7 @@ func TestAPassNumbersFinishedLeasesPastOneBatch(t *testing.T) {
 func TestASweepKeepsTheRunWindowOfEveryFinishedJob(t *testing.T) {
 	t.Parallel()
 
-	db, err := state.Open(t.Context(), ledgertest.Dir(t))
-	if err != nil {
-		t.Fatalf("state.Open: %v", err)
-	}
-	t.Cleanup(func() { _ = db.Close() })
+	db := openState(t)
 
 	a, err := alloc.New(db, alloc.Limits{MaxVCPU: 16, MaxMemory: 64 * config.GiB},
 		[]config.Tier{tier("billet-4vcpu-a")})
