@@ -49,7 +49,7 @@ type releaseWatch struct {
 	release string
 	now     func() time.Time
 	log     *slog.Logger
-	// tiers are those of the last look that could read them.
+	// tiers are those of the last look that could read them, and the configured ones before it.
 	tiers []string
 	// looks counts the looks at the queues, so two in a row are known from two apart.
 	looks int
@@ -80,9 +80,14 @@ type idleSpell struct {
 }
 
 func newReleaseWatch(a *alloc.Allocator, launches func(tier string) map[string]nodeplane.HostLaunches,
-	store *rollout.Store, order config.AdmissionOrder, release string, log *slog.Logger,
+	store *rollout.Store, tiers []config.Tier, order config.AdmissionOrder, release string, log *slog.Logger,
 ) *releaseWatch {
-	return &releaseWatch{holds: order == config.AdmissionHold, queues: a.TierQueues, room: a.MeasuredRooms,
+	labels := make([]string, 0, len(tiers))
+	for i := range tiers {
+		labels = append(labels, tiers[i].Label)
+	}
+
+	return &releaseWatch{tiers: labels, holds: order == config.AdmissionHold, queues: a.TierQueues, room: a.MeasuredRooms,
 		launches: launches, steps: newestSteps(store.History, store.NewWatcher().Watch), release: release, now: time.Now, log: log,
 		idle: map[tierHost]*idleSpell{}, decided: map[string]bool{}}
 }
@@ -273,8 +278,11 @@ func (w *releaseWatch) lookQueue(ctx context.Context, q *alloc.TierQueue, kept b
 // dueOf is how much of a tier's work waits for a runner of its own, less what another tier's
 // runners cover, and whether that is known. A listener publishes its last count again and
 // again, so the count is dated by when GitHub gave it, or last answered that nothing was new.
+// ONE WITH NO DATE OF ITS OWN is from before work that changed it, and no empty answer since
+// vouches for it.
 func dueOf(q *alloc.TierQueue, now time.Time) (int, bool) {
-	if q.Unreadable || q.Listener.Unstarted == nil || !freshQueue(q.ObservedAt, now) ||
+	if q.Unreadable || q.Listener.Unstarted == nil || q.Listener.CountedAt == "" ||
+		!freshQueue(q.ObservedAt, now) ||
 		(!freshQueue(q.Listener.AnsweredAt, now) && !freshQueue(q.Listener.CountedAt, now)) {
 		return 0, false
 	}

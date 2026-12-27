@@ -3,6 +3,7 @@ package nodeplane
 import (
 	"context"
 	"errors"
+	"fmt"
 	"maps"
 	"slices"
 	"sync"
@@ -219,6 +220,24 @@ func TestASilenceIsRecordedBeforeItsLateAnswer(t *testing.T) {
 	}
 }
 
+// AN ANSWER THAT CAME AFTER ITS HOST WAS FORGOTTEN is recorded, with nothing open for it.
+func TestALateAnswerBringsItsHostBack(t *testing.T) {
+	t.Parallel()
+
+	p := testPlane(t)
+	p.launchSent("linux", "n1")(launchUntaken)
+
+	if got := p.Launches("linux"); len(got) != 0 {
+		t.Fatalf("a launch that said nothing left %+v", got)
+	}
+
+	p.launchAnsweredLate("linux", "n1", launchCarried)
+
+	if got := p.Launches("linux")["n1"]; got.Carried.IsZero() || got.Heard.IsZero() || got.Open != 0 {
+		t.Errorf("recorded %+v, want the launch it carried out", got)
+	}
+}
+
 // WHAT THE PLANE SAYS FOR A HOST IT HAS FORGOTTEN is not that host's answer: it took no
 // command and was silent.
 func TestAHostForgottenWithALaunchQueuedWasSilent(t *testing.T) {
@@ -287,5 +306,17 @@ func TestAHostLongSilentIsForgotten(t *testing.T) {
 
 	if got := p.Launches("linux")["open"]; got.Open != 0 || !got.Carried.Equal(at) {
 		t.Errorf("the launch that was open ended as %+v", got)
+	}
+}
+
+// BenchmarkLaunches is how long a read keeps the record from a dispatch.
+func BenchmarkLaunches(b *testing.B) {
+	p := &Plane{now: time.Now}
+	for i := range 1000 {
+		p.launchSent("linux", fmt.Sprintf("n%d", i))(launchCarried)
+	}
+
+	for b.Loop() {
+		p.Launches("linux")
 	}
 }

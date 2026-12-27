@@ -96,7 +96,9 @@ type Watcher struct {
 	s       *Store
 	rollout string
 	usual   [watchUsualDays]usualDay
-	next    int
+	// read is how many hours of each of those days have been.
+	read [watchUsualDays]int
+	next int
 }
 
 // NewWatcher begins a watch.
@@ -115,7 +117,7 @@ func (w *Watcher) Watch(ctx context.Context, r *Rollout, decided func(host strin
 	}
 
 	if w.rollout != r.ID {
-		w.rollout, w.usual, w.next = r.ID, [watchUsualDays]usualDay{}, 0
+		*w = Watcher{s: w.s, rollout: r.ID}
 	}
 
 	var steps []WatchStep
@@ -130,7 +132,7 @@ func (w *Watcher) Watch(ctx context.Context, r *Rollout, decided func(host strin
 		return nil, err
 	}
 
-	hours := map[time.Time][]outcome{}
+	hours := map[time.Time]map[string][]outcome{}
 
 	for i := range steps {
 		at := (w.next + i) % len(steps)
@@ -154,64 +156,90 @@ func (w *Watcher) Watch(ctx context.Context, r *Rollout, decided func(host strin
 }
 
 // judge reads what one step is judged by, and judges it. hours are the reads this look has
-// made, which steps close together share.
-func (w *Watcher) judge(ctx context.Context, step *WatchStep, hours map[time.Time][]outcome, began, now time.Time) error {
+// made, by host and all of them under "", which steps close together share.
+func (w *Watcher) judge(ctx context.Context, step *WatchStep, hours map[time.Time]map[string][]outcome,
+	began, now time.Time,
+) error {
+	// ASKED HERE TOO, since a step whose hours were all read asks nothing else.
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+
 	// THE USUAL SHARE ENDS WHERE THE ROLLOUT BEGAN, so what the release does is never part of
 	// what it is compared with.
+	// AN HOUR AT A TIME, each kept, or a day too busy for one read would never be read.
 	for day := range w.usual {
-		if w.usual[day] != nil {
-			continue
+		for ; w.read[day] < int(24*time.Hour/watchReadOf); w.read[day]++ {
+			until := began.Add(-time.Duration(day)*24*time.Hour - time.Duration(w.read[day])*watchReadOf)
+
+			before, err := w.s.outcomes(ctx, until.Add(-watchReadOf), until)
+			if err != nil {
+				return err
+			}
+
+			w.usual[day] = w.usual[day].and(usualOf(before, began))
 		}
-
-		until := began.Add(-time.Duration(day) * 24 * time.Hour)
-
-		before, err := w.s.outcomes(ctx, until.Add(-24*time.Hour), until)
-		if err != nil {
-			return err
-		}
-
-		w.usual[day] = usualOf(before, began)
 	}
 
 	end := step.From.Add(watchMost)
 
 	var since []outcome
 
+	judgeStep(step, nil, step.From)
+
+	// JUDGED AS EACH HOUR IS READ, since a job is known no sooner than it was queued: an hour
+	// that cannot be read hides nothing decided before it.
 	for at := step.From.Truncate(watchReadOf); at.Before(end) && at.Before(now); at = at.Add(watchReadOf) {
+		until := at.Add(watchReadOf)
+
 		read, ok := hours[at]
 		if !ok {
-			var err error
-			if read, err = w.s.outcomes(ctx, at, at.Add(watchReadOf)); err != nil {
+			all, err := w.s.outcomes(ctx, at, until)
+			if err != nil {
+				*step = WatchStep{Host: step.Host, From: step.From, Verdict: WatchUnknown, provider: step.provider}
+
 				return err
+			}
+
+			read = map[string][]outcome{"": all}
+			for _, o := range all {
+				if o.node != "" {
+					read[o.node] = append(read[o.node], o)
+				}
 			}
 
 			hours[at] = read
 		}
 
 		// EACH STEP HAS ITS OWN JOBS, those queued once it had settled.
-		for _, o := range read {
-			if !o.queued.Before(step.From) && o.queued.Before(end) && (step.Host == "" || o.node == step.Host) {
+		for _, o := range read[step.Host] {
+			if !o.queued.Before(step.From) && o.queued.Before(end) {
 				since = append(since, o)
 			}
 		}
-	}
 
-	slices.SortStableFunc(since, func(a, b outcome) int { return a.at.Compare(b.at) })
+		slices.SortStableFunc(since, func(a, b outcome) int { return a.at.Compare(b.at) })
 
-	// ITS OWN JOBS SAY WHAT IT RAN, before a registration that may be gone or another
-	// machine's of the same name.
-	if step.Host != "" {
-		for i := range since {
-			if since[i].provider != "" {
+		// ITS OWN JOBS SAY WHAT IT RAN, before a registration that may be gone or another
+		// machine's of the same name.
+		if step.Host != "" {
+			if i := slices.IndexFunc(since, func(o outcome) bool { return o.provider != "" }); i >= 0 {
 				step.provider = since[i].provider
-
-				break
 			}
 		}
-	}
 
-	step.Usual, step.UsualDays = usualShare(&w.usual, step.provider)
-	judgeStep(step, since, now)
+		step.Usual, step.UsualDays = usualShare(&w.usual, step.provider)
+
+		if until.After(now) {
+			until = now
+		}
+
+		judgeStep(step, since, until)
+
+		if step.Verdict != WatchWaiting {
+			return nil
+		}
+	}
 
 	return nil
 }
@@ -333,7 +361,8 @@ func judgeStep(step *WatchStep, since []outcome, now time.Time) {
 		step.Need = watchMacJobs
 	}
 
-	step.Verdict = WatchWaiting
+	step.Verdict, step.Until = WatchWaiting, time.Time{}
+	step.Jobs, step.LaunchFailed, step.Unregistered, step.Lost = 0, 0, 0, 0
 	end := step.From.Add(watchMost)
 
 	for at := step.From; at.Before(end); at = at.Add(time.Minute) {
@@ -380,8 +409,24 @@ func (s *WatchStep) worse() bool {
 		float64(failures) >= math.Max(watchShare, watchTimes*s.Usual)*float64(s.Jobs)
 }
 
-// usualDay is one day's jobs and failures by provider, nil until it is read.
+// usualDay is one day's jobs and failures by provider.
 type usualDay map[string]struct{ jobs, failures int }
+
+// and is a day with more of it read.
+func (d usualDay) and(more usualDay) usualDay {
+	if d == nil {
+		return more
+	}
+
+	for provider, n := range more {
+		day := d[provider]
+		day.jobs += n.jobs
+		day.failures += n.failures
+		d[provider] = day
+	}
+
+	return d
+}
 
 // usualOf counts a day's outcomes, those known before the rollout began. THE MINUTE IT BEGAN
 // IN IS LEFT OUT, since an outcome's minute does not say which side of the moment it was.

@@ -167,3 +167,36 @@ func TestMeasuredRoomNamesAGuardedHostBesideAHealthyOne(t *testing.T) {
 		t.Errorf("the rooms are %+v, %v, want %+v", got, err, want)
 	}
 }
+
+// A FLOOR THAT MOVES BLAMES NO HEALTHY GUARD: host-1 gives no reading, so another tier's
+// floor is kept on host-2, whose own guard refuses nothing.
+func TestMeasuredRoomBlamesNoGuardForAnothers(t *testing.T) {
+	const gib = config.GiB
+
+	guard := NodeMemoryGuard{MinAvailable: 50 * gib, MaxFullPressure: 10}
+	a, readings, now := guardedFleet(t, guard)
+
+	for i, name := range []string{"host-1", "host-2"} {
+		reg := testRegistration(name, config.ProviderFirecracker)
+		reg.VCPU, reg.Memory, reg.MemoryGuard = 1, 8*gib, guard
+		reg.Incarnation = []string{"inc-1", "inc-2"}[i]
+
+		if _, err := a.RegisterNode(t.Context(), reg); err != nil {
+			t.Fatalf("RegisterNode: %v", err)
+		}
+	}
+
+	big, other := a.tiers["big"], a.tiers["other"]
+	big.Node, other.Reserved = "host-2", 1
+	a.tiers["big"], a.tiers["other"] = big, other
+
+	readings.readings = map[string]MemoryReading{"host-2\x00inc-2": {Available: 200 * gib, At: *now}}
+
+	if n := bought(t, a, 1); n != 0 {
+		t.Fatalf("host-2 sold %d past the floor", n)
+	}
+
+	if got, err := a.MeasuredRooms(t.Context(), "big"); err != nil || len(got) != 0 {
+		t.Errorf("the rooms are %+v, %v, want none", got, err)
+	}
+}

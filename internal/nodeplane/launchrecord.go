@@ -58,18 +58,8 @@ func (p *Plane) launchSent(tier, host string) func(launchAnswer) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 
-	if r.at == nil {
-		r.at = map[string]map[string]*HostLaunches{}
-	}
-	if r.at[tier] == nil {
-		r.at[tier] = map[string]*HostLaunches{}
-	}
-	if r.at[tier][host] == nil {
-		r.at[tier][host] = &HostLaunches{}
-	}
-
 	// KEPT WHILE IT IS OPEN, so its end is told to the record its beginning was.
-	h := r.at[tier][host]
+	h := r.ofLocked(tier, host)
 	h.Open++
 	ended := false
 
@@ -87,6 +77,21 @@ func (p *Plane) launchSent(tier, host string) func(launchAnswer) {
 		h.Open--
 		h.say(answer, now)
 	}
+}
+
+// ofLocked is one host's record, made where there is none. Caller holds r.mu.
+func (r *launchRecord) ofLocked(tier, host string) *HostLaunches {
+	if r.at == nil {
+		r.at = map[string]map[string]*HostLaunches{}
+	}
+	if r.at[tier] == nil {
+		r.at[tier] = map[string]*HostLaunches{}
+	}
+	if r.at[tier][host] == nil {
+		r.at[tier][host] = &HostLaunches{}
+	}
+
+	return r.at[tier][host]
 }
 
 // say dates one answer.
@@ -142,16 +147,15 @@ func (p *Plane) Launches(tier string) map[string]HostLaunches {
 }
 
 // launchAnsweredLate records what a host said of a launch the plane had stopped waiting for,
-// which it had counted as silent: a host that answers has not stopped.
+// which it had counted as silent: a host that answers has not stopped. ONE GIVEN UP ON BEFORE
+// ITS TIME dated nothing, so its host may have been forgotten since.
 func (p *Plane) launchAnsweredLate(tier, host string, answer launchAnswer) {
 	now := p.now()
 
 	p.launches.mu.Lock()
 	defer p.launches.mu.Unlock()
 
-	if h := p.launches.at[tier][host]; h != nil {
-		h.say(answer, now)
-	}
+	p.launches.ofLocked(tier, host).say(answer, now)
 }
 
 // forgetLocked drops a tier's every host with nothing open that was last heard from, or last

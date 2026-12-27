@@ -163,6 +163,10 @@ SELECT node, phase FROM rollout_nodes
 -- it, before and after the lease closes alike. THE PROVIDER IS THE LEASE'S UNTIL THEN, as
 -- binding wrote it, or a host's own failures would be missing from what is usual of its kind.
 --
+-- A LOSS IS KNOWN ONCE ALL THAT MAKES IT ONE IS: GitHub's word that the job started can
+-- reach the ledger after the host's that it was lost, and dated by the host's alone it
+-- would change a minute already judged.
+--
 -- A JOB GITHUB SAYS SUCCEEDED was lost by nobody, whatever was found of its guest meanwhile.
 --
 -- A FAILED LAUNCH IS ONE ITS HOST BEGAN (launched_at). A launch GitHub cancelled before
@@ -209,7 +213,9 @@ SELECT node, provider, CAST(queued_minute AS TEXT) AS queued_minute,
            COALESCE(NULLIF(d.chosen_provider, ''), o.chosen_provider, '') AS provider,
            CAST(substr(d.queued_at, 1, 16) AS TEXT) AS queued_minute,
            CAST(substr(CASE WHEN d.disruption = 'node-forgotten' AND d.result_at > d.disrupted_at
-                            THEN d.result_at ELSE d.disrupted_at END, 1, 16) AS TEXT) AS at_minute,
+                                 AND d.result_at > d.started_at THEN d.result_at
+                            WHEN d.started_at > d.disrupted_at THEN d.started_at
+                            ELSE d.disrupted_at END, 1, 16) AS TEXT) AS at_minute,
            0 AS started, 0 AS launch_failed, 0 AS unregistered, 1 AS lost
       FROM job_history d
       LEFT JOIN leases o ON o.id = d.lease_id

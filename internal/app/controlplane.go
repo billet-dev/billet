@@ -1033,7 +1033,7 @@ func (c *Controller) Schedule(
 	// that runs no job has none to judge by.
 	if !cp.dev && cp.cfg.Server.RunsJobs() {
 		c.loops.Background("release watch", newReleaseWatch(cp.allocator, wire.nodes.Launches, rollout.New(cp.db),
-			cp.cfg.Server.AdmissionOrder, version.Version(), slog.Default()).run)
+			cp.cfg.Tiers, cp.cfg.Server.AdmissionOrder, version.Version(), slog.Default()).run)
 	}
 
 	// A DEVELOPER'S PLANE RUNS NO JOB (#1031), and NOR DOES ONE CONFIGURED TO RUN NONE (#2198): with

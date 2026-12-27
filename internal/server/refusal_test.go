@@ -662,6 +662,17 @@ func TestAReportSaysWhenItsCountWasGivenAndWhetherLaunchesAreFull(t *testing.T) 
 		}
 	}
 
+	// WORK DELIVERED WITH NO STATISTICS leaves the old count to go by, and undated.
+	l.observedStale, l.statisticsAt = true, time.Time{}
+
+	if err := l.reconcilePool(t.Context(), 0); err != nil {
+		t.Fatalf("reconcile: %v", err)
+	}
+
+	if got := report(); got.CountedAt != "" || got.Unstarted == nil {
+		t.Errorf("the report is %+v, want a count with no date", got)
+	}
+
 	l.mu.Lock()
 	l.flights = map[string]*launchFlight{"l1": {}}
 	l.mu.Unlock()

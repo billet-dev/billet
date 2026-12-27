@@ -5,11 +5,13 @@ import (
 	"context"
 	"errors"
 	"log/slog"
+	"slices"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/billet-dev/billet/internal/alloc"
+	"github.com/billet-dev/billet/internal/config"
 	"github.com/billet-dev/billet/internal/nodeplane"
 	"github.com/billet-dev/billet/internal/rollout"
 )
@@ -44,9 +46,11 @@ type watching struct {
 	// full is that the tier has as many launches under way as it may, and counted that GitHub
 	// gave its count now.
 	full, counted bool
-	rollout       string
-	steps         []rollout.WatchStep
-	stepsErr      error
+	// outdated is that work GitHub delivered since changed what the count says.
+	outdated bool
+	rollout  string
+	steps    []rollout.WatchStep
+	stepsErr error
 	// skipped is how many steps the last look did not ask about again.
 	skipped int
 }
@@ -72,10 +76,13 @@ func newWatching() *watching {
 
 			queues := []alloc.TierQueue{{Tier: "linux", ObservedAt: at.Format(time.RFC3339Nano),
 				Listener: alloc.ListenerCapacity{Unstarted: &w.waiting, Borrowed: w.borrowed, HeldBy: w.heldBy,
-					AnsweredAt: answered.Format(time.RFC3339Nano)}}}
+					AnsweredAt: answered.Format(time.RFC3339Nano), CountedAt: at.Add(-time.Hour).Format(time.RFC3339Nano)}}}
 			queues[0].Listener.LaunchesFull = w.full
 			if w.counted {
 				queues[0].Listener.CountedAt = at.Format(time.RFC3339Nano)
+			}
+			if w.outdated {
+				queues[0].Listener.CountedAt = ""
 			}
 			if w.uncounted {
 				queues[0].Listener.Unstarted = nil
@@ -91,7 +98,8 @@ func newWatching() *watching {
 				}
 
 				queues = append(queues, alloc.TierQueue{Tier: "wide", ObservedAt: at.Format(time.RFC3339Nano),
-					Listener: alloc.ListenerCapacity{Unstarted: w.others, Borrowed: covered, AnsweredAt: at.Format(time.RFC3339Nano)}})
+					Listener: alloc.ListenerCapacity{Unstarted: w.others, Borrowed: covered,
+						AnsweredAt: at.Format(time.RFC3339Nano), CountedAt: at.Format(time.RFC3339Nano)}})
 			}
 
 			return queues, nil
@@ -646,5 +654,37 @@ func TestTheNewestRolloutIsReadWithinItsBound(t *testing.T) {
 
 	if _, steps, err := look(ctx, func(string, string) bool { return false }); err != nil || len(steps) != 1 {
 		t.Errorf("the look answered %v, %v", steps, err)
+	}
+}
+
+// A COUNT FROM BEFORE WORK THAT CHANGED IT names no host, however lately GitHub answered.
+func TestAnOutdatedCountNamesNoHost(t *testing.T) {
+	t.Parallel()
+
+	w := newWatching()
+	w.outdated = true
+	w.pass(t.Context(), 6*time.Minute)
+
+	if w.log.Len() != 0 {
+		t.Errorf("a count nothing vouches for named a host:\n%s", &w.log)
+	}
+}
+
+// A CONTROL PLANE THAT HAS READ NO QUEUE YET asks its configured tiers' launches.
+func TestAWatchBeginsWithTheConfiguredTiers(t *testing.T) {
+	t.Parallel()
+
+	built := newReleaseWatch(nil, nil, nil, []config.Tier{{Label: "linux"}, {Label: "mac"}}, config.AdmissionFair,
+		"v0.93.0", slog.New(slog.DiscardHandler))
+	if !slices.Equal(built.tiers, []string{"linux", "mac"}) {
+		t.Fatalf("it begins with %v", built.tiers)
+	}
+
+	w := newWatching()
+	w.tiers, w.queuesErr, w.answers = built.tiers, errors.New("no answer"), sent("epyc-1")
+	w.pass(t.Context(), 6*time.Minute)
+
+	if !strings.Contains(w.log.String(), stuckSaid) {
+		t.Errorf("queues never read hid a launch:\n%s", &w.log)
 	}
 }

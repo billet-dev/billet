@@ -71,11 +71,20 @@ func (a *Allocator) MeasuredRooms(ctx context.Context, tier string) ([]MeasuredR
 			return err
 		}
 
+		// held is each host whose own guard takes from what its reading allows. ONLY SUCH A ONE
+		// IS REFUSED BY ITS GUARD: with every guard lifted, a floor can move off a healthy host
+		// onto another and leave room there that no guard of its own hid.
+		held := make(map[string]bool, len(free.guardRooms))
+
 		for host, room := range free.guardRooms {
+			sells := free.memory[host]
+
 			free.memory[host] = free.uncharged[host]
 			if room.read {
 				free.memory[host] = min(free.memory[host], room.measured)
 			}
+
+			held[host] = sells < free.memory[host]
 		}
 
 		floors, err := a.reserveFloors(ctx, tx, t.Label, free, placementCost{})
@@ -94,7 +103,7 @@ func (a *Allocator) MeasuredRooms(ctx context.Context, tier string) ([]MeasuredR
 
 		for _, host := range p.order {
 			room, guarded := free.guardRooms[host.name]
-			refused := guarded && sold.roomFor(host.name, t) == 0 && p.roomFor(host.name, t) > 0
+			refused := held[host.name] && sold.roomFor(host.name, t) == 0 && p.roomFor(host.name, t) > 0
 
 			if host.name == chosen || refused {
 				out = append(out, MeasuredRoom{Host: host.name, Unread: guarded && !room.read,

@@ -328,7 +328,8 @@ type Listener struct {
 	demandKnown bool
 	demandAt    time.Time
 	// countedAt is when GitHub gave the statistics waitingFor was counted from, guarded by
-	// mu, and statisticsAt when it gave those in hand, the loop's own. Reported alone.
+	// mu, and statisticsAt when it gave those in hand, the loop's own and zero once a
+	// delivery has made them old. Reported alone.
 	countedAt    time.Time
 	statisticsAt time.Time
 	// answeredAt is when GitHub last answered this tier's poll with nothing new
@@ -1189,7 +1190,7 @@ func (l *Listener) Run(ctx context.Context) error {
 
 			switch {
 			case delivered:
-				l.observedStale = true
+				l.observedStale, l.statisticsAt = true, time.Time{}
 				l.undate()
 			case errors.Is(err, ErrNoMessage) && withdrawnWhenSent && l.observed != nil && !l.observedStale:
 				l.observedAt = l.clock()

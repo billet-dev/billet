@@ -1,6 +1,7 @@
 package rollout
 
 import (
+	"context"
 	"database/sql"
 	"fmt"
 	"slices"
@@ -468,5 +469,112 @@ func TestAnOpenLeaseCountsForItsProvider(t *testing.T) {
 	day := usualOf(got, noon)["firecracker"]
 	if day.jobs != 4 || day.failures != 3 {
 		t.Errorf("firecracker's day holds %+v of %+v, want 3 failures of 4", day, got)
+	}
+}
+
+// A LOSS WHOSE START CAME LATE is known from the start, and turns no minute already judged.
+func TestALossIsKnownNoSoonerThanItsStart(t *testing.T) {
+	t.Parallel()
+
+	settled := noon.Add(watchSettle)
+	started := settled.Add(watchLeast + time.Minute)
+
+	for became, result := range map[string]time.Time{
+		"guest-absent":   settled.Add(time.Minute),
+		"node-forgotten": settled.Add(time.Minute),
+	} {
+		w := newWatched(t)
+		w.add(50, settled, "epyc-1", "firecracker", ran)
+		w.add(5, settled, "epyc-1", "firecracker", `disrupted_at = $1, result = 'failed', result_at = '`+
+			watchStamp(result)+`', disruption = '`+became+`'`)
+
+		if got := w.look(settled.Add(watchLeast))[1]; got.Verdict != WatchGoesOn {
+			t.Fatalf("%s: judged %+v before the starts, want it to go on", became, got)
+		}
+
+		w.exec(`UPDATE job_history SET started_at = $1 WHERE disruption <> ''`, watchStamp(started))
+
+		if got := w.look(started.Add(time.Hour))[1]; got.Verdict != WatchGoesOn || got.Lost != 0 {
+			t.Errorf("%s: starts that came late turned the verdict: %+v", became, got)
+		}
+
+		rows, err := w.s.outcomes(t.Context(), settled, settled.Add(time.Hour))
+		if err != nil {
+			t.Fatalf("outcomes: %v", err)
+		}
+
+		for _, o := range rows {
+			if o.lost > 0 && !o.at.Equal(started) {
+				t.Errorf("%s: %d losses at %s, want %s", became, o.lost, o.at, started)
+			}
+		}
+	}
+}
+
+// AN HOUR THAT CANNOT BE READ hides no verdict reached before it, and leaves nothing half
+// counted where none was.
+func TestAnUnreadHourHidesNoEarlierVerdict(t *testing.T) {
+	t.Parallel()
+
+	settled := noon.Add(watchSettle)
+
+	for jobs, want := range map[int]WatchVerdict{50: WatchGoesOn, 10: WatchUnknown} {
+		w := newWatched(t)
+		w.add(jobs, settled, "epyc-1", "firecracker", ran)
+		w.add(1, settled.Add(2*time.Hour), "epyc-1", "firecracker", `started_at = 'never'`)
+		w.at = settled.Add(3 * time.Hour)
+
+		steps, err := w.s.NewWatcher().Watch(t.Context(), w.r, nil)
+		if len(steps) != 2 || steps[0].Verdict != want || (err != nil) != (want == WatchUnknown) ||
+			(want == WatchUnknown && steps[0].Jobs != 0) {
+			t.Errorf("%d jobs: Watch = %+v, %v, want %s", jobs, steps, err, want)
+		}
+	}
+}
+
+// WHAT IS USUAL IS READ IN PARTS, and a look that could not read one goes on from it.
+func TestTheUsualShareIsReadInParts(t *testing.T) {
+	t.Parallel()
+
+	w := newWatched(t)
+	w.at = noon.Add(watchSettle + 2*time.Minute)
+
+	for hour := range 24 {
+		w.add(1, noon.Add(-time.Duration(hour)*time.Hour-30*time.Minute), "epyc-1", "firecracker", ran)
+	}
+
+	w.add(1, noon.Add(-10*time.Hour-30*time.Minute), "epyc-1", "firecracker", `started_at = 'never'`)
+
+	watcher := w.s.NewWatcher()
+	if _, err := watcher.Watch(t.Context(), w.r, nil); err == nil || watcher.read[0] != 10 {
+		t.Fatalf("it read %d hours, %v, want ten and an error", watcher.read[0], err)
+	}
+
+	w.exec(`DELETE FROM job_history WHERE started_at = 'never'`)
+
+	steps, err := watcher.Watch(t.Context(), w.r, nil)
+	if err != nil || steps[1].UsualDays != 1 || watcher.usual[0]["firecracker"].jobs != 24 {
+		t.Errorf("Watch = %+v, %v with %+v, want a day of 24 jobs", steps, err, watcher.usual[0])
+	}
+}
+
+// A LOOK WHOSE TIME IS UP judges nothing more, though every hour it needs was read.
+func TestALookEndsWithItsTime(t *testing.T) {
+	t.Parallel()
+
+	w := newWatched(t)
+	began, ended := noon.Add(-time.Minute), noon.Add(watchSettle+time.Hour)
+
+	watcher := w.s.NewWatcher()
+	for day := range watcher.read {
+		watcher.read[day] = 24
+	}
+
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+
+	hours := map[time.Time]map[string][]outcome{noon: {}, noon.Add(time.Hour): {}}
+	if err := watcher.judge(ctx, &WatchStep{From: noon.Add(watchSettle)}, hours, began, ended); err == nil {
+		t.Error("a look that was over went on")
 	}
 }
