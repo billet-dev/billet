@@ -33,12 +33,15 @@ func TestACancelledPollIsDatedUnlessItWasRetried(t *testing.T) {
 		config func(*testing.T, *fakeActions) Config
 		// first is GitHub's answer to the first request, or 0 where that is the one it holds.
 		first int
+		// waits is that the first answer has the client wait before it retries, and be stopped then.
+		waits bool
 		dated bool
 	}{
-		"held, with an App key":        {config: appKey, dated: true},
-		"held, with a token source":    {config: source, dated: true},
-		"retried, with an App key":     {config: appKey, first: http.StatusBadGateway},
-		"retried, with a token source": {config: source, first: http.StatusBadGateway},
+		"held, with an App key":         {config: appKey, dated: true},
+		"held, with a token source":     {config: source, dated: true},
+		"retried, with an App key":      {config: appKey, first: http.StatusBadGateway},
+		"retried, with a token source":  {config: source, first: http.StatusBadGateway},
+		"refused, and waiting to retry": {config: appKey, first: http.StatusServiceUnavailable, waits: true},
 		// The vendored client has the shared one retry this too, once it has renewed its credentials.
 		"refused, then retried": {config: appKey, first: http.StatusUnauthorized},
 	} {
@@ -62,6 +65,10 @@ func TestACancelledPollIsDatedUnlessItWasRetried(t *testing.T) {
 						// ONE POLL ANSWERED FIRST, whose date the next must not keep.
 						w.WriteHeader(http.StatusAccepted)
 					case n == 2 && c.first != 0:
+						if c.waits {
+							w.Header().Set("Retry-After", "3600")
+							defer close(held)
+						}
 						w.WriteHeader(c.first)
 					default:
 						close(held)
@@ -96,6 +103,13 @@ func TestACancelledPollIsDatedUnlessItWasRetried(t *testing.T) {
 
 			go func() {
 				<-held
+				// THE REFUSAL HAS TO REACH THE CLIENT FIRST, or the stop finds the request still out.
+				for until := time.Now().Add(5 * time.Second); c.waits && time.Now().Before(until); {
+					if holder.PollHeldSince().IsZero() {
+						break
+					}
+					time.Sleep(time.Millisecond)
+				}
 				cancel()
 			}()
 

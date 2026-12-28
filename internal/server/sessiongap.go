@@ -1291,9 +1291,10 @@ type polledAt struct{ answered, until time.Time }
 // notePolled records a poll that ended at ended with err.
 //
 // AN UNANSWERED POLL COUNTS ONLY WHERE GITHUB COULD STILL HOLD IT: cancelled, in its first request,
-// for no longer than GitHub holds one, and sent before the silence ahead of it was a gap itself.
-// Whether that request arrived nothing says, so a gap may be proved short by up to gapPollHeld wrongly;
-// counting none would make a long gap of nearly every restart, and each starts a runner.
+// for no longer than GitHub holds one, and sent before the silence ahead of it was a gap itself. AND
+// NEVER MORE THAN gapPollHeld PAST THE LAST ANSWER, since nothing says that request arrived: that is
+// the most a gap may wrongly be proved short by, whatever came before the request. Counting none would
+// make a long gap of nearly every restart, and each starts a runner.
 func (l *Listener) notePolled(session Session, ended time.Time, err error) {
 	if err == nil || errors.Is(err, ErrNoMessage) {
 		l.polled = polledAt{answered: ended, until: ended}
@@ -1306,9 +1307,10 @@ func (l *Listener) notePolled(session Session, ended time.Time, err error) {
 		return
 	}
 
+	// No time is a poll out for longer than any.
 	since := holder.PollHeldSince()
-	if !since.IsZero() && ended.Sub(since) <= gapPollHeld && since.Sub(l.polled.answered) < sessionGapProved {
-		l.polled.until = ended
+	if ended.Sub(since) <= gapPollHeld && since.Sub(l.polled.answered) < sessionGapProved {
+		l.polled.until = l.polled.answered.Add(min(ended.Sub(l.polled.answered), gapPollHeld))
 	}
 }
 

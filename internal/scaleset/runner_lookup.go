@@ -40,6 +40,7 @@ func newRetryableHTTPClient(pingAfter, pingTimeout time.Duration) *retryablehttp
 	// indexing a contradictory value array, while leaving the concrete transport
 	// type the upstream credential-refresh path requires untouched.
 	client.ResponseLogHook = func(_ retryablehttp.Logger, resp *http.Response) {
+		undatePoll(resp)
 		validateRunnerLookupResponse(resp)
 	}
 

@@ -535,7 +535,6 @@ func (l *Listener) exchange(ctx context.Context, advertised int, reconcile bool)
 
 	if !l.backgroundLaunches {
 		msg, err := l.timedPoll(ctx, l.session, l.lastMessageID, advertised)
-		l.notePolled(l.session, time.Now(), err)
 		answer := exchanged{msg: msg, err: err, at: l.clock()}
 		l.dateEmptyAnswer(answer)
 

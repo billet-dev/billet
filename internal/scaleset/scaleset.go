@@ -236,7 +236,8 @@ type pollHeldKey struct{}
 
 // datePolls dates a poll's request, and undates it at the first retry, which says that the one before
 // failed; then it calls next. retryablehttp calls it before each attempt, once the wait between them
-// is over. NOT IN CheckRetry, which the vendored client replaces when it renews its credentials.
+// is over, so an answer that refuses a request undates it sooner (undatePoll). NOT IN CheckRetry,
+// which the vendored client replaces when it renews its credentials.
 func datePolls(next retryablehttp.RequestLogHook) retryablehttp.RequestLogHook {
 	return func(log retryablehttp.Logger, req *http.Request, attempt int) {
 		if held, ok := req.Context().Value(pollHeldKey{}).(*pollHeld); ok {
@@ -250,6 +251,18 @@ func datePolls(next retryablehttp.RequestLogHook) retryablehttp.RequestLogHook {
 		if next != nil {
 			next(log, req, attempt)
 		}
+	}
+}
+
+// undatePoll is that GitHub refused a poll's request, so it holds none while the client waits to retry,
+// for as long as a Retry-After says.
+func undatePoll(resp *http.Response) {
+	if resp == nil || resp.Request == nil || resp.StatusCode < http.StatusBadRequest {
+		return
+	}
+
+	if held, ok := resp.Request.Context().Value(pollHeldKey{}).(*pollHeld); ok {
+		held.Store(nil)
 	}
 }
 
@@ -410,8 +423,6 @@ func (s *session) Statistics() *server.Statistics {
 // conversion is safe on every platform billet targets and is done in one place
 // rather than leaking the vendor's width into the scheduler's types.
 func (s *session) GetMessage(ctx context.Context, lastMessageID int64, maxCapacity int) (*server.Message, error) {
-	s.held.Store(nil)
-
 	msg, err := s.gh.GetMessage(context.WithValue(ctx, pollHeldKey{}, &s.held), int(lastMessageID), maxCapacity)
 	if err != nil {
 		// A SESSION CAN LOSE ITS URL MID-LIFE: the vendored client replaces it with

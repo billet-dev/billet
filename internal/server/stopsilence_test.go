@@ -106,7 +106,8 @@ func TestHowLongAStopTakesGitHubToHaveBeenPolled(t *testing.T) {
 		"out for longer":                  {ended: gapPollHeld + time.Nanosecond, err: stopped},
 		"stopped in a retry":              {ended: 20 * time.Second, retried: true, err: stopped},
 		"failed":                          {ended: 20 * time.Second, err: errors.New("github: 502")},
-		"sent just short of a gap":        {sent: sessionGapProved - 1, ended: time.Minute, err: stopped, want: time.Minute},
+		"sent just short of a gap":        {sent: sessionGapProved - 1, ended: time.Minute, err: stopped, want: gapPollHeld},
+		"sent late, stopped soon":         {sent: 40 * time.Second, ended: 50 * time.Second, err: stopped, want: 50 * time.Second},
 		"sent after a gap":                {sent: sessionGapProved, ended: time.Minute, err: stopped},
 	} {
 		t.Run(name, func(t *testing.T) {
