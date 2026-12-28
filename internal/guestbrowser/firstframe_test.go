@@ -255,6 +255,7 @@ func TestAHoldsReleaseReleasesNothingOnceItsCastStartedAgain(t *testing.T) {
 		synctest.Wait()
 
 		h.dispatch(ctx, holder, inputTarget{"T1", held.doc}, "Input.insertText", typed("before-a-frame-of-the-cast"))
+		h.dispatch(ctx, holder, inputTarget{"T1", castDoc(h)}, "Input.insertText", typed("by-its-new-number"))
 
 		if got := f.texts(); len(got) != 0 {
 			t.Errorf("the page was typed %q before a frame of its new cast was shown", got)

@@ -496,24 +496,32 @@ func TestAFrameOfAnEarlierCastIsNotShown(t *testing.T) {
 }
 
 // A CAST WHOSE START WAS NEVER ANSWERED MAY BE RUNNING: a page that commits before it is tried again has
-// its first frame held, since it may be of the document before.
+// its first frame held, since it may be of the document before. One stopped, or whose start was refused or
+// never written, sends none such; nor is the second held for a first read while nothing was cast.
 func TestACastThatMayBeRunningHoldsItsPagesFirstFrame(t *testing.T) {
 	t.Parallel()
 
 	for name, tc := range map[string]struct {
-		unanswered string
-		held       bool
+		fail              error
+		stopped, readAway bool
+		// noTurn is how many more starts never get their turn to be written.
+		noTurn int
+		held   bool
 	}{
-		"its start is not answered": {"Page.startScreencast", true},
-		"it was stopped":            {"", false},
+		"its start is not answered":           {fail: context.DeadlineExceeded, held: true},
+		"its first frame came while not cast": {fail: context.DeadlineExceeded, readAway: true},
+		"its next start got no turn":          {fail: context.DeadlineExceeded, noTurn: 1, held: true},
+		"its start is refused":                {fail: errCDPRefused},
+		"its start is not written":            {fail: errCDPClosed},
+		"it was stopped":                      {stopped: true},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 
 			synctest.Test(t, func(t *testing.T) {
-				f := &fakeCaller{}
-				if tc.unanswered != "" {
-					f.fail = map[string]error{tc.unanswered: context.DeadlineExceeded}
+				f := &fakeCaller{fail: map[string]error{}}
+				if tc.fail != nil {
+					f.fail["Page.startScreencast"] = tc.fail
 				}
 
 				h, ctx := startedHub(t, f)
@@ -521,35 +529,144 @@ func TestACastThatMayBeRunningHoldsItsPagesFirstFrame(t *testing.T) {
 				v, _ := h.join(true)
 				synctest.Wait()
 
-				if tc.unanswered == "" {
+				if tc.stopped {
 					h.leave(v)
 					synctest.Wait()
 				}
 
 				h.navigated("S1", "F1", "L1", false)
 
+				if tc.readAway {
+					h.onFrame(ctx, "S1", frameParams(t, []byte("read while not cast"), 1), h.frameDocOf("S1"))
+				}
+
 				f.mu.Lock()
-				f.fail = nil
+				f.fail, f.unwritten = nil, map[string]int{"Page.startScreencast": tc.noTurn}
 				f.mu.Unlock()
 
-				if tc.unanswered == "" {
+				// ONE THAT COMMITS ONLY AFTER THE START WITH NO TURN, which says nothing of the one before.
+				if tc.noTurn > 0 {
+					time.Sleep(castRetry + castRetry/2)
+					h.navigated("S1", "F1", "L2", false)
+				}
+
+				if tc.stopped {
 					v, _ = h.join(true)
 				} else {
-					time.Sleep(2 * castRetry)
+					time.Sleep(3 * castRetry)
 				}
 
 				synctest.Wait()
 
-				first := h.frameDocOf("S1")
-				h.onFrame(ctx, "S1", frameParams(t, []byte("the first"), 1), first)
-				h.dispatch(ctx, v, inputTarget{"T1", first.doc}, "Input.insertText", typed("on the first"))
+				if got := f.of("Page.startScreencast"); len(got) != 2 {
+					t.Fatalf("the page was cast %d times, want twice", len(got))
+				}
 
-				if got := f.texts(); (len(got) == 0) != tc.held {
-					t.Errorf("on the first frame the page was typed %q, want it held: %v", got, tc.held)
+				frame := func(text string) {
+					t.Helper()
+
+					read := h.frameDocOf("S1")
+					h.onFrame(ctx, "S1", frameParams(t, []byte(text), 1), read)
+
+					if _, ok := frameOf(v); !ok {
+						t.Fatalf("%s was not shown", text)
+					}
+
+					h.dispatch(ctx, v, inputTarget{"T1", read.doc}, "Input.insertText", typed(text))
+				}
+
+				frame("the first")
+				frame("the second")
+
+				want := []string{"the first", "the second"}
+				if tc.held {
+					want = want[1:]
+				}
+
+				if got := f.texts(); !slices.Equal(got, want) {
+					t.Errorf("the page was typed %q, want %q", got, want)
 				}
 			})
 		})
 	}
+}
+
+// A HELD FRAME RELEASED AT ITS CAP, before its document painted, may show the one before: the frame that
+// comes at last has a number of its own, so what was meant for the held one no longer lands. Once it has
+// painted the held frame was its own, and keeps its number.
+func TestAFrameAfterACapHasItsOwnNumber(t *testing.T) {
+	t.Parallel()
+
+	for name, painted := range map[string]bool{"not painted by its cap": false, "painted after its cap": true} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			synctest.Test(t, func(t *testing.T) {
+				h, ctx, v, f := heldPage(t)
+				h.navigated("S1", "F1", "L1", false)
+
+				held := h.frameDocOf("S1")
+				h.onFrame(ctx, "S1", frameParams(t, []byte("maybe the old page"), 1), held)
+				time.Sleep(firstFrameCap + firstPaintMargin)
+				synctest.Wait()
+
+				if painted {
+					h.painted("S1", "F1", "L1")
+					time.Sleep(2 * firstPaintMargin)
+					synctest.Wait()
+				}
+
+				next := h.frameDocOf("S1")
+
+				h.dispatch(ctx, v, inputTarget{"T1", next.doc}, "Input.insertText", typed("before it is shown"))
+				h.onFrame(ctx, "S1", frameParams(t, []byte("the next"), 2), next)
+				h.dispatch(ctx, v, inputTarget{"T1", held.doc}, "Input.insertText", typed("on the held one"))
+				h.dispatch(ctx, v, inputTarget{"T1", next.doc}, "Input.insertText", typed("on the next"))
+
+				want := []string{"on the next"}
+				if painted {
+					want = []string{"before it is shown", "on the held one", "on the next"}
+				}
+
+				if got := f.texts(); !slices.Equal(got, want) || (held.doc == next.doc) != painted {
+					t.Errorf("the page was typed %q under %d and then %d, want %q", got, held.doc, next.doc, want)
+				}
+			})
+		})
+	}
+}
+
+// A FRAME IS SHOWN ONLY ONCE ITS PAGE WAS BROUGHT FORWARD: a page chosen and given up before that may be
+// running still, and a frame of it shown would be under a number that its next showing keeps.
+func TestAPageNotYetInFrontShowsNothing(t *testing.T) {
+	t.Parallel()
+
+	synctest.Test(t, func(t *testing.T) {
+		h, f, v := leftHub(t)
+		h.addPageAt(0, "S0", "T0", "https://b.example/", "")
+		synctest.Wait()
+
+		asked, stamped := false, frameStamp{}
+
+		f.fakeCaller.mu.Lock()
+		f.fakeCaller.before = func(method string) {
+			if method == "Page.bringToFront" && !asked {
+				asked, stamped = true, h.frameDocOf("S0")
+			}
+		}
+		f.fakeCaller.mu.Unlock()
+
+		h.choose(v, "T0")
+		synctest.Wait()
+
+		if !asked || stamped.doc != noDoc {
+			t.Errorf("asked %v, a frame of a page not yet in front was stamped %+v", asked, stamped)
+		}
+
+		if got := h.frameDocOf("S0"); got.doc == noDoc {
+			t.Error("a frame of the page in front was stamped as nothing's")
+		}
+	})
 }
 
 // A PAGE THAT WAS NEVER TOLD TO COME FORWARD REPLACED NOTHING: the one in front keeps its number, and the

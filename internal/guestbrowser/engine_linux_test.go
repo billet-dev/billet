@@ -1198,7 +1198,7 @@ func TestTheReaderReleasesAHeldFrameOnItsPagesFirstPaint(t *testing.T) {
 		b.hub.mu.Lock()
 		defer b.hub.mu.Unlock()
 
-		return b.hub.casting == "S1"
+		return b.hub.casting == "S1" && b.hub.lastCast == "S1"
 	})
 
 	f.write(t, `{"method":"Page.frameNavigated","sessionId":"S1","params":{"frame":{"id":"F1","loaderId":"L1","url":"https://b.example/"},"type":"Navigation"}}`)
@@ -1277,7 +1277,7 @@ func TestAFrameReadBeforeACommitNeverShowsTheNewDocument(t *testing.T) {
 		b.hub.mu.Lock()
 		defer b.hub.mu.Unlock()
 
-		return b.hub.casting == "S1"
+		return b.hub.casting == "S1" && b.hub.lastCast == "S1"
 	})
 
 	before := castDoc(b.hub)

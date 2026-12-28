@@ -594,9 +594,7 @@ func TestNothingOvertakesAnEndNotSent(t *testing.T) {
 
 		holder, _ := h.join(true)
 
-		h.mu.Lock()
-		h.castLocked("S1")
-		h.mu.Unlock()
+		casts(h, "S1")
 		show(t, t.Context(), h, "S1")
 
 		mouse := func(kind, button string) {
@@ -661,9 +659,7 @@ func TestABeginningThePageNeverHadEndsTheOneBeforeIt(t *testing.T) {
 
 		holder, _ := h.join(true)
 
-		h.mu.Lock()
-		h.castLocked("S1")
-		h.mu.Unlock()
+		casts(h, "S1")
 		show(t, t.Context(), h, "S1")
 
 		const touchEvent = "Input.dispatchTouchEvent"

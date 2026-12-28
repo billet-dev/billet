@@ -1014,10 +1014,7 @@ func TestTypedTextNeverReachesTheLog(t *testing.T) {
 	h := newHub(f, log)
 	h.addPage("S1", "T1", "", "")
 
-	h.mu.Lock()
-	h.casting = "S1"
-	h.mu.Unlock()
-
+	casts(h, "S1")
 	show(t, t.Context(), h, "S1")
 
 	v, _ := h.join(true)

@@ -247,10 +247,7 @@ func TestTheFourPortsAreWiredAsTheySay(t *testing.T) {
 	h := newHub(f, quiet())
 	h.addPage("S1", "T1", "", "")
 
-	h.mu.Lock()
-	h.casting = "S1"
-	h.mu.Unlock()
-
+	casts(h, "S1")
 	show(t, t.Context(), h, "S1")
 
 	ls := Listeners{Control: listen(t), CDP: listen(t), View: listen(t), Input: listen(t)}
