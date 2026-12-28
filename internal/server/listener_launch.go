@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"strings"
 	"time"
 
 	"github.com/billet-dev/billet/internal/alloc"
@@ -656,8 +655,8 @@ func (l *Listener) completesFailedLaunch(ctx context.Context, job dispatch.Job) 
 	l.mu.Unlock()
 
 	member, lease, err := l.failedLaunchRecord(ctx, parked.ID)
-	if err == nil && member != nil && lease != nil && job.RunnerName == "" && job.RunnerID == 0 &&
-		strings.EqualFold(job.Result, resultCanceled) && failedLaunchOutcome(*member) == alloc.PhaseFailed {
+	if err == nil && member != nil && lease != nil && cancelledUnstarted(job) &&
+		failedLaunchOutcome(*member) == alloc.PhaseFailed {
 		// NO JOB WAS EVER GIVEN TO IT: the job it was bought for was cancelled. It is retired as a
 		// question's answer is, since its node has said nothing runs and would not know it.
 		if _, err = l.settleFailedLaunch(ctx, parked); err == nil {

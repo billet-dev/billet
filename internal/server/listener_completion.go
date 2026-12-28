@@ -163,7 +163,12 @@ func (l *Listener) recordCompletion(
 	}
 
 	lease, outcome, releaseOnly := l.completionRelease(job.RequestID)
-	if lease != nil && lease.Node == "" && l.launchUnsettled(job.RequestID) {
+	unsettled := l.launchUnsettled(job.RequestID)
+	if unsettled && !cancelledUnstarted(job) {
+		// A JOB RAN, so a restart must not archive its lease as the failed launch it was parked for.
+		outcome = alloc.PhaseDone
+	}
+	if lease != nil && lease.Node == "" && unsettled {
 		// THE LEDGER'S, SINCE A FAILED LAUNCH'S PARKED COPY NAMES NO NODE, and a restart destroys by
 		// what is recorded here: one bound to none takes an absent node's silence for the machine's end.
 		current, err := l.alloc.Lease(ctx, lease.ID)
@@ -719,6 +724,12 @@ func (l *Listener) completionRelease(requestID int64) (*alloc.Lease, alloc.Phase
 	}
 
 	return nil, "", false
+}
+
+// cancelledUnstarted reports whether a completion is a cancellation that names no runner, which is
+// all GitHub says of a job no runner took.
+func cancelledUnstarted(job dispatch.Job) bool {
+	return job.RunnerName == "" && job.RunnerID == 0 && strings.EqualFold(job.Result, resultCanceled)
 }
 
 // launchUnsettled reports whether what a request's failed launch registered is still not known.

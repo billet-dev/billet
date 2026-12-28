@@ -1477,3 +1477,34 @@ func TestAForceReachesAFailedLaunchStillUnsettled(t *testing.T) {
 		t.Errorf("asked %v and %v, want one destroy", f.runner.destroyed, f.bound)
 	}
 }
+
+// WHAT A RESTART ARCHIVES A COMPLETED LEASE AS is what was recorded with its completion: done for a job
+// that ran, though the launch it was parked for failed.
+func TestACompletionOfAFailedLaunchIsRecordedAsWhatBecameOfItsJob(t *testing.T) {
+	t.Parallel()
+
+	for result, want := range map[string]alloc.Phase{"Succeeded": alloc.PhaseDone, "canceled": alloc.PhaseFailed} {
+		t.Run(result, func(t *testing.T) {
+			t.Parallel()
+
+			f := newFailedLaunch(t, true, (*failedLaunch).unread)
+			f.readable(t)
+			delete(f.l.running, failedLaunchRequest)
+			f.completes(t, "job-11", result)
+
+			if got := f.completion(t).Outcome; got != string(want) {
+				t.Errorf("recorded as %q, want %q", got, want)
+			}
+
+			restarted := NewListener(f.a, f.l.tier, &fakeSession{}, WithRunnerRegistry(f.registry),
+				WithCleanupRetryPacing(0, 0), WithCompletionStore(f.db), WithRunner(f.l.runner))
+			if err := restarted.restoreCompletions(t.Context()); err != nil {
+				t.Fatal(err)
+			}
+			f.l = restarted
+			f.settle(t)
+			f.settled(t)
+			f.outcomes(t, want)
+		})
+	}
+}
