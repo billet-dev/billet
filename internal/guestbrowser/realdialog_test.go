@@ -3,6 +3,7 @@
 package guestbrowser
 
 import (
+	"context"
 	"encoding/json"
 	"net"
 	"net/http"
@@ -69,8 +70,9 @@ func TestRealChromesDialogsAreAnsweredThroughTheLiveView(t *testing.T) {
 			h := r.cur.hub
 			holder, _ := h.join(true)
 
-			// click is the holder's own, through the live view, once the page is shown to it.
-			click := func(session string, x int) {
+			// click is the holder's own, through the live view, once the page is shown to it, which is when
+			// it began: a page's first frame may be held as long as firstFrameCap.
+			click := func(session string, x int) time.Time {
 				t.Helper()
 
 				for end := time.Now().Add(10 * time.Second); ; time.Sleep(20 * time.Millisecond) {
@@ -79,12 +81,14 @@ func TestRealChromesDialogsAreAnsweredThroughTheLiveView(t *testing.T) {
 					h.mu.Unlock()
 
 					if ok && p.session == session && p.shown {
+						began := time.Now()
+
 						for _, kind := range []string{"mousePressed", "mouseReleased"} {
 							h.dispatch(t.Context(), holder, inputTarget{p.target, p.doc}, "Input.dispatchMouseEvent",
 								map[string]any{"type": kind, "x": x, "y": 30, "button": "left", "clickCount": 1})
 						}
 
-						return
+						return began
 					}
 
 					if time.Now().After(end) {
@@ -143,9 +147,7 @@ func TestRealChromesDialogsAreAnsweredThroughTheLiveView(t *testing.T) {
 					}
 
 					r.eval(t, session, "(what = () => { "+c.does+" }, true)", new(bool))
-					began := time.Now()
-
-					click(session, 50)
+					began := click(session, 50)
 
 					a := opened(true)
 					a.Accept, a.Text = &c.accept, c.text
@@ -186,13 +188,11 @@ func TestRealChromesDialogsAreAnsweredThroughTheLiveView(t *testing.T) {
 				h.answerDialog(t.Context(), holder, mustJSON(a))
 				opened(false)
 
-				var path string
-				for end := time.Now().Add(10 * time.Second); path != "/left"; time.Sleep(50 * time.Millisecond) {
-					if time.Now().After(end) {
-						t.Fatalf("the page is at %q, want it left", path)
-					}
+				ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+				defer cancel()
 
-					r.eval(t, session, "location.pathname", &path)
+				if err := awaitReady(ctx, r.cur.cdp, session, address+"left"); err != nil {
+					t.Fatalf("the page was not left: %v", err)
 				}
 			})
 
