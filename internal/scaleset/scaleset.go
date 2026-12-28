@@ -235,10 +235,11 @@ type pollHeld struct{ atomic.Pointer[time.Time] }
 
 type pollHeldKey struct{}
 
-// datePolls dates a poll's request, unless it is already cancelled and so never sent, and undates it at the first retry, which says that the one before
-// failed; then it calls next. retryablehttp calls it before each attempt, once the wait between them
-// is over, so an answer that refuses a request undates it sooner (undatePoll). NOT IN CheckRetry,
-// which the vendored client replaces when it renews its credentials.
+// datePolls dates a poll's request, unless it is already cancelled and so never sent, and undates it
+// at the first retry, which says that the one before failed; then it calls next. retryablehttp calls
+// it before each attempt, once the wait between them is over, so an answer that refuses a request
+// undates it sooner (undatePoll). NOT IN CheckRetry, which the vendored client replaces when it
+// renews its credentials.
 func datePolls(next retryablehttp.RequestLogHook) retryablehttp.RequestLogHook {
 	return func(log retryablehttp.Logger, req *http.Request, attempt int) {
 		if held, ok := req.Context().Value(pollHeldKey{}).(*pollHeld); ok && req.Method == http.MethodGet {

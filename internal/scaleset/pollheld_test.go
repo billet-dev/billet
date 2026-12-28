@@ -36,7 +36,11 @@ func TestACancelledPollIsDatedUnlessItWasRetried(t *testing.T) {
 		// waits is that the first answer has the client wait before it retries, and be stopped then.
 		waits bool
 		dated bool
+		// drops is that the first two requests' connections are lost with no answer.
+		drops bool
 	}{
+		// TWO, since net/http itself may send the first again on a new connection.
+		"lost, then retried":            {config: appKey, drops: true},
 		"held, with an App key":         {config: appKey, dated: true},
 		"held, with a token source":     {config: source, dated: true},
 		"retried, with an App key":      {config: appKey, first: http.StatusBadGateway},
@@ -64,6 +68,8 @@ func TestACancelledPollIsDatedUnlessItWasRetried(t *testing.T) {
 					case n == 1:
 						// ONE POLL ANSWERED FIRST, whose date the next must not keep.
 						w.WriteHeader(http.StatusAccepted)
+					case c.drops && n <= 3:
+						panic(http.ErrAbortHandler)
 					case n == 2 && c.first != 0:
 						if c.waits {
 							w.Header().Set("Retry-After", "3600")
