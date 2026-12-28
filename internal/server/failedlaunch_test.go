@@ -1087,9 +1087,10 @@ func TestAFailedLaunchParkedOverALostLeasesEntryIsAsked(t *testing.T) {
 			f.stillHeld(t, "while the ledger does not answer")
 			// AN ATTEMPT INSIDE THE OLD ENTRY ends by deleting it, and must not take the question along.
 			f.readable(t)
-			if released {
+			switch {
+			case released:
 				f.l.settledRelease(t.Context(), &entry)
-			} else {
+			case past:
 				f.l.retireParked(t.Context(), &entry, entry.job)
 			}
 			if own := f.l.cleanup[failedLaunchRequest]; past && (own == nil || own == &entry || !own.launchUnsettled) {
@@ -1316,6 +1317,7 @@ func TestABusyRunnersLeaseLostAfterItsQuestionIsLeftToItsCompletion(t *testing.T
 	}
 
 	// ITS COMPLETION, resolved to the runner it names as a message's is.
+	f.registry.busy = nil
 	member, err = f.a.PoolRunnerByLease(t.Context(), f.lease.ID)
 	if err != nil {
 		t.Fatal(err)
