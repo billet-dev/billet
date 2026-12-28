@@ -1484,6 +1484,8 @@ func (r *Runner) handleInterruption(ctx context.Context, notice *provider.Interr
 			discard:   true,
 			observed:  true,
 			since:     r.now(),
+			// THE NOTICE NAMED ONE MACHINE, and the teardown looks its compute up by name.
+			endInstance: notice.InstanceID,
 			// The interruption's own reason was just written above.
 			failureReason:   reason,
 			failureRecorded: true,
@@ -1516,6 +1518,7 @@ func (r *Runner) handleInterruption(ctx context.Context, notice *provider.Interr
 			return fmt.Errorf("node: record interruption of held lease %s: %w", entry.leaseID, err)
 		}
 		entry.discard = true
+		entry.endInstance = notice.InstanceID
 		entry.outcome = alloc.PhaseFailed
 		entry.failureReason, entry.failureRecorded = reason, true
 		if entry.phase != "" {
