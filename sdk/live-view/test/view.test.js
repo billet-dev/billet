@@ -90,6 +90,10 @@ class El {
   replaceChildren() {
     this.children = [];
   }
+  insertBefore(next, before) {
+    this.children.splice(this.children.indexOf(before), 0, next);
+    next.parentNode = this;
+  }
   replaceWith(next) {
     const p = this.parentNode;
     p.children[p.children.indexOf(this)] = next;
@@ -169,6 +173,8 @@ beforeEach(() => {
   doc.createElement = (tag) => new El(tag);
   globalThis.document = doc;
   globalThis.window = { addEventListener() {} };
+  globalThis.window.top = globalThis.window;
+  globalThis.getComputedStyle = () => ({ paddingBottom: "" });
   watched = [];
   globalThis.IntersectionObserver = class {
     constructor(told) {
@@ -196,6 +202,7 @@ afterEach(() => {
   Object.defineProperty(globalThis, "performance", realPerformance);
   delete globalThis.document;
   delete globalThis.window;
+  delete globalThis.getComputedStyle;
   delete globalThis.IntersectionObserver;
   if (realWebSocket) {
     Object.defineProperty(globalThis, "WebSocket", realWebSocket);
@@ -1446,4 +1453,1363 @@ test("an engine that counts no touches keeps what it had", () => {
   assert.ok(view.field, "a report of nothing cannot be told from one before the tap");
   report(old);
   assert.equal(view.field.type, "password");
+});
+
+// OVER THE PAGE'S OWN FIELD (#2599): placing drives a view 400 by 800 whose picture is drawn where the
+// view puts it, and whose phone's keyboard comes and goes with keys.
+function placing() {
+  const vv = { width: 400, height: 800, offsetTop: 0, told: [], addEventListener(_, f) {
+    this.told.push(f);
+  } };
+  globalThis.window.visualViewport = vv;
+  const t = touching();
+  const { view } = t;
+  const stage = { height: 800 };
+  view.canvas.width = 400;
+  view.canvas.height = 800;
+  view.stage.getBoundingClientRect = () => ({ left: 0, top: 0, right: 400, bottom: stage.height, width: 400, height: stage.height });
+  for (const [client, style] of [["clientWidth", "width"], ["clientHeight", "height"]]) {
+    Object.defineProperty(view.canvas, client, { get: () => parseFloat(view.canvas.style[style]) });
+  }
+  view.canvas.getBoundingClientRect = () => {
+    // ZOOMED ABOUT ITS MIDDLE, as its surface's transform has it.
+    const { scale, y } = view.zoom;
+    const width = parseFloat(view.canvas.style.width);
+    const height = parseFloat(view.canvas.style.height) * scale;
+    const top = (stage.height - height) / 2 + view.hold + view.slide + y;
+    return { left: 0, top, right: width, bottom: top + height, width, height };
+  };
+  view.say("");
+  // THE BAR AND THE BOX over the picture's foot, lifted as the view lifts them.
+  const up = (el) => parseFloat(/-[\d.]+/.exec(el.style.transform || "")?.[0] || 0);
+  view.root.getBoundingClientRect = () => ({ bottom: stage.height });
+  view.bar.getBoundingClientRect = () => ({ top: stage.height - (on("typing") && !on("placed") ? 96 : 36) + up(view.bar) });
+  view.fit();
+  const keys = (height, shrinks = false) => {
+    vv.height = 800 - height;
+    stage.height = shrinks ? 800 - height : 800;
+    view.fit();
+    vv.told.forEach((f) => f());
+  };
+  function on(c) {
+    return view.root.classList.contains(c);
+  }
+  const box = () => ["left", "top", "width", "height"].map((k) => Math.round(parseFloat(view.mirrorWrap.style[k]) * 1000) / 1000);
+  return { ...t, vv, keys, box, on, stageOf: () => stage };
+}
+
+const EMAIL = { tag: "input", type: "email", autocomplete: "", boxes: [[20, 300, 200, 40]] };
+
+test("the field is laid where the tap was, then over the page's own as each report says", () => {
+  const { tap, report, box, on } = placing();
+  tap(100, 310);
+  assert.equal(on("placed"), true, "never a box under the picture first");
+  assert.deepEqual(box(), [40, 294, 120, 32]);
+  report({ ...EMAIL, touches: 1 });
+  assert.deepEqual(box(), [20, 300, 200, 40]);
+  report({ ...EMAIL, boxes: [[20, 250, 200, 40]], touches: 1 });
+  assert.deepEqual(box(), [20, 250, 200, 40], "it follows the page's field");
+});
+
+test("a field that is off the picture, too small or in no known place is the one a person sees", () => {
+  for (const boxes of [[[20, 900, 200, 40]], [[20, 300, 2, 2]], undefined, [], [[20, 300, NaN, 40]]]) {
+    const { view, tap, report, on, box } = placing();
+    tap(100, 310);
+    report({ ...EMAIL, touches: 1 });
+    const field = view.field;
+    assert.equal(on("placed"), true);
+    report({ ...EMAIL, boxes, touches: 1 });
+    assert.equal(on("placed"), false, JSON.stringify(boxes));
+    assert.ok(Number.isNaN(box()[0]), "its place taken back");
+    assert.equal(view.field, field, "the same field, still typed into");
+    assert.equal(doc.activeElement, field);
+    report({ ...EMAIL, touches: 1 });
+    assert.equal(on("placed"), true, "and over the page's again once it can be");
+  }
+});
+
+test("a picture zoomed by the person has no field over it, and the keyboard button's field has no place", () => {
+  const { view, tap, report, on } = placing();
+  tap(100, 310);
+  report({ ...EMAIL, touches: 1 });
+  view.zoom = { scale: 2, x: 0, y: 0 };
+  view.applyZoom();
+  assert.equal(on("placed"), false);
+
+  const other = placing();
+  other.view.keyboard.dispatch("click");
+  assert.equal(other.on("typing"), true);
+  assert.equal(other.on("placed"), false);
+});
+
+test("a password's field is made anew under the tap that asked for it, focused before the old one goes", () => {
+  const { view, tap, report } = placing();
+  tap(40, 40);
+  const plain = view.field;
+
+  let oldThere = null;
+  const make = doc.createElement;
+  doc.createElement = (tag) => {
+    const el = make(tag);
+    const focus = el.focus.bind(el);
+    el.focus = () => {
+      oldThere = plain.parentNode !== null;
+      focus();
+    };
+    return el;
+  };
+  report({ ...PASSWORD, touches: 1 });
+  assert.notEqual(view.field, plain);
+  assert.equal(view.field.type, "password");
+  assert.equal(oldThere, true, "the keyboard is never without a field");
+  assert.equal(doc.activeElement, view.field);
+  assert.equal(plain.parentNode, null);
+
+  // WHAT THE OLD ONE SAYS LATE IS NOBODY'S, and what it was typed is not sent again.
+  plain.value = SENTINEL + "b";
+  plain.dispatch("input", { inputType: "insertText", data: "b" });
+  assert.deepEqual(typed(), []);
+
+  const field = view.field;
+  report({ ...PASSWORD, touches: 1 });
+  assert.equal(view.field, field, "once");
+});
+
+test("a field no tap was on, or being composed in, is never made anew", () => {
+  const { view, tap, report } = placing();
+  tap(40, 300);
+  const plain = view.field;
+  report({ ...PASSWORD, touches: 1 });
+  assert.notEqual(view.field?.type, "password", "the tap was elsewhere");
+  assert.equal(plain.parentNode, null);
+
+  const other = placing();
+  other.tap(40, 40);
+  const composing = other.view.field;
+  composing.dispatch("compositionstart");
+  assert.equal(other.on("composing"), true, "what is composed is seen");
+  other.report({ ...PASSWORD, touches: 1 });
+  assert.equal(other.view.field, composing);
+  assert.equal(composing.type, "password", "changed in place");
+  composing.value = SENTINEL + "x";
+  composing.dispatch("compositionend");
+  assert.equal(other.on("composing"), false);
+
+  for (const up of [true, false]) {
+    const email = placing();
+    email.tap(100, 310);
+    const first = email.view.field;
+    if (up) {
+      email.keys(300);
+    }
+    email.report({ ...EMAIL, touches: 1 });
+    assert.equal(email.view.field === first, up, "a field the platform fills nothing in is changed in place once it has its keyboard");
+    assert.equal(doc.activeElement, email.view.field);
+    assert.equal(email.view.field.type, "email");
+  }
+});
+
+test("the picture keeps its size under the keyboard and slides only as far as the field needs", () => {
+  for (const shrinks of [false, true]) {
+    const { view, tap, report, keys, box } = placing();
+    tap(100, 720);
+    report({ ...EMAIL, boxes: [[20, 700, 200, 40]], touches: 1 });
+    keys(300, shrinks);
+    assert.equal(view.canvas.style.height, "800px", "the size it had");
+    assert.equal(view.slide, 500 - 16 - 740);
+    assert.deepEqual(box(), [20, 444, 200, 40], "above the keyboard");
+
+    report({ ...EMAIL, boxes: [[20, 300, 200, 40]], touches: 1 });
+    assert.equal(view.slide, 0, "none where it is seen already");
+
+    // TYPING ENDS, and the picture waits for the keyboard to go.
+    report({ tag: "", touches: 1 });
+    assert.equal(view.field, null);
+    keys(300, shrinks);
+    assert.equal(view.canvas.style.height, "800px");
+    tick(700);
+    assert.equal(view.canvas.style.height, shrinks ? "500px" : "800px", "a stage still short then is fitted");
+  }
+});
+
+test("a field as tall as the page is typed into where it was tapped", () => {
+  const { view, tap, report, keys } = placing();
+  tap(100, 700);
+  report({ ...EMAIL, tag: "textarea", type: "", boxes: [[0, 0, 400, 800]], touches: 1 });
+  keys(300);
+  assert.equal(view.slide, 500 - 16 - 716);
+});
+
+test("the keyboard is offered where a tap brought none or it was put away, and asked for with a new field", () => {
+  const { view, tap, report, keys, on } = placing();
+  tap(100, 310);
+  report({ ...EMAIL, touches: 1 });
+  assert.equal(on("nokeys"), false);
+  tick(1100);
+  assert.equal(on("nokeys"), true, "none came");
+  assert.equal(on("quiet"), false);
+
+  const old = view.field;
+  view.keyboard.dispatch("click");
+  assert.notEqual(view.field, old, "one already focused raises nothing");
+  assert.equal(view.field.type, "email");
+  assert.equal(doc.activeElement, view.field);
+  assert.equal(on("placed"), true);
+  keys(300);
+  tick(1100);
+  assert.equal(on("nokeys"), false);
+  assert.equal(on("quiet"), true, "nothing to say, nothing in the way");
+
+  keys(0);
+  assert.equal(on("nokeys"), true, "put away with the field still theirs");
+  report({ tag: "", touches: 1 });
+  assert.equal(on("nokeys"), false);
+});
+
+test("a phone turned on its side has not raised a keyboard", () => {
+  const { vv, view } = placing();
+  vv.width = 800;
+  vv.height = 400;
+  vv.told.forEach((f) => f());
+  assert.equal(view.keysUp(), false);
+});
+
+test("the bar is there while it says or offers something, and only then", () => {
+  const { view, on } = placing();
+  assert.equal(on("quiet"), true);
+  view.say("Reconnecting");
+  assert.equal(on("quiet"), false);
+  view.say("");
+  assert.equal(on("quiet"), true);
+  view.onPages({ pages: [{ id: "a", title: "A" }, { id: "b", title: "B" }] });
+  assert.equal(on("quiet"), false, "two pages to choose from");
+  view.onPages({ pages: [{ id: "a", title: "A" }] });
+  assert.equal(on("quiet"), true);
+});
+
+test("a finger on the field is the page's, but for one that rests on it", () => {
+  const { view, tap, report } = placing();
+  tap(100, 310);
+  report({ ...EMAIL, touches: 1 });
+  const touches = () => sent().filter((f) => f.kind === KIND.touch).map((f) => f.value.type);
+  const before = touches().length;
+  let prevented = [];
+  const ev = (y, down) => {
+    const t = { clientX: 100, clientY: y, identifier: 7 };
+    return { touches: down ? [t] : [], changedTouches: [t], cancelable: true, preventDefault: () => prevented.push(y) };
+  };
+  view.field.dispatch("touchstart", ev(320, true));
+  assert.deepEqual(prevented, [], "the platform may still take it");
+  view.field.dispatch("touchmove", ev(220, true));
+  view.field.dispatch("touchend", ev(220, false));
+  assert.deepEqual(touches().slice(before), ["start", "move", "end"]);
+  assert.deepEqual(prevented, [220, 220]);
+
+  prevented = [];
+  const rested = touches().length;
+  view.field.dispatch("touchstart", ev(320, true));
+  tick(500);
+  view.field.dispatch("touchend", ev(320, false));
+  assert.deepEqual(touches().slice(rested), ["start", "cancel"], "its menu's, and no tap of the page's");
+  assert.deepEqual(prevented, []);
+});
+
+test("an ended view takes back what it laid over the page", () => {
+  const { view, tap, report, on } = placing();
+  tap(100, 310);
+  report({ ...EMAIL, touches: 1 });
+  view.end(4000);
+  assert.equal(view.field, null);
+  assert.equal(on("placed"), false);
+  assert.equal(on("nokeys"), false);
+  tick(2000);
+  assert.equal(on("typing"), false, "and no timer of it brings anything back");
+});
+
+test("a field of a document no longer shown is not laid over the next one", () => {
+  const { view, tap, report, on } = placing();
+  tap(100, 310);
+  report({ ...EMAIL, touches: 1 });
+  assert.equal(on("placed"), true);
+  view.meta = { ...view.meta, doc: 2 };
+  view.layout();
+  assert.equal(on("placed"), false);
+});
+
+test("the field keeps its place on a page whose picture changes shape", async () => {
+  const { view, tap, report, box } = placing();
+  tap(100, 310);
+  report({ ...EMAIL, touches: 1 });
+  decode = () => Promise.resolve({ width: 400, height: 1600, close() {} });
+  view.draw({ jpeg: new Uint8Array([0xff, 0xd8]), meta: { ...META, width: 400, height: 1600 } });
+  await settle();
+  assert.equal(box()[1], 150);
+});
+
+test("the keyboard's button waits for the keyboard, and goes when it comes", () => {
+  const { view, tap, report, keys, on } = placing();
+  tap(100, 310);
+  tick(1100);
+  assert.equal(on("nokeys"), false, "the page has not said yet whether it has a field there");
+  report({ ...EMAIL, touches: 1 });
+  assert.equal(on("nokeys"), true);
+  keys(300);
+  assert.equal(on("nokeys"), false);
+
+  const early = placing();
+  early.tap(100, 310);
+  early.report({ ...EMAIL, touches: 1 });
+  early.keys(0);
+  assert.equal(early.on("nokeys"), false, "a view that only scrolled put no keyboard away");
+
+  // THE FIELD A PERSON SEES has its button beside it, as before.
+  report({ ...EMAIL, boxes: [], touches: 1 });
+  assert.equal(on("placed"), false);
+  assert.equal(on("quiet"), false);
+  assert.ok(view.field);
+});
+
+test("an engine that says no places has its field changed in place, and its touches are not the page's", () => {
+  const { view, tap, report, on } = placing();
+  tap(40, 40);
+  const plain = view.field;
+  report({ ...PASSWORD, boxes: undefined });
+  assert.equal(view.field, plain);
+  assert.equal(on("placed"), false);
+  assert.equal(on("nokeys"), false);
+  assert.equal(on("quiet"), false, "the field a person sees has its button beside it");
+  const before = sent().length;
+  const t = { clientX: 40, clientY: 700, identifier: 1 };
+  view.field.dispatch("touchstart", { touches: [t], changedTouches: [t], cancelable: true, preventDefault() {} });
+  view.field.dispatch("touchend", { touches: [], changedTouches: [t], cancelable: true, preventDefault() {} });
+  assert.equal(sent().length, before);
+});
+
+test("a finger that moved and then rested on the field is still the page's", () => {
+  const { view, tap, report } = placing();
+  tap(100, 310);
+  report({ ...EMAIL, touches: 1 });
+  const before = sent().length;
+  const ev = (y, down) => {
+    const t = { clientX: 100, clientY: y, identifier: 7 };
+    return { touches: down ? [t] : [], changedTouches: [t], cancelable: true, preventDefault() {} };
+  };
+  view.field.dispatch("touchstart", ev(320, true));
+  view.remoteTouch.moved = true;
+  tick(500);
+  view.field.dispatch("touchend", ev(220, false));
+  assert.deepEqual(sent().slice(before).filter((f) => f.kind === KIND.touch).map((f) => f.value.type), ["start", "end"]);
+});
+
+test("the box and the button over the picture's foot are above the keyboard, and never over what was tapped", () => {
+  const { view, tap, report, keys, on } = placing();
+  tap(100, 720);
+  report({ ...EMAIL, boxes: [[20, 700, 200, 40]], touches: 1 });
+  assert.equal(on("placed"), true);
+  report({ ...EMAIL, boxes: [], touches: 1 });
+  assert.equal(on("placed"), false);
+  assert.equal(view.canvas.style.height, "800px", "the picture keeps its size");
+  assert.equal(view.slide, 800 - 96 - 16 - 736);
+  assert.equal(view.mirrorWrap.style.transform, "");
+  keys(300);
+  assert.equal(view.mirrorWrap.style.transform, "translateY(-300px)");
+  assert.equal(view.bar.style.transform, "translateY(-300px)");
+  assert.equal(view.slide, 500 - 96 - 16 - 736);
+  assert.equal(view.canvas.style.height, "800px");
+  report({ ...EMAIL, boxes: [[20, 700, 200, 40]], touches: 1 });
+  assert.equal(view.mirrorWrap.style.transform, "", "over the page's own, it has a place of its own");
+  assert.equal(view.slide, 500 - 16 - 740);
+});
+
+test("a picture the person zoomed as they type stays where they put it", () => {
+  const { view, tap, report, keys } = placing();
+  tap(100, 720);
+  report({ ...EMAIL, boxes: [[20, 700, 200, 40]], touches: 1 });
+  keys(300);
+  const slid = view.slide;
+  view.zoom = { scale: 2, x: 0, y: 10 };
+  view.zoomedHere = true;
+  view.applyZoom();
+  assert.equal(view.slide, slid);
+});
+
+test("only what stays takes room from the picture", () => {
+  const { view, on } = placing();
+  view.say("Watching");
+  assert.equal(on("stays"), false);
+  view.recordingNote.hidden = false;
+  view.showBar();
+  assert.equal(on("stays"), true);
+  view.recordingNote.hidden = true;
+  view.showBar();
+  assert.equal(on("stays"), false);
+  view.onPages({ pages: [{ id: "a", title: "A" }, { id: "b", title: "B" }] });
+  assert.equal(on("stays"), true);
+  view.onMessage(message(KIND.input, { held: false }));
+  assert.equal(on("stays"), false, "the choice is not shown to one who only watches");
+});
+
+// finger holds one finger on the picture and says each of its moves.
+function finger(view) {
+  const at = (x, y) => ({ clientX: x, clientY: y, identifier: 1 });
+  const say = (type, x, y) => view.onTouch({ preventDefault() {}, touches: type === "end" || type === "cancel" ? [] : [at(x, y)],
+    changedTouches: [at(x, y)] }, type);
+  return say;
+}
+
+// touchesOf says the types of the touches view sends from now.
+function touchesOf(view) {
+  const sent = [];
+  const real = view.send;
+  view.send = function (frame) {
+    if (frame && frame[0] === KIND.touch.charCodeAt?.(0)) {
+      sent.push(JSON.parse(new TextDecoder().decode(frame.subarray(5))).type);
+    }
+    return real.call(this, frame);
+  };
+  return () => sent;
+}
+
+const TWO = { pages: [{ id: "a", title: "A" }, { id: "b", title: "B" }] };
+
+test("a choice of pages that appears under a finger takes its room once the finger lifts", () => {
+  for (const how of ["end", "cancel"]) {
+    const { view, on } = placing();
+    const say = finger(view);
+    say("start", 100, 700);
+    view.onPages(TWO);
+    assert.equal(on("tabs"), true);
+    assert.equal(on("stays"), false, "the picture keeps its size under it");
+    assert.equal(on("quiet"), true, "and nothing is laid over what it presses");
+    say("move", 101, 701);
+    assert.equal(on("stays"), false);
+    say(how, 101, 701);
+    assert.equal(on("stays"), true, how);
+    say("start", 100, 700);
+    view.onPages({ pages: [TWO.pages[0]] });
+    assert.equal(on("stays"), true, "nor does it give the room back under one");
+    say(how, 100, 700);
+    assert.equal(on("stays"), false);
+  }
+});
+
+test("a choice of pages that appears under a mouse's press waits for its release", () => {
+  for (const release of ["up", "lost"]) {
+    const { view, on } = placing();
+    const mouse = { pointerType: "mouse", pointerId: 7, button: 0, buttons: 1, clientX: 100, clientY: 700, preventDefault() {} };
+    view.surface.setPointerCapture = () => {};
+    view.onPointer(mouse, "down");
+    view.onPages(TWO);
+    view.onPointer({ ...mouse, clientX: 101 }, "move");
+    assert.equal(on("stays"), false);
+    if (release === "up") {
+      view.onPointer({ ...mouse, buttons: 0 }, "up");
+    } else {
+      view.releasePress(7);
+    }
+    assert.equal(on("stays"), true, release);
+  }
+});
+
+test("a picture slid for its field does not move under a finger", () => {
+  const { view, tap, report, keys } = placing();
+  const say = finger(view);
+  tap(100, 720);
+  report({ ...EMAIL, boxes: [[20, 700, 200, 40]], touches: 1 });
+  keys(300);
+  const slid = view.slide;
+  assert.equal(slid, 500 - 16 - 740);
+  say("start", 100, 300);
+  say("move", 100, 260);
+  report({ ...EMAIL, boxes: [[20, 600, 200, 40]], touches: 1 });
+  assert.equal(view.slide, slid, "though the page scrolled the field");
+  assert.equal(parseFloat(view.mirrorWrap.style.top), 600 + slid, "which ours follows");
+  say("end", 100, 260);
+  assert.equal(view.slide, 500 - 16 - 640);
+});
+
+// onField is a finger on the unseen field, heard of by the field it began on alone.
+function onField(field) {
+  return (type, y, others = []) => {
+    const at = { clientX: 100, clientY: y, identifier: 1 };
+    field.dispatch(`touch${type}`, { touches: type === "end" || type === "cancel" ? others : [at, ...others], changedTouches: [at], preventDefault() {} });
+  };
+}
+
+test("a finger on a field that goes, or is made anew, under it is still followed to its end", () => {
+  const { view, tap, report, on } = placing();
+  tap(100, 310);
+  report({ ...EMAIL, touches: 1 });
+  const sent = touchesOf(view);
+  const finger = onField(view.field);
+  finger("start", 310);
+  finger("move", 280);
+  report({ tag: "", touches: 1 });
+  assert.equal(view.field, null);
+  view.onPages(TWO);
+  assert.equal(on("stays"), false, "the picture waits for it");
+  finger("end", 280);
+  assert.deepEqual(sent(), ["start", "move", "end"], "the page is not left with a finger down");
+  assert.equal(view.remoteTouch, null);
+  assert.equal(on("stays"), true);
+
+  // A SECOND TAP while the first's field becomes the password's.
+  const two = placing();
+  two.tap(100, 310);
+  const first = two.view.field;
+  const says = touchesOf(two.view);
+  const again = onField(first);
+  again("start", 310);
+  two.report({ ...EMAIL, type: "password", touches: 1 });
+  assert.notEqual(two.view.field, first);
+  again("end", 310);
+  assert.deepEqual(says(), ["start", "end"]);
+  assert.equal(doc.activeElement, two.view.field, "and typed into still");
+  assert.equal(two.view.field.type, "password");
+
+  // A PINCH that ends there ends here.
+  const three = placing();
+  three.tap(100, 310);
+  three.report({ ...EMAIL, touches: 1 });
+  const pinch = onField(three.view.field);
+  pinch("start", 310, [{ clientX: 200, clientY: 400, identifier: 2 }]);
+  assert.ok(three.view.gesture);
+  three.view.endMirror();
+  pinch("end", 310);
+  assert.equal(three.view.gesture, null);
+});
+
+test("a finger that rests on a field replaced under it cancels no later touch", (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const { view, tap, report } = placing();
+  tap(100, 310);
+  const first = onField(view.field);
+  first("start", 310);
+  report({ ...EMAIL, type: "password", touches: 1 });
+  first("end", 310);
+  const sent = touchesOf(view);
+  finger(view)("start", 100, 500);
+  t.mock.timers.tick(450);
+  assert.deepEqual(sent(), ["start"]);
+});
+
+test("a tap on a picture zoomed before it is above the keyboard each time that grows", () => {
+  const { view, tap, keys } = placing();
+  view.zoom = { scale: 2, x: 0, y: 0 };
+  view.applyZoom();
+  tap(100, 720);
+  const first = view.slide;
+  assert.ok(first < 0, "clear of the box");
+  keys(150);
+  const partly = view.slide;
+  assert.equal(partly, first - 150);
+  keys(300);
+  assert.equal(view.slide, first - 300);
+});
+
+test("a picture zoomed as the person types is not put back as they lift", () => {
+  const { view, tap, report, keys } = placing();
+  tap(100, 310);
+  report({ ...EMAIL, touches: 1 });
+  keys(300);
+  assert.equal(view.slide, 0);
+  view.surface.getBoundingClientRect = () => ({ left: 0, top: 0, width: 400, height: 800 });
+  const at = (y, id) => ({ clientX: 200, clientY: y, identifier: id });
+  const two = (type, ...ys) => view.onTouch({ preventDefault() {}, touches: ys.map((y, i) => at(y, i)), changedTouches: [] }, type);
+  two("start", 300, 400);
+  two("move", 500, 700);
+  assert.ok(view.zoom.scale > 1.5);
+  const where = view.surface.style.transform;
+  two("end");
+  assert.equal(view.surface.style.transform, where);
+});
+
+test("a tap on the field whose keyboard was put away makes it anew, but in a frame", () => {
+  for (const framed of [false, true]) {
+    const { view, tap, report, keys, on } = placing();
+    globalThis.window.top = framed ? {} : globalThis.window;
+    tap(100, 310);
+    report({ ...EMAIL, touches: 1 });
+    keys(300);
+    keys(0);
+    assert.equal(on("nokeys"), true);
+    const field = view.field;
+    tap(100, 310);
+    assert.equal(view.field !== field, !framed);
+    assert.equal(view.field.type, "email");
+    assert.equal(doc.activeElement, view.field);
+    assert.equal(on("nokeys"), framed);
+    if (framed) {
+      view.keyboard.dispatch("click");
+      assert.notEqual(view.field, field, "there the button does");
+      assert.equal(doc.activeElement, view.field);
+    }
+  }
+});
+
+test("a view its page makes shorter is not taken for a keyboard", () => {
+  const { view, tap, report, keys, on } = placing();
+  view.keepUntil = 0;
+  keys(200, true);
+  assert.equal(view.keysUp(), false);
+  tap(100, 310);
+  report({ ...EMAIL, touches: 1 });
+  view.askedAt = -Infinity;
+  view.checkKeys();
+  assert.equal(on("nokeys"), true, "so a tap that brought none is offered it");
+});
+
+test("a keyboard that never went between two fields is known to have been up", () => {
+  const { view, tap, report, vv, keys, on } = placing();
+  tap(100, 310);
+  report({ ...EMAIL, touches: 1 });
+  keys(300);
+  report({ tag: "", touches: 1 });
+  assert.equal(view.field, null);
+  assert.equal(view.keysSeen, false);
+  tap(100, 310);
+  report({ ...EMAIL, touches: 2 });
+  assert.equal(view.keysSeen, true);
+  vv.height = 800;
+  vv.told.forEach((f) => f());
+  assert.equal(on("nokeys"), true);
+});
+
+test("a finger beside the picture holds it only until it lifts", () => {
+  const { view, on } = placing();
+  const beside = { clientX: 10, clientY: 799, identifier: 5 };
+  const mine = { clientX: 100, clientY: 300, identifier: 1 };
+  view.onTouch({ preventDefault() {}, touches: [beside, mine], changedTouches: [mine] }, "start");
+  view.onTouch({ preventDefault() {}, touches: [beside], changedTouches: [mine] }, "end");
+  view.onPages(TWO);
+  assert.equal(on("stays"), false);
+  view.root.dispatch("touchend", { touches: [] });
+  assert.equal(on("stays"), true);
+  assert.equal(view.gesture, null, "and the next tap is the page's");
+});
+
+test("a picture is fitted anew under no finger, but for one of another size", () => {
+  const { view, keys } = placing();
+  const say = finger(view);
+  say("start", 100, 300);
+  keys(300, true);
+  assert.equal(view.canvas.style.height, "800px");
+  assert.equal(view.canvas.getBoundingClientRect().top, 0, "nor does it move");
+  say("end", 100, 300);
+  view.endMirror();
+  view.keepUntil = 0;
+  view.fit();
+  assert.equal(view.canvas.style.height, "500px");
+
+  const shorter = placing();
+  const hold = finger(shorter.view);
+  hold("start", 100, 300);
+  shorter.keys(300, true);
+  assert.equal(shorter.view.canvas.style.height, "800px");
+  hold("cancel", 100, 300);
+  assert.equal(shorter.view.canvas.style.height, "500px", "once it lifts");
+
+  const other = placing();
+  finger(other.view)("start", 100, 300);
+  other.view.canvas.height = 400;
+  other.view.fit(true);
+  assert.equal(other.view.canvas.style.height, "400px");
+});
+
+test("what lies over the picture's foot is lifted from above the safe area", () => {
+  const { view, tap, report, keys } = placing();
+  globalThis.getComputedStyle = () => ({ paddingBottom: "34px" });
+  tap(100, 310);
+  report({ ...EMAIL, boxes: [], touches: 1 });
+  keys(300);
+  assert.equal(view.mirrorWrap.style.transform, "translateY(-266px)");
+});
+
+test("the field is over the page's own before it takes the focus", () => {
+  const { tap, box, on } = placing();
+  const real = El.prototype.focus;
+  const at = [];
+  El.prototype.focus = function (...args) {
+    if (this.id === "mirror-field") {
+      at.push([on("placed"), ...box()]);
+    }
+    return real.apply(this, args);
+  };
+  try {
+    tap(100, 310);
+  } finally {
+    El.prototype.focus = real;
+  }
+  assert.deepEqual(at[0], [true, 40, 294, 120, 32], "or a phone scrolls to where it was");
+});
+
+test("a field that can no longer be placed is the visible box at once, a finger down or not", () => {
+  const { view, tap, report, on, box } = placing();
+  tap(100, 310);
+  report({ ...EMAIL, touches: 1 });
+  finger(view)("start", 100, 600);
+  report({ ...EMAIL, boxes: [], touches: 1 });
+  assert.equal(on("placed"), false);
+  assert.ok(Number.isNaN(box()[0]), "with no place left over from the page's");
+});
+
+test("a field typed into in a zoomed picture stays above the keyboard with no tap to go by", () => {
+  for (const how of ["button", "swipe", "nowhere"]) {
+    const { view, tap, report, keys } = placing();
+    view.zoom = { scale: 2, x: 0, y: 0 };
+    view.applyZoom();
+    tap(100, 720);
+    report({ ...EMAIL, boxes: [[20, 540, 200, 40]], touches: 1 });
+    keys(300);
+    const where = () => {
+      const r = view.canvas.getBoundingClientRect();
+      return r.top + (560 / 800) * r.height;
+    };
+    assert.ok(view.slide < 0 && where() <= 500 - 96, how);
+    if (how === "button") {
+      view.keyboard.dispatch("click");
+    } else {
+      if (how === "nowhere") {
+        view.focusWord = null;
+      }
+      const say = finger(view);
+      say("start", 100, 200);
+      say("move", 100, 150);
+      say("end", 100, 150);
+      assert.equal(view.tapAt, null);
+    }
+    assert.ok(where() <= 500 - 96, `${how}: it is at ${where()}`);
+    if (how !== "nowhere") {
+      report({ ...EMAIL, boxes: [[20, 640, 200, 40]], touches: how === "swipe" ? 2 : 1 });
+      const r = view.canvas.getBoundingClientRect();
+      assert.ok(r.top + (680 / 800) * r.height <= 500 - 96, `${how}: it follows the page's field`);
+    }
+  }
+});
+
+// focused is a view typed into from the keyboard button, for a field the page focused itself.
+function focused(boxes) {
+  const t = placing();
+  t.report({ ...EMAIL, boxes, touches: 0 });
+  t.view.keyboard.dispatch("click");
+  assert.equal(t.on("typing"), true);
+  return t;
+}
+
+test("a picture with nothing to say where to slide stays where it can", () => {
+  const { view, report, keys } = focused([[20, 700, 200, 40]]);
+  keys(300);
+  const slid = view.slide;
+  assert.ok(slid < -200);
+  report({ ...EMAIL, boxes: [], touches: 0 });
+  assert.equal(view.slide, slid, "it stays while the keyboard does");
+  keys(0);
+  assert.equal(view.canvas.getBoundingClientRect().bottom, 800 - 96, "and is let down to the box as it goes");
+
+  // ZOOMED, a field near the top may bring the picture down, which it cannot keep once it is itself again.
+  const two = focused([[20, 100, 200, 40]]);
+  two.view.zoom = { scale: 2, x: 0, y: 0 };
+  two.view.applyZoom();
+  assert.ok(two.view.slide > 100);
+  two.report({ ...EMAIL, boxes: [], touches: 0 });
+  two.view.zoom = { scale: 1, x: 0, y: 0 };
+  two.view.applyZoom();
+  assert.equal(two.view.slide, 0);
+});
+
+test("an editor as tall as the page keeps the line last tapped above the keyboard", () => {
+  for (const how of ["swipe", "button"]) {
+    const { view, tap, report, keys } = placing();
+    tap(100, 700);
+    const boxes = [[0, 0, 400, 800]];
+    report({ tag: "textarea", type: "", autocomplete: "", boxes, touches: 1 });
+    keys(300);
+    const slid = view.slide;
+    assert.ok(slid < -200);
+    if (how === "button") {
+      keys(0);
+      view.keyboard.dispatch("click");
+      keys(300);
+    } else {
+      const say = finger(view);
+      say("start", 100, 300);
+      say("move", 100, 200);
+      say("end", 100, 200);
+    }
+    assert.equal(view.tapAt, null);
+    assert.equal(view.slide, slid, how);
+    view.endMirror();
+    assert.equal(view.typedAt, null, "and says nothing of the next field");
+  }
+});
+
+test("a tap's own field is not slid to where the last one was", () => {
+  const { view, tap, report, keys } = placing();
+  tap(100, 720);
+  report({ ...EMAIL, boxes: [[20, 700, 200, 40]], touches: 1 });
+  keys(300);
+  tap(100, 100);
+  assert.equal(view.field.dataset.provisional, "1");
+  view.tapAt = null;
+  view.layout();
+  const r = view.canvas.getBoundingClientRect();
+  assert.ok(r.top + 300 > 0, `the tapped place is seen, at ${r.top + 332}`);
+  assert.notEqual(view.slide, 500 - 96 - 16 - 740);
+});
+
+test("the unseen field is over the page's as a keyboard comes under a finger, in the order a browser says so", () => {
+  const { view, tap, report, vv, stageOf, box, on } = placing();
+  tap(100, 310);
+  report({ ...EMAIL, touches: 1 });
+  finger(view)("start", 100, 600);
+  stageOf().height = 500;
+  vv.height = 500;
+  vv.told.forEach((f) => f());
+  view.fit();
+  assert.equal(view.canvas.getBoundingClientRect().top, 0);
+  assert.equal(on("placed"), true);
+  assert.deepEqual(box(), [20, 300, 200, 40]);
+});
+
+test("a view made narrower with no keyboard still offers one that is put away, or never comes", () => {
+  const { view, tap, report, vv, on } = placing();
+  const turn = (width, height) => {
+    Object.assign(vv, { width, height });
+    vv.told.forEach((f) => f());
+  };
+  tap(100, 310);
+  report({ ...EMAIL, touches: 1 });
+  turn(300, 800);
+  turn(300, 500);
+  assert.equal(on("nokeys"), false);
+  turn(300, 800);
+  assert.equal(on("nokeys"), true, "put away");
+
+  const next = placing();
+  next.tap(100, 310);
+  next.report({ ...EMAIL, touches: 1 });
+  Object.assign(next.vv, { width: 300, height: 800 });
+  next.vv.told.forEach((f) => f());
+  next.view.endMirror();
+  next.view.keepUntil = 0;
+  next.tap(100, 310);
+  next.report({ ...EMAIL, touches: 2 });
+  next.view.askedAt = -Infinity;
+  next.view.checkKeys();
+  assert.equal(next.on("nokeys"), true, "a tap that brought none");
+});
+
+test("a view turned with its keyboard up says nothing of one until it grows", () => {
+  const { view, tap, report, keys, vv, on } = placing();
+  tap(100, 310);
+  report({ ...EMAIL, touches: 1 });
+  keys(300);
+  const turn = (width, height) => {
+    Object.assign(vv, { width, height });
+    vv.told.forEach((f) => f());
+  };
+  turn(800, 200);
+  view.askedAt = -Infinity;
+  view.checkKeys();
+  assert.equal(on("nokeys"), false);
+  turn(800, 400);
+  assert.equal(on("nokeys"), true, "put away");
+});
+
+test("a second finger on the field leaves the first its end", () => {
+  const { view, tap, report } = placing();
+  tap(100, 310);
+  report({ ...EMAIL, touches: 1 });
+  const sent = touchesOf(view);
+  const field = view.field;
+  const [a, b] = [1, 2].map((identifier) => ({ clientX: 100, clientY: 310, identifier }));
+  const touch = (type, touches, changed) => field.dispatch(`touch${type}`, { touches, changedTouches: [changed], preventDefault() {} });
+  touch("start", [a], a);
+  report({ ...EMAIL, boxes: [], touches: 1 });
+  touch("start", [a, b], b);
+  touch("end", [a], b);
+  touch("end", [], a);
+  assert.deepEqual(sent(), ["start", "cancel"], "a pinch, and no tap");
+  assert.equal(view.remoteTouch, null);
+  assert.equal(view.gesture, null);
+});
+
+test("a finger that began on a box since taken away is no longer down once it lifts", () => {
+  const { view, tap, report } = placing();
+  tap(100, 310);
+  report({ ...EMAIL, boxes: [], touches: 1 });
+  const field = view.field;
+  const [box, mine] = [1, 2].map((identifier) => ({ clientX: 100, clientY: 310, identifier }));
+  field.dispatch("touchstart", { touches: [box], changedTouches: [box], preventDefault() {} });
+  view.onTouch({ preventDefault() {}, touches: [box, mine], changedTouches: [mine] }, "start");
+  view.onTouch({ preventDefault() {}, touches: [box], changedTouches: [mine] }, "end");
+  view.endMirror();
+  assert.equal(view.pressed(), true);
+  field.dispatch("touchend", { touches: [], changedTouches: [box], preventDefault() {} });
+  assert.equal(view.pressed(), false);
+  assert.equal(view.gesture, null);
+});
+
+test("a finger on the visible box after one on the unseen field is the box's own", () => {
+  const { view, tap, report } = placing();
+  tap(100, 310);
+  report({ ...EMAIL, touches: 1 });
+  const touch = onField(view.field);
+  touch("start", 310);
+  touch("cancel", 310);
+  report({ ...EMAIL, boxes: [], touches: 1 });
+  const sent = touchesOf(view);
+  const other = { clientX: 200, clientY: 400, identifier: 2 };
+  touch("start", 310, [other]);
+  touch("end", 310, [other]);
+  assert.equal(view.gesture, null);
+  assert.deepEqual(sent(), []);
+});
+
+test("fingers lifted in either order leave nothing of the first", () => {
+  const { view, tap, report } = placing();
+  tap(100, 310);
+  report({ ...EMAIL, touches: 1 });
+  const [a, b] = [1, 2].map((identifier) => ({ clientX: 100, clientY: 310, identifier }));
+  view.field.dispatch("touchstart", { touches: [a], changedTouches: [a], preventDefault() {} });
+  view.onTouch({ preventDefault() {}, touches: [a, b], changedTouches: [b] }, "start");
+  view.field.dispatch("touchend", { touches: [b], changedTouches: [a], preventDefault() {} });
+  view.onTouch({ preventDefault() {}, touches: [], changedTouches: [b] }, "end");
+  assert.equal(view.overField, false);
+});
+
+test("a field placed again under a finger is laid where the picture then is", () => {
+  const { view, tap, report, vv, stageOf, box } = placing();
+  tap(100, 310);
+  report({ ...EMAIL, boxes: [], touches: 1 });
+  finger(view)("start", 100, 600);
+  // THE KEYBOARD IS THERE, and the browser has not said yet that the stage is shorter.
+  stageOf().height = 500;
+  vv.height = 500;
+  vv.told.forEach((f) => f());
+  report({ ...EMAIL, touches: 1 });
+  assert.equal(view.canvas.getBoundingClientRect().top, 0);
+  assert.deepEqual(box(), [20, 300, 200, 40]);
+});
+
+test("a tall field no one tapped is slid to by its top", () => {
+  for (const [boxes, up] of [[[[20, 520, 300, 260]], 300], [[[20, 600, 200, 100]], 640]]) {
+    const { view, keys } = focused(boxes);
+    keys(up);
+    const top = view.canvas.getBoundingClientRect().top + boxes[0][1];
+    assert.ok(top >= 0 && top < 800 - up - 20, `its top is at ${top}`);
+  }
+});
+
+test("a tap says nothing of a field the page went to by itself", () => {
+  const { view, tap, report, keys } = placing();
+  const AREA = { tag: "textarea", type: "", autocomplete: "", touches: 1 };
+  tap(100, 60);
+  report({ ...AREA, boxes: [[20, 40, 300, 40]] });
+  keys(300);
+  assert.equal(view.slide, 0);
+  report({ ...AREA, boxes: [[20, 520, 300, 260]] });
+  const top = view.canvas.getBoundingClientRect().top + 520;
+  assert.ok(top >= 0 && top < 480, `the next one's top is at ${top}`);
+});
+
+test("the keyboard of a dialog just answered is not taken for the view's own height", () => {
+  const { view, tap, report, keys, on } = placing();
+  view.onMessage(ask({ ...CONFIRM, type: "prompt", text: "" }));
+  view.dialogText.focus();
+  assert.equal(doc.activeElement, view.dialogText);
+  keys(300);
+  view.onMessage(message(KIND.dialog, { dialog: null }));
+  tap(100, 310);
+  report({ ...EMAIL, touches: 1 });
+  view.askedAt = -Infinity;
+  view.checkKeys();
+  assert.equal(on("nokeys"), false, "the keyboard is still there");
+});
+
+test("a tap in an editor that types into a hidden field of its own stays above the keyboard", () => {
+  for (const box of [[0, 0, 1, 1], [20, 10, 2, 20], [20, 10, 200, 2]]) {
+    const { view, tap, report, keys, on } = placing();
+    tap(100, 700);
+    report({ tag: "textarea", type: "", autocomplete: "", boxes: [box], touches: 1 });
+    keys(300);
+    assert.equal(on("placed"), false);
+    const y = view.canvas.getBoundingClientRect().top + 700;
+    assert.ok(y > 0 && y <= 500 - 96, `the tapped line is at ${y}`);
+  }
+});
+
+test("in a web page's frame a plain field keeps the focus its tap gave it", () => {
+  try {
+    for (const framed of [true, false]) {
+      const { view, tap, report } = placing();
+      globalThis.window.top = framed ? {} : globalThis.window;
+      tap(100, 310);
+      const field = view.field;
+      report({ ...EMAIL, touches: 1 });
+      assert.equal(view.field === field, framed);
+    }
+  } finally {
+    globalThis.window.top = globalThis.window;
+  }
+});
+
+test("a picture whose size a dialog's keyboard kept is fitted again once that has gone", (t) => {
+  const { view, stageOf } = placing();
+  view.onMessage(ask({ ...CONFIRM, type: "prompt", text: "" }));
+  view.dialogText.focus();
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  view.onMessage(message(KIND.dialog, { dialog: null }));
+  stageOf().height = 756;
+  view.fit();
+  view.keepUntil = 0;
+  t.mock.timers.tick(700);
+  assert.equal(parseFloat(view.canvas.style.height), 756);
+});
+
+// typed is the text sent to the page, and write types into field as a phone's keyboard does.
+const typed = () => sent().filter((f) => f.kind === KIND.text).map((f) => f.value.text);
+const write = (field, text) => {
+  field.value = SENTINEL + text;
+  field.dispatch("input", { inputType: "insertText", data: text });
+};
+const PLAIN = { tag: "input", type: "text", boxes: [[20, 500, 100, 20]] };
+
+test("what is typed after a tap waits for the page's answer to it, and is sent once in order", () => {
+  const { view, tap, report } = touching();
+  tap(40, 505);
+  report({ ...PLAIN, touches: 1 });
+  write(view.field, "a");
+  assert.deepEqual(typed(), ["a"], "answered, at once");
+
+  // TAPPED AGAIN, in order with its keys.
+  tap(40, 505);
+  write(view.field, "b");
+  view.field.dispatch("beforeinput", { inputType: "deleteContentBackward", cancelable: true, preventDefault() {} });
+  write(view.field, "c");
+  const said = () => sent().filter((f) => f.kind === KIND.text || f.kind === KIND.key)
+    .map((f) => f.value.text ?? `${f.value.type} ${f.value.key}`);
+  report({ ...PLAIN, touches: 1 });
+  assert.deepEqual(said(), ["a"], "a report from before the tap answers nothing");
+  report({ ...PLAIN, touches: 2 });
+  assert.deepEqual(said(), ["a", "b", "raw Backspace", "up Backspace", "c"]);
+  report({ ...PLAIN, touches: 2 });
+  assert.deepEqual(typed(), ["a", "b", "c"], "once");
+
+  // A tap answered as dropped.
+  tap(40, 40);
+  write(view.field, "d");
+  report({ ...PLAIN, touches: 3, dropped: 3 });
+  assert.equal(view.field, null);
+
+  // Two taps.
+  tap(40, 40);
+  write(view.field, "e");
+  tap(40, 505);
+  report({ ...PLAIN, touches: 5 });
+  assert.deepEqual(typed(), ["a", "b", "c"]);
+});
+
+test("what waits for the page's answer waits for the tap's time and no longer", () => {
+  for (const wait of [0, 3000]) {
+    const { view, tap, report } = touching();
+    tap(40, 505);
+    report({ ...PLAIN, touches: 1 });
+    tap(40, 505);
+    tick(wait);
+    write(view.field, "a");
+    tick(3000);
+    assert.equal(view.field, null);
+    report({ ...PLAIN, touches: 2 });
+    assert.deepEqual(typed(), []);
+  }
+});
+
+test("an engine that counts no touches is sent what is typed at once", () => {
+  const { view, tap, report } = touching();
+  report({ tag: "input", type: "text" });
+  tap(40, 505);
+  write(view.field, "a");
+  assert.deepEqual(typed(), ["a"]);
+});
+
+test("a password's field ends with its kind", () => {
+  const { view, tap, report } = touching();
+  tap(40, 40);
+  report({ ...PASSWORD, touches: 1 });
+  write(view.field, "a");
+  report({ ...PLAIN, touches: 1 });
+  assert.equal(view.field, null);
+  assert.deepEqual(typed(), ["a"]);
+});
+
+test("a field is not made anew while a composition the last tap began is still open", () => {
+  const { view, tap, report } = placing();
+  tap(40, 505);
+  const field = view.field;
+  field.dispatch("compositionstart");
+  tap(40, 40);
+  report({ ...PASSWORD, touches: 2 });
+  assert.equal(view.field, field);
+  field.value = SENTINEL + "x";
+  field.dispatch("compositionend");
+  assert.deepEqual(typed(), []);
+});
+
+test("what the platform fills reaches the page once, however it says so, and is not kept", () => {
+  for (const events of [["change"], ["input", "change"], ["change", "input"]]) {
+    const { view, tap, report } = touching();
+    tap(40, 40);
+    report({ ...PASSWORD, touches: 1 });
+    view.field.value = "secret";
+    for (const type of events) {
+      view.field.dispatch(type, { inputType: "insertReplacementText" });
+    }
+    assert.deepEqual(typed(), ["secret"], events.join());
+    assert.equal(view.field.value, SENTINEL);
+  }
+});
+
+test("in an application's WebView nothing is typed on the picture before it was touched", () => {
+  for (const inApp of [true, false]) {
+    if (inApp) {
+      globalThis.window.ReactNativeWebView = {};
+    } else {
+      delete globalThis.window.ReactNativeWebView;
+    }
+    const { view } = touching();
+    const key = () => view.root.dispatch("keydown",
+      { type: "keydown", key: "h", code: "KeyH", target: doc.body, preventDefault() {} });
+    const paste = () => view.root.dispatch("paste",
+      { target: doc.body, clipboardData: { getData: () => "p" }, preventDefault() {} });
+    key();
+    paste();
+    assert.equal(sent().length > 0, !inApp);
+    assert.equal(typed().includes("p"), !inApp);
+    view.root.dispatch("pointerdown");
+    const before = sent().length;
+    key();
+    assert.ok(sent().length > before);
+    paste();
+    assert.ok(typed().includes("p"));
+  }
+});
+
+test("a finger on the visible box ends no other finger's touch on the page", () => {
+  const { view, tap, report, on } = placing();
+  tap(40, 40);
+  report({ ...PLAIN, boxes: [], touches: 1 });
+  assert.equal(on("placed"), false);
+  const at = (x, id) => ({ clientX: x, clientY: 300, identifier: id });
+  view.onTouch({ preventDefault() {}, touches: [at(40, 1)], changedTouches: [at(40, 1)] }, "start");
+  const before = sent().length;
+  view.field.dispatch("touchstart", { touches: [at(40, 1), at(90, 2)], changedTouches: [at(90, 2)] });
+  tick(1000);
+  assert.equal(sent().length, before);
+});
+
+test("a field made anew has its name as it takes the focus", () => {
+  const { view, tap, report } = placing();
+  tap(40, 40);
+  const label = view.mirrorWrap.querySelector("label");
+  const make = doc.createElement;
+  let named = null;
+  doc.createElement = (tag) => {
+    const el = make(tag);
+    const focus = el.focus.bind(el);
+    el.focus = () => {
+      named = label.textContent;
+      focus();
+    };
+    return el;
+  };
+  report({ ...PASSWORD, touches: 1 });
+  assert.equal(named, label.textContent);
+  assert.notEqual(named, mirrorFor({ tag: "input", type: "text" }).label);
+});
+
+test("a field at the picture's foot slides from under the keyboard's button as that appears", () => {
+  const { view, tap, report, on } = placing();
+  view.bar.getBoundingClientRect = () => ({ top: 760, bottom: 800, left: 0, right: 400, width: 400, height: 40 });
+  tap(40, 775);
+  report({ ...PLAIN, boxes: [[20, 765, 100, 20]], touches: 1 });
+  assert.equal(on("nokeys"), false);
+  const before = view.slide;
+  tick(3000);
+  assert.equal(on("nokeys"), true);
+  assert.ok(785 + view.slide <= 760, `${before} to ${view.slide}`);
+});
+
+test("what was typed in a field since made anew reaches the page once, before what the new one is typed", () => {
+  const { view, tap, report } = placing();
+  tap(40, 40);
+  const field = view.field;
+  write(field, "a");
+  report({ ...PASSWORD, touches: 1 });
+  assert.notEqual(view.field, field);
+  write(field, "x");
+  write(view.field, "b");
+  assert.deepEqual(typed(), ["a", "b"]);
+});
+
+test("a later press or touch ends what waits for the page's answer", () => {
+  const mouse = touching();
+  mouse.view.surface.setPointerCapture = () => {};
+  mouse.tap(40, 505);
+  write(mouse.view.field, "a");
+  mouse.view.onPointer({ pointerType: "mouse", pointerId: 7, button: 0, buttons: 1, clientX: 40, clientY: 40,
+    preventDefault() {} }, "down");
+  mouse.report({ ...PLAIN, touches: 1 });
+  assert.equal(sent().some((f) => f.kind === KIND.pointer), true);
+  assert.deepEqual(typed(), []);
+
+  const { view, tap, report, swipe } = touching();
+  tap(40, 505);
+  write(view.field, "a");
+  swipe();
+  write(view.field, "b");
+  report({ ...PLAIN, touches: 1 });
+  assert.deepEqual(typed(), [], "answered before the swipe, whose own answer is awaited");
+  report({ ...PLAIN, touches: 2 });
+  assert.deepEqual(typed(), ["b"]);
+  swipe();
+  write(view.field, "c");
+  assert.deepEqual(typed(), ["b", "c"], "one already answered goes on through a swipe");
+});
+
+test("what waits as a field is tapped again is for its kind", () => {
+  const { view, tap, report } = touching();
+  tap(40, 40);
+  report({ ...PASSWORD, touches: 1 });
+  tap(40, 40);
+  write(view.field, "secret");
+  report({ ...PLAIN, boxes: PASSWORD.boxes, touches: 2 });
+  assert.deepEqual(typed(), []);
+});
+
+test("a WebView's keyboard waits for a touch each time its person is given input", () => {
+  const key = (view) => view.root.dispatch("keydown",
+    { type: "keydown", key: "x", code: "KeyX", target: doc.body, preventDefault() {} });
+  for (const inApp of [true, false]) {
+    if (inApp) {
+      window.ReactNativeWebView = {};
+    }
+    try {
+      const { view, events } = connected();
+      view.meta = META;
+      const given = () => {
+        view.onMessage(message(KIND.input, { held: true }));
+        const before = sent().length;
+        key(view);
+        return sent().length > before;
+      };
+      assert.equal(given(), !inApp);
+      assert.deepEqual(events.filter((e) => e.type === "input"), [{ type: "input", held: true, waits: true }]);
+      view.root.dispatch("pointerdown");
+      view.onMessage(message(KIND.input, { held: false }));
+      assert.equal(given(), !inApp, "given again");
+    } finally {
+      delete window.ReactNativeWebView;
+    }
+  }
+});
+
+test("a field ends with the tap that asked for it, whatever touch came after", () => {
+  const { view, tap, report, swipe } = touching();
+  tap(40, 505);
+  swipe();
+  write(view.field, "a");
+  report({ ...PLAIN, touches: 2, dropped: 1 });
+  assert.equal(view.field, null);
+  assert.deepEqual(typed(), []);
+});
+
+test("keys and a paste on the page keep their order with what waits for its answer", () => {
+  const { view, tap, report } = touching();
+  tap(40, 505);
+  write(view.field, "a");
+  view.root.dispatch("keydown", { type: "keydown", key: "b", code: "KeyB", target: doc.body, preventDefault() {} });
+  view.root.dispatch("paste", { target: doc.body, clipboardData: { getData: () => "c" }, preventDefault() {} });
+  const texts = () => sent().filter((f) => f.kind === KIND.key || f.kind === KIND.text).map((f) => f.value.text).filter(Boolean);
+  assert.deepEqual(texts(), []);
+  report({ ...PLAIN, touches: 1 });
+  assert.deepEqual(texts(), ["a", "b", "c"]);
+});
+
+test("a code typed one box at a time keeps its field as the page goes on to plain ones", () => {
+  const { view, tap, report } = touching();
+  tap(40, 40);
+  report({ ...PLAIN, autocomplete: "one-time-code", boxes: PASSWORD.boxes, touches: 1 });
+  write(view.field, "1");
+  report({ ...PLAIN, touches: 1 });
+  write(view.field, "2");
+  assert.deepEqual(typed(), ["1", "2"]);
+});
+
+test("the tap's time is kept though no timer has run", () => {
+  const { view, tap, report } = touching();
+  tap(40, 505);
+  report({ ...PLAIN, touches: 1 });
+  tap(40, 505);
+  write(view.field, "a");
+  now += 2600;
+  report({ ...PLAIN, touches: 2 });
+  assert.deepEqual(typed(), []);
+  write(view.field, "b");
+  assert.deepEqual(typed(), ["b"]);
+});
+
+test("an engine first heard to count no touches is sent what was held, in its order", () => {
+  const { view, tap, report } = touching();
+  tap(40, 505);
+  write(view.field, "a");
+  report({ tag: "" });
+  write(view.field, "b");
+  assert.deepEqual(typed(), ["a", "b"]);
+});
+
+test("in an application's WebView a question the page asks is not answered by a key before a touch", () => {
+  globalThis.window.ReactNativeWebView = {};
+  const { view } = touching();
+  view.onDialog({ page: "p", id: 1, type: "prompt", message: "?", text: "", accounts: [] });
+  assert.notEqual(doc.activeElement, view.dialogText);
+  const before = sent().length;
+  const enter = () => view.root.dispatch("keydown", { type: "keydown", key: "Enter", target: view.dialogText, preventDefault() {} });
+  enter();
+  assert.equal(sent().length, before);
+  view.root.dispatch("pointerdown");
+  enter();
+  assert.ok(sent().length > before);
+});
+
+test("the keyboard button waits for no answer, through a swipe too, and takes nothing typed before it", () => {
+  const { view, tap, report, swipe } = touching();
+  report({ ...PLAIN, touches: 0 });
+  tap(40, 40);
+  write(view.field, "a");
+  view.focusMirror();
+  swipe();
+  write(view.field, "b");
+  assert.deepEqual(typed(), ["b"]);
+  report({ ...PLAIN, touches: 1 });
+  assert.deepEqual(typed(), ["b"]);
+});
+
+test("the keyboard button ends what waits for a tap's answer", () => {
+  const { view, tap, report } = touching();
+  tap(40, 40);
+  write(view.field, "a");
+  view.focusMirror();
+  report({ ...PLAIN, touches: 1 });
+  assert.deepEqual(typed(), []);
+});
+
+test("a key after a tap on what is no field is the page's", () => {
+  const { view, tap, report } = touching();
+  tap(40, 40);
+  report({ tag: "", touches: 1 });
+  assert.equal(view.field, null);
+  const before = sent().length;
+  view.root.dispatch("keydown", { type: "keydown", key: "x", code: "KeyX", target: doc.body, preventDefault() {} });
+  assert.ok(sent().length > before);
 });
