@@ -257,9 +257,9 @@ func TestASweepMarksOnlyWithRoomInThePool(t *testing.T) {
 	}
 }
 
-// MARKING THAT WAITS PAST WHEN THE NEXT SWEEP IS DUE IS STOPPED THEN (#2712), what is left kept:
-// its own budget does not count its waits for the lock.
-func TestASweepsMarkingEndsWhenTheNextSweepIsDue(t *testing.T) {
+// MARKING HAS A LIMIT OF ITS OWN (#2712), its waits for the lock included, so a sweep that began
+// behind a long full pass, with the next due already, holds that one no longer; what is left is kept.
+func TestASweepsMarkingIsBounded(t *testing.T) {
 	t.Parallel()
 
 	synctest.Test(t, func(t *testing.T) {
@@ -273,10 +273,61 @@ func TestASweepsMarkingEndsWhenTheNextSweepIsDue(t *testing.T) {
 			t.Error("a marking that was stopped forgot the backlog")
 		}
 
-		if took := time.Since(began); took != supersededSweepEvery {
-			t.Errorf("the sweep took %s, want it over when the next is due", took)
+		if took := time.Since(began) - store.took; took != goOnLimit {
+			t.Errorf("the marking took %s, want it stopped at %s", took, goOnLimit)
 		}
 	})
+}
+
+// A NODE NOT REGISTERED YET LEAVES THE BACKLOG (#2712), having waited for its registration and
+// asked nothing.
+func TestASweepOfAnUnregisteredNodeKeepsTheBacklog(t *testing.T) {
+	t.Parallel()
+
+	synctest.Test(t, func(t *testing.T) {
+		store, plane := newBacklog(time.Now(), 5, 2)
+		left := fullPassOf(t, store, plane, nil)
+		before := len(store.steps)
+		began := time.Now()
+
+		got := sweepPass(t.Context(), store, quotaNamespace, unregisteredPlane{t}, left, slog.New(slog.DiscardHandler))
+		if !slices.Equal(got, left) || slices.Contains(store.since(before), "mark") {
+			t.Errorf("the sweep did %v and left %v, want no marking and %v", store.since(before), got, left)
+		}
+
+		if waited := time.Since(began); waited < closedPullsRegisterWait || waited > goOnLimit {
+			t.Errorf("the sweep waited %s for the registration", waited)
+		}
+	})
+}
+
+// unregisteredPlane is a node's client before it has registered.
+type unregisteredPlane struct{ t *testing.T }
+
+func (unregisteredPlane) WireVersion() int { return 0 }
+
+func (p unregisteredPlane) ClosedPullRequests(context.Context, string, string) (nodeapi.ClosedPullRequestsResponse, error) {
+	p.t.Error("a node not registered asked the plane")
+
+	return nodeapi.ClosedPullRequestsResponse{}, errors.New("not registered")
+}
+
+// AN INDEX RECORD NOBODY COULD READ MAY BE A KEY OF THE BACKLOG (#2712), which is not finished then.
+func TestAnUnreadableRecordKeepsTheBacklog(t *testing.T) {
+	t.Parallel()
+
+	store, plane := newBacklog(time.Now(), 3, 2)
+	left := fullPassOf(t, store, plane, nil)
+	store.report.Unreadable = 1
+
+	if left = sweepOf(t, store, plane, left); len(left) == 0 || store.standing() != 3 {
+		t.Fatalf("left is %v with %d of 3 marked, want the readable marked and the backlog kept", left, store.standing())
+	}
+
+	store.report.Unreadable = 0
+	if left = sweepOf(t, store, plane, left); len(left) > 0 {
+		t.Errorf("left is %v once every record was read, want none", left)
+	}
 }
 
 // A REPOSITORY THE PLANE COULD NOT ANSWER FOR PARTWAY IS UNFINISHED, NOT DONE (#2712), so the
@@ -299,7 +350,7 @@ func TestABacklogOutlivesAnAnswerThatCouldNotBeTold(t *testing.T) {
 		t.Error("a repository still refused at the next full pass keeps the sweeps marking")
 	}
 
-	// A NODE NOT YET REGISTERED ASKS NOTHING, which says nothing of the backlog either.
+	// A PLANE TOO OLD TO SAY IS ASKED NOTHING, which says nothing of the backlog either.
 	plane.errs, plane.version = nil, nodeapi.VersionClosedPullRequests-1
 	if left = sweepOf(t, store, plane, left); len(left) == 0 {
 		t.Error("a sweep that asked the plane nothing forgot the backlog")
@@ -338,7 +389,7 @@ func TestAFailedMarkingKeepsWhatWasLeft(t *testing.T) {
 }
 
 // A SWEEP ONLY ADDS MARKS (#2712), under a quota too: what it cannot judge, GitHub's list unread or
-// cut short or the node not registered, keeps its mark and leaves the backlog unfinished; and it takes
+// cut short or its plane too old to say, keeps its mark and leaves the backlog unfinished; and it takes
 // nothing for a quota, though the caches going would put the repository past it if counted.
 func TestASweepOnlyAddsMarks(t *testing.T) {
 	t.Parallel()
@@ -348,7 +399,7 @@ func TestASweepOnlyAddsMarks(t *testing.T) {
 		"cut short": func(p *closedPlane) {
 			p.answers = map[string]nodeapi.ClosedPullRequestsResponse{"acme/api": {AsOf: time.Now(), Numbers: []int64{5}}}
 		},
-		"not registered": func(p *closedPlane) { p.version = nodeapi.VersionClosedPullRequests - 1 },
+		"a plane too old to say": func(p *closedPlane) { p.version = nodeapi.VersionClosedPullRequests - 1 },
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()

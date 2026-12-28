@@ -143,19 +143,16 @@ func (o refQuotaOutcome) left(before []string) []string {
 // cacheEvictionEvery. It answers the scopes still to go on with.
 //
 // ONLY WITH ROOM IN THE POOL, as the pressure sweep last read it, since the next sweep waits for
-// this one to end; and never past when that one is due, since the marking's budget counts its holds
-// of the lock, not its waits for it.
+// this one to end; and for goOnLimit at most.
 func sweepPass(ctx context.Context, storage cacheEvictor, namespace string, closed closedPullsAsker,
 	retiring []string, log *slog.Logger,
 ) []string {
-	due := time.Now().Add(supersededSweepEvery)
-
 	room := sweepSuperseded(ctx, storage, log)
 	if len(retiring) == 0 || !room {
 		return retiring
 	}
 
-	ctx, cancel := context.WithDeadline(ctx, due)
+	ctx, cancel := context.WithTimeout(ctx, goOnLimit)
 	defer cancel()
 
 	ctx, ok := bindStore(ctx, storage, log)
@@ -166,15 +163,22 @@ func sweepPass(ctx context.Context, storage cacheEvictor, namespace string, clos
 	return goOnRetiring(ctx, storage, namespace, time.Now(), closed, retiring, log)
 }
 
+// goOnLimit is how long a sweep goes on with a full pass's marks, all told: the marking's own
+// budget counts its holds of the lock, not its waits for it, and a sweep that began late, behind a
+// long full pass, has the next one due already. Its budget and a half fit in it, measured under two
+// minutes with jobs asking for the lock (2026-12-28).
+const goOnLimit = 3 * time.Minute
+
 // goOnRetiring marks the caches of the closed pull requests of the scopes retiring, and answers
-// the scopes it did not finish: every one where it stopped or failed, and one whose list GitHub
-// could not tell or cut short.
+// the scopes it did not finish: every one where it stopped or failed or the index holds a record
+// it could not read, and one whose list GitHub could not tell or cut short.
 //
 // IT ONLY ADDS, unlike a full pass, which sets every mark. Each key it does not take is left as it
-// is, so what it cannot judge, or another node's pass marked, is never undone every ten minutes; and
-// it takes nothing for a quota, whose count would not know what an earlier pass has already taken.
-// The next full pass settles both. A key it takes that was used since keeps nothing marked, as the
-// store judges each again under the lock.
+// is, so what it cannot judge, or another node's pass marked, is never undone every ten minutes;
+// only a key whose removal is under way, its pointer gone, is finished by the store, as in every
+// pass. AND IT TAKES NOTHING FOR A QUOTA, whose count would not know what an earlier pass has
+// already taken. The next full pass settles both. A key used since is judged again by the store
+// under the lock, and not taken.
 func goOnRetiring(ctx context.Context, storage any, namespace string, now time.Time, closed closedPullsAsker,
 	retiring []string, log *slog.Logger,
 ) []string {
@@ -234,6 +238,11 @@ func goOnRetiring(ctx context.Context, storage any, namespace string, now time.T
 		scopes, marks, take = append(scopes, r.scope), append(marks, r.retire...), take+len(r.retire)
 	}
 
+	// A RECORD NOBODY COULD READ may be a key of any of them.
+	if report.Unreadable > 0 {
+		unfinished = retiring
+	}
+
 	// CUT OFF WHILE IT ASKED, it does not know of the scopes it never reached.
 	if ctx.Err() != nil {
 		return retiring
@@ -255,7 +264,7 @@ func goOnRetiring(ctx context.Context, storage any, namespace string, now time.T
 		if ctx.Err() == nil {
 			log.Warn("could not go on retiring closed pull requests' caches; will retry", "error", err)
 		} else {
-			log.Info("stopped retiring closed pull requests' caches as the next sweep is due; it goes on with them")
+			log.Info("stopped retiring closed pull requests' caches at the sweep's limit; the next sweep goes on")
 		}
 
 		return retiring
