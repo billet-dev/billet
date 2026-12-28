@@ -5,10 +5,12 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"log/slog"
 	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/billet-dev/billet/internal/alloc"
@@ -1521,7 +1523,7 @@ func TestACancelledJobThatNamesTheFailedLaunchsRunnerRanOnIt(t *testing.T) {
 	}
 }
 
-// custodyFirst answers a destroy by request with custody.
+// custodyFirst answers a destroy by request with custody, and counts them.
 type custodyFirst struct {
 	*failingLaunch
 	asked int
@@ -1533,15 +1535,15 @@ func (r *custodyFirst) Destroy(context.Context, int64) error {
 	return dispatch.ErrCustody
 }
 
-// A NODE THAT SAYS IT HOLDS THE MACHINE takes back that nothing runs, so a question that
-// outlives the answer ends the machine through the node that has it.
-func TestAQuestionThatOutlivesCustodyAsksTheHolder(t *testing.T) {
+// NOTHING ASKS A NODE BY THE REQUEST ALONE WHILE ITS QUESTION IS OPEN, a completion that names no
+// result included, which would end by the request without the lease's holder being asked. A node's
+// custody would then settle the runner's row, and the question would read that none registered and
+// give back the room of a machine its node still holds.
+func TestAnOpenQuestionIsNeverCompletedByItsRequestAlone(t *testing.T) {
 	t.Parallel()
 
 	f := newFailedLaunch(t, true, (*failedLaunch).unread)
-	if !f.l.isProvedGone(f.lease.ID) {
-		t.Fatal("the failed launch's machine is not taken for gone, so nothing below takes that back")
-	}
+	f.l.backgroundLaunches = true
 
 	failing, ok := f.l.runner.(*failingLaunch)
 	if !ok {
@@ -1549,22 +1551,144 @@ func TestAQuestionThatOutlivesCustodyAsksTheHolder(t *testing.T) {
 	}
 	r := &custodyFirst{failingLaunch: failing}
 	f.l.runner = r
-	f.readable(t)
 
-	// AN ATTEMPT ALREADY ON ITS WAY, which knows the request alone.
-	f.l.complete(t.Context(), dispatch.Job{RequestID: failedLaunchRequest})
-
-	if r.asked != 1 {
-		t.Fatalf("%d destroys were asked by the request, want the attempt's own", r.asked)
-	}
-	if f.l.isProvedGone(f.lease.ID) {
-		t.Fatal("a machine its node says it holds is still taken for gone")
+	job := dispatch.Job{RequestID: failedLaunchRequest, RunID: 101, JobID: "job-11", RunnerName: f.runner.name}
+	if !f.l.parkCompletion(t.Context(), job) {
+		t.Fatal("a completion with no result went past the open question")
 	}
 
 	f.settle(t)
+	f.stillHeld(t, "after a completion with no result")
 
-	if len(f.bound) == 0 || r.asked != 1 {
-		t.Errorf("asked %v of the holder and %d by request, want the holder alone", f.bound, r.asked)
+	if r.asked != 0 || len(f.bound) != 0 {
+		t.Fatalf("%d destroys by the request and %v of the holder, with the question still open", r.asked, f.bound)
+	}
+
+	f.readable(t)
+	f.settle(t)
+
+	if r.asked != 0 || len(f.bound) == 0 {
+		t.Errorf("%d destroys by the request and %v of the holder, want the holder alone", r.asked, f.bound)
+	}
+	f.settled(t)
+}
+
+// A FAILED LAUNCH FOUND RUNNING A JOB never takes the renewal from the request's newer lease.
+func TestABusyFailedLaunchLeavesTheRequestsNewerLeaseRenewed(t *testing.T) {
+	t.Parallel()
+
+	synctest.Test(t, func(t *testing.T) {
+		f := newLostLease(t)
+		newer := holdRunning(t, f.l, f.a, "billet-4vcpu-a", 8)
+
+		f.l.mu.Lock()
+		delete(f.l.running, 8)
+		f.l.running[7] = newer
+		f.l.confirmed[newer.ID] = time.Now()
+		f.l.mu.Unlock()
+
+		member, err := f.a.PoolRunnerByLease(t.Context(), f.lease.ID)
+		if err != nil {
+			t.Fatalf("read the older lease's runner: %v", err)
+		}
+		if err := f.l.keepBusyLaunch(t.Context(), member); err != nil {
+			t.Fatalf("keepBusyLaunch: %v", err)
+		}
+
+		// PAST ITS TTL, renewed all the while.
+		for range 4 {
+			time.Sleep(lostLeaseTTL / 2)
+			f.pass(t, t.Context())
+		}
+		if _, err := f.a.Reap(t.Context()); err != nil {
+			t.Fatalf("Reap: %v", err)
+		}
+
+		f.l.mu.Lock()
+		held := f.l.running[7]
+		f.l.mu.Unlock()
+		if held == nil || held.ID != newer.ID {
+			t.Fatalf("the request runs under %+v, want its newer lease", held)
+		}
+		if got, err := f.a.Lease(t.Context(), newer.ID); err != nil || got.Phase == alloc.PhaseQuarantine {
+			t.Fatalf("the newer lease = %+v, %v, want one still renewed", got, err)
+		}
+		f.untouched(t, "with a newer lease in its place")
+	})
+}
+
+// A RELEASE STILL OWED FOR ANOTHER LEASE of the request is not lost to a late failure's question.
+func TestAFailedLaunchDoesNotReplaceAnotherLeasesOwedRelease(t *testing.T) {
+	t.Parallel()
+
+	f := newFailedLaunch(t, true, (*failedLaunch).unread)
+	other := *f.lease
+	other.ID = strings.Repeat("0", 32)
+
+	owed := &pendingCleanup{job: dispatch.Job{RequestID: failedLaunchRequest}, lease: &other, releaseOnly: true}
+	f.l.mu.Lock()
+	delete(f.l.running, failedLaunchRequest)
+	f.l.cleanup[failedLaunchRequest] = owed
+	f.l.mu.Unlock()
+
+	f.l.parkFailedLaunch(dispatch.Job{RequestID: failedLaunchRequest}, f.lease)
+
+	f.l.mu.Lock()
+	defer f.l.mu.Unlock()
+
+	if got := f.l.cleanup[failedLaunchRequest]; got != owed || !got.releaseOnly || got.lease.ID != other.ID {
+		t.Fatalf("what is owed is now %+v, want the other lease's release", got)
+	}
+}
+
+// onLine runs a function when a line starting with what it waits for is logged.
+type onLine struct {
+	slog.Handler
+	line string
+	then func()
+}
+
+func (h onLine) Enabled(context.Context, slog.Level) bool { return true }
+
+func (h onLine) Handle(_ context.Context, r slog.Record) error {
+	if strings.HasPrefix(r.Message, h.line) {
+		h.then()
+	}
+
+	return nil
+}
+
+// A FAILED LAUNCH IS KNOWN AS ONE UNTIL ITS LEASE HAS LEFT THE RUNNING BOOK, or a heartbeat that
+// finds it lost in between counts it as a running job's.
+func TestAFailedLaunchIsKnownAsOneUntilItsLeaseIsLetGo(t *testing.T) {
+	t.Parallel()
+
+	f := newFailedLaunch(t, false, (*failedLaunch).unread)
+	f.readable(t)
+
+	f.l.mu.Lock()
+	delete(f.l.cleanup, failedLaunchRequest)
+	f.l.mu.Unlock()
+
+	seen := 0
+	f.l.log = slog.New(onLine{Handler: slog.DiscardHandler, line: "could not start the compute", then: func() {
+		seen++
+
+		f.l.mu.Lock()
+		held, gone := f.l.running[failedLaunchRequest] != nil, f.l.gone[f.lease.ID]
+		f.l.mu.Unlock()
+		if !held || !gone {
+			t.Errorf("held %t, known as failed %t, want both until it is let go", held, gone)
+		}
+	}})
+
+	if _, err := f.l.launchSettled(t.Context(), f.lease, dispatch.Job{RequestID: failedLaunchRequest},
+		errors.New("the node could not start it")); err != nil {
+		t.Fatal(err)
+	}
+
+	if seen != 1 {
+		t.Fatalf("the line was logged %d times, so this proves nothing", seen)
 	}
 	f.settled(t)
 }

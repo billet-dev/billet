@@ -685,7 +685,7 @@ func TestAForceUnderWayIsNoSilence(t *testing.T) {
 			f.l.silence.begin()
 			defer f.l.saySilence()
 
-			return f.l.renewed(f.lease, err, time.Now(), true)
+			return f.l.renewed(f.lease, err, time.Now(), !f.l.gone[f.lease.ID])
 		}
 
 		if got := answer(alloc.ErrForceRelease); got != renewalUnknown || f.said(saidSilent) != 0 {
@@ -715,6 +715,22 @@ func TestAForceUnderWayIsNoSilence(t *testing.T) {
 
 		if f.said(saidSilent) != 2 || f.said(saidBack) != 2 {
 			t.Fatalf("a refusal of a lately renewed lease left the silence open:\n%s", f.log)
+		}
+
+		// AND FOR ONE WHOSE MACHINE IS KNOWN TO BE GONE, which is no running job's.
+		f.l.mu.Lock()
+		f.l.confirmed[f.lease.ID] = time.Now().Add(-2 * lostLeaseTTL)
+		f.l.mu.Unlock()
+		answer(context.DeadlineExceeded)
+		f.l.provedGone(f.lease.ID)
+
+		f.l.mu.Lock()
+		f.l.confirmed[f.lease.ID] = time.Now()
+		f.l.mu.Unlock()
+		answer(alloc.ErrForceRelease)
+
+		if f.said(saidSilent) != 3 || f.said(saidBack) != 3 {
+			t.Fatalf("a refusal for a machine known gone left the silence open:\n%s", f.log)
 		}
 	})
 }

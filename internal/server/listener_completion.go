@@ -1063,11 +1063,6 @@ func (l *Listener) complete(ctx context.Context, job dispatch.Job) {
 			l.mu.Lock()
 			delete(l.running, job.RequestID)
 			delete(l.runningJobs, job.RequestID)
-			// A QUESTION THAT OUTLIVES THIS is asked of a machine its node now says it holds, so
-			// it is no longer taken for gone.
-			if entry := l.cleanup[job.RequestID]; entry != nil && entry.launchUnsettled && entry.lease != nil {
-				delete(l.gone, entry.lease.ID)
-			}
 			l.mu.Unlock()
 			if retired {
 				l.deleteCompletionCleanup(job)
