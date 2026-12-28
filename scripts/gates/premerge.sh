@@ -638,8 +638,10 @@ ledger_on_postgres() {
 	dsn="postgres://billet:billet@127.0.0.1:${hostport##*:}/billet?sslmode=disable"
 	say "internal/state, internal/alloc and internal/server against $name (127.0.0.1:${hostport##*:})"
 	env BILLET_TEST_POSTGRES_DSN="$dsn" ${nice_cmd[@]+"${nice_cmd[@]}"} go test -count=1 -timeout 35m ./internal/state/ || ok=1
+	# ABOVE WHAT A BUSY HOST MAKES OF IT: internal/alloc takes 14 to 17 minutes here, and was cut off
+	# at 20 with nothing hung, at a load of 23 to 26 on 16 cores (2026-12-28).
 	env BILLET_TEST_POSTGRES_DSN="$dsn" BILLET_TEST_LEDGER=postgres ${nice_cmd[@]+"${nice_cmd[@]}"} \
-		go test -count=1 -timeout 20m ./internal/alloc/ ./internal/server/ || ok=1
+		go test -count=1 -timeout 35m ./internal/alloc/ ./internal/server/ || ok=1
 	docker rm -f -v "$name" >/dev/null 2>&1 && pg_container=
 	return "$ok"
 }
