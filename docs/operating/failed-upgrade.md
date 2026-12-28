@@ -159,7 +159,14 @@ This is for a deployment with two control planes on one PostgreSQL ledger, where
 
 The way out is to remove the claim by hand. **In any other case that is dangerous: it lets a new upgrade start over one that was never finished.** The steps below check each thing that has to be true, and the last one removes nothing unless all of it still is. Do only these steps here, not the ones for the other cases, and don't abort the rollout. Use one root shell for all of them.
 
-1. **On the other control plane's host,** make sure it is serving: `systemctl is-active billet-server` says `active`, and jobs still start. Until you are done, it is the only one there is.
+1. **On the other control plane's host,** ask what its server is doing and which release it runs:
+
+   ```
+   systemctl show -p StatusText --value billet-server
+   /proc/$(systemctl show -p MainPID --value billet-server)/exe version
+   ```
+
+   The first must say `controller`, and the second must name the newer release. **If either says anything else, stop here:** the failed host may be the one that serves, and these steps would stop it.
 
 2. **On the failed host,** fix what made the upgrade fail.
 
@@ -183,7 +190,7 @@ The way out is to remove the claim by hand. **In any other case that is dangerou
      billet version | grep -q "^billet $OLD "
    }
    refused() {
-     journalctl -u billet-server --since "@$T" -o cat --no-pager |
+     [ -n "$SEEN" ] && journalctl -u billet-server --after-cursor "$SEEN" -o cat --no-pager |
      grep -E "older than the release that last served this ledger: it was last served by v?${NEW#v} .* this binary is v?${OLD#v}\." | tail -n 1 | grep .
    }
    stuck && echo "right: $R went back from $NEW to $OLD"
@@ -191,15 +198,25 @@ The way out is to remove the claim by hand. **In any other case that is dangerou
 
    It must print `right:`. **If it prints nothing, this is not that case. Leave the claim in place.**
 
-4. Let billet try once more to finish, and see why the server doesn't start. Stop the server first: systemd starts it again every few seconds, and only what this try logs counts:
+4. Let billet try once more to finish, and see why the server doesn't start. The server is stopped first, because systemd starts it again every few seconds and only what this try logs counts:
 
    ```
-   systemctl stop billet-server; sleep 2; T=$(date +%s)
+   SEEN=
+   ( exec 9<>/var/lib/billet/upgrades/transaction.lock && flock -n 9 && stuck && systemctl stop billet-server ) &&
+   SEEN=$(journalctl -n 1 -q -o cat --show-cursor | sed -n 's/^-- cursor: //p')
+   [ -n "$SEEN" ] && echo "stopped"
+   ```
+
+   It must print `stopped`. If it doesn't, another upgrade is at work or something has changed: start again at the first step.
+
+   ```
    pgbillet /usr/bin/billet host-upgrade --resume --config /etc/billet/billet.yaml
    refused
    ```
 
-   The resume must fail, and the last command must then print the server's own words, `this billet is older than the release that last served this ledger`, with both releases. **If the resume works, you are done: start the timer again. If it fails and nothing is printed, the server didn't start for another reason. Leave the claim in place and find that reason.**
+   The resume must fail, and the last command must then print the server's own words, `this billet is older than the release that last served this ledger`, with both releases.
+
+   **If nothing is printed, leave the claim in place** and run `billet host-upgrade --status --config /etc/billet/billet.yaml`. If it says `no upgrade has claimed this machine`, billet did finish going back, even if the resume reported the failed upgrade once more: this is now [case A](#a-it-failed-before-the-commit). Otherwise the server didn't start for another reason, and that is what to look for.
 
 5. Remove the claim and run the upgrade again. This takes the lock every upgrade on this host takes, and checks everything once more before it removes anything:
 
@@ -210,7 +227,7 @@ The way out is to remove the claim by hand. **In any other case that is dangerou
    systemctl start billet-upgrade.timer
    ```
 
-If this host also runs a node, its node may be stopped until that upgrade finishes. If the upgrade fails again, the timer stays stopped: start again at the second step.
+If this host also runs a node, its node may be stopped until that upgrade finishes. If the upgrade fails again, the timer stays stopped. Fix what failed and look at `--status` again. If it says `no upgrade has claimed this machine`, run only the last two commands again. If it says `reached rolled_back`, start again at the first step. If it says `reached committed`, this is [case B](#b-and-c-it-failed-after-the-commit).
 
 These steps are for Linux. They haven't been tried on a Mac, and these commands don't work there.
 
@@ -557,7 +574,7 @@ The handoff rows used test builds, because billet refuses `node.stop: handoff` o
 
 The steps for going back were run as they are printed here, except for recording the release, which used a local copy of the installer. The ones that replace a ledger were also run with the wrong old release named, with the ledger held open, and against another deployment's id: each stopped and left the ledger as it was. The quick way was pasted into a root shell over SSH and the connection cut at 30 different moments. The binary was always whole, and pasting the block again always finished the job.
 
-[The steps for a standby that cannot finish going back](#a-standby-that-cannot-finish-going-back) were run as printed on 2026-12-28, on two packaged control planes sharing one PostgreSQL 18 ledger and running no node, between two test builds of one commit. The standby then ran the new release and took over within seconds of the other one stopping. The same steps left the claim in place with the wrong old release named, with a server that a unit assertion kept from starting, with another process holding the upgrade lock, and with the claim changed to another upgrade's before the last step. A new release that also changed the ledger's schema was not tried: its server's log says something else, so the steps stop there.
+[The steps for a standby that cannot finish going back](#a-standby-that-cannot-finish-going-back) were run as printed on 2026-12-28, on two packaged control planes sharing one PostgreSQL 18 ledger and running no node, between two test builds of one commit. The standby then ran the new release and took over within seconds of the other one stopping. The same steps left the claim in place with the wrong old release named, with a server that a unit assertion kept from starting, with a masked server whose log still held an earlier refusal, with another process holding the upgrade lock before the server was stopped and again before the last step, and with the claim changed to another upgrade's. A new release that also changed the ledger's schema was not tried: its server's log says something else, so the steps stop there.
 
 **Not rehearsed:**
 
