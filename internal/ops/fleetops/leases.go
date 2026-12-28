@@ -314,6 +314,11 @@ func LeasesQuarantined(ctx context.Context, env cli.Env, args []string) error {
 	return nil
 }
 
+// beforeForcing is the page that says how to check, on each backend, that a job's machine
+// has ended.
+const beforeForcing = "https://billet.readthedocs.io/en/latest/operating/troubleshooting.html" +
+	"#before-you-force-a-release"
+
 // cmdLeasesRelease hands back capacity for compute an operator knows is gone.
 //
 // --force IS REQUIRED AND MEANS SOMETHING. Everything else that ends a
@@ -371,6 +376,11 @@ func cmdLeasesRelease(ctx context.Context, env cli.Env, args []string) error {
 		return fmt.Errorf("lease %s is not held; `billet leases` lists what is",
 			leaseID)
 	}
+
+	// SAID BEFORE IT ACTS, since --force is what every page tells an operator to type, and
+	// neither answer below says that a job may still be running there.
+	fmt.Fprintf(env.Stdout, "This ends no machine. If the job's machine is still running, a second job can be\n")
+	fmt.Fprintf(env.Stdout, "started in its room. How to check: %s\n\n", beforeForcing)
 
 	result, err := a.ForceRelease(ctx, leaseID)
 	if err != nil {
