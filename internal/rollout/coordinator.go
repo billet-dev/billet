@@ -622,7 +622,9 @@ func (c *Coordinator) settleNode(ctx context.Context, current *Rollout, n *Node,
 		return c.settleAtTarget(ctx, current, n, host)
 	}
 
-	if n.Phase == PhaseDraining {
+	// OR PARTWAY THROUGH THE WALK it came back by, where the control plane was replaced between
+	// two of its steps and the host went back to another release since: it is in flight still.
+	if inFlight, _ := tally([]Node{*n}); inFlight > 0 {
 		return c.settleDrainingHost(ctx, current, n, host)
 	}
 
@@ -706,13 +708,15 @@ func short(digest string) string {
 // cohort's only slot and never counting against the failure budget — so a single
 // failed host silently stops the whole rollout. A review found exactly that.
 //
+// NOR DOES A HOST THAT NAMES NO RELEASE: it may be the target.
+//
 // AN UNRECORDED EPOCH CONCLUDES NOTHING. A row written before the column existed
 // carries zero, and "I cannot tell" must not become "it rolled back" — that would
 // record a rollback about a host that is quietly getting on with its drain.
 func (c *Coordinator) settleDrainingHost(ctx context.Context, current *Rollout, n *Node,
 	host Host,
 ) error {
-	if n.DispatchEpoch == 0 || host.Epoch <= n.DispatchEpoch {
+	if n.DispatchEpoch == 0 || host.Epoch <= n.DispatchEpoch || host.Release == "" {
 		// STILL WORKING ON IT. The updater drains for as long as the work on that
 		// host takes, and nothing here bounds that.
 		return nil

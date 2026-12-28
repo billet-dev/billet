@@ -577,8 +577,12 @@ func (l *Listener) exchange(ctx context.Context, advertised int, reconcile bool)
 			if beside == nil {
 				beside = l.takeLaunchFailure()
 			}
-			if beside == nil && reconcile && l.observed != nil && !l.messageHeld() {
-				beside = l.reconcilePool(ctx, l.observed.TotalAssignedJobs)
+			if beside == nil && reconcile && !l.messageHeld() {
+				if l.observed != nil {
+					beside = l.reconcilePool(ctx, l.observed.TotalAssignedJobs)
+				} else {
+					beside = l.answerGapUncounted(ctx)
+				}
 				l.reportCapacity(ctx, nil, "")
 			}
 		}

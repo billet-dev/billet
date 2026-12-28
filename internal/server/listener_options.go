@@ -135,6 +135,13 @@ const (
 	defaultCloseGrace   = 30 * time.Second
 	defaultReleaseGrace = 30 * time.Second
 
+	// handoffCloseGrace bounds a handoff's session close, since every second of it is one
+	// the deployment has no control plane. A session still open when it ends is one GitHub
+	// expires, as after a crash. NOT SHORTER: the vendored client sends one target's
+	// closes one at a time, each measured at 0.2 to 0.5 s (2026-12-25), so the last of a
+	// target's tiers waits for all the others.
+	handoffCloseGrace = 10 * time.Second
+
 	// Longer than any real teardown and plainly finite, so the four budgets cannot
 	// sum past int64 and a watchdog always fires on a timescale an operator lives
 	// on. Deliberately does NOT bound the drain; see maxDrainGrace.
@@ -220,16 +227,26 @@ func WithHurrySignal(c <-chan struct{}) Option {
 //
 // SO AN UNSEALED STOP IS A RESTART, and it hands over the way a fenced
 // controller already does (abandon): the jobs keep running on their hosts and the
-// next process re-adopts them, the message session is left open so GitHub goes on
-// seeing the last advertisement and redelivers what it assigns to the successor
-// (measured, 2026-09-04), and capacity comes back when its leases stop being
-// renewed. Only the destroys this listener already owes, for jobs GitHub has
-// concluded, still run. A SEALED or UNREADABLE admission keeps the drain: an
-// operator who sealed asked for the deployment to stop taking work, and a stop
-// that cannot prove otherwise is not entitled to call itself a restart. Stopping a
-// deployment for good is sealing it first (`billet drain`, `local down`).
+// next process re-adopts them, and capacity comes back when its leases stop being
+// renewed. THE MESSAGE SESSION IS CLOSED, within handoffCloseGrace: GitHub refuses a
+// successor's session for 60 to 92 seconds while an abandoned one stands (measured,
+// 2026-09-04), and what it assigned stays the scale set's through a close and a reopen
+// ten seconds later, an unacknowledged message included (U10, 2026-12-25). AFTER SOME
+// MINUTES WITH NO SESSION IT IS NOT: GitHub holds the waiting jobs back until something
+// else happens in the organization (U11, 2026-12-26), which the next start sees to
+// (sessiongap.go, #2629). Only the destroys this listener already owes, for jobs GitHub
+// has concluded, still run. A SEALED or UNREADABLE admission keeps the drain: an
+// operator who sealed asked for the deployment to stop taking work, and a stop that
+// cannot prove otherwise is not entitled to call itself a restart. Stopping a deployment
+// for good is sealing it first (`billet drain`, `local down`).
 func WithRestartHandoff() Option {
 	return func(l *Listener) { l.restartHandoff = true }
+}
+
+// withStopAsked tells a listener whether its control plane was asked to stop, rather than stopped
+// by another tier's failure, which closes no session.
+func withStopAsked(asked func() bool) Option {
+	return func(l *Listener) { l.stopAsked = asked }
 }
 
 // WithLeadershipLostCheck supplies the question "has this process stopped being
