@@ -1219,6 +1219,14 @@ func TestACompletionThatNamesNoRunnerNameStillAsksItsNode(t *testing.T) {
 			if len(f.bound) == 0 || len(f.runner.destroyed) != 0 {
 				t.Errorf("asked %v of the holder and %v by request alone", f.bound, f.runner.destroyed)
 			}
+			if len(f.l.gone) != 0 {
+				t.Errorf("the machine of a job that ran is still taken for gone: %v", f.l.gone)
+			}
+
+			f.holder = nil
+			f.settle(t)
+			f.settled(t)
+			f.outcomes(t, alloc.PhaseDone)
 		})
 	}
 }
@@ -1228,22 +1236,39 @@ func TestACompletionThatNamesNoRunnerNameStillAsksItsNode(t *testing.T) {
 func TestACompletionDuringARetirementIsAskedOfItsNode(t *testing.T) {
 	t.Parallel()
 
-	f := newFailedLaunch(t, true, (*failedLaunch).unread)
-	f.readable(t)
-	f.holder = dispatch.ErrHolderUnavailable
-	f.l.registry = &completingRegistry{then: func() { f.completes(t, "job-11", "Succeeded") }}
-	f.settle(t)
+	for name, named := range map[string]bool{"by its name": true, "by its id": false} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
 
-	if _, err := f.a.Lease(t.Context(), f.lease.ID); err != nil {
-		t.Fatalf("the room was given back with the node away: %v", err)
-	}
-	if len(f.bound) == 0 || len(f.runner.destroyed) != 0 {
-		t.Errorf("asked %v of the holder and %v by request alone", f.bound, f.runner.destroyed)
-	}
+			f := newFailedLaunch(t, true, (*failedLaunch).unread)
+			f.readable(t)
+			f.holder = dispatch.ErrHolderUnavailable
+			f.l.backgroundLaunches = true
+			f.l.registry = &completingRegistry{then: func() {
+				job := dispatch.Job{RequestID: failedLaunchRequest, Result: "Succeeded", CompletionID: 5, RunnerID: 91}
+				if named {
+					job.RunnerID, job.RunnerName = 0, f.runner.name
+				}
+				if _, err := f.l.recordCompletion(t.Context(), job); err != nil {
+					t.Error(err)
+				}
+				f.l.parkCompletion(t.Context(), job)
+			}}
+			// THE ONE ATTEMPT THE COMPLETION ARRIVES IN, before any that takes it up.
+			f.l.attempt(t.Context(), dispatch.Job{RequestID: failedLaunchRequest})
 
-	f.holder = nil
-	f.settle(t)
-	f.settled(t)
+			if _, err := f.a.Lease(t.Context(), f.lease.ID); err != nil {
+				t.Fatalf("the room was given back with the node away: %v", err)
+			}
+			if len(f.bound) == 0 || len(f.runner.destroyed) != 0 {
+				t.Errorf("asked %v of the holder and %v by request alone", f.bound, f.runner.destroyed)
+			}
+
+			f.holder = nil
+			f.settle(t)
+			f.settled(t)
+		})
+	}
 }
 
 // A REQUEST IS REFUSED until its runner's row is settled too, which is found by the request.
@@ -1403,5 +1428,52 @@ func TestAnOlderAttemptsEndLeavesAFailedLaunchsQuestion(t *testing.T) {
 				t.Error("the runner's registration was never withdrawn")
 			}
 		})
+	}
+}
+
+// A LEASE THAT CANNOT BE READ is not one that is over, for a completion settling or being recorded.
+func TestACompletionWaitsForAFailedLaunchsLeaseToBeRead(t *testing.T) {
+	t.Parallel()
+
+	f := newFailedLaunch(t, true, (*failedLaunch).unread)
+	f.readable(t)
+	f.completes(t, "job-11", "Succeeded")
+	if err := f.exec(`ALTER TABLE leases RENAME TO leases_away`); err != nil {
+		t.Fatal(err)
+	}
+	f.settle(t)
+
+	later := f.l.cleanup[failedLaunchRequest].job
+	later.CompletionID++
+	if _, err := f.l.recordCompletion(t.Context(), later); err == nil {
+		t.Error("a completion was recorded without the node its lease names")
+	}
+	if err := f.exec(`ALTER TABLE leases_away RENAME TO leases`); err != nil {
+		t.Fatal(err)
+	}
+	if entry := f.l.cleanup[failedLaunchRequest]; entry == nil || !entry.launchUnsettled {
+		t.Fatalf("the question was closed on a lease nobody could read: %+v", entry)
+	}
+
+	f.settle(t)
+	f.settled(t)
+	if len(f.bound) != 1 {
+		t.Errorf("asked %v of the node that holds the machine, want it asked once", f.bound)
+	}
+}
+
+// A FORCE ENDS ONE STILL UNSETTLED, its lease renewed here or not.
+func TestAForceReachesAFailedLaunchStillUnsettled(t *testing.T) {
+	t.Parallel()
+
+	f := newFailedLaunch(t, false, (*failedLaunch).unread)
+	f.readable(t)
+	delete(f.l.running, failedLaunchRequest)
+
+	if done := f.l.destroyAll(t.Context(), true, map[int64]bool{failedLaunchRequest: true}); !done[failedLaunchRequest] {
+		t.Errorf("a force left it: %v", done)
+	}
+	if len(f.runner.destroyed)+len(f.bound) != 1 {
+		t.Errorf("asked %v and %v, want one destroy", f.runner.destroyed, f.bound)
 	}
 }
