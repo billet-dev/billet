@@ -33,6 +33,11 @@ type pendingCleanup struct {
 	// registeredNone means this lease's launch failed and the ledger said it had registered no
 	// runner, so a runner registered for its request is another lease's (settledRelease).
 	registeredNone bool
+	// launchUnsettled means a launch failed and the ledger could not say whether it had
+	// registered a runner, so nothing is known yet about what it is owed: it is asked again
+	// (retryFailedLaunch) before anything is destroyed or released. Its lease is the copy
+	// from before the launch, for asking only.
+	launchUnsettled bool
 	// inCustody means a node answered that it is holding this finished job's compute
 	// until it is gone. The answer is that PROCESS'S word and can end with it, so the
 	// completion is kept until the ledger says the lease ended (settleInCustody). In
@@ -306,6 +311,11 @@ func (l *Listener) attempt(ctx context.Context, job dispatch.Job) {
 		return
 	}
 
+	unanswered := entry.launchUnsettled && entry.job.Result == ""
+	if entry.launchUnsettled {
+		// THE COMPLETION THAT CAME SINCE THIS ATTEMPT WAS LISTED, if one did.
+		job = entry.job
+	}
 	l.destroying[job.RequestID] = true
 	l.mu.Unlock()
 
@@ -314,6 +324,12 @@ func (l *Listener) attempt(ctx context.Context, job dispatch.Job) {
 		delete(l.destroying, job.RequestID)
 		l.mu.Unlock()
 	}()
+
+	if unanswered {
+		l.retryFailedLaunch(ctx, entry, job.RequestID)
+
+		return
+	}
 
 	l.complete(ctx, job)
 }

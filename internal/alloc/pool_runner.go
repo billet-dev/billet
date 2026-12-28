@@ -473,14 +473,31 @@ func (a *Allocator) ReinstateBusyPoolRunner(ctx context.Context, leaseID string)
 
 // RetirePoolRunner claims one member for teardown.
 func (a *Allocator) RetirePoolRunner(ctx context.Context, leaseID string) error {
+	return a.claimPoolRunner(ctx, leaseID, func(ctx context.Context, q state.WriteOps) (sql.Result, error) {
+		return q.ClaimPoolRunnerForRetirement(ctx, ledgerdb.ClaimPoolRunnerForRetirementParams{
+			UpdatedAt: nowStamp(), LeaseID: leaseID})
+	})
+}
+
+// RetireIdlePoolRunner claims one member for teardown only while no job is known to have
+// started on it, and answers ErrConflict for one that is busy.
+func (a *Allocator) RetireIdlePoolRunner(ctx context.Context, leaseID string) error {
+	return a.claimPoolRunner(ctx, leaseID, func(ctx context.Context, q state.WriteOps) (sql.Result, error) {
+		return q.ClaimIdlePoolRunnerForRetirement(ctx, ledgerdb.ClaimIdlePoolRunnerForRetirementParams{
+			UpdatedAt: nowStamp(), LeaseID: leaseID})
+	})
+}
+
+// claimPoolRunner runs one claim, and answers nil for a member already claimed.
+func (a *Allocator) claimPoolRunner(
+	ctx context.Context,
+	leaseID string,
+	claim func(context.Context, state.WriteOps) (sql.Result, error),
+) error {
 	return a.db.Tx(ctx, func(tx *sql.Tx) error {
 		q := state.WriteQueries(tx)
 
-		res, err := q.ClaimPoolRunnerForRetirement(ctx,
-			ledgerdb.ClaimPoolRunnerForRetirementParams{
-				UpdatedAt: nowStamp(),
-				LeaseID:   leaseID,
-			})
+		res, err := claim(ctx, q)
 		if err != nil {
 			return err
 		}

@@ -828,6 +828,10 @@ func (l *Listener) retireMember(ctx context.Context, member alloc.PoolRunner, ou
 		// member is journaled busy with that job unknown and its delayed JobStarted
 		// binds it; left retiring, the JobStarted is refused and the claim retried
 		// against a runner mid-job on every message (#598).
+		if errors.Is(err, ErrRunnerBusy) {
+			// BEFORE ANYTHING IS WRITTEN DOWN, which can fail.
+			l.foundBusy(member.LeaseID)
+		}
 		if errors.Is(err, ErrRunnerBusy) && member.ActualRequestID == 0 {
 			if reinstateErr := l.alloc.ReinstateBusyPoolRunner(ctx, member.LeaseID); reinstateErr != nil {
 				l.log.Error("GitHub refused to remove an idle pool member because it is running a job, and "+
@@ -904,6 +908,15 @@ func (l *Listener) provedGone(leaseID string) {
 		l.gone = make(map[string]bool)
 	}
 	l.gone[leaseID] = true
+}
+
+// foundBusy takes back what a node said of a lease whose runner GitHub says is running a job: a
+// machine still taken for gone would never be ended through the node that holds it.
+func (l *Listener) foundBusy(leaseID string) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+
+	delete(l.gone, leaseID)
 }
 
 func (l *Listener) isProvedGone(leaseID string) bool {

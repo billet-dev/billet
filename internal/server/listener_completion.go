@@ -682,7 +682,10 @@ func (l *Listener) completionRelease(requestID int64) (*alloc.Lease, alloc.Phase
 	l.mu.Lock()
 	defer l.mu.Unlock()
 
-	if entry := l.cleanup[requestID]; entry != nil && entry.lease != nil {
+	entry, lease := l.cleanup[requestID], l.running[requestID]
+	// NOT A FAILED LAUNCH'S PARKED COPY while a newer one is held: it names no node, and a
+	// restart would destroy by what is recorded here.
+	if entry != nil && entry.lease != nil && (!entry.launchUnsettled || lease == nil) {
 		outcome := entry.outcome
 		if outcome == "" {
 			outcome = alloc.PhaseDone
@@ -690,7 +693,7 @@ func (l *Listener) completionRelease(requestID int64) (*alloc.Lease, alloc.Phase
 
 		return entry.lease, outcome, entry.releaseOnly
 	}
-	if lease := l.running[requestID]; lease != nil {
+	if lease != nil {
 		return lease, alloc.PhaseDone, false
 	}
 	if promise := l.acquiring[requestID]; promise != nil {
@@ -922,6 +925,10 @@ func (l *Listener) complete(ctx context.Context, job dispatch.Job) {
 	// tombstone. Repeating teardown here could address replacement compute if the
 	// source reused the request id after an acknowledgement failure.
 	if l.retryParkedRetirement(ctx, job) {
+		return
+	}
+
+	if l.completesFailedLaunch(ctx, job) {
 		return
 	}
 

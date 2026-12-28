@@ -210,6 +210,12 @@ func (l *Listener) heartbeatHeld(ctx context.Context) {
 		delete(l.runningJobs, id)
 		delete(l.confirmed, lease.ID)
 
+		// ONE PROVED GONE OWES NO DESTROY: its retirement releases this lease, or tries that
+		// again from its row, and a destroy would name a machine that no longer exists.
+		if l.gone[lease.ID] {
+			continue
+		}
+
 		if _, pending := l.cleanup[id]; !pending {
 			l.cleanup[id] = &pendingCleanup{job: dispatch.Job{RequestID: id}}
 		}

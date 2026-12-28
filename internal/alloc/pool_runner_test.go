@@ -430,3 +430,60 @@ func TestARefusedRetirementIsReinstatedAsABusyReservation(t *testing.T) {
 		t.Errorf("an unknown lease was reinstated: %v", err)
 	}
 }
+
+// A CLAIM OF AN IDLE RUNNER leaves a busy one alone, and answers for one already claimed as every
+// claim does.
+func TestAnIdleClaimLeavesABusyRunnerAlone(t *testing.T) {
+	t.Parallel()
+
+	for status, want := range map[string]struct {
+		after string
+		err   error
+	}{
+		PoolRunnerIdle:     {after: PoolRunnerRetiring},
+		PoolRunnerBusy:     {after: PoolRunnerBusy, err: ErrConflict},
+		PoolRunnerRetiring: {after: PoolRunnerRetiring},
+		PoolRunnerRetired:  {after: PoolRunnerRetired},
+	} {
+		t.Run(status, func(t *testing.T) {
+			t.Parallel()
+
+			a := newAllocator(t, Limits{MaxVCPU: 4, MaxMemory: 8 * config.GiB},
+				[]config.Tier{tier("linux", 2, 4*config.GiB)})
+			lease := reserve(t, a, "linux")
+			if err := a.RegisterPoolRunner(t.Context(), PoolRunner{LeaseID: lease.ID, Tier: "linux",
+				LaunchRequestID: 7, RunnerID: 71, RunnerName: "runner"}); err != nil {
+				t.Fatal(err)
+			}
+
+			var err error
+			switch status {
+			case PoolRunnerBusy:
+				_, err = a.StartPoolRunner(t.Context(), lease.ID, "linux", 71, "runner", 8, 9, "job", JobIdentity{})
+			case PoolRunnerRetiring:
+				err = a.RetirePoolRunner(t.Context(), lease.ID)
+			case PoolRunnerRetired:
+				err = a.SettlePoolRunner(t.Context(), "linux", 7)
+			}
+			if err != nil {
+				t.Fatalf("make it %s: %v", status, err)
+			}
+			if got, err := a.PoolRunnerByLease(t.Context(), lease.ID); err != nil || got.Status != status {
+				t.Fatalf("the runner is %q, %v, want %q first", got.Status, err, status)
+			}
+
+			if err := a.RetireIdlePoolRunner(t.Context(), lease.ID); !errors.Is(err, want.err) {
+				t.Errorf("the claim answered %v, want %v", err, want.err)
+			}
+			if got, err := a.PoolRunnerByLease(t.Context(), lease.ID); err != nil || got.Status != want.after {
+				t.Errorf("the runner is %q, %v, want %q", got.Status, err, want.after)
+			}
+		})
+	}
+
+	a := newAllocator(t, Limits{MaxVCPU: 4, MaxMemory: 8 * config.GiB},
+		[]config.Tier{tier("linux", 2, 4*config.GiB)})
+	if err := a.RetireIdlePoolRunner(t.Context(), "none"); !errors.Is(err, ErrLeaseNotFound) {
+		t.Errorf("a lease with no runner answers %v, want %v", err, ErrLeaseNotFound)
+	}
+}
