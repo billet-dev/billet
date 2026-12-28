@@ -114,9 +114,9 @@ func TestAJobHandedOverAgainGetsNoSecondMachine(t *testing.T) {
 		t.Errorf("the ledger keeps %v; want J, which no runner has taken", got)
 	}
 
-	said := st.lines.with(t, "not starting a second machine for an assigned job: a lease already started "+
-		"for it is still open, and its machine may be running the job; the job starts once that lease is "+
-		"over (billet leases held shows what holds one)")
+	said := st.lines.with(t, "not starting a machine for an assigned job: an open lease already has its "+
+		"request number, and that lease's machine may be running the job; it waits for that lease to be "+
+		"over, or for another runner of its tier (billet leases held shows what holds a lease)")
 	if len(said) != 1 || stringAttr(said[0], "open_lease") != st.first.ID ||
 		stringAttr(said[0], "lease") == "" || stringAttr(said[0], "lease") == st.first.ID ||
 		stringAttr(said[0], "open_lease_state") != string(alloc.PhaseAssigned) {
@@ -269,8 +269,8 @@ func TestARefusalWithoutACountSaysSoAndKeepsWhatWasKnown(t *testing.T) {
 				t.Errorf("launched %v; want nothing", st.launched)
 			}
 
-			said := st.lines.with(t, "not starting a second machine for an assigned job whose message "+
-				"carried no count of assigned jobs")
+			said := st.lines.with(t, "not starting a machine for an assigned job whose message carried "+
+				"no count of assigned jobs")
 			if len(said) != 1 || stringAttr(said[0], "open_lease") != st.first.ID ||
 				stringAttr(said[0], "lease") == "" || stringAttr(said[0], "lease") == st.first.ID {
 				t.Errorf("logged %v; want one line naming both leases, the open one %s", said, st.first.ID)
@@ -332,6 +332,11 @@ func TestTwoTargetsWithOneRequestNumberKeepTheirMachines(t *testing.T) {
 		t.Fatalf("the first organization launched %v on %+v; want request %d", ones.launched, first, request)
 	}
 
+	before, err := a.Lease(t.Context(), first.ID)
+	if err != nil {
+		t.Fatalf("read the first organization's lease: %v", err)
+	}
+
 	job := dispatch.Job{JobID: "J-two", RequestID: request, RunID: 2}
 	if err := two.handle(t.Context(), &Message{MessageID: 1, Statistics: &Statistics{TotalAssignedJobs: 1},
 		Assigned: []dispatch.Job{job}}); err != nil {
@@ -353,6 +358,11 @@ func TestTwoTargetsWithOneRequestNumberKeepTheirMachines(t *testing.T) {
 		t.Fatalf("the second organization's start: %v", err)
 	}
 
+	if bound, err := a.PoolRunnerByLease(t.Context(), runners[0].LeaseID); err != nil ||
+		bound.Status != alloc.PoolRunnerBusy || bound.JobID != "J-two" || bound.ActualRequestID != request {
+		t.Errorf("the second organization's runner is %+v (%v); want it busy with its job", bound, err)
+	}
+
 	job.Result = "succeeded"
 	if err := two.handle(t.Context(), &Message{MessageID: 3, Statistics: &Statistics{},
 		Completed: []dispatch.Job{job}}); err != nil {
@@ -365,7 +375,7 @@ func TestTwoTargetsWithOneRequestNumberKeepTheirMachines(t *testing.T) {
 	}
 
 	held, err := a.Lease(t.Context(), first.ID)
-	if err != nil || held.Phase == alloc.PhaseDone || held.Phase == alloc.PhaseFailed ||
+	if err != nil || held.Phase != before.Phase || held.Epoch != before.Epoch ||
 		held.RequestID != request || one.running[request] == nil || len(ones.destroyed) != 0 {
 		t.Errorf("the first organization's machine is %+v (%v), destroyed %v; want it untouched", held, err,
 			ones.destroyed)

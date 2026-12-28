@@ -152,15 +152,15 @@ func (l *Listener) assignResolved(ctx context.Context, entry resolvedJob, counte
 		}
 		l.sortHeld()
 
-		msg := "not starting a second machine for an assigned job: a lease already started for it is " +
-			"still open, and its machine may be running the job; the job starts once that lease is over " +
-			"(billet leases held shows what holds one)"
+		msg := "not starting a machine for an assigned job: an open lease already has its request number, " +
+			"and that lease's machine may be running the job; it waits for that lease to be over, or for " +
+			"another runner of its tier (billet leases held shows what holds a lease)"
 		if !counted {
 			// ONLY A COUNT STARTS IT LATER, and no message like this has been seen: said apart,
 			// so that one is noticed.
-			msg = "not starting a second machine for an assigned job whose message carried no count of " +
-				"assigned jobs: a lease already started for it is still open; once that lease is over, the " +
-				"job starts only when GitHub's count asks for a runner"
+			msg = "not starting a machine for an assigned job whose message carried no count of assigned " +
+				"jobs: an open lease already has its request number; once that lease is over, the job starts " +
+				"only when GitHub's count asks for a runner"
 		}
 
 		l.log.Warn(msg,
