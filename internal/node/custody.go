@@ -114,8 +114,9 @@ type custody struct {
 	// are always one process's.
 	overAskedAt  time.Time
 	overInstance string
-	// endInstance is the instance those two answers condemned. The decision is about that machine
-	// alone, so one of the same name under another id is not ended on it.
+	// endInstance is the instance those two answers, or a provider's notice that it will reclaim it,
+	// condemned. The decision is about that machine alone, so one of the same name under another id is
+	// not ended on it.
 	endInstance string
 
 	// asked is true once a teardown has been requested and not confirmed, so the
@@ -822,8 +823,8 @@ func (r *Runner) tendOne(ctx context.Context, c *custody) error {
 	// THE DECISION WAS ABOUT ANOTHER MACHINE. This one is kept and charged, and only two answers of its
 	// own end it. The phase stays a teardown: the ledger may already say so, and takes nothing back.
 	if c.endInstance != "" && inst.ID != c.endInstance {
-		r.log.Warn("the machine whose runner was over has been replaced by another of its name; keeping "+
-			"that one until its own runner is said to be over",
+		r.log.Warn("the machine this teardown was decided about has been replaced by another of its name; "+
+			"keeping that one until it is decided about itself",
 			"name", c.name, "lease", c.leaseID, "ended", c.endInstance, "instance", inst.ID)
 
 		c.discard, c.registrationRemoved, c.asked = false, false, false
