@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -334,6 +335,7 @@ func TestAFailedLaunchThatRegisteredARunnerIsRetiredOnceTheLedgerAnswers(t *test
 					f.registry.names, f.runner.destroyed, f.runner.name)
 			}
 			f.settled(t)
+			f.outcomes(t, alloc.PhaseFailed)
 		})
 	}
 }
@@ -377,6 +379,10 @@ func TestAFailedLaunchsReleaseThatDoesNotLandIsTriedAgain(t *testing.T) {
 			}
 			f.l.retryCleanup(t.Context())
 			f.l.attempts.Wait()
+			if len(f.bound) != 0 || len(f.runner.destroyed) != 0 || len(f.registry.names) != 0 {
+				t.Errorf("destroyed %v and %v and removed %v for a launch that started nothing",
+					f.bound, f.runner.destroyed, f.registry.names)
+			}
 			f.settled(t)
 			f.outcomes(t, alloc.PhaseFailed)
 			if completed && !f.completion(t).Retired {
@@ -403,6 +409,7 @@ func TestAFailedLaunchsRunnerThatCannotBeRetiredKeepsItsRoom(t *testing.T) {
 	}
 
 	// THE POOL'S JOURNAL HAS IT NOW, which skips a member the cleanup set still names.
+	f.l.backgroundLaunches = true
 	members, err := f.a.PoolRunners(t.Context(), f.l.tier)
 	if err != nil || len(members) != 1 || members[0].Status != alloc.PoolRunnerRetiring {
 		t.Fatalf("the pool's journal = %+v, %v, want the runner retiring", members, err)
@@ -426,8 +433,18 @@ func TestACompletionThatFindsAFailedLaunchUnsettledIsSettledWithIt(t *testing.T)
 			f := newFailedLaunch(t, registered, (*failedLaunch).unread)
 			f.completes(t, "", "Canceled")
 
+			// THE LEDGER STILL CANNOT ANSWER, which releases nothing and settles no completion.
+			f.settle(t)
+			f.stillHeld(t, "after a completion the ledger could not answer for")
+			if f.completion(t).Retired {
+				t.Fatal("the completion was settled on a question nobody had answered")
+			}
+
 			f.readable(t)
 			f.settle(t)
+			if len(f.bound) != 0 || (!registered && len(f.runner.destroyed) != 0) {
+				t.Errorf("destroyed %v and %v by a request with no machine", f.bound, f.runner.destroyed)
+			}
 
 			f.settled(t)
 			// NO JOB RAN, whichever way that was learned.
@@ -580,32 +597,61 @@ func TestAFailedLaunchsRunnerIsNotClaimedOnceItsJobStarts(t *testing.T) {
 	f.readable(t)
 
 	// THE START IS WRITTEN AND NOT COMMITTED while the question is read, and the claim waits for it.
-	var statuses []string
-	done := make(chan struct{})
-	if err := f.db.Tx(t.Context(), func(tx *sql.Tx) error {
-		if _, err := tx.ExecContext(t.Context(),
-			`UPDATE pool_runners SET status = 'busy', job_id = 'job-12'`); err != nil {
-			return err
+	// Repeated until the read did come first, which a claim that was made and refused proves.
+	for range 20 {
+		if err := f.exec(`UPDATE pool_runners SET status = 'idle', job_id = ''`); err != nil {
+			t.Fatal(err)
 		}
-		go func() {
-			defer close(done)
 
-			member, err := f.l.claimFailedLaunch(t.Context(), f.lease.ID)
-			statuses = append(statuses, fmt.Sprint(member.Status, " ", err))
-		}()
-		time.Sleep(300 * time.Millisecond)
+		refused := &refusedWrites{}
+		status, err := "", error(nil)
+		done := make(chan struct{})
+		if txErr := f.db.Tx(t.Context(), func(tx *sql.Tx) error {
+			if _, err := tx.ExecContext(t.Context(),
+				`UPDATE pool_runners SET status = 'busy', job_id = 'job-12'`); err != nil {
+				return err
+			}
+			go func() {
+				defer close(done)
 
-		return nil
-	}); err != nil {
-		t.Fatal(err)
+				var member alloc.PoolRunner
+				member, err = f.l.claimFailedLaunch(t.Context(), f.lease.ID)
+				status = member.Status
+			}()
+			time.Sleep(300 * time.Millisecond)
+			f.db.Observe(refused)
+
+			return nil
+		}); txErr != nil {
+			t.Fatal(txErr)
+		}
+		<-done
+
+		if err != nil || status != alloc.PoolRunnerBusy {
+			t.Fatalf("the claim answered %q, %v, want %q", status, err, alloc.PoolRunnerBusy)
+		}
+		if member, err := f.a.PoolRunnerByLease(t.Context(), f.lease.ID); err != nil ||
+			member.Status != alloc.PoolRunnerBusy {
+			t.Fatalf("the runner is %q, %v, want it left %q", member.Status, err, alloc.PoolRunnerBusy)
+		}
+		if refused.n.Load() > 0 {
+			return
+		}
 	}
-	<-done
 
-	if want := alloc.PoolRunnerBusy + " <nil>"; !slices.Equal(statuses, []string{want}) {
-		t.Errorf("the claim answered %v, want %q", statuses, want)
-	}
+	t.Fatal("no claim was ever made against a job that had started, so this proves nothing")
 }
 
+// refusedWrites counts the ledger's writes that were rolled back.
+type refusedWrites struct{ n atomic.Int32 }
+
+func (*refusedWrites) WriteWaited(time.Duration) {}
+func (*refusedWrites) WriteRetried()             {}
+func (r *refusedWrites) WriteHeld(_ time.Duration, committed bool) {
+	if !committed {
+		r.n.Add(1)
+	}
+}
 // GITHUB'S WORD THAT A RUNNER IS BUSY takes back the node's that its machine is gone, though the
 // ledger could not write it down.
 func TestABusyRunnersMachineIsNoLongerTakenForGone(t *testing.T) {
@@ -774,5 +820,205 @@ func TestAFailedLaunchParkedOverAnOwedCleanupKeepsBoth(t *testing.T) {
 				t.Error("the completion that was already owed is lost")
 			}
 		})
+	}
+}
+
+// A COMPLETION THAT CAME AFTER THE ATTEMPT WAS LISTED is asked about as one: the listed job carries no
+// result, and settled as it stands would destroy and release on an unanswered question.
+func TestAnAttemptListedBeforeItsCompletionStillAsks(t *testing.T) {
+	t.Parallel()
+
+	f := newFailedLaunch(t, true, (*failedLaunch).unread)
+	f.completes(t, "", "Canceled")
+
+	f.l.attempt(t.Context(), dispatch.Job{RequestID: failedLaunchRequest})
+
+	f.stillHeld(t, "after an attempt listed before the completion")
+	if len(f.bound) != 0 || len(f.runner.destroyed) != 0 {
+		t.Errorf("destroyed %v and %v on a question nobody had answered", f.bound, f.runner.destroyed)
+	}
+}
+
+// completingRegistry has GitHub's completion arrive while a removal is asked.
+type completingRegistry struct{ then func() }
+
+func (r *completingRegistry) RemoveRunner(context.Context, int64, string) (int64, error) {
+	if then := r.then; then != nil {
+		r.then = nil
+		then()
+	}
+
+	return 0, nil
+}
+
+func TestACompletionThatArrivesDuringTheQuestionIsSettled(t *testing.T) {
+	t.Parallel()
+
+	f := newFailedLaunch(t, true, (*failedLaunch).unread)
+	f.readable(t)
+	f.l.registry = &completingRegistry{then: func() { f.completes(t, "", "Canceled") }}
+	f.settle(t)
+
+	f.settled(t)
+	f.outcomes(t, alloc.PhaseFailed)
+	if !f.completion(t).Retired {
+		t.Error("the completion that arrived during the question is still owed")
+	}
+}
+
+// THE JOB IT WAS BOUGHT FOR WAS CANCELLED, and its runner ends as an idle one does: only once GitHub
+// says it runs no other job, and never archived as a job that ran unless one did.
+func TestACancelledFailedLaunchsRunnerWaitsForGitHub(t *testing.T) {
+	t.Parallel()
+
+	for name, busy := range map[string]bool{"GitHub cannot be asked": false, "GitHub says it is busy": true} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			f := newFailedLaunch(t, true, (*failedLaunch).unread)
+			f.readable(t)
+			want := alloc.PhaseFailed
+			if busy {
+				f.registry.busy = map[string]bool{f.runner.name: true}
+				want = alloc.PhaseDone
+			} else {
+				f.registry.err = errors.New("GitHub is unreachable")
+			}
+			f.completes(t, "", "Canceled")
+			f.settle(t)
+
+			if _, err := f.a.Lease(t.Context(), f.lease.ID); err != nil {
+				t.Fatalf("the room was given back before GitHub said the runner is free: %v", err)
+			}
+			if len(f.bound) != 0 || len(f.runner.destroyed) != 0 {
+				t.Fatalf("destroyed %v and %v before GitHub said the runner is free", f.bound, f.runner.destroyed)
+			}
+
+			f.registry.busy, f.registry.err = nil, nil
+			f.settle(t)
+			f.settled(t)
+			f.outcomes(t, want)
+			if !f.completion(t).Retired {
+				t.Error("the completion is still owed")
+			}
+		})
+	}
+}
+
+// A LEASE THIS LISTENER DROPPED is still named on the completion's record, or a restart would have
+// nothing to release.
+func TestACompletionAfterTheLeaseWasDroppedStillNamesIt(t *testing.T) {
+	t.Parallel()
+
+	f := newFailedLaunch(t, true, (*failedLaunch).unread)
+	f.l.mu.Lock()
+	delete(f.l.running, failedLaunchRequest)
+	f.l.mu.Unlock()
+	f.completes(t, "job-11", "Succeeded")
+
+	if got := f.completion(t); got.LeaseID != f.lease.ID {
+		t.Errorf("the completion is recorded for lease %q, want %q", got.LeaseID, f.lease.ID)
+	}
+}
+
+// A LEASE THAT IS OVER HAS NO MACHINE, though its runner's row is left: nothing is asked by a request
+// that may have been given out again.
+func TestACompletionOfAFailedLaunchWhoseLeaseIsOverDestroysNothing(t *testing.T) {
+	t.Parallel()
+
+	f := newFailedLaunch(t, true, (*failedLaunch).unread)
+	f.readable(t)
+	f.started(t, failedLaunchRequest, "job-11")
+	if err := f.a.Release(t.Context(), f.lease.ID, f.lease.Epoch, alloc.PhaseDone); err != nil {
+		t.Fatal(err)
+	}
+	f.completes(t, "job-11", "Succeeded")
+	f.settle(t)
+
+	if len(f.bound) != 0 || len(f.runner.destroyed) != 0 {
+		t.Errorf("destroyed %v and %v for a lease that is over", f.bound, f.runner.destroyed)
+	}
+	f.settled(t)
+	if !f.completion(t).Retired {
+		t.Error("the completion is still owed")
+	}
+}
+
+// AN ANSWER THAT NOTHING WAS REGISTERED settles no runner, though one is on record for the same request:
+// it is another lease's, and marked retired its node would be told to end it.
+func TestAnAnsweredFailedLaunchLeavesAnotherLeasesRunnerAlone(t *testing.T) {
+	t.Parallel()
+
+	f := newFailedLaunch(t, false, (*failedLaunch).unread)
+	f.readable(t)
+
+	// ITS LEASE IS OVER and its row is kept, as after a completion GitHub has not acknowledged.
+	const other = "another-lease"
+	if err := f.a.RegisterPoolRunner(t.Context(), alloc.PoolRunner{LeaseID: other, Tier: f.l.tier,
+		LaunchRequestID: failedLaunchRequest, RunnerName: "another"}); err != nil {
+		t.Fatalf("RegisterPoolRunner: %v", err)
+	}
+	f.settle(t)
+
+	f.settled(t)
+	if got, err := f.a.PoolRunnerByLease(t.Context(), other); err != nil || got.Status != alloc.PoolRunnerIdle {
+		t.Errorf("another lease's runner is %q, %v, want it untouched", got.Status, err)
+	}
+}
+
+func TestOnlyAListenersOwnPhasesAreRenewedHere(t *testing.T) {
+	t.Parallel()
+
+	for phase, want := range map[alloc.Phase]bool{
+		alloc.PhaseAssigned: true, alloc.PhaseLaunching: true, alloc.PhaseOnline: true, alloc.PhaseBusy: true,
+		alloc.PhaseCustody: false, alloc.PhaseTeardown: false, alloc.PhaseQuarantine: false,
+		alloc.PhaseDone: false, alloc.PhaseFailed: false,
+	} {
+		if got := renewableHere(phase); got != want {
+			t.Errorf("a lease in %s is renewed here: %v, want %v", phase, got, want)
+		}
+	}
+}
+
+// A QUESTION THE LEDGER GOES ON NOT ANSWERING is asked less and less often.
+func TestAnUnansweredFailedLaunchBacksOff(t *testing.T) {
+	t.Parallel()
+
+	for name, completed := range map[string]bool{"the question": false, "its completion": true} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			f := newFailedLaunch(t, false, (*failedLaunch).unread)
+			f.l.retryFirst, f.l.retryMax = time.Hour, 4*time.Hour
+			if completed {
+				f.completes(t, "", "Canceled")
+			}
+
+			for _, want := range []time.Duration{time.Hour, 2 * time.Hour, 4 * time.Hour, 4 * time.Hour} {
+				f.l.attempt(t.Context(), dispatch.Job{RequestID: failedLaunchRequest})
+				if entry := f.l.cleanup[failedLaunchRequest]; entry == nil || entry.wait != want {
+					t.Fatalf("the next question waits as %+v, want %s", entry, want)
+				}
+			}
+		})
+	}
+}
+
+func TestAFailedLaunchIsArchivedByWhetherAJobStarted(t *testing.T) {
+	t.Parallel()
+
+	for name, tc := range map[string]struct {
+		member alloc.PoolRunner
+		want   alloc.Phase
+	}{
+		"nothing":      {alloc.PoolRunner{Status: alloc.PoolRunnerRetiring}, alloc.PhaseFailed},
+		"a request":    {alloc.PoolRunner{Status: alloc.PoolRunnerRetiring, ActualRequestID: 1}, alloc.PhaseDone},
+		"a run":        {alloc.PoolRunner{Status: alloc.PoolRunnerRetiring, RunID: 1}, alloc.PhaseDone},
+		"a job":        {alloc.PoolRunner{Status: alloc.PoolRunnerRetiring, JobID: "job"}, alloc.PhaseDone},
+		"GitHub alone": {alloc.PoolRunner{Status: alloc.PoolRunnerBusy}, alloc.PhaseDone},
+	} {
+		if got := failedLaunchOutcome(tc.member); got != tc.want {
+			t.Errorf("%s: archived as %s, want %s", name, got, tc.want)
+		}
 	}
 }
