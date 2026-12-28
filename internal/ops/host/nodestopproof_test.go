@@ -67,6 +67,12 @@ esac
 	writeFile(t, h.state, runningUnit, 0o644)
 	writeFile(t, h.after, after, 0o644)
 
+	// ITS OWN DRAIN REQUEST: every `local down` test before it leaves one in the test binary's.
+	prev := nodeDrainRequestFile
+	nodeDrainRequestFile = filepath.Join(dir, "billet-node-drain")
+
+	t.Cleanup(func() { nodeDrainRequestFile = prev })
+
 	insp := lifeops.NewInspector(lifeops.WithSystemctl(systemctl))
 	cfg := &config.Config{Node: &config.NodeConfig{StateDir: h.stateDir, Provider: config.ProviderDocker}}
 	h.host = &systemdHost{ledgerHost: ledgerHost{env: processEnv(), cfg: cfg}, inspect: insp,
