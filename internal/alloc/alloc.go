@@ -3610,8 +3610,8 @@ func (a *Allocator) ActiveRunnerLeases(ctx context.Context, tier string) (int, e
 // ServingRunners is what serves a tier's scale set, counted in one snapshot.
 type ServingRunners struct {
 	// Serving is the tier's own runners that serve its set: ActiveRunnerLeases less the pool
-	// members being retired with no job (#1199) and those the node plane recorded to a set the
-	// tier no longer serves (#2376). What a count of the tier's demand is made from.
+	// members being retired with no job (#1199) and those the node plane recorded to a set, or a
+	// GitHub target, the tier no longer serves (#2376, #2666). What a count of the tier's demand is made from.
 	Serving int
 	// Borrowed is other tiers' runners recorded to this tier's set since a runs_on swap (#2376),
 	// which GitHub routes its work to. Their closes move their own tiers' release generations, not
@@ -3620,8 +3620,8 @@ type ServingRunners struct {
 	// Releases is the tier's release generation, the one a count of its demand is valid at, which
 	// a drain compares with the current one.
 	Releases int64
-	// Elsewhere is how many of the tier's runners the node plane recorded to a set it no longer
-	// serves, which Serving leaves out; more than none says there are some to retire.
+	// Elsewhere is how many of the tier's runners the node plane recorded to a set or a target it no
+	// longer serves, which Serving leaves out; more than none says there are some to retire.
 	Elsewhere int
 }
 

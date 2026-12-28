@@ -399,29 +399,267 @@ func TestATierRetiresItsIdleRunnerOfTheSetItLeft(t *testing.T) {
 	}
 }
 
-// AND A BUSY ONE FINISHES ITS JOB, WHILE ITS TIER BUYS FOR ITS NEW SET (#2376): a runner of the set the
-// tier left serves none of the new set's work, so it does not hold back a purchase for it (#1199's
-// shape), and it is not retired under its job.
-func TestASwappedTierBuysForItsNewSetBesideItsBusyRunnerOfTheOld(t *testing.T) {
+// A TIER MOVED TO ANOTHER TARGET RETIRES ITS IDLE RUNNER OF THE OLD ONE (#2666), whose set may have the
+// new set's own number, or none recorded: counted as serving, it left the new target's job waiting.
+// One the ledger puts on this target, however it is spelled, or on none, stays.
+func TestATierRetiresItsIdleRunnerOfTheTargetItLeft(t *testing.T) {
 	t.Parallel()
 
-	st := stageSwap(t)
-	st.bind(t)
+	for name, tc := range map[string]struct {
+		set   int64
+		owner string
+		left  bool
+	}{
+		"the same number on the old target": {set: setY, owner: "old-org", left: true},
+		"no set recorded on the old target": {owner: "old-org", left: true},
+		"this target spelled otherwise":     {set: setY, owner: "New-Org"},
+		"no target recorded":                {set: setY},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
 
-	if err := st.after.reconcilePool(t.Context(), 1); err != nil {
-		t.Fatalf("tier A's reconcile on set Y: %v", err)
+			st := stageSwapAs(t, tc.set, tc.owner, "", setX)
+			WithGitHubTarget("new-org")(st.after)
+
+			// AS THE NODE PLANE RECORDS IT, on the pool's row beside the lease.
+			if err := st.a.RegisterPoolRunner(t.Context(), alloc.PoolRunner{LeaseID: st.runner.LeaseID, Tier: swapA,
+				LaunchRequestID: st.runner.LaunchRequestID, RunnerName: st.runner.RunnerName,
+				GitHubTarget: tc.owner}); err != nil {
+				t.Fatal(err)
+			}
+
+			here, there := &targetRegistry{}, &targetRegistry{}
+			WithRunnerRegistry(here)(st.after)
+			withRegistries(func(path string) RunnerRegistry {
+				if path == tc.owner {
+					return there
+				}
+
+				return nil
+			})(st.after)
+
+			if err := st.after.reconcilePool(t.Context(), 1); err != nil {
+				t.Fatalf("the moved tier's reconcile: %v", err)
+			}
+
+			st.after.waitForLaunches(t)
+
+			runners, err := st.a.PoolRunners(t.Context(), swapA)
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			bought := slices.ContainsFunc(runners, func(r alloc.PoolRunner) bool { return r.LeaseID != st.runner.LeaseID })
+			member, err := st.a.PoolRunnerByName(t.Context(), st.runner.RunnerName)
+
+			if retired := errors.Is(err, alloc.ErrLeaseNotFound); bought != tc.left || retired != tc.left {
+				t.Errorf("bought %t and retired %t (%v), want both %t", bought, retired, err, tc.left)
+			}
+
+			if !tc.left && (err != nil || member.Status != alloc.PoolRunnerIdle) {
+				t.Errorf("the runner that serves the tier is %+v, %v; want it idle", member, err)
+			}
+
+			// WITHDRAWN WHERE IT IS REGISTERED, never from the target the tier serves now.
+			if (there.asked > 0) != tc.left || here.asked != 0 {
+				t.Errorf("asked its old target %d times and the new %d", there.asked, here.asked)
+			}
+		})
+	}
+}
+
+// record puts a runner's lease on set under owner, as the node plane does once it is minted.
+func (st *swapStage) record(t *testing.T, leaseID string, set int64, owner string) {
+	t.Helper()
+
+	lease, err := st.a.Lease(t.Context(), leaseID)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if err := st.a.RecordLeaseGitHubTarget(t.Context(), lease.ID, lease.Epoch, owner); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := st.a.RecordLeaseScaleSet(t.Context(), lease.ID, lease.Epoch, set); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// AND ONLY THAT ONE: an idle runner recorded on the target the tier serves now is looked at in the
+// same pass, and stays.
+func TestAMovedTierRetiresNoneOfItsNewTargetsIdleRunners(t *testing.T) {
+	t.Parallel()
+
+	st := stageSwapAs(t, setY, "old-org", "", setX)
+
+	// BOUGHT BEFORE THE LISTENER NAMES ITS TARGET, so both are there when the pass begins.
+	if err := st.after.reconcilePool(t.Context(), 2); err != nil {
+		t.Fatal(err)
 	}
 
 	st.after.waitForLaunches(t)
 
 	runners, err := st.a.PoolRunners(t.Context(), swapA)
 	if err != nil || len(runners) != 2 {
-		t.Fatalf("tier A's pool is %+v, %v; want its busy runner of set X and one bought for set Y", runners, err)
+		t.Fatalf("tier A's pool is %+v, %v; want two idle runners", runners, err)
 	}
 
-	member, err := st.a.PoolRunnerByName(t.Context(), st.runner.RunnerName)
-	if err != nil || member.Status != alloc.PoolRunnerBusy {
-		t.Fatalf("tier A's busy runner of set X is %+v, %v; want it left to finish its job", member, err)
+	serving := runners[0]
+	if serving.LeaseID == st.runner.LeaseID {
+		serving = runners[1]
+	}
+
+	st.record(t, serving.LeaseID, setY, "New-Org")
+	WithGitHubTarget("new-org")(st.after)
+
+	here, there := &targetRegistry{}, &targetRegistry{}
+	WithRunnerRegistry(here)(st.after)
+	withRegistries(func(path string) RunnerRegistry {
+		if path == "old-org" {
+			return there
+		}
+
+		return nil
+	})(st.after)
+
+	if err := st.after.reconcilePool(t.Context(), 1); err != nil {
+		t.Fatal(err)
+	}
+
+	st.after.waitForLaunches(t)
+
+	if member, err := st.a.PoolRunnerByName(t.Context(), st.runner.RunnerName); !errors.Is(err, alloc.ErrLeaseNotFound) {
+		t.Errorf("the old target's idle runner is %+v, %v; want it retired and forgotten", member, err)
+	}
+
+	if member, err := st.a.PoolRunnerByName(t.Context(), serving.RunnerName); err != nil ||
+		member.Status != alloc.PoolRunnerIdle {
+		t.Errorf("this target's idle runner is %+v, %v; want it idle", member, err)
+	}
+
+	if here.asked != 0 || there.asked != 1 {
+		t.Errorf("asked this target %d times and the old one %d, want 0 and 1", here.asked, there.asked)
+	}
+}
+
+// EVERY COUNT THE LISTENER MAKES OF WHAT SERVES IT leaves the old target's busy runner out: the one
+// after a launch, the one a retirement asks for, and the one an assignment is bought against. A drain
+// reads the first two, and would take a waiting job for one that runs.
+func TestAMovedTiersDemandCountsNoneOfItsOldTargetsRunners(t *testing.T) {
+	t.Parallel()
+
+	const desired = 6
+
+	st := stageSwapAs(t, setY, "old-org", "", setX)
+	WithGitHubTarget("new-org")(st.after)
+	st.bind(t)
+
+	waiting := func() int {
+		st.after.mu.Lock()
+		defer st.after.mu.Unlock()
+
+		if !st.after.demandKnown {
+			t.Error("the tier's demand is unknown")
+		}
+
+		return st.after.waitingFor
+	}
+
+	if err := st.after.reconcilePool(t.Context(), desired); err != nil {
+		t.Fatal(err)
+	}
+
+	published := waiting()
+
+	st.after.waitForLaunches(t)
+
+	runners, err := st.a.PoolRunners(t.Context(), swapA)
+	if err != nil || len(runners) < 2 || len(runners) > desired {
+		t.Fatalf("tier A's pool is %+v, %v; want its busy runner, some bought, and demand left", runners, err)
+	}
+
+	bought := len(runners) - 1
+
+	if published != desired-bought {
+		t.Errorf("published %d waiting after buying %d of %d", published, bought, desired)
+	}
+
+	st.after.recountDemand(t.Context(), desired)
+
+	if again := waiting(); again != desired-bought {
+		t.Errorf("recounted %d waiting beside %d of %d", again, bought, desired)
+	}
+
+	if active, err := st.after.activePoolMembers(t.Context()); err != nil || active != bought {
+		t.Errorf("an assignment is bought against %d runners, %v; want %d", active, err, bought)
+	}
+}
+
+// A RUNNER THAT SERVES THE TIER IS NOT RETIRED beside one that does not: what was not recorded, on
+// either side, or is only spelled another way, says nothing.
+func TestARunnerLeftItsTiersSetOnlyOnWhatIsRecorded(t *testing.T) {
+	t.Parallel()
+
+	for name, tc := range map[string]struct {
+		target string
+		reg    alloc.LeaseRegistration
+		left   bool
+	}{
+		"nothing recorded":            {target: "acme"},
+		"this set of this target":     {target: "acme", reg: alloc.LeaseRegistration{ScaleSetID: setY, Owner: "acme"}},
+		"its target spelled another":  {target: "acme", reg: alloc.LeaseRegistration{ScaleSetID: setY, Owner: "Acme"}},
+		"its target not recorded":     {target: "acme", reg: alloc.LeaseRegistration{ScaleSetID: setY}},
+		"a tier that names no target": {reg: alloc.LeaseRegistration{ScaleSetID: setY, Owner: "acme"}},
+		"another set":                 {target: "acme", reg: alloc.LeaseRegistration{ScaleSetID: setX, Owner: "acme"}, left: true},
+		"this number elsewhere":       {target: "acme", reg: alloc.LeaseRegistration{ScaleSetID: setY, Owner: "old"}, left: true},
+		"no set, elsewhere":           {target: "acme", reg: alloc.LeaseRegistration{Owner: "old"}, left: true},
+	} {
+		if got := (&Listener{scaleSetID: setY, githubTarget: tc.target}).leftSet(tc.reg); got != tc.left {
+			t.Errorf("%s: left is %t, want %t", name, got, tc.left)
+		}
+	}
+}
+
+// AND A BUSY ONE FINISHES ITS JOB, WHILE ITS TIER BUYS FOR ITS NEW SET (#2376): a runner of the set the
+// tier left serves none of the new set's work, so it does not hold back a purchase for it (#1199's
+// shape), and it is not retired under its job.
+func TestASwappedTierBuysForItsNewSetBesideItsBusyRunnerOfTheOld(t *testing.T) {
+	t.Parallel()
+
+	for name, stage := range map[string]func(t *testing.T) *swapStage{
+		"of another set": stageSwap,
+		"of this number on the target it left": func(t *testing.T) *swapStage {
+			t.Helper()
+
+			st := stageSwapAs(t, setY, "old-org", "", setX)
+			WithGitHubTarget("new-org")(st.after)
+
+			return st
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			st := stage(t)
+			st.bind(t)
+
+			if err := st.after.reconcilePool(t.Context(), 1); err != nil {
+				t.Fatalf("tier A's reconcile on set Y: %v", err)
+			}
+
+			st.after.waitForLaunches(t)
+
+			runners, err := st.a.PoolRunners(t.Context(), swapA)
+			if err != nil || len(runners) != 2 {
+				t.Fatalf("tier A's pool is %+v, %v; want its busy runner and one bought for set Y", runners, err)
+			}
+
+			member, err := st.a.PoolRunnerByName(t.Context(), st.runner.RunnerName)
+			if err != nil || member.Status != alloc.PoolRunnerBusy {
+				t.Fatalf("tier A's busy runner is %+v, %v; want it left to finish its job", member, err)
+			}
+		})
 	}
 }
 
