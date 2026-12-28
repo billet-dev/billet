@@ -448,7 +448,7 @@ func (q *Queries) ListCordonedNodes(ctx context.Context) ([]ListCordonedNodesRow
 }
 
 const listFleetHosts = `-- name: ListFleetHosts :many
-SELECT n.name, n.provider, n.site, n.live, n.total_vcpu, n.total_memory, n.cordoned_at,
+SELECT n.name, n.provider, n.site, n.live, n.total_vcpu, n.total_memory, n.cordoned_at, n.cold_runners,
        CAST(COALESCE(c.vcpu, 0) AS BIGINT) AS charged_vcpu,
        CAST(COALESCE(c.memory, 0) AS BIGINT) AS charged_memory,
        CAST(COALESCE(c.job_leases, 0) AS BIGINT) AS job_leases,
@@ -477,6 +477,7 @@ type ListFleetHostsRow struct {
 	TotalVcpu     int64
 	TotalMemory   int64
 	CordonedAt    string
+	ColdRunners   int64
 	ChargedVcpu   int64
 	ChargedMemory int64
 	JobLeases     int64
@@ -509,6 +510,7 @@ func (q *Queries) ListFleetHosts(ctx context.Context) ([]ListFleetHostsRow, erro
 			&i.TotalVcpu,
 			&i.TotalMemory,
 			&i.CordonedAt,
+			&i.ColdRunners,
 			&i.ChargedVcpu,
 			&i.ChargedMemory,
 			&i.JobLeases,
@@ -1213,6 +1215,19 @@ func (q *Queries) ReadNodeCapacity(ctx context.Context, name string) (ReadNodeCa
 	var i ReadNodeCapacityRow
 	err := row.Scan(&i.TotalVcpu, &i.TotalMemory, &i.Ec2Shapes)
 	return i, err
+}
+
+const readNodeColdRunners = `-- name: ReadNodeColdRunners :one
+SELECT cold_runners FROM nodes WHERE name = $1
+`
+
+// Whether one host's newest registration said it can start no runner from a snapshot (#2498),
+// placeable now or not: a launch placed on it before it was drained is still delivered to it.
+func (q *Queries) ReadNodeColdRunners(ctx context.Context, name string) (int64, error) {
+	row := q.db.QueryRowContext(ctx, readNodeColdRunners, name)
+	var cold_runners int64
+	err := row.Scan(&cold_runners)
+	return cold_runners, err
 }
 
 const readNodeCordon = `-- name: ReadNodeCordon :one

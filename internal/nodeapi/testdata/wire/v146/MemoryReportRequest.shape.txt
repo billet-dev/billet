@@ -1,0 +1,8 @@
+MemoryReportRequest.available_bytes int64
+MemoryReportRequest.full_pressure float64
+MemoryReportRequest.running_leases tag omitempty
+MemoryReportRequest.running_leases slice
+MemoryReportRequest.running_leases[] string
+MemoryReportRequest.adopted_memory tag omitempty
+MemoryReportRequest.adopted_memory map string
+MemoryReportRequest.adopted_memory{} int64

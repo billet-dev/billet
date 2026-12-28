@@ -282,7 +282,7 @@ SELECT c.node,
 -- engine wherever it is read: a decommission between two reads would show a host with no
 -- capacity that no committed state described (a View's reads are one snapshot, #1098, and
 -- a write transaction's on PostgreSQL are READ COMMITTED).
-SELECT n.name, n.provider, n.site, n.live, n.total_vcpu, n.total_memory, n.cordoned_at,
+SELECT n.name, n.provider, n.site, n.live, n.total_vcpu, n.total_memory, n.cordoned_at, n.cold_runners,
        CAST(COALESCE(c.vcpu, 0) AS BIGINT) AS charged_vcpu,
        CAST(COALESCE(c.memory, 0) AS BIGINT) AS charged_memory,
        CAST(COALESCE(c.job_leases, 0) AS BIGINT) AS job_leases,
@@ -335,6 +335,11 @@ SELECT l.target_node, l.vcpu, l.memory, n.live
 -- acceptable backends include what the machine itself said it runs; a firecracker
 -- lease cannot run on a Tart host whatever the config says.
 SELECT provider FROM nodes WHERE name = @name;
+
+-- name: ReadNodeColdRunners :one
+-- Whether one host's newest registration said it can start no runner from a snapshot (#2498),
+-- placeable now or not: a launch placed on it before it was drained is still delivered to it.
+SELECT cold_runners FROM nodes WHERE name = @name;
 
 -- name: ReadNodeCapacity :one
 -- What one host has, and the shapes it can buy.

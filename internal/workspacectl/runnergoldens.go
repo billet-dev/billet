@@ -473,8 +473,8 @@ func (r *RunnerGoldens) unrestorable(ctx context.Context, t *config.Tier, g *wor
 //
 // A holder on another store than g's restores it no more, its launches delivered without it, nor does one of another
 // fingerprint; one that names no store, or whose fingerprint is not recorded, is could-not-tell and keeps g. A holder
-// below g's wire (nodeapi.RunnerGoldenWire), or too small for one of the tier's runners, restores neither g nor what
-// replaces it, whatever else is recorded of it:
+// below g's wire (nodeapi.RunnerGoldenWire), too small for one of the tier's runners, or that said it starts every
+// runner cold (#2498), restores neither g nor what replaces it, whatever else is recorded of it:
 // where that is all that holds g, a replacement mends only where a host at the wire could build one and g never
 // reaches it, being in another store or unshared. So does one where every holder is gone from the tier for good, as
 // when the tier was moved to another store (#2426): a holder only away may restore it again, and keeps it, or a tier
@@ -488,7 +488,7 @@ func replacementMends(g *workspace.Golden, hosts []alloc.GoldenHost, off alloc.G
 		h := &hosts[i]
 		present := h.Copy == workspace.CopyPresent
 
-		if !h.Fits || h.Wire < nodeapi.RunnerGoldenWire(g.RootDisk) {
+		if !h.Fits || h.Cold || h.Wire < nodeapi.RunnerGoldenWire(g.RootDisk) {
 			held = held || present
 
 			continue
@@ -560,6 +560,12 @@ func RunnerGoldenFor(a *alloc.Allocator) func(ctx context.Context, t config.Tier
 
 		if copies[node] != workspace.CopyPresent {
 			return nil, "", nil
+		}
+
+		// A HOST THAT STARTS EVERY RUNNER COLD REFUSES IT (#2498): a copy may be there from before it said so.
+		cold, err := a.StartsRunnersCold(ctx, node)
+		if err != nil || cold {
+			return nil, "", err
 		}
 
 		fingerprints, err := a.NodeFingerprints(ctx, current.FingerprintKey())

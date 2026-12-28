@@ -460,7 +460,7 @@ SELECT id, workspace_id, compute_id, node, store_id, snap, for_workspace, state,
 -- work, and saying what they can do with workspaces.
 SELECT name, provider, site, total_vcpu, total_memory, wire_version, architectures,
        runs_workspaces, builds_goldens, golden_store, suspends_workspaces, runs_browsers,
-       forks_workspaces, own_address
+       forks_workspaces, own_address, cold_runners
   FROM nodes
  WHERE live = 1 AND drained = 0
  ORDER BY name;
@@ -509,7 +509,7 @@ UPDATE nodes
    SET runs_workspaces = @runs_workspaces, builds_goldens = @builds_goldens,
        golden_store = @golden_store, suspends_workspaces = @suspends_workspaces,
        forks_workspaces = @forks_workspaces, own_address = @own_address,
-       workspace_volume_bytes = @workspace_volume_bytes
+       workspace_volume_bytes = @workspace_volume_bytes, cold_runners = @cold_runners
  WHERE name = @name;
 
 -- name: ReadNodeWorkspaceVolumeBytes :one
