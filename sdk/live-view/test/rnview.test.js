@@ -10,7 +10,7 @@ import { readFileSync } from "node:fs";
 
 import * as protocol from "../react-native/protocol.js";
 
-const { EFFECTS, READY_WAIT, startView, step } = protocol;
+const { EFFECTS, READY_WAIT, parseEvent, startView, step } = protocol;
 
 const VIEWER = "https://edge.example/browser/sessions/" + "a".repeat(32) + "/live";
 const TOKEN = "blv_" + "A".repeat(43);
@@ -247,6 +247,20 @@ test("the page's input and session events are told while the view is open", () =
   const { effects } = run([10, ready], [20, connected], [30, input], [40, session]);
   assert.deepEqual(told(effects), [{ type: "connected" }, { type: "input", held: true },
     { type: "session", recordsHosts: true }]);
+});
+
+test("the WebView is given the focus when its person may use the page, and never otherwise", () => {
+  const input = (held, more = { waits: true }) => ({ type: "message", event: { type: "input", held, ...more } });
+  const focus = (...in_) => run(...in_).effects.filter((e) => e.type === "focus").map((e) => e.at);
+  assert.deepEqual(focus([10, ready], [20, connected], [30, input(true)]), [30]);
+  assert.deepEqual(focus([10, ready], [20, connected], [30, input(false)]), [], "someone who only watches");
+  assert.deepEqual(focus([10, ready], [20, input(true)]), [], "before it connected");
+  assert.deepEqual(focus([10, ready], [20, connected], [30, input(true, {})]), [], "a viewer from before it");
+  const { effects } = run([10, ready], [20, connected], [30, input(true)]);
+  assert.deepEqual(told(effects), [{ type: "connected" }, { type: "input", held: true }]);
+  const page = (more) => parseEvent(JSON.stringify({ type: "billet.live-view.input", held: true, ...more }));
+  assert.deepEqual(page({ waits: true }), { type: "input", held: true, waits: true });
+  assert.deepEqual(page({ waits: 1 }), { type: "input", held: true });
 });
 
 // mounted is BilletLiveView.js itself, given what it imports of protocol.js alone and a React of this

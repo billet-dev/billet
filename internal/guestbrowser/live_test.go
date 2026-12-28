@@ -41,6 +41,8 @@ type fakeCaller struct {
 	started chan string
 	// unwritten is how many times more a command's turn to be written never comes.
 	unwritten map[string]int
+	// before is called as a command written only if something still holds gets its turn.
+	before func(method string)
 }
 
 func (f *fakeCaller) Call(_ context.Context, session, method string, params, result any) error {
@@ -84,6 +86,7 @@ func (f *fakeCaller) CallIf(ctx context.Context, still func() bool, session, met
 	gate := f.hold[method]
 	started := f.started
 	never := f.unwritten[method] > 0
+	before := f.before
 
 	if never {
 		f.unwritten[method]--
@@ -100,6 +103,10 @@ func (f *fakeCaller) CallIf(ctx context.Context, still func() bool, session, met
 		}
 
 		<-gate
+	}
+
+	if before != nil {
+		before(method)
 	}
 
 	if still != nil && !still() {
@@ -1001,18 +1008,20 @@ func TestAViewerSpeaksFramesOverItsConnection(t *testing.T) {
 			synctest.Wait()
 
 			texts := f.texts()
-			mice := len(f.of("Input.dispatchMouseEvent"))
+			mice := f.of("Input.dispatchMouseEvent")
 
 			h.mu.Lock()
 			selected := h.selected
 			h.mu.Unlock()
 
+			// ITS BUTTON WAS STILL DOWN as it chose another page, so the page it left is sent the end.
 			switch {
-			case input && (!slices.Equal(texts, []string{"hello"}) || mice != 1 || selected != "T1"):
-				t.Errorf("the input port typed %q, clicked %d times and chose %q; want hello, once and T1",
+			case input && (!slices.Equal(texts, []string{"hello"}) || !slices.Equal(mice, []string{"S2", "S2"}) ||
+				selected != "T1"):
+				t.Errorf("the input port typed %q, sent the mouse to %q and chose %q; want hello, a press and its end on S2, and T1",
 					texts, mice, selected)
-			case !input && (len(texts) != 0 || mice != 0 || selected != ""):
-				t.Errorf("the view port typed %q, clicked %d times and chose %q", texts, mice, selected)
+			case !input && (len(texts) != 0 || len(mice) != 0 || selected != ""):
+				t.Errorf("the view port typed %q, sent the mouse to %q and chose %q", texts, mice, selected)
 			}
 
 			_ = node.Close()
