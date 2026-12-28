@@ -2565,17 +2565,17 @@ func TestALeaseStillInFlightIsNotAHistoryOutcome(t *testing.T) {
 	now := time.Now().UTC()
 	a := quarantineFleet(t, &now)
 
-	// busyLease ASSIGNS RUN 1 REQUEST 1, so two of them are two leases for one
-	// request -- which is the redelivery case this is about.
+	// TWO LEASES FOR ONE REQUEST, one after the other -- which is the redelivery case
+	// this is about.
 	const request = 1
 
-	first := busyLease(t, a)
+	first := busyLeaseFor(t, a, request)
 	if err := a.Release(t.Context(), first.ID, first.Epoch, PhaseDone); err != nil {
 		t.Fatalf("Release the first lease: %v", err)
 	}
 
 	// A SECOND LEASE FOR THE SAME REQUEST, still running.
-	second := busyLease(t, a)
+	second := busyLeaseFor(t, a, request)
 
 	// AND IT HAS A ROW WITH NO VERDICT, which is the state being excluded below.
 	// Without this the count could be right because the second lease left no row

@@ -47,6 +47,13 @@ func nodeEpoch(t *testing.T, a *Allocator) int64 {
 func busyLease(t *testing.T, a *Allocator) *Lease {
 	t.Helper()
 
+	return busyLeaseFor(t, a, 0)
+}
+
+// busyLeaseFor is busyLease for one request, or a fresh one for zero.
+func busyLeaseFor(t *testing.T, a *Allocator, request int64) *Lease {
+	t.Helper()
+
 	lease, err := a.Reserve(t.Context(), "small")
 	if err != nil {
 		t.Fatalf("Reserve: %v", err)
@@ -61,6 +68,7 @@ func busyLease(t *testing.T, a *Allocator) *Lease {
 		t.Fatalf("Lease: %v", err)
 	}
 
+	fresh.RequestID = request
 	advanceTo(t, a, fresh, PhaseBusy)
 
 	return fresh
@@ -474,9 +482,7 @@ func TestResolvingAQuarantineKeepsTheCallersOutcome(t *testing.T) {
 				t.Fatalf("ResolveQuarantine: %v", err)
 			}
 
-			// The id advanceTo assigns; the lease was read before that happened, so
-			// its own copy is still zero.
-			got, err := a.HistoryOutcomesForRequest(t.Context(), 1)
+			got, err := a.HistoryOutcomesForRequest(t.Context(), lease.RequestID)
 			if err != nil {
 				t.Fatalf("history: %v", err)
 			}
@@ -547,7 +553,7 @@ func TestCompletionAbsenceKeepsItsOutcomeAcrossInventoryOrdering(t *testing.T) {
 			if !settled {
 				t.Fatal("authoritative completion did not settle its absent lease")
 			}
-			got, err := a.HistoryOutcomesForRequest(t.Context(), 1)
+			got, err := a.HistoryOutcomesForRequest(t.Context(), lease.RequestID)
 			if err != nil {
 				t.Fatalf("history: %v", err)
 			}
@@ -672,7 +678,7 @@ func TestCompletionAbsencePreservesAnIndependentTerminalOutcome(t *testing.T) {
 	if !settled {
 		t.Fatal("terminal lease still consumes no capacity regardless of its outcome")
 	}
-	got, err := a.HistoryOutcomesForRequest(t.Context(), 1)
+	got, err := a.HistoryOutcomesForRequest(t.Context(), lease.RequestID)
 	if err != nil {
 		t.Fatalf("history: %v", err)
 	}
@@ -700,7 +706,7 @@ func TestCompletionAbsencePreservesAForceReleasedOutcome(t *testing.T) {
 	if !settled {
 		t.Fatal("force-released lease still consumes no capacity")
 	}
-	got, err := a.HistoryOutcomesForRequest(t.Context(), 1)
+	got, err := a.HistoryOutcomesForRequest(t.Context(), lease.RequestID)
 	if err != nil {
 		t.Fatalf("history: %v", err)
 	}

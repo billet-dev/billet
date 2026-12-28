@@ -121,6 +121,9 @@ var (
 	// ErrConflict means a retry contradicts what was already recorded — the same
 	// lease assigned to a different job, or released with a different outcome.
 	ErrConflict = errors.New("alloc: retry contradicts the recorded operation")
+	// ErrRequestHeld means another lease that is not over already has the request, so
+	// its machine may be running that job. RequestHeldError names it.
+	ErrRequestHeld = errors.New("alloc: another open lease has this request")
 	// ErrGuestOSNotAllowed means the host does not permit the lease's guest OS.
 	// Distinct from ErrWrongNode: the lease is not pinned anywhere, the chosen
 	// host simply may not run that kind of guest.
@@ -1444,6 +1447,12 @@ func (a *Allocator) insertLease(
 // ErrConflict, not success: an escrowed slot holds one job, and returning nil while
 // keeping the original would leave the caller believing a job is scheduled that
 // nothing will run.
+//
+// ONE OPEN LEASE A REQUEST (#2717). GitHub can hand a job over again while the machine
+// started for it still runs, and a second machine for the request is one a completion, a
+// destroy or a force that goes by the request can take for the first. So a request another
+// open lease has is refused with ErrRequestHeld, in the transaction that would have
+// recorded it: every write holds the one writer slot, so two cannot both pass.
 func (a *Allocator) Assign(ctx context.Context, leaseID string, epoch, runID, requestID int64) error {
 	return a.db.Tx(ctx, func(tx *sql.Tx) error {
 		lease, err := a.load(ctx, tx, leaseID, epoch)
@@ -1464,6 +1473,10 @@ func (a *Allocator) Assign(ctx context.Context, leaseID string, epoch, runID, re
 			return fmt.Errorf("%w: %s -> %s", ErrBadTransition, lease.Phase, PhaseAssigned)
 		}
 
+		if err := refuseHeldRequest(ctx, tx, leaseID, requestID); err != nil {
+			return err
+		}
+
 		now := a.now().UTC()
 
 		if err := state.WriteQueries(tx).AssignLease(ctx, ledgerdb.AssignLeaseParams{
@@ -1482,6 +1495,48 @@ func (a *Allocator) Assign(ctx context.Context, leaseID string, epoch, runID, re
 		// time rather than one fabricated at terminalization.
 		return a.recordAssignment(ctx, tx, lease, runID, requestID, now)
 	})
+}
+
+// RequestHeldError names the open lease that has the request an Assign asked for.
+type RequestHeldError struct {
+	RequestID int64
+	LeaseID   string
+	Node      string
+	Phase     Phase
+}
+
+// Error says which lease has the request, and where.
+func (e *RequestHeldError) Error() string {
+	return fmt.Sprintf("%v: request %d is lease %s's, which is %s on node %q", ErrRequestHeld,
+		e.RequestID, e.LeaseID, e.Phase, e.Node)
+}
+
+// Unwrap is ErrRequestHeld.
+func (e *RequestHeldError) Unwrap() error {
+	return ErrRequestHeld
+}
+
+// refuseHeldRequest refuses a request another open lease has. Request zero is no request.
+func refuseHeldRequest(ctx context.Context, tx *sql.Tx, leaseID string, requestID int64) error {
+	if requestID == 0 {
+		return nil
+	}
+
+	other, err := state.ReadQueries(tx).ReadOtherOpenLeaseOfRequest(ctx,
+		ledgerdb.ReadOtherOpenLeaseOfRequestParams{
+			RequestID: sql.NullInt64{Int64: requestID, Valid: true},
+			ID:        leaseID,
+		})
+
+	switch {
+	case errors.Is(err, sql.ErrNoRows):
+		return nil
+	case err != nil:
+		return fmt.Errorf("alloc: read who has request %d: %w", requestID, err)
+	}
+
+	return &RequestHeldError{RequestID: requestID, LeaseID: other.ID, Node: other.Node,
+		Phase: Phase(other.Phase)}
 }
 
 // attribution is the host a history row belongs to.

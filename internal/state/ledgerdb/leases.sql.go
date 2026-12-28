@@ -1347,6 +1347,36 @@ func (q *Queries) ReadLeaseScaleSet(ctx context.Context, id string) (int64, erro
 	return scale_set_id, err
 }
 
+const readOtherOpenLeaseOfRequest = `-- name: ReadOtherOpenLeaseOfRequest :one
+SELECT id, phase, COALESCE(node, target_node, '') AS node
+  FROM leases
+ WHERE request_id = $1 AND id <> $2 AND phase NOT IN ('done','failed')
+ ORDER BY id LIMIT 1
+`
+
+type ReadOtherOpenLeaseOfRequestParams struct {
+	RequestID sql.NullInt64
+	ID        string
+}
+
+type ReadOtherOpenLeaseOfRequestRow struct {
+	ID    string
+	Phase string
+	Node  string
+}
+
+// Another lease that has this request and is not over, the first of them by id.
+//
+// OPEN IS EVERY PHASE BUT THE TWO TERMINAL ONES, quarantine, custody and teardown
+// included: a lease ends only on proof its compute is gone, so any other phase may have a
+// machine behind it.
+func (q *Queries) ReadOtherOpenLeaseOfRequest(ctx context.Context, arg ReadOtherOpenLeaseOfRequestParams) (ReadOtherOpenLeaseOfRequestRow, error) {
+	row := q.db.QueryRowContext(ctx, readOtherOpenLeaseOfRequest, arg.RequestID, arg.ID)
+	var i ReadOtherOpenLeaseOfRequestRow
+	err := row.Scan(&i.ID, &i.Phase, &i.Node)
+	return i, err
+}
+
 const reclaimLease = `-- name: ReclaimLease :exec
 UPDATE leases
    SET phase = $1, epoch = epoch + 1,

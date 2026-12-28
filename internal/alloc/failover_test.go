@@ -498,15 +498,20 @@ func TestANodeWithOnlyFinishedWorkMayChangeBackend(t *testing.T) {
 	}
 }
 
-// advanceTo walks a bound lease to a phase.
+// advanceTo walks a bound lease to a phase, for the request it names or a fresh one, which it
+// then names.
 func advanceTo(t *testing.T, a *Allocator, lease *Lease, phase Phase) {
 	t.Helper()
+
+	if lease.RequestID == 0 {
+		lease.RequestID = freshRequest()
+	}
 
 	order := []Phase{PhaseAssigned, PhaseLaunching, PhaseOnline, PhaseBusy}
 
 	for _, step := range order {
 		if step == PhaseAssigned {
-			if err := a.Assign(t.Context(), lease.ID, lease.Epoch, 1, 1); err != nil {
+			if err := a.Assign(t.Context(), lease.ID, lease.Epoch, 1, lease.RequestID); err != nil {
 				t.Fatalf("Assign: %v", err)
 			}
 		} else if err := a.Advance(t.Context(), lease.ID, lease.Epoch, step); err != nil {

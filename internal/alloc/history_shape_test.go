@@ -54,7 +54,7 @@ func TestAJobsBoughtShapeIsInItsHistoryFromItsAssignment(t *testing.T) {
 			t.Fatalf("Escrow %s = %v, %v", tc.tier, leases, err)
 		}
 		l := leases[0]
-		if err := a.Assign(t.Context(), l.ID, l.Epoch, 7, 1); err != nil {
+		if err := a.Assign(t.Context(), l.ID, l.Epoch, 7, freshRequest()); err != nil {
 			t.Fatalf("Assign %s: %v", tc.tier, err)
 		}
 

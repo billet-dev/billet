@@ -56,7 +56,7 @@ func TestAFailedLaunchsReleaseLeavesAnotherLeasesRunnerAlone(t *testing.T) {
 			}
 
 			// THE RESTARTED LISTENER knows nothing of the first, and the release does not land.
-			second := holdRunning(t, l, a, tiers[0].Label, request)
+			second := holdPair(t, l, a, tiers[0].Label, request)
 			failRelease(t, l, second, request)
 
 			if tc.completed {
@@ -79,6 +79,22 @@ func TestAFailedLaunchsReleaseLeavesAnotherLeasesRunnerAlone(t *testing.T) {
 			}
 		})
 	}
+}
+
+// holdPair is holdRunning for a request another open lease has, as an earlier release could
+// leave the listener: the ledger gives no second lease a request now (#2717), so this one's
+// row names another.
+func holdPair(t *testing.T, l *Listener, a *alloc.Allocator, tier string, requestID int64) *alloc.Lease {
+	t.Helper()
+
+	lease := holdRunning(t, l, a, tier, requestID+1000)
+
+	l.mu.Lock()
+	delete(l.running, requestID+1000)
+	l.running[requestID] = lease
+	l.mu.Unlock()
+
+	return lease
 }
 
 // failRelease fails lease's launch with a ledger that answers whether a runner is registered and

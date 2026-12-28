@@ -321,7 +321,7 @@ func (l *Listener) handle(ctx context.Context, msg *Message) error {
 			return err
 		}
 
-		lease, needsCompute, err := l.assignResolved(ctx, *entry)
+		lease, needsCompute, err := l.assignResolved(ctx, *entry, msg.Statistics != nil)
 		if err != nil {
 			return err
 		}

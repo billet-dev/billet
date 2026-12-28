@@ -23,7 +23,7 @@ func TestTheFleetIsEachHostWithWhatIsChargedToIt(t *testing.T) {
 		if err != nil {
 			t.Fatalf("Reserve: %v", err)
 		}
-		if err := a.Assign(ctx, lease.ID, lease.Epoch, request, 1); err != nil {
+		if err := a.Assign(ctx, lease.ID, lease.Epoch, request, request); err != nil {
 			t.Fatalf("Assign: %v", err)
 		}
 		if err := a.Bind(ctx, lease.ID, lease.Epoch, wsHost); err != nil {

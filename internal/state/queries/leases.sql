@@ -63,6 +63,17 @@ UPDATE leases
        heartbeat_at = @heartbeat_at, expires_at = @expires_at
  WHERE id = @id AND epoch = @epoch;
 
+-- name: ReadOtherOpenLeaseOfRequest :one
+-- Another lease that has this request and is not over, the first of them by id.
+--
+-- OPEN IS EVERY PHASE BUT THE TWO TERMINAL ONES, quarantine, custody and teardown
+-- included: a lease ends only on proof its compute is gone, so any other phase may have a
+-- machine behind it.
+SELECT id, phase, COALESCE(node, target_node, '') AS node
+  FROM leases
+ WHERE request_id = @request_id AND id <> @id AND phase NOT IN ('done','failed')
+ ORDER BY id LIMIT 1;
+
 -- name: BindLease :exec
 -- Record which host the work actually went to, and the backend it runs on.
 --

@@ -42,7 +42,7 @@ func launchingLease(t *testing.T, a *Allocator, label string) *Lease {
 	if err := a.Bind(t.Context(), lease.ID, lease.Epoch, lease.TargetNode); err != nil {
 		t.Fatalf("bind: %v", err)
 	}
-	if err := a.Assign(t.Context(), lease.ID, lease.Epoch, 1, 1); err != nil {
+	if err := a.Assign(t.Context(), lease.ID, lease.Epoch, 1, freshRequest()); err != nil {
 		t.Fatalf("assign: %v", err)
 	}
 	if err := a.Advance(t.Context(), lease.ID, lease.Epoch, PhaseLaunching); err != nil {
