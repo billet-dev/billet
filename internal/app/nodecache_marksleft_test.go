@@ -7,6 +7,7 @@ import (
 	"log/slog"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -21,6 +22,8 @@ import (
 type backlogStore struct {
 	quotaHolder
 	budget int
+	// mu guards marked and steps, which a test reads while the node's loop still runs.
+	mu     sync.Mutex
 	marked map[string]bool
 	steps  []string
 	// pressure is what the pool's pressure sweeps answer, the last for every one after it; none
@@ -44,7 +47,7 @@ func (s *backlogStore) KeyGenerations(ctx context.Context) (ceph.GenerationRepor
 var roomInPool = ceph.PressureReport{Read: true, Fill: 0.5, Target: 0.75, Threshold: 0.75, CeilingRead: true, Ceiling: 0.9}
 
 func (s *backlogStore) SetQuotaMarks(ctx context.Context, scopes []string, take []ceph.QuotaMark) ([]string, error) {
-	s.steps = append(s.steps, "mark")
+	s.step("mark")
 	if s.fails != nil {
 		return nil, s.fails
 	}
@@ -65,6 +68,9 @@ func (s *backlogStore) SetQuotaMarks(ctx context.Context, scopes []string, take 
 			wanted[m.Key] = true
 		}
 	}
+
+	s.mu.Lock()
+	defer s.mu.Unlock()
 
 	var stand []string
 
@@ -98,6 +104,9 @@ func (s *backlogStore) SetQuotaMarks(ctx context.Context, scopes []string, take 
 
 // standing is how many keys are marked.
 func (s *backlogStore) standing() int {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
 	n := 0
 	for _, marked := range s.marked {
 		if marked {
@@ -109,19 +118,19 @@ func (s *backlogStore) standing() int {
 }
 
 func (s *backlogStore) Evict(context.Context, time.Duration) error {
-	s.steps = append(s.steps, "evict")
+	s.step("evict")
 
 	return nil
 }
 
 func (s *backlogStore) EvictSuperseded(context.Context) error {
-	s.steps = append(s.steps, "superseded")
+	s.step("superseded")
 
 	return s.superseded
 }
 
 func (s *backlogStore) EvictUnderPressure(context.Context) (ceph.PressureReport, error) {
-	s.steps = append(s.steps, "pressure")
+	s.step("pressure")
 	time.Sleep(s.took)
 
 	if len(s.pressure) == 0 {
@@ -139,7 +148,19 @@ func (s *backlogStore) EvictUnderPressure(context.Context) (ceph.PressureReport,
 }
 
 // since is what the store was asked after the first n steps.
-func (s *backlogStore) since(n int) []string { return s.steps[n:] }
+func (s *backlogStore) since(n int) []string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	return slices.Clone(s.steps[n:])
+}
+
+func (s *backlogStore) step(name string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	s.steps = append(s.steps, name)
+}
 
 // newBacklog is a store holding the caches of n closed pull requests of acme/api, and the plane
 // that says they closed.
@@ -201,7 +222,7 @@ func TestABacklogOfMarksIsFinishedByTheSweeps(t *testing.T) {
 			t.Errorf("%d of 7 keys are marked after three sweeps", store.standing())
 		}
 
-		before := len(store.steps)
+		before := len(store.since(0))
 
 		time.Sleep(3 * supersededSweepEvery)
 		synctest.Wait()
@@ -255,7 +276,7 @@ func TestASweepMarksOnlyWithRoomInThePool(t *testing.T) {
 			left := fullPassOf(t, store, plane, nil)
 
 			store.pressure, store.pressureErr, store.superseded = tc.pressure, tc.pressureErr, tc.superseded
-			before := len(store.steps)
+			before := len(store.since(0))
 			left = sweepOf(t, store, plane, left)
 			steps := store.since(before)
 
@@ -300,7 +321,7 @@ func TestASweepOfAnUnregisteredNodeKeepsTheBacklog(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		store, plane := newBacklog(time.Now(), 5, 2)
 		left := fullPassOf(t, store, plane, nil)
-		before := len(store.steps)
+		before := len(store.since(0))
 		began := time.Now()
 
 		got := sweepPass(t.Context(), store, quotaNamespace, unregisteredPlane{t}, left, slog.New(slog.DiscardHandler))
