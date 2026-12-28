@@ -1074,6 +1074,7 @@ func TestAFailedLaunchParkedOverALostLeasesEntryIsAsked(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 
+			released, past := entry.releaseOnly, entry.releaseOnly || entry.retireOnly
 			f := newFailedLaunch(t, false, func(f *failedLaunch) error {
 				entry.job = dispatch.Job{RequestID: failedLaunchRequest}
 				f.l.mu.Lock()
@@ -1085,16 +1086,15 @@ func TestAFailedLaunchParkedOverALostLeasesEntryIsAsked(t *testing.T) {
 			f.settle(t)
 			f.stillHeld(t, "while the ledger does not answer")
 			// AN ATTEMPT INSIDE THE OLD ENTRY ends by deleting it, and must not take the question along.
-			if entry.releaseOnly {
-				f.l.deleteCompletionCleanup(entry.job)
+			f.readable(t)
+			if released {
+				f.l.settledRelease(t.Context(), &entry)
 			} else {
 				f.l.retireParked(t.Context(), &entry, entry.job)
 			}
-			if past := entry.retireOnly || entry.releaseOnly; past == (f.l.cleanup[failedLaunchRequest] == &entry) {
-				t.Errorf("the question is asked in the old entry: %v, want its own only past the destroy", !past)
+			if own := f.l.cleanup[failedLaunchRequest]; past && (own == nil || own == &entry || !own.launchUnsettled) {
+				t.Fatalf("the question is %+v, want it asked in an entry of its own", own)
 			}
-
-			f.readable(t)
 			f.settle(t)
 			f.settled(t)
 
@@ -1275,8 +1275,10 @@ func TestARequestStaysRefusedUntilItsRunnersRowIsSettled(t *testing.T) {
 	}
 }
 
-// THE POOL'S JOURNAL CAN BE THE ONE GITHUB TELLS, with the lease lost meanwhile and nothing kept of it.
-func TestABusyRunnersLeaseLostAfterItsQuestionIsRenewedAgain(t *testing.T) {
+// THE POOL'S JOURNAL CAN BE THE ONE GITHUB TELLS, with the lease lost meanwhile. NOTHING TAKES THE LEASE
+// BACK, since what was read before GitHub answered can be fenced by then: it expires into quarantine,
+// charged, with nothing here that would end its machine, and the job's completion settles it.
+func TestABusyRunnersLeaseLostAfterItsQuestionIsLeftToItsCompletion(t *testing.T) {
 	t.Parallel()
 
 	f := newFailedLaunch(t, true, (*failedLaunch).unread)
@@ -1287,7 +1289,6 @@ func TestABusyRunnersLeaseLostAfterItsQuestionIsRenewedAgain(t *testing.T) {
 		t.Fatalf("the pool's journal does not have it yet: %+v", entry)
 	}
 	delete(f.l.running, failedLaunchRequest)
-	f.l.adopted = map[string]bool{f.lease.ID: true}
 
 	f.registry.err, f.registry.busy = nil, map[string]bool{f.runner.name: true}
 	member, err := f.a.PoolRunnerByLease(t.Context(), f.lease.ID)
@@ -1296,8 +1297,37 @@ func TestABusyRunnersLeaseLostAfterItsQuestionIsRenewedAgain(t *testing.T) {
 	}
 	f.l.retirePoolMember(t.Context(), member)
 
-	if lease := f.l.running[failedLaunchRequest]; lease == nil || lease.ID != f.lease.ID || len(f.l.adopted) != 0 {
-		t.Errorf("renewed %+v and adopted %v, want the lease renewed here and counted once", lease, f.l.adopted)
+	f.now = f.now.Add(24 * time.Hour)
+	if _, err := f.a.Reap(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	f.l.heartbeatPass(t.Context())
+	f.settle(t)
+
+	if f.l.running[failedLaunchRequest] != nil || f.l.cleanup[failedLaunchRequest] != nil {
+		t.Errorf("renewed %+v and owed %+v, want the lease left alone", f.l.running[failedLaunchRequest],
+			f.l.cleanup[failedLaunchRequest])
+	}
+	if lease, err := f.a.Lease(t.Context(), f.lease.ID); err != nil || lease.Phase != alloc.PhaseQuarantine {
+		t.Fatalf("the lease is %+v, %v, want it quarantined and charged", lease, err)
+	}
+	if len(f.bound) != 0 || len(f.runner.destroyed) != 0 {
+		t.Fatalf("asked %v and %v under a running job", f.bound, f.runner.destroyed)
+	}
+
+	// ITS COMPLETION, resolved to the runner it names as a message's is.
+	member, err = f.a.PoolRunnerByLease(t.Context(), f.lease.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := f.l.restorePoolLease(t.Context(), member); err != nil {
+		t.Fatal(err)
+	}
+	f.completes(t, "job-11", "Succeeded")
+	f.settle(t)
+	f.settled(t)
+	if len(f.bound) != 1 {
+		t.Errorf("asked %v of the node that holds the machine, want it asked once", f.bound)
 	}
 }
 

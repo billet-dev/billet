@@ -830,7 +830,7 @@ func (l *Listener) retireMember(ctx context.Context, member alloc.PoolRunner, ou
 		// against a runner mid-job on every message (#598).
 		if errors.Is(err, ErrRunnerBusy) {
 			// BEFORE ANYTHING IS WRITTEN DOWN, which can fail.
-			l.renewBusy(member, lease)
+			l.foundBusy(member.LeaseID)
 		}
 		if errors.Is(err, ErrRunnerBusy) && member.ActualRequestID == 0 {
 			if reinstateErr := l.alloc.ReinstateBusyPoolRunner(ctx, member.LeaseID); reinstateErr != nil {
@@ -917,21 +917,6 @@ func (l *Listener) foundBusy(leaseID string) {
 	defer l.mu.Unlock()
 
 	delete(l.gone, leaseID)
-}
-
-// renewBusy is foundBusy for a member whose retirement GitHub refused, with its lease as the ledger
-// has it. A HEARTBEAT THAT LOSES A LEASE TAKEN FOR GONE leaves nothing behind, so the lease is renewed
-// here again: nobody else would.
-func (l *Listener) renewBusy(member alloc.PoolRunner, lease *alloc.Lease) {
-	l.mu.Lock()
-	defer l.mu.Unlock()
-
-	if l.gone[member.LeaseID] && lease != nil && renewableHere(lease.Phase) &&
-		l.running[member.LaunchRequestID] == nil {
-		l.running[member.LaunchRequestID] = lease
-		delete(l.adopted, lease.ID)
-	}
-	delete(l.gone, member.LeaseID)
 }
 
 func (l *Listener) isProvedGone(leaseID string) bool {
