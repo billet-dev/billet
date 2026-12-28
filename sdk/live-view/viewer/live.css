@@ -1,6 +1,6 @@
 /* The live view's page (#1026): the screen fills what the embedding frame gives it,
-   with a slim bar under it and, while a field is focused, the native field a phone's
-   keyboard types into. */
+   its bar and the native field a phone's keyboard types into lying over it, so a frame the
+   picture's own shape is filled by the picture. */
 
 :root {
   color-scheme: light dark;
@@ -20,19 +20,29 @@ html, body {
 }
 
 body {
-  display: flex;
-  flex-direction: column;
+  position: relative;
+  box-sizing: border-box;
+  display: grid;
+  grid-template: minmax(0, 1fr) auto auto / minmax(0, 1fr);
+  padding-bottom: env(safe-area-inset-bottom, 0px);
 }
 
+/* WHAT PASSES LIES OVER THE PICTURE (a message, the keyboard button, the field where it is seen), which
+   keeps its size. WHAT STAYS TAKES ROOM FROM IT (a choice of pages, the word that this session records):
+   the part of the page under it could not be reached for as long as it is there. */
 #stage {
   position: relative;
-  flex: 1;
+  grid-area: 1 / 1 / -1 / -1;
   min-height: 0;
   display: flex;
   align-items: center;
   justify-content: center;
   overflow: hidden;
   touch-action: none;
+}
+
+.stays #stage {
+  grid-area: 1 / 1 / 2 / -1;
 }
 
 #surface {
@@ -54,21 +64,51 @@ body {
   visibility: visible;
 }
 
+/* THE COLUMN IS NAMED: with the row alone the grid gives what overlaps the picture a column beside it. */
 #bar {
+  grid-area: 2 / 1;
+  position: relative;
+  z-index: 2;
   display: flex;
   align-items: center;
   gap: 8px;
   min-height: 36px;
-  padding: 4px 8px calc(4px + env(safe-area-inset-bottom, 0px));
-  background: var(--bar);
+  padding: 4px 8px;
   color: var(--bar-text);
+  /* A TOUCH BESIDE WHAT IT SAYS is the picture's. */
+  pointer-events: none;
+}
+
+.stays #bar {
+  background: var(--bar);
 }
 
 #status {
-  flex: 1;
+  min-width: 0;
+  margin-right: auto;
+  padding: 2px 10px;
+  border-radius: 12px;
+  background: var(--bar);
   overflow: hidden;
   white-space: nowrap;
   text-overflow: ellipsis;
+}
+
+/* NOTHING TO SEE AND STILL THERE, or a screen reader misses the next message. */
+#status:empty {
+  padding: 0;
+  background: none;
+}
+
+/* A bar with nothing to say or offer gives its room to the picture, and stays for a screen reader. */
+.quiet #bar {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  min-height: 0;
+  padding: 0;
+  overflow: hidden;
+  clip-path: inset(50%);
 }
 
 /* The edge's word that this session records the hostnames it loads (#1587). */
@@ -86,13 +126,14 @@ body {
   display: none;
   max-width: 45%;
   font: inherit;
+  pointer-events: auto;
 }
 
 .held.tabs #pages {
   display: block;
 }
 
-.held.typing #keyboard {
+.held.typing:not(.placed) #keyboard, .held.typing.nokeys #keyboard {
   display: block;
   background: var(--accent);
   color: #fff;
@@ -102,6 +143,9 @@ body {
 }
 
 #mirror {
+  grid-area: 3 / 1;
+  position: relative;
+  z-index: 2;
   display: none;
   padding: 6px 8px;
   background: var(--bar);
@@ -132,6 +176,50 @@ body {
 #mirror textarea, #mirror [data-role=textarea] {
   height: 44px;
   resize: none;
+}
+
+/* THE FIELD OVER THE PAGE'S OWN (#2599), unseen: the person sees the page's, its caret and what they
+   typed, in the picture. TRANSPARENT AND NOT HIDDEN, so a phone goes on offering its keyboard, Paste and
+   its passwords for it (measured on iOS 27.2, 2026-12-24), and a screen reader finds it by its label. */
+.held.typing.placed #mirror {
+  position: absolute;
+  grid-area: auto;
+  z-index: 1;
+  padding: 0;
+  background: transparent;
+}
+
+.placed #mirror label {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  margin: 0;
+  overflow: hidden;
+  clip-path: inset(50%);
+}
+
+.placed #mirror input, .placed #mirror textarea {
+  display: block;
+  height: 100%;
+  margin: 0;
+  padding: 0 10px;
+  border: 0;
+  border-radius: 0;
+  outline: none;
+  background: transparent;
+  color: transparent;
+  -webkit-text-fill-color: transparent;
+  caret-color: transparent;
+  -webkit-appearance: none;
+  appearance: none;
+  touch-action: none;
+}
+
+/* WHAT IS BEING COMPOSED IS NOT ON THE PAGE YET, so the field shows it until it is. */
+.placed.composing #mirror input, .placed.composing #mirror textarea {
+  background: #fff;
+  color: #111;
+  -webkit-text-fill-color: #111;
 }
 
 /* Presses are not reaching the page (#2452). It takes none itself, and lies over the picture. */
@@ -255,6 +343,7 @@ body {
 #ended {
   display: none;
   position: fixed;
+  z-index: 3;
   inset: 0;
   align-items: center;
   justify-content: center;

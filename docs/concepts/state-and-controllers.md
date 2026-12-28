@@ -22,7 +22,7 @@ On PostgreSQL, the exclusion is a session-scoped advisory lock the database hold
 
 ## What a restart does
 
-A control plane that restarts waits for its own GitHub message session to expire (GitHub will not hand one over), clears the fleet's liveness (a plane that has just started has formed no judgement), reads the node-wire authority, opens its listeners, and re-adopts every lease whose node still holds compute. Jobs running when the controller died are left to finish. What a restart costs is scheduling latency, which is acceptable because GitHub queues a job for 24 hours when no runner is available ([ADR-001](../reference/decisions/adr-001-control-plane-hosting.md)): a dead controller delays CI rather than failing it, which is why the requirement is "recovers in minutes" and not high availability.
+A control plane that was killed waits for its own GitHub message session to expire (GitHub will not hand one over, and only a clean stop closes it), clears the fleet's liveness (a plane that has just started has formed no judgement), reads the node-wire authority, opens its listeners, and re-adopts every lease whose node still holds compute. Jobs running when the controller died are left to finish. What a restart costs is scheduling latency, which is acceptable because GitHub queues a job for 24 hours when no runner is available ([ADR-001](../reference/decisions/adr-001-control-plane-hosting.md)): a dead controller delays CI rather than failing it, which is why the requirement is "recovers in minutes" and not high availability.
 
 ## Admission
 

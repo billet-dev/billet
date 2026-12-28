@@ -554,7 +554,7 @@ export class Arm {
   // which is on no place of the picture and is ended by no report that nothing is focused.
   tap(doc, now, current = "", after = null) {
     this.state = { page: doc.page, doc: doc.doc, at: now, phase: current ? "confirmed" : "waiting", kind: current, after,
-      judged: false };
+      first: after, judged: false };
   }
 
   // holds says it is armed for doc.
@@ -578,7 +578,7 @@ export class Arm {
     const s = this.state;
     // THE PAGE NEVER HAD THE TAP, or had a later touch dropped before it was answered: whatever is
     // focused is no answer to it, in any document, since the count is this view's and not a document's.
-    if (s && word && s.after !== null && !s.judged && word.touches >= s.after && word.dropped >= s.after) {
+    if (s && word && s.after !== null && !s.judged && word.touches >= s.first && word.dropped >= s.first) {
       this.state = null;
       return "end";
     }
@@ -608,15 +608,33 @@ export class Arm {
       this.state = null;
       return "end";
     }
+    // A PASSWORD'S FIELD ends with its kind, however soon.
+    if (word && s.judged && s.secret && kind !== s.kind) {
+      this.state = null;
+      return "end";
+    }
     const same = s.phase === "confirmed" && kind === s.kind && (s.judged || s.after === null);
     if (word && word.fills && !same && (s.judged || !word.inside)) {
       this.state = null;
       return "end";
     }
     s.judged = true;
+    s.secret = !!word && word.secret;
     s.phase = "confirmed";
     s.kind = kind;
     return "show";
+  }
+
+  // asks says the tap waits for the answer of an engine that counts touches.
+  asks() {
+    return !!this.state && this.state.after !== null && !this.state.judged;
+  }
+
+  // again has the tap wait for the answer to a later touch too, the after'th; its own place stays first.
+  again(after) {
+    if (this.asks()) {
+      this.state.after = after;
+    }
   }
 
   // expire ends a waiting arm whose time has passed at now: "end", or "".
@@ -646,6 +664,64 @@ export function tapInside(at, boxes) {
   return boxes.slice(0, 4).some((b) => Array.isArray(b) && b.length === 4 && b.every(Number.isFinite) &&
     b[2] > 0 && b[3] > 0 && at.x >= b[0] - TAP_SLOP && at.x <= b[0] + b[2] + TAP_SLOP &&
     at.y >= b[1] - TAP_SLOP && at.y <= b[1] + b[3] + TAP_SLOP);
+}
+
+// FIELD_WIDTH and FIELD_HEIGHT are the least a field may be on the screen, in CSS pixels, to have ours
+// laid over it: one smaller (a page's hidden one) could not be pressed.
+export const FIELD_WIDTH = 16;
+export const FIELD_HEIGHT = 10;
+
+// toScreen is where a rectangle of the page ([left, top, width, height] in its viewport) is on the
+// screen, given where the picture is drawn (rect): the part of it in the picture, or null for one that
+// is not in it, or too small to press.
+export function toScreen(meta, rect, box) {
+  if (!meta || !(rect.width > 0) || !(rect.height > 0) || !Array.isArray(box) || box.length !== 4 ||
+      !box.every(Number.isFinite) || !(box[2] > 0) || !(box[3] > 0)) {
+    return null;
+  }
+  const x = (v) => rect.left + (Math.min(meta.width, Math.max(0, v)) / meta.width) * rect.width;
+  const y = (v) => rect.top + (Math.min(meta.height, Math.max(0, v)) / meta.height) * rect.height;
+  const at = { left: x(box[0]), top: y(box[1]), width: 0, height: 0 };
+  at.width = x(box[0] + box[2]) - at.left;
+  at.height = y(box[1] + box[3]) - at.top;
+  return at.width >= FIELD_WIDTH && at.height >= FIELD_HEIGHT ? at : null;
+}
+
+// SLIDE_GAP is the room left between the field typed into and the keyboard, in CSS pixels.
+export const SLIDE_GAP = 16;
+
+// slideFor is how far to move the picture down (up, below zero) for what is typed into (band) to be in
+// what of the view is seen above the keyboard (seen), each a top and a bottom on the screen as the
+// picture now lies: the least that does it, and none that leaves an edge of the picture inside seen
+// where it could cover it.
+export function slideFor(picture, band, seen) {
+  let by = Math.min(0, seen.bottom - SLIDE_GAP - band.bottom);
+  // ITS TOP FIRST, where all of it cannot be seen.
+  if (band.top + by < seen.top + SLIDE_GAP) {
+    by = seen.top + SLIDE_GAP - band.top;
+  }
+  return slideWithin(picture, by, seen);
+}
+
+// slideWithin is by, held so that no edge of the picture is left inside seen where it could cover it.
+export function slideWithin(picture, by, seen) {
+  const low = seen.bottom - picture.bottom;
+  const high = seen.top - picture.top;
+  return Math.max(Math.min(low, high), Math.min(Math.max(low, high), by));
+}
+
+// replacesField says the field the person's tap focused is replaced by a new one, rather than changed in
+// place, as the page names what it focused: iOS offers to fill a password only for a field that was a
+// password's when it took the focus (measured on iOS 27.2, 2026-12-24), and a React Native WebView on
+// Android raises no keyboard for the first field focused in it, but does for the next (measured on Android 16's
+// WebView 133, 2026-12-24). So for a field the platform would fill, and for any while no keyboard is up (keys,
+// which a web page's frame is never told, and says yes).
+// ONLY UNDER THE TAP ITSELF, as the page's own word says (inside, #1347), so none is made that no tap asked
+// for; and never while the person composes in it, which would end what they are composing. An Android emulator
+// loses the first key pressed soon after a tap on another field, as its keyboard follows, whether the field is
+// then made anew or not (11 of 30 and 10 of 30, 2026-12-27).
+export function replacesField({ provisional, focused, composing, inside, keys }, want) {
+  return provisional && focused && !composing && inside && !!want && (fillsField(want) || !keys);
 }
 
 // fillsField says the platform would offer to fill a mirrored field of want: a password's, or

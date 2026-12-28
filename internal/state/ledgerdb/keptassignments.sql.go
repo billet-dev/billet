@@ -16,8 +16,9 @@ SELECT CAST(COUNT(*) AS BIGINT) AS active,
        CAST(COALESCE(SUM(CASE WHEN p.status = 'busy' THEN 1 ELSE 0 END), 0) AS BIGINT) AS busy
   FROM leases l LEFT JOIN pool_runners p ON p.lease_id = l.id
  WHERE l.phase NOT IN ('done','failed') AND l.phase <> 'capacity' AND l.deregistered = 0
-   AND ((l.tier = $1 AND (CAST($2 AS BIGINT) = 0 OR l.scale_set_id = 0))
-        OR (CAST($2 AS BIGINT) <> 0 AND l.scale_set_id = $2
+   AND ((l.tier = $1 AND CAST($2 AS BIGINT) = 0)
+        OR (((l.tier = $1 AND l.scale_set_id = 0)
+             OR (CAST($2 AS BIGINT) <> 0 AND l.scale_set_id = $2))
             AND (CAST($3 AS TEXT) = '' OR l.github_target = '' OR LOWER(l.github_target) = $3)))
 `
 
@@ -48,7 +49,7 @@ type CountKeptCoverRow struct {
 // covers it: the reading tier's listener records its start under its own tier and hands its
 // completion to that tier, which keeps and settles its lease (#2376). A lease whose set is not recorded (0: not yet minted, recovered, or written before
 // migration 179) is counted as its own tier's set's, as every lease was before, which fails toward
-// buying less; and so is every lease of the tier when the caller names no set, a listener built
+// buying less, unless its owner is recorded and is another's (#2666); and so is every lease of the tier when the caller names no set, a listener built
 // without one. A caller naming no owner compares none.
 //
 // ONE SCAN of the open leases, each with its pool record if it has one: it is read every

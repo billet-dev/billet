@@ -1101,6 +1101,13 @@ func TestAReloadIsWrittenOnceAndItsAnswerTimed(t *testing.T) {
 			t.Errorf("it is given until %v, want %v", g.until, want)
 		}
 
+		// ANSWERED ALREADY, though its reply is late: the same sign-in answered again asks for nothing.
+		h.answerDialog(t.Context(), v, signInAnswer(1, true, "u", "p"))
+
+		if n := len(f.of("Page.reload")); n != 1 || toldDialogTo(t, v) != noDialog {
+			t.Errorf("answered twice, it was reloaded %d times", n)
+		}
+
 		// ITS TIMER LATE, it is given to nothing all the same.
 		h.mu.Lock()
 		g.until = time.Now()
@@ -1153,5 +1160,460 @@ func TestEachTryHasItsOwnTurn(t *testing.T) {
 		if len(c.outcomes) != 0 {
 			t.Errorf("%s: %d tries were never made", name, len(c.outcomes))
 		}
+	}
+}
+
+// signInAsked is a sign-in of page T1's, or of its frame F1's, shown to whoever holds the input.
+func signInAsked(t *testing.T, h *hub, v *viewer, frame bool) {
+	t.Helper()
+
+	if frame {
+		_, _ = h.challenged("J1", challenge("r1", "F1", "https://a.example"))
+	} else {
+		call, _ := h.challenged("J1", challenge("r1", "T1", "https://a.example"))
+		if err := h.deliver(t.Context(), call); err != nil {
+			t.Fatal(err)
+		}
+
+		h.frameCommitted("S1", "T1", true, signInPageAt, "L401")
+	}
+
+	if got := toldDialogTo(t, v); !strings.Contains(got, `"type":"signin"`) {
+		t.Fatalf("the holder was told %q", got)
+	}
+}
+
+// AN ANSWER IS FORGOTTEN ONCE ITS VIEWER HOLDS THE INPUT NO MORE, and only theirs: its reload's challenge is asked
+// of whoever holds the input next.
+func TestAnAnswerGoesWithItsViewer(t *testing.T) {
+	t.Parallel()
+
+	for name, c := range map[string]struct {
+		after func(h *hub, v *viewer)
+		given bool
+	}{
+		"its viewer left":         {func(h *hub, v *viewer) { h.leave(v) }, false},
+		"its viewer ended alone":  {func(_ *hub, v *viewer) { v.end() }, false},
+		"another viewer left":     {func(h *hub, _ *viewer) { o, _ := h.join(false); h.leave(o) }, true},
+		"another took the input":  {func(h *hub, _ *viewer) { _, _ = h.join(true) }, false},
+		"nothing happened":        {func(*hub, *viewer) {}, true},
+		"it left after another's": {func(h *hub, v *viewer) { _, _ = h.join(true); h.leave(v) }, false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			synctest.Test(t, func(t *testing.T) {
+				h, f, v := signInHub(t)
+				signInAsked(t, h, v, false)
+				h.answerDialog(t.Context(), v, signInAnswer(1, true, "u", "hunter2"))
+
+				g := h.kept()
+				if g == nil {
+					t.Fatal("nothing was kept for the reload")
+				}
+
+				c.after(h, v)
+
+				if (name == "its viewer left" || name == "another took the input") && (h.kept() != nil || g.password != "") {
+					t.Error("what a viewer who left typed is still kept")
+				}
+
+				call, _ := h.challenged("J1", challenge("r2", "T1", "https://a.example"))
+				if err := h.deliver(t.Context(), call); err != nil {
+					t.Fatal(err)
+				}
+
+				if got := f.last(); strings.Contains(got, "hunter2") != c.given || !strings.Contains(got, `"requestId":"r2"`) {
+					t.Errorf("the reload's challenge was answered %q, want what was typed: %v", got, c.given)
+				}
+
+				if c.given {
+					return
+				}
+
+				h.frameCommitted("S1", "T1", true, signInPageAt, "L401")
+
+				next, _ := h.join(true)
+				if got := toldDialogTo(t, next); !strings.Contains(got, `"type":"signin"`) {
+					t.Errorf("the next to hold the input was told %q", got)
+				}
+			})
+		})
+	}
+}
+
+// AN ANSWER WHOSE VIEWER WENT BEFORE IT WAS WRITTEN IS NOT, and its sign-in stays open for the next.
+func TestAnAnswerIsItsViewersAsItIsWritten(t *testing.T) {
+	t.Parallel()
+
+	for name, frame := range map[string]bool{"a frame's": true, "a page's own": false} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			synctest.Test(t, func(t *testing.T) {
+				h, f, v := signInHub(t)
+				signInAsked(t, h, v, frame)
+
+				answers := map[bool]string{true: "Fetch.continueWithAuth", false: "Page.reload"}[frame]
+				written := len(f.of(answers))
+
+				f.mu.Lock()
+				f.before = func(method string) {
+					if method == answers {
+						v.end()
+					}
+				}
+				f.mu.Unlock()
+
+				h.answerDialog(t.Context(), v, signInAnswer(1, true, "u", "hunter2"))
+				h.leave(v)
+
+				if len(f.of(answers)) != written || h.kept() != nil {
+					t.Fatal("an answer was written though its viewer had gone")
+				}
+
+				next, _ := h.join(true)
+				if got := toldDialogTo(t, next); !strings.Contains(got, `"id":1,"type":"signin"`) {
+					t.Fatalf("the next to hold the input was told %q", got)
+				}
+
+				h.answerDialog(t.Context(), next, signInAnswer(1, true, "u", "p"))
+
+				if len(f.of(answers)) != written+1 {
+					t.Error("the next one's answer was not written")
+				}
+			})
+		})
+	}
+}
+
+// AN ANSWER ON ITS WAY TO ITS RELOAD'S CHALLENGE that is not written is not left there: the challenge is
+// cancelled, and asked of whoever holds the input, if its page still waits on it.
+func TestAnAnswerNotGivenIsAskedAgain(t *testing.T) {
+	t.Parallel()
+
+	for name, as := range map[string]func(h *hub, f *fakeCaller, v *viewer){
+		"its viewer left":  func(h *hub, _ *fakeCaller, v *viewer) { h.leave(v) },
+		"its viewer ended": func(_ *hub, _ *fakeCaller, v *viewer) { v.end() },
+		"nobody holds the input": func(h *hub, _ *fakeCaller, _ *viewer) {
+			h.mu.Lock()
+			defer h.mu.Unlock()
+
+			h.holder = nil
+		},
+		"its time passed": func(*hub, *fakeCaller, *viewer) { time.Sleep(signInGiven) },
+		"its turn never came": func(_ *hub, f *fakeCaller, _ *viewer) {
+			f.unwritten = map[string]int{"Fetch.continueWithAuth": signInTries}
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			synctest.Test(t, func(t *testing.T) {
+				h, f, v := signInHub(t)
+				signInAsked(t, h, v, false)
+				h.answerDialog(t.Context(), v, signInAnswer(1, true, "u", "hunter2"))
+
+				call, _ := h.challenged("J1", challenge("r2", "T1", "https://a.example"))
+				sent := len(f.of("Fetch.continueWithAuth"))
+
+				as(h, f, v)
+
+				if err := h.deliver(t.Context(), call); err != nil {
+					t.Fatal(err)
+				}
+
+				if got := f.last(); len(f.of("Fetch.continueWithAuth")) != sent+1 || !strings.Contains(got, "CancelAuth") ||
+					!strings.Contains(got, `"requestId":"r2"`) {
+					t.Errorf("the challenge was answered %q, want it cancelled alone", got)
+				}
+
+				if h.signIns["T1"].holds("J1") {
+					t.Error("the session still holds a request")
+				}
+
+				h.frameCommitted("S1", "T1", true, signInPageAt, "L401")
+
+				next, _ := h.join(true)
+				if got := toldDialogTo(t, next); !strings.Contains(got, `"type":"signin"`) {
+					t.Errorf("the next to hold the input was told %q", got)
+				}
+			})
+		})
+	}
+}
+
+// ONE NOT GIVEN ASKS NOTHING OVER A NEWER ONE of the same page.
+func TestAnAnswerNotGivenLeavesANewerSignIn(t *testing.T) {
+	t.Parallel()
+
+	synctest.Test(t, func(t *testing.T) {
+		h, f, v := signInHub(t)
+		signInAsked(t, h, v, false)
+		h.answerDialog(t.Context(), v, signInAnswer(1, true, "u", "hunter2"))
+
+		call, _ := h.challenged("J1", challenge("r2", "T1", "https://a.example"))
+		_, _ = h.documentAsked("J1", paused("r3", "T1"))
+		_, _ = h.challenged("J1", challenge("r3", "T1", "https://a.example"))
+		h.frameCommitted("S1", "T1", true, signInPageAt, "L401")
+
+		if err := h.deliver(t.Context(), call); err != nil {
+			t.Fatal(err)
+		}
+
+		if got := f.last(); strings.Contains(got, "hunter2") {
+			t.Errorf("a request the page no longer waits on was answered %q", got)
+		}
+
+		if ask := h.signInLocked("T1"); ask == nil || ask.request != "r3" {
+			t.Errorf("the page asks %+v, want its newer sign-in", ask)
+		}
+	})
+}
+
+// A PAGE THAT COMMITS WITH THE ANSWER ON ITS WAY asks nothing.
+func TestAnAnswerBeingGivenIsNotAsked(t *testing.T) {
+	t.Parallel()
+
+	synctest.Test(t, func(t *testing.T) {
+		h, f, v := signInHub(t)
+		signInAsked(t, h, v, false)
+		h.answerDialog(t.Context(), v, signInAnswer(1, true, "u", "hunter2"))
+		_ = toldDialogTo(t, v)
+
+		call, _ := h.challenged("J1", challenge("r2", "T1", "https://a.example"))
+		h.frameCommitted("S1", "T1", true, signInPageAt, "L2")
+
+		if ask := h.signInLocked("T1"); ask != nil {
+			t.Errorf("the page asks %+v, want nothing", ask)
+		}
+
+		if err := h.deliver(t.Context(), call); err != nil {
+			t.Fatal(err)
+		}
+
+		if got := f.last(); strings.Contains(got, "hunter2") {
+			t.Errorf("a request over with its page's commit was answered %q", got)
+		}
+	})
+}
+
+// AN ANSWER OF WHICH NOTHING WAS WRITTEN leaves its sign-in open.
+func TestAnAnswerNotWrittenLeavesItsSignInOpen(t *testing.T) {
+	t.Parallel()
+
+	closed := map[string]error{"Page.reload": errCDPClosed, "Fetch.continueWithAuth": errCDPClosed}
+	for name, fails := range map[string]map[string]error{
+		"a frame's":                  closed,
+		"a page's own":               closed,
+		"a page's own never allowed": {"Page.reload": errCDPRefused},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			synctest.Test(t, func(t *testing.T) {
+				h, f, v := signInHub(t)
+				signInAsked(t, h, v, name == "a frame's")
+				f.failing(fails)
+				h.answerDialog(t.Context(), v, signInAnswer(1, true, "u", "hunter2"))
+				h.leave(v)
+
+				next, _ := h.join(true)
+				if got := toldDialogTo(t, next); !strings.Contains(got, `"id":1,"type":"signin"`) {
+					t.Errorf("the next to hold the input was told %q", got)
+				}
+			})
+		})
+	}
+}
+
+// A PAGE ATTACHED ANEW as an answer is written is given none meant for the one before it.
+func TestAnAnswerIsNotGivenToAPageReplaced(t *testing.T) {
+	t.Parallel()
+
+	synctest.Test(t, func(t *testing.T) {
+		h, f, v := signInHub(t)
+		signInAsked(t, h, v, true)
+
+		f.mu.Lock()
+		f.before = func(method string) {
+			if method == "Fetch.continueWithAuth" {
+				_, _, _ = h.ownSignIns("S1", "T1")
+			}
+		}
+		f.mu.Unlock()
+
+		h.answerDialog(t.Context(), v, signInAnswer(1, true, "u", "hunter2"))
+
+		if n := len(f.of("Fetch.continueWithAuth")); n != 0 {
+			t.Errorf("a page replaced was answered %d times", n)
+		}
+	})
+}
+
+// A SIGN-IN OVER AS ITS ANSWER IS WRITTEN is given none.
+func TestASignInOverIsNotAnswered(t *testing.T) {
+	t.Parallel()
+
+	synctest.Test(t, func(t *testing.T) {
+		h, f, v := signInHub(t)
+		signInAsked(t, h, v, true)
+
+		f.mu.Lock()
+		f.before = func(method string) {
+			if method == "Fetch.continueWithAuth" {
+				h.frameCommitted("S1", "F1", false, "https://b.example/", "LF")
+			}
+		}
+		f.mu.Unlock()
+
+		h.answerDialog(t.Context(), v, signInAnswer(1, true, "u", "hunter2"))
+
+		if n := len(f.of("Fetch.continueWithAuth")); n != 0 {
+			t.Errorf("a sign-in that was over was answered %d times", n)
+		}
+	})
+}
+
+// A PAGE'S OWN SIGN-IN DECLINED is over, and loads nothing.
+func TestAPagesOwnSignInDeclinedIsOver(t *testing.T) {
+	t.Parallel()
+
+	synctest.Test(t, func(t *testing.T) {
+		h, f, v := signInHub(t)
+		signInAsked(t, h, v, false)
+		h.answerDialog(t.Context(), v, signInAnswer(1, false, "", ""))
+
+		if got := toldDialogTo(t, v); got != noDialog {
+			t.Errorf("once declined the holder was told %q", got)
+		}
+
+		if len(f.of("Page.reload")) != 0 || h.kept() != nil {
+			t.Error("a sign-in declined was answered")
+		}
+	})
+}
+
+// A VIEWER WHO ENDED DECLINES NOTHING for the next to hold the input.
+func TestAViewerEndedDeclinesNothing(t *testing.T) {
+	t.Parallel()
+
+	synctest.Test(t, func(t *testing.T) {
+		h, _, v := signInHub(t)
+		signInAsked(t, h, v, false)
+		v.end()
+		h.answerDialog(t.Context(), v, signInAnswer(1, false, "", ""))
+		h.leave(v)
+
+		next, _ := h.join(true)
+		if got := toldDialogTo(t, next); !strings.Contains(got, `"id":1,"type":"signin"`) {
+			t.Errorf("the next to hold the input was told %q", got)
+		}
+	})
+}
+
+// WHAT WAS KEPT GOES WITH ITS PAGE, attached anew or gone.
+func TestAnAnswerKeptGoesWithItsPage(t *testing.T) {
+	t.Parallel()
+
+	for name, over := range map[string]func(*hub){
+		"attached anew": func(h *hub) { _, _, _ = h.ownSignIns("S1", "T1") },
+		"gone":          func(h *hub) { _ = h.signInsGone("S1") },
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			synctest.Test(t, func(t *testing.T) {
+				h, _, v := signInHub(t)
+				signInAsked(t, h, v, false)
+				h.answerDialog(t.Context(), v, signInAnswer(1, true, "u", "hunter2"))
+
+				g := h.kept()
+				over(h)
+
+				if g == nil || g.password != "" {
+					t.Error("what was typed outlived its page")
+				}
+			})
+		})
+	}
+}
+
+// A SESSION GONE is sent no answer it was to be given.
+func TestAnAnswerIsNotSentToASessionGone(t *testing.T) {
+	t.Parallel()
+
+	synctest.Test(t, func(t *testing.T) {
+		h, f, v := signInHub(t)
+		signInAsked(t, h, v, false)
+		h.answerDialog(t.Context(), v, signInAnswer(1, true, "u", "hunter2"))
+
+		call, _ := h.challenged("J1", challenge("r2", "T1", "https://a.example"))
+		h.signInSessionGone("J1")
+
+		if err := h.deliver(t.Context(), call); err != nil {
+			t.Fatal(err)
+		}
+
+		if got := f.last(); strings.Contains(got, "hunter2") {
+			t.Errorf("a session gone was sent %q", got)
+		}
+	})
+}
+
+// ANOTHER NAVIGATION OF THE PAGE to the same origin and realm is given what was typed only while the
+// viewer who typed it holds the input: the next to hold it sends the page nowhere with it.
+func TestAnotherNavigationIsGivenOnlyItsViewersAnswer(t *testing.T) {
+	t.Parallel()
+
+	for name, c := range map[string]struct {
+		after func(h *hub, v *viewer)
+		given bool
+	}{
+		"its viewer stays":       {func(*hub, *viewer) {}, true},
+		"its viewer left":        {func(h *hub, v *viewer) { h.leave(v) }, false},
+		"its viewer ended":       {func(_ *hub, v *viewer) { v.end() }, false},
+		"another took the input": {func(h *hub, _ *viewer) { _, _ = h.join(true) }, false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			synctest.Test(t, func(t *testing.T) {
+				h, f, v := signInHub(t)
+				signInAsked(t, h, v, false)
+				h.answerDialog(t.Context(), v, signInAnswer(1, true, "u", "hunter2"))
+				_, _ = h.documentAsked("J1", paused("r2", "T1"))
+
+				c.after(h, v)
+
+				_, _ = h.documentAsked("J1", paused("r3", "T1"))
+
+				call, _ := h.challenged("J1", challenge("r3", "T1", "https://a.example"))
+				if err := h.deliver(t.Context(), call); err != nil {
+					t.Fatal(err)
+				}
+
+				if got := f.last(); strings.Contains(got, "hunter2") != c.given || !strings.Contains(got, `"requestId":"r3"`) {
+					t.Errorf("the second navigation was answered %q, want what was typed: %v", got, c.given)
+				}
+
+				f.mu.Lock()
+				defer f.mu.Unlock()
+
+				answers := 0
+
+				for _, sent := range f.calls {
+					if got := said(sent); strings.Contains(got, `"requestId":"r3"`) && strings.HasPrefix(got, "J1 Fetch.continueWithAuth") {
+						answers++
+					} else if strings.Contains(got, "hunter2") {
+						t.Errorf("what was typed was sent: %q", got)
+					}
+				}
+
+				if answers != 1 {
+					t.Errorf("the second navigation was answered %d times, want once", answers)
+				}
+			})
+		})
 	}
 }
