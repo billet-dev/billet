@@ -706,7 +706,9 @@ func (l *Listener) completionRelease(requestID int64) (*alloc.Lease, alloc.Phase
 	defer l.mu.Unlock()
 
 	entry, lease := l.cleanup[requestID], l.running[requestID]
-	if entry != nil && entry.lease != nil {
+	// NOT A FAILED LAUNCH'S PARKED COPY while a newer one is held: it names no node, and a
+	// restart would destroy by what is recorded here.
+	if entry != nil && entry.lease != nil && (!entry.launchUnsettled || lease == nil) {
 		outcome := entry.outcome
 		if outcome == "" {
 			outcome = alloc.PhaseDone
