@@ -24,6 +24,8 @@ type recordedTimings struct {
 	teardown []time.Duration
 	// kept, outOfTurn and cancelled count the kept-assignment events.
 	kept, outOfTurn, cancelled int
+	// silent counts the ledger's silences.
+	silent int
 	// steps is each step between polls, by name, in order.
 	steps []recordedStep
 }
@@ -59,6 +61,13 @@ func (r *recordedTimings) KeptCancelled(string) {
 	defer r.mu.Unlock()
 
 	r.cancelled++
+}
+
+func (r *recordedTimings) LedgerSilent(string) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+
+	r.silent++
 }
 
 func (r *recordedTimings) PollTook(tier string, took time.Duration) {

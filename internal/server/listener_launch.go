@@ -251,7 +251,7 @@ func (l *Listener) launchSettled(ctx context.Context, lease *alloc.Lease, job di
 		// Destroying it is the only honest outcome: the machine is not billet's
 		// to use any more.
 		l.mu.Lock()
-		_, stillOurs := l.running[job.RequestID]
+		stillOurs := l.runsLocked(job.RequestID, lease)
 		l.mu.Unlock()
 
 		if stillOurs {
@@ -297,8 +297,10 @@ func (l *Listener) launchSettled(ctx context.Context, lease *alloc.Lease, job di
 			"tier", l.tier, "request", job.RequestID, "lease", lease.ID, "error", err)
 
 		l.mu.Lock()
-		delete(l.running, job.RequestID)
-		delete(l.runningJobs, job.RequestID)
+		if l.runsLocked(job.RequestID, lease) {
+			delete(l.running, job.RequestID)
+			delete(l.runningJobs, job.RequestID)
+		}
 		l.mu.Unlock()
 
 		return false, nil
@@ -383,7 +385,17 @@ func (l *Listener) launchSettled(ctx context.Context, lease *alloc.Lease, job di
 	// backing off, and refusing a re-assignment of that id until it clears.
 	// Archived as FAILED, because nothing ran: recording it as done would put a
 	// lie in the history.
+	//
+	// UNLESS THE REQUEST HAS A NEWER LEASE. This one can have been lost while its launch
+	// waited, and GitHub's redelivery bought another: what the request names now is that
+	// one's, and a release of this one still owed is the reaper's.
 	l.mu.Lock()
+
+	if _, held := l.running[job.RequestID]; held && !l.runsLocked(job.RequestID, lease) {
+		l.mu.Unlock()
+
+		return false, nil
+	}
 
 	delete(l.running, job.RequestID)
 	delete(l.runningJobs, job.RequestID)
@@ -404,6 +416,14 @@ func (l *Listener) launchSettled(ctx context.Context, lease *alloc.Lease, job di
 	l.mu.Unlock()
 
 	return false, nil
+}
+
+// runsLocked reports whether lease is the one this listener runs request under. Caller
+// holds l.mu.
+func (l *Listener) runsLocked(request int64, lease *alloc.Lease) bool {
+	held, ok := l.running[request]
+
+	return ok && held.ID == lease.ID
 }
 
 // leaseFor is the lease this listener currently associates with a request, from

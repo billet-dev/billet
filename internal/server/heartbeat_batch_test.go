@@ -41,8 +41,8 @@ func (c *commitCounter) count() int {
 // judged as its own renewal would have been. Forty running jobs, a held lease
 // and a running one the listener holds at an epoch the ledger has moved past
 // are renewed by one write transaction; the forty stay running, the held one
-// stays held, and the fenced one leaves running for the cleanup set, exactly
-// as a lost lease does.
+// stays held, and the fenced one leaves running and owes no destroy, exactly as a
+// lost lease does.
 func TestAHeartbeatPassRenewsItsLeasesInOneCommit(t *testing.T) {
 	t.Parallel()
 

@@ -193,9 +193,8 @@ func (l *Listener) wakeLoop() {
 // and never waits on a node, so it stays here, and a failed one leaves the lease counted
 // and the cleanup loop asking again, as a failed one always did.
 //
-// THE LEASE GOES WITH IT. A renewal that fails drops a lease from `running`, leaving an
-// entry with nothing to release, and a parked completion can wait long enough to meet
-// one: its destroy would then succeed and its capacity stay charged with nothing naming
+// THE LEASE GOES WITH IT. A lease the ledger says is lost leaves `running`, and a parked
+// completion can wait long enough to meet that: its destroy would then succeed and its capacity stay charged with nothing naming
 // it. It stays in `running` too, because the compute is alive and is renewed until gone.
 //
 // IT REPORTS WHETHER IT PARKED, and it does not for a completion this listener holds

@@ -6660,9 +6660,8 @@ func TestASlowCloseDoesNotCostTheReleaseItsBudget(t *testing.T) {
 // alone cannot tell two incarnations apart, so the id stays occupied until the
 // first one is discharged.
 //
-// This became reachable when a lost running lease started leaving a cleanup
-// record behind — before that, a request in cleanup was always also in running,
-// which already blocked reassignment.
+// Reachable when a completion's destroy failed and its lease was lost afterwards: the
+// request is then in cleanup alone, and running no longer blocks reassignment.
 func TestARequestWithComputeStillOwedIsNotTakenAgain(t *testing.T) {
 	t.Parallel()
 
@@ -6675,8 +6674,8 @@ func TestARequestWithComputeStillOwedIsNotTakenAgain(t *testing.T) {
 		t.Fatalf("refillEscrow: %v", err)
 	}
 
-	// The state a lost running lease leaves: no lease, but a container this
-	// listener still has to destroy.
+	// The state a failed destroy leaves once its lease is lost: no lease, but a
+	// container this listener still has to destroy.
 	l.mu.Lock()
 	l.cleanup = map[int64]*pendingCleanup{7: {job: dispatch.Job{RequestID: 7}}}
 	l.mu.Unlock()
@@ -6734,8 +6733,14 @@ func TestALeaseUnconfirmedForLongerThanItsTTLIsDropped(t *testing.T) {
 			t.Fatalf("reserve: %v", err)
 		}
 
+		promised, err := a.Reserve(t.Context(), tiers[0].Label)
+		if err != nil {
+			t.Fatalf("reserve for a promise: %v", err)
+		}
+
 		l.mu.Lock()
 		l.held = append(l.held, lease)
+		l.acquiring[9] = &promise{lease: promised, at: time.Now()}
 		l.mu.Unlock()
 
 		// One good pass, so there is a confirmed renewal to measure from.
@@ -6754,7 +6759,7 @@ func TestALeaseUnconfirmedForLongerThanItsTTLIsDropped(t *testing.T) {
 
 		l.mu.Lock()
 		l.heartbeatHeld(unreachable)
-		keptAtOnce := len(l.held) == 1
+		keptAtOnce := len(l.held) == 1 && len(l.acquiring) == 1
 		l.mu.Unlock()
 
 		if !keptAtOnce {
@@ -6766,7 +6771,7 @@ func TestALeaseUnconfirmedForLongerThanItsTTLIsDropped(t *testing.T) {
 
 		l.mu.Lock()
 		l.heartbeatHeld(unreachable)
-		keptTooLong := len(l.held) != 0
+		keptTooLong := len(l.held) != 0 || len(l.acquiring) != 0
 		l.mu.Unlock()
 
 		if keptTooLong {
@@ -8384,8 +8389,8 @@ func TestShutdownResolvesAReleaseOnlyLeaseFromQuarantine(t *testing.T) {
 //
 // A remote destroy has no bound and runs outside the mutex, and the heartbeat
 // runs the whole time. If it finds the lease fenced — which is exactly what the
-// reaper quarantining it looks like — it drops the entry and records a cleanup
-// obligation carrying no lease. The destroy then succeeds, PROVING the container
+// reaper quarantining it looks like — it drops the lease from `running`. The
+// destroy then succeeds, PROVING the container
 // is gone, and the code that would resolve the quarantine has nothing left to
 // name: the capacity stays charged until some node happens to report an
 // inventory, or forever if that node never comes back.

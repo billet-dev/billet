@@ -369,6 +369,15 @@ func (l *Listener) drained() bool {
 	return len(l.running) == 0
 }
 
+// lostRunning is how many running jobs' leases this listener let go because the ledger
+// said they were no longer its own.
+func (l *Listener) lostRunning() int {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+
+	return l.letGo
+}
+
 // idleMembersOnly is the launch ids of what this listener still runs when every
 // entry is an anonymous pool slot the ledger records as never having started a job,
 // and nil otherwise.
