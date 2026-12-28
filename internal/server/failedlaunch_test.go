@@ -89,6 +89,9 @@ func (r *failingLaunch) Launch(ctx context.Context, lease *alloc.Lease, job disp
 	if err := r.f.a.Bind(ctx, lease.ID, lease.Epoch, lease.TargetNode); err != nil {
 		return errors.Join(dispatch.ErrCustody, err)
 	}
+	if err := r.f.a.Advance(ctx, lease.ID, lease.Epoch, alloc.PhaseLaunching); err != nil {
+		return errors.Join(dispatch.ErrCustody, err)
+	}
 	// THE LEDGER'S LEASE NAMES THE NODE and the listener's copy does not, as in production.
 	r.f.node = lease.TargetNode
 

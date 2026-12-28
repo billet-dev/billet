@@ -415,6 +415,10 @@ func (l *Listener) settleFailedLaunch(ctx context.Context, lease *alloc.Lease) (
 	}
 
 	if member.Status != alloc.PoolRunnerBusy {
+		l.mu.Lock()
+		dropped := l.running[member.LaunchRequestID] == nil
+		l.mu.Unlock()
+
 		member.Status = alloc.PoolRunnerRetiring
 		l.retireMember(ctx, member, failedLaunchOutcome(member))
 
@@ -429,6 +433,11 @@ func (l *Listener) settleFailedLaunch(ctx context.Context, lease *alloc.Lease) (
 		}
 		if err != nil {
 			return true, fmt.Errorf("server: read a failed launch's runner after its retirement: %w", err)
+		}
+		// UNLESS ITS LEASE WAS LOST HERE already: the journal renews none, and GitHub can still say
+		// that the runner is busy.
+		if dropped && member.Status != alloc.PoolRunnerBusy {
+			return true, errRetirementUnfinished
 		}
 	}
 
