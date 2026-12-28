@@ -98,17 +98,24 @@ func failingReleaseIsHeld(t *testing.T, started bool) {
 	}
 
 	// ITS COMPUTE IS PROVED GONE, so each lease ends, as the failure it was. WITH NO REASON,
-	// which the pass that looks for jobs GitHub stopped offering would act on.
+	// which the pass that looks for jobs GitHub stopped offering would act on. AT LEAST ONE A
+	// JOB, since a launch that failed is made again at once and fails again.
 	await(t, "each failed launch's lease to end as failed", func() bool {
-		var failed int
+		var failed, otherwise int
 		if err := s.db.View(t.Context(), func(tx state.Querier) error {
-			return tx.QueryRowContext(t.Context(), `SELECT COUNT(*) FROM leases WHERE phase = 'failed'
-				AND failure_reason = ''`).Scan(&failed)
+			return tx.QueryRowContext(t.Context(), `SELECT
+				COUNT(CASE WHEN phase = 'failed' AND failure_reason = '' THEN 1 END),
+				COUNT(CASE WHEN phase = 'done' OR (phase = 'failed' AND failure_reason <> '') THEN 1 END)
+				FROM leases`).Scan(&failed, &otherwise)
 		}); err != nil {
 			t.Fatalf("count the failed leases: %v", err)
 		}
 
-		return failed == jobs
+		if otherwise != 0 {
+			t.Fatalf("%d failed launches' leases ended as something else", otherwise)
+		}
+
+		return failed >= jobs
 	})
 }
 
