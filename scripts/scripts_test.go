@@ -3,6 +3,7 @@ package scripts_test
 import (
 	"archive/tar"
 	"bytes"
+	"cmp"
 	"compress/gzip"
 	"context"
 	"crypto/sha256"
@@ -109,7 +110,7 @@ func TestReleaseWorkflowVerifiesThePublishedReleaseAfterGoReleaser(t *testing.T)
 	for _, required := range []string{
 		"ref: ${{ github.workflow_sha }}",
 		"path: .billet-release-tools",
-		"sparse-checkout: scripts/verify-release-attestation.sh",
+		"persist-credentials: false",
 	} {
 		if !strings.Contains(checkoutStep, required) {
 			t.Fatalf("release helper checkout is missing %q", required)
@@ -1066,7 +1067,11 @@ func TestReleasePlannerOrdersNewSeriesWithoutBlockingMaintainedHotfixes(t *testi
 		// unconfirmed leaves out BILLET_CUT_PROTOCOL, as a re-run of a Cut Release
 		// that predates the preview does.
 		unconfirmed bool
+		// from is the ref the run started on, main where it is empty.
+		from string
 	}{
+		{name: "a branch named Main", requested: "v0.6.0", from: "refs/heads/Main"},
+		{name: "another branch", requested: "v0.6.0", from: "refs/heads/fix"},
 		{name: "backward new series", requested: "v0.3.0"},
 		// AN OLDER WORKFLOW, RE-RUN, IS TURNED AWAY before it is handed a plan it
 		// would cut with no preview.
@@ -1091,7 +1096,8 @@ func TestReleasePlannerOrdersNewSeriesWithoutBlockingMaintainedHotfixes(t *testi
 					cmd.Env = append(cmd.Env, kv)
 				}
 			}
-			cmd.Env = append(cmd.Env, "REQUESTED="+tc.requested, "GITHUB_OUTPUT="+output)
+			cmd.Env = append(cmd.Env, "REQUESTED="+tc.requested, "GITHUB_OUTPUT="+output,
+				"GITHUB_REF="+cmp.Or(tc.from, "refs/heads/main"))
 			if !tc.unconfirmed {
 				cmd.Env = append(cmd.Env, "BILLET_CUT_PROTOCOL=preview-confirm")
 			}
@@ -1100,6 +1106,9 @@ func TestReleasePlannerOrdersNewSeriesWithoutBlockingMaintainedHotfixes(t *testi
 				t.Fatalf("plan error = %v; want success %t", err, tc.wantSuccess)
 			}
 			if !tc.wantSuccess {
+				if tc.from != "" && !strings.Contains(string(said), "start Cut Release from main") {
+					t.Errorf("the refusal does not say why:\n%s", said)
+				}
 				if tc.unconfirmed {
 					if !strings.Contains(string(said), "predates its preview and confirmation") {
 						t.Errorf("the refusal does not say why:\n%s", said)

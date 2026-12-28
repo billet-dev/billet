@@ -261,8 +261,9 @@ status=0
 		printf 'Confirmed as `%s`: cutting it.\n' "$expected"
 	else
 		status=1
-		printf '**Not cut.** The confirmation names `%s`, and this run would cut `%s`. The preview it was copied from is stale: main moved, the branch moved, or the version changed since. Read this report and confirm again.\n' \
-			"$confirm" "$expected"
+		# WHAT WAS TYPED IS NOT PRINTED: a backtick in it would write the rest of the summary.
+		printf '**Not cut.** The confirmation is not for `%s`, which this run would cut. The preview it was copied from is stale: main moved, the branch moved, or the version changed since. Read this report and confirm again.\n' \
+			"$expected"
 	fi
 } >>"$work/report"
 
@@ -273,7 +274,7 @@ if [ -n "${GITHUB_OUTPUT:-}" ]; then
 fi
 
 if [ "$status" -ne 0 ]; then
-	printf '::error::the confirmation %s does not match %s, the release this run would cut\n' "$confirm" "$expected" >&2
+	printf '::error::the confirmation is not for %s, the release this run would cut\n' "$expected" >&2
 fi
 
 exit "$status"

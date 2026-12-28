@@ -231,7 +231,7 @@ func TestTheChannelScriptRefusesToRegress(t *testing.T) {
 		// The newest tag, not the current statement: the statement can be missing
 		// the first time this runs, or stale, and neither is a reason to publish a
 		// regression.
-		"--sort=-v:refname",
+		"sort -V | tail -n 1",
 		"not advancing the",
 		// The digest is taken from the PUBLISHED manifest, so it names the bytes a
 		// deployment will actually download rather than a local copy nobody else

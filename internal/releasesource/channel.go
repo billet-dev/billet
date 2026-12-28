@@ -55,8 +55,8 @@ const (
 	// deliberate and recent.
 	maxChannelLifetime = 10 * 24 * time.Hour
 
-	// channelClockSkew tolerates a host whose clock is a little ahead.
-	channelClockSkew = 5 * time.Minute
+	// ChannelClockSkew tolerates a host whose clock is a little ahead.
+	ChannelClockSkew = 5 * time.Minute
 
 	// MaxChannelBytes bounds the pointer document.
 	MaxChannelBytes = 4 << 10
@@ -204,7 +204,7 @@ func ParseChannel(body []byte, want string, now time.Time) (*ChannelStatement, e
 			want, c.PublishedAt.Format(time.RFC3339), c.ExpiresAt.Format(time.RFC3339))
 	}
 
-	if c.PublishedAt.After(now.Add(channelClockSkew)) {
+	if c.PublishedAt.After(now.Add(ChannelClockSkew)) {
 		return nil, fmt.Errorf("releasesource: the %s channel claims a future publication "+
 			"time %s", want, c.PublishedAt.Format(time.RFC3339))
 	}
