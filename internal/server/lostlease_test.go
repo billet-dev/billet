@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"log/slog"
 	"strings"
 	"sync/atomic"
@@ -609,4 +610,40 @@ func TestAForceUnderWayIsNoSilence(t *testing.T) {
 			t.Fatalf("the ledger answered and the silence is still open:\n%s", f.log)
 		}
 	})
+}
+
+// A RETIREMENT TAKES ITS OWN LEASE OUT OF BOTH BOOKS, and another lease of the request out of
+// neither: a promise is one GitHub was told of, and its request can be the retired member's.
+func TestARetirementDropsItsOwnLeaseAlone(t *testing.T) {
+	t.Parallel()
+
+	for _, own := range []bool{true, false} {
+		t.Run(fmt.Sprintf("own=%t", own), func(t *testing.T) {
+			t.Parallel()
+
+			synctest.Test(t, func(t *testing.T) {
+				f := newLostLease(t)
+
+				member := alloc.PoolRunner{LeaseID: f.lease.ID, LaunchRequestID: 7}
+				if !own {
+					member.LeaseID = strings.Repeat("0", 32)
+				}
+
+				f.l.mu.Lock()
+				f.l.acquiring[7] = &promise{lease: f.lease, at: time.Now()}
+				f.l.mu.Unlock()
+
+				f.l.dropPoolMember(member)
+
+				f.l.mu.Lock()
+				_, promised := f.l.acquiring[7]
+				_, running := f.l.running[7]
+				f.l.mu.Unlock()
+
+				if promised == own || running == own {
+					t.Fatalf("after the retirement: promised %t, running %t", promised, running)
+				}
+			})
+		})
+	}
 }
