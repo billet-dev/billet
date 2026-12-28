@@ -2338,6 +2338,30 @@ func (c *Client) RecoverRunner(ctx context.Context, leaseID, _ string, _ int64,
 	}
 }
 
+// RunnerEnded asks the control plane whether the runner in a machine this node adopted is over.
+// Anything but a plain "over" with its cause, an answer with no body among them, cannot tell.
+func (c *Client) RunnerEnded(ctx context.Context, leaseID string) (node.RunnerEnd, error) {
+	if c.WireVersion() < nodeapi.VersionRunnerEnded {
+		return node.RunnerEndUnknown, nil
+	}
+
+	var res nodeapi.RunnerEndedResponse
+	if err := c.do(ctx, http.MethodGet, c.leasePath(leaseID, "/runner/ended"), nil, &res); err != nil {
+		return node.RunnerEndUnknown, err
+	}
+
+	if res.State != nodeapi.RunnerEndedOver {
+		return node.RunnerEndUnknown, nil
+	}
+
+	switch end := node.RunnerEnd(res.Cause); end {
+	case node.RunnerEndCompleted, node.RunnerEndRemoved:
+		return end, nil
+	default:
+		return node.RunnerEndUnknown, nil
+	}
+}
+
 // registration is a minted registration whose config is a CREDENTIAL.
 //
 // The field is unexported and reachable only through Config(), so printing the

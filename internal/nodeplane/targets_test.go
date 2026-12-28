@@ -84,7 +84,7 @@ func (j *targetJIT) JITConfig(_ context.Context, _ int, name, _ string) (nodepla
 	return returnedRegistration{}, nil
 }
 
-func (j *targetJIT) RemoveRunner(_ context.Context, _ int64, name string) error {
+func (j *targetJIT) RemoveRunner(_ context.Context, _ int64, name string) (int64, error) {
 	j.mu.Lock()
 	defer j.mu.Unlock()
 
@@ -96,7 +96,7 @@ func (j *targetJIT) RemoveRunner(_ context.Context, _ int64, name string) error 
 		j.store.mu.Unlock()
 	}
 
-	return j.removeErr
+	return 0, j.removeErr
 }
 
 func (j *targetJIT) RecoverRunner(_ context.Context, name string) (nodeplane.JITRunnerRecovery, error) {

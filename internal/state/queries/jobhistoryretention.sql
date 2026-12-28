@@ -172,6 +172,14 @@ WITH RECURSIVE ids (id, rest) AS (
 )
 DELETE FROM job_test_results WHERE lease_id IN (SELECT id FROM ids);
 
+-- name: TrimLeaseRunnerEnds :exec
+WITH RECURSIVE ids (id, rest) AS (
+    SELECT SUBSTR(CAST(@packed AS TEXT), 1, 32), SUBSTR(CAST(@packed AS TEXT), 33)
+    UNION ALL
+    SELECT SUBSTR(rest, 1, 32), SUBSTR(rest, 33) FROM ids WHERE rest <> ''
+)
+DELETE FROM lease_runner_ends WHERE lease_id IN (SELECT id FROM ids);
+
 -- name: TrimJobHistory :execrows
 WITH RECURSIVE ids (id, rest) AS (
     SELECT SUBSTR(CAST(@packed AS TEXT), 1, 32), SUBSTR(CAST(@packed AS TEXT), 33)

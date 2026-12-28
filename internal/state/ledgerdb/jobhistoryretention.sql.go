@@ -544,6 +544,20 @@ func (q *Queries) TrimJobUsage(ctx context.Context, packed string) error {
 	return err
 }
 
+const trimLeaseRunnerEnds = `-- name: TrimLeaseRunnerEnds :exec
+WITH RECURSIVE ids (id, rest) AS (
+    SELECT SUBSTR(CAST($1 AS TEXT), 1, 32), SUBSTR(CAST($1 AS TEXT), 33)
+    UNION ALL
+    SELECT SUBSTR(rest, 1, 32), SUBSTR(rest, 33) FROM ids WHERE rest <> ''
+)
+DELETE FROM lease_runner_ends WHERE lease_id IN (SELECT id FROM ids)
+`
+
+func (q *Queries) TrimLeaseRunnerEnds(ctx context.Context, packed string) error {
+	_, err := q.db.ExecContext(ctx, trimLeaseRunnerEnds, packed)
+	return err
+}
+
 const trimLeases = `-- name: TrimLeases :execrows
 WITH RECURSIVE ids (id, rest) AS (
     SELECT SUBSTR(CAST($1 AS TEXT), 1, 32), SUBSTR(CAST($1 AS TEXT), 33)

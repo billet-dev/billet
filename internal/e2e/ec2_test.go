@@ -571,3 +571,7 @@ func TestUntrustedWorkDoesNotReachTheCloudWithoutItsOwnNetwork(t *testing.T) {
 		t.Errorf("a refused launch minted %d runner registration(s)", n)
 	}
 }
+
+func (*cloudJIT) RunnerEnded(context.Context, string) (node.RunnerEnd, error) {
+	return node.RunnerEndUnknown, nil
+}

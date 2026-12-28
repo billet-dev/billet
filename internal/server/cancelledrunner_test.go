@@ -139,6 +139,9 @@ func withdrawnAtOnce(t *testing.T, stillAssigned int) {
 	if got := p.status(t, other.LeaseID); got != alloc.PoolRunnerIdle {
 		t.Errorf("the other job's runner is %q, want idle and untouched", got)
 	}
+
+	assertRunnerEnd(t, p.a, cancelled.LeaseID, alloc.RunnerRemoved, 4411)
+	assertRunnerEnd(t, p.a, other.LeaseID, "", 0)
 }
 
 // A RUNNER GITHUB REPORTS BUSY, OR WILL NOT DELETE, TOOK ANOTHER JOB whose
@@ -182,6 +185,7 @@ func TestACancelledJobsRunnerThatTookAnotherJobIsKept(t *testing.T) {
 			if got := p.status(t, cancelled.LeaseID); got != alloc.PoolRunnerIdle {
 				t.Errorf("the kept runner is %q, want idle, so a late JobStarted still binds it", got)
 			}
+			assertRunnerEnd(t, p.a, cancelled.LeaseID, "", 0)
 		})
 	}
 }

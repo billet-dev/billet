@@ -40,7 +40,9 @@ type Session interface {
 // A failed removal leaves compute and capacity held so GitHub cannot race a new
 // assignment onto a guest Billet is tearing down.
 type RunnerRegistry interface {
-	RemoveRunner(ctx context.Context, runnerID int64, runnerName string) error
+	// RemoveRunner answers the id GitHub accepted the DELETE of, and zero when it had no such
+	// runner to delete.
+	RemoveRunner(ctx context.Context, runnerID int64, runnerName string) (int64, error)
 }
 
 // ErrRunnerBusy is a RemoveRunner GitHub refused because the runner is running

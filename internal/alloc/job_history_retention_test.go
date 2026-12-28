@@ -185,6 +185,7 @@ func TestAJobPastTheHistoryRetentionGoesWhole(t *testing.T) {
 			`INSERT INTO job_guest_memory (lease_id, kept_whole, samples) VALUES ($1, 1, 1)`,
 			`INSERT INTO job_egress (lease_id, node, recorded_at, listed, report) VALUES ($1, 'n', 'r', 1, '{}')`,
 			`INSERT INTO job_test_results (lease_id, recorded_at, codec, encoded_bytes, data) VALUES ($1, 'r', 1, 1, 'd')`,
+			`INSERT INTO lease_runner_ends (lease_id, cause, runner_id, ended_at) VALUES ($1, 'removed', 1, 'r')`,
 		} {
 			runSQL(t, a, stmt, lease)
 		}
