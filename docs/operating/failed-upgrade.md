@@ -97,6 +97,7 @@ A host that runs only one of the two services says `inactive` for the other. The
 | the old release | `no upgrade has claimed this machine` | [**A**: it failed before the commit](#a-it-failed-before-the-commit). billet put the old release back, and nothing is lost. |
 | the new release | `... reached committed` | [**B**: it failed after the commit](#b-and-c-it-failed-after-the-commit), and billet kept its claim on the host. Its services may be stopped, restarting or running. |
 | the new release | `no upgrade has claimed this machine` | [**C**: the upgrade finished, and the new release failed later](#b-and-c-it-failed-after-the-commit). |
+| the old release, on one of two PostgreSQL control planes | `... reached rolled_back` | Perhaps [a standby its ledger refuses](#a-standby-that-cannot-finish-going-back). That section says how to tell. |
 | either, or no `billet` at all | `... reached rolled_back`, or any other step | billet was interrupted, or could not finish putting the old release back. This page does not cover it: read [A host that keeps its claim](upgrades.md#when-a-host-fails) first. |
 
 A `claim` line instead of a `journal` line means something else holds the host, such as a converge. Let its owner finish.
@@ -149,6 +150,37 @@ systemctl start billet-upgrade.timer billet-backup.timer        # on a control p
 ```
 
 **If a converge made the upgrade and changed guest networking too, the node may still be stopped.** The rollback does not put guest networking back, so the converge leaves the node stopped, and its failure says so. Fix what failed and converge again, which starts the node.
+
+## A standby that cannot finish going back
+
+This is for a deployment with two control planes on one PostgreSQL ledger, where the other one already runs the newer release. When this one's upgrade fails, billet puts its old release back, but the ledger now refuses that release. Its server can't start, so billet never finishes and keeps its claim on the host ([#2621](https://github.com/billet-dev/billet/issues/2621)). `--resume` fails the same way every time.
+
+The way out is to remove the claim by hand. **In any other case that is dangerous: it lets a new upgrade start over one that was never finished.** So first make sure that all of this is true:
+
+1. The other control plane is serving. On its host, `systemctl is-active billet-server` says `active`, and its jobs still start. It takes this deployment's work, and the failed host can't take over until you are done here.
+2. Nothing is upgrading this host, and the upgrade went all the way back. Stop the updater's timer, then ask:
+
+   ```
+   systemctl stop billet-upgrade.timer
+   systemctl is-active billet-upgrade.service        # go on when it says inactive or failed
+   billet host-upgrade --status --config /etc/billet/billet.yaml
+   journalctl -u billet-server -n 20 --no-pager
+   ```
+
+   The `transaction` line must say `none is running`, and the `journal` line must end in `reached rolled_back`. The newest lines of the server's log must say `this billet is older than the release that last served this ledger`. **If any of them says anything else, this is not that case. Leave the claim in place and find out why the server didn't start.**
+3. You have fixed what made the upgrade fail.
+
+Only then remove the claim, and run the upgrade again. `pgbillet` is the function from [Going back on PostgreSQL](#going-back-on-postgresql), which gives the command the database's address. `<new release>` is the one the other control plane runs:
+
+```
+rm /var/lib/billet/upgrades/active
+pgbillet /usr/bin/billet host-upgrade --version <new release> --config /etc/billet/billet.yaml
+systemctl start billet-upgrade.timer
+```
+
+If this host also runs a node, its node may be stopped until that upgrade finishes.
+
+If the upgrade fails again and the host is back where it was, start again at the first step. These steps worked on a Linux pair in a rehearsal. They haven't been tried on a Mac.
 
 ## B and C: it failed after the commit
 
@@ -498,6 +530,6 @@ The steps for going back were run as they are printed here, except for recording
 - Handoff on Firecracker, the backend it is for. What this page says about running jobs losing name lookups, with `node.monitoring.flows` or an egress list, comes from reading the code.
 - A Firecracker, Tart, EC2 or CodeBuild node. A Mac's services are launch agents, so these commands do not apply to it.
 - Going back on a node with a job that the new release itself started. The old release has only been seen taking over jobs it started.
-- A PostgreSQL deployment with a standby.
+- A PostgreSQL deployment with a standby, apart from [the standby that cannot finish going back](#a-standby-that-cannot-finish-going-back). That one was met and cleared once, on 2026-12-25, on two packaged control planes with PostgreSQL 18.
 - An upgrade the control plane sent to its node. The node's upgrades above were run on the node with `billet host-upgrade`, which is the program the control plane starts there.
 - Release signatures. The test builds are not signed, so the upgrades ran with `--skip-signature-verification`.
