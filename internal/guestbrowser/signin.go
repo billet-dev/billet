@@ -60,6 +60,8 @@ type signIns struct {
 	// reloading is the reload of an answer's that is being written, or nil: also once another document
 	// came meanwhile, whose challenges are none of it.
 	reloading *reload
+	// gone is whether the page's own session went: nobody is asked anything more for it.
+	gone bool
 	// tried is the request that was last given an answer: challenged again, the answer was refused.
 	tried string
 }
@@ -416,6 +418,7 @@ func (h *hub) signInSessionGone(session string) {
 	// A PAGE'S OWN SESSION GONE ends what its person was asked and typed, from now: the engine's own ones
 	// on it are left as the page is.
 	if s.page == session {
+		s.gone = true
 		s.forget()
 		h.dropAsksLocked(s, func(*signIn) bool { return true })
 
@@ -507,7 +510,7 @@ func (h *hub) challenged(session string, params json.RawMessage) (signInCall, bo
 	answer := func(with map[string]any) (signInCall, bool) { return s.reply(session, p.RequestID, with), true }
 
 	// A PROXY'S IS NO SITE'S: a person is never asked for what the session's own way out wants.
-	if s == nil || p.Challenge.Source == "Proxy" {
+	if s == nil || s.gone || p.Challenge.Source == "Proxy" {
 		return answer(cancel)
 	}
 
@@ -835,6 +838,11 @@ func (h *hub) reloadSignedIn(ctx context.Context, session string, s *signIns, as
 			break
 		}
 	}
+
+	// GIVEN UP, what was typed is kept nowhere, the timer of an earlier try among the rest.
+	h.mu.Lock()
+	given.user, given.password, given.spent = "", "", true
+	h.mu.Unlock()
 
 	h.signInNotDelivered()
 }

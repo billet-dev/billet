@@ -384,6 +384,65 @@ func TestAPageWhoseSessionWentIsGivenNothing(t *testing.T) {
 		if h.kept() != nil || g.password != "" || asks != 0 || !joined {
 			t.Errorf("kept %v, its password wiped %v, %d asked, the engine's session known %v", h.kept() != nil, g.password == "", asks, joined)
 		}
+
+		// NOR IS ANYBODY ASKED AGAIN for it, until the page itself is let go of.
+		for request, frame := range map[string]string{"r10": "F1", "r11": "T1"} {
+			call, ok := h.challenged("J1", challenge(request, frame, "https://a.example"))
+			if got := said(recordedCall{call.session, call.method, call.params}); !ok || !strings.Contains(got, "CancelAuth") {
+				t.Errorf("a challenge of %s after it was answered %q", frame, got)
+			}
+		}
+
+		h.mu.Lock()
+		defer h.mu.Unlock()
+
+		if len(s.asks) != 0 || h.signInLocked("T1") != nil {
+			t.Errorf("%d sign-ins are asked for a page whose session went", len(s.asks))
+		}
+	})
+}
+
+// WHAT WAS TYPED IS WIPED ONCE ITS RELOAD IS GIVEN UP: the timer of a try Chrome refused would keep it
+// for the rest of its time.
+func TestAReloadGivenUpWipesWhatWasTyped(t *testing.T) {
+	t.Parallel()
+
+	synctest.Test(t, func(t *testing.T) {
+		h, f, v := signInHub(t)
+		signInAsked(t, h, v, false)
+
+		reply := make(chan struct{})
+
+		f.mu.Lock()
+		f.fail = map[string]error{"Page.reload": errCDPRefused}
+		f.reply = map[string]chan struct{}{"Page.reload": reply}
+		f.mu.Unlock()
+
+		answered := make(chan struct{})
+
+		go func() {
+			defer close(answered)
+
+			h.answerDialog(t.Context(), v, signInAnswer(1, true, "u", "hunter2"))
+		}()
+
+		synctest.Wait()
+
+		g := h.kept()
+		if g == nil || g.password != "hunter2" {
+			t.Fatal("nothing was kept for the reload written")
+		}
+
+		close(reply)
+		<-answered
+
+		if got := len(f.of("Page.reload")); got != 1+signInReloads {
+			t.Errorf("the reload was tried %d times, want %d", got, 1+signInReloads)
+		}
+
+		if h.kept() != nil || g.user != "" || g.password != "" {
+			t.Error("what was typed outlasts the reload it was typed for")
+		}
 	})
 }
 
