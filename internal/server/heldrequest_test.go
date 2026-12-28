@@ -405,13 +405,17 @@ func TestACancellationWithoutARunnerNeverReachesAnotherMachine(t *testing.T) {
 
 			var destroyed []int64
 
-			end := func(id int64) error {
-				destroyed = append(destroyed, id)
+			l := NewListener(a, tiers[0].Label, &fakeSession{}, WithRunner(&fakeRunner{
+				onDestroy: func(id int64) error {
+					destroyed = append(destroyed, id)
 
-				return nil
-			}
-			l := NewListener(a, tiers[0].Label, &fakeSession{}, WithRunner(&fakeRunner{onDestroy: end,
-				onDestroyCompleted: func(id int64, _ string) error { return end(id) }}))
+					return nil
+				},
+				onDestroyCompleted: func(id int64, _ string) error {
+					destroyed = append(destroyed, id)
+
+					return nil
+				}}))
 
 			if err := l.handle(t.Context(), directlyAssigned(1, "J-running", 1)); err != nil {
 				t.Fatalf("handle the running job: %v", err)
