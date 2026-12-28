@@ -723,7 +723,7 @@ func TestAnEvictionStopsWhenItsLockMayStillBeHeld(t *testing.T) {
 	}
 
 	report, err := c.EvictTo(t.Context(), EvictGoal{Fill: 0})
-	if !errors.Is(err, errCacheLockMayBeHeld) ||
+	if !errors.Is(err, ErrCacheLockMayBeHeld) ||
 		report.Stopped != "the cache lock may still be held, so the pool was not read after its last step" ||
 		report.Evicted != evictToStepLimit {
 		t.Errorf("EvictTo = %+v, %v; want one step, then a stop that says the lock may still be held", report, err)

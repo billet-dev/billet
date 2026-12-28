@@ -556,7 +556,7 @@ func (c *Client) EvictTo(ctx context.Context, goal EvictGoal) (EvictToReport, er
 
 		// A RELEASE THAT FAILED MAY LEAVE THE LOCK HELD, and every writer waits on it, so no
 		// further step takes it; its stale age recovers it.
-		if errors.Is(err, errCacheLockMayBeHeld) {
+		if errors.Is(err, ErrCacheLockMayBeHeld) {
 			report.Stopped = "the cache lock may still be held, so the pool was not read after its last step"
 
 			return report, errors.Join(err, failed())

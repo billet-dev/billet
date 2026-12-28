@@ -484,19 +484,38 @@ func TestTheNodeCacheRunsEvictPassAndItsStopWaitsForTheSweep(t *testing.T) {
 			passes)
 	}
 
-	// AND THE SUPERSEDED SWEEP, ON THE SAME CONTEXT AND STORE (#799).
+	// WHAT IT LEFT UNMARKED IS KEPT FOR THE SWEEPS (#2712).
+	kept := 0
+	// AND THE SWEEP BETWEEN FULL PASSES, ON THE SAME CONTEXT, STORE AND PLANE (#799).
 	sweeps := 0
 	ast.Inspect(start, func(n ast.Node) bool {
-		call, ok := n.(*ast.CallExpr)
-		if ok && isIdent(call.Fun, "sweepSuperseded") && len(call.Args) == 3 &&
-			isIdent(call.Args[0], "evictCtx") && isIdent(call.Args[1], "storage") {
+		assign, ok := n.(*ast.AssignStmt)
+		if !ok || len(assign.Lhs) != 1 || len(assign.Rhs) != 1 || !isIdent(assign.Lhs[0], "retiring") {
+			return true
+		}
+		call, ok := assign.Rhs[0].(*ast.CallExpr)
+		if ok && isIdent(call.Fun, "sweepPass") && len(call.Args) == 6 &&
+			isIdent(call.Args[0], "evictCtx") && isIdent(call.Args[1], "storage") &&
+			isIdent(call.Args[3], "closedAsker") && isIdent(call.Args[4], "retiring") {
 			sweeps++
+		}
+		if ok && len(call.Args) == 1 && isIdent(call.Args[0], "retiring") {
+			selector, ok := call.Fun.(*ast.SelectorExpr)
+			if ok && selector.Sel.Name == "left" {
+				if pass, ok := selector.X.(*ast.CallExpr); ok && isIdent(pass.Fun, "evictPass") {
+					kept++
+				}
+			}
 		}
 
 		return true
 	})
 	if sweeps != 1 {
-		t.Errorf("startNodeCache calls sweepSuperseded(evictCtx, storage, _) %d times, want once", sweeps)
+		t.Errorf("startNodeCache calls retiring = sweepPass(evictCtx, storage, _, closedAsker, retiring, _) %d times, want once",
+			sweeps)
+	}
+	if kept != 1 {
+		t.Errorf("startNodeCache keeps what evictPass left unmarked %d times, want once", kept)
 	}
 
 	// THE CONTEXT IS ITS OWN, made from the node's, and the eviction loop ends on
