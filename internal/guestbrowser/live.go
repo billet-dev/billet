@@ -407,6 +407,7 @@ func (h *hub) castLocked(session string) {
 		if h.pages[i].hold == holdSecond {
 			h.docs++
 			h.pages[i].doc = h.docs
+			h.pokeLeft()
 		}
 
 		h.pages[i].shown = false
@@ -951,7 +952,8 @@ func (h *hub) frameDocOf(session string) frameStamp {
 		h.pages[i].hold, h.pages[i].shown = holdNone, false
 
 		// WHAT WAS SENT ON THE HELD ONE, released at its cap, is over: its viewer forgets it with the frame.
-		h.presses.sent = nil
+		// Nor is it kept for whoever joins before this one is shown.
+		h.presses.sent, h.last = nil, nil
 		h.pokeLeft()
 	case holdNone:
 	}
@@ -991,6 +993,11 @@ func (h *hub) releaseHeld(session string, doc uint64, capped bool) {
 
 	i := slices.IndexFunc(h.pages, func(p livePage) bool { return p.session == session })
 	if h.closed || i < 0 || session != h.casting || h.pages[i].doc != doc || h.pages[i].hold != holdSecond {
+		return
+	}
+
+	// ITS PAINT READ, its margin releases it.
+	if capped && h.pages[i].painted {
 		return
 	}
 

@@ -659,9 +659,6 @@ func TestAFrameAfterACapEndsWhatWasPutDownBefore(t *testing.T) {
 
 	synctest.Test(t, func(t *testing.T) {
 		h, f, v := leftHub(t)
-
-		go h.watchLeft(t.Context())
-
 		h.navigated("S1", "F1", "L1", false)
 
 		held := h.frameDocOf("S1")
@@ -681,8 +678,12 @@ func TestAFrameAfterACapEndsWhatWasPutDownBefore(t *testing.T) {
 		synctest.Wait()
 
 		h.mu.Lock()
-		waiting := len(h.presses.sent)
+		waiting, kept := len(h.presses.sent), h.last != nil
 		h.mu.Unlock()
+
+		if kept {
+			t.Error("the held frame is kept for whoever joins next")
+		}
 
 		if got := f.took(); !slices.Equal(got, []string{"S1 touchCancel"}) || waiting != 0 {
 			t.Errorf("as the next frame was read the page was sent %q, and %d presses are waited for", got, waiting)
@@ -690,12 +691,39 @@ func TestAFrameAfterACapEndsWhatWasPutDownBefore(t *testing.T) {
 	})
 }
 
-// A CAP REACHED WITHIN THE MARGIN OF A PAINT ends no hold: the frame before's may still be the one shown.
+// A CAST BEGUN AGAIN ON A HELD FRAME LETS GO WHAT WAS PUT DOWN ON IT, its page having another number then.
+func TestACastBegunAgainEndsWhatWasPutDownOnAHeldFrame(t *testing.T) {
+	t.Parallel()
+
+	synctest.Test(t, func(t *testing.T) {
+		h, f, v := leftHub(t)
+		h.navigated("S1", "F1", "L1", false)
+		h.onFrame(t.Context(), "S1", frameParams(t, []byte("maybe the old page"), 1), h.frameDocOf("S1"))
+		time.Sleep(firstFrameCap)
+		synctest.Wait()
+		finger(t, h, v, "T1", "touchStart", aFinger)
+		synctest.Wait()
+		_ = f.took()
+
+		h.mu.Lock()
+		h.castLocked("")
+		h.castLocked("S1")
+		h.mu.Unlock()
+		synctest.Wait()
+
+		if got := f.took(); !slices.Equal(got, []string{"S1 touchCancel"}) {
+			t.Errorf("as the cast began again the page was sent %q", got)
+		}
+	})
+}
+
+// A CAP REACHED WITHIN THE MARGIN OF A PAINT ends no hold and lets nothing in: the frame before's may still
+// be the one shown.
 func TestACapWithinAPaintsMarginEndsNoHold(t *testing.T) {
 	t.Parallel()
 
 	synctest.Test(t, func(t *testing.T) {
-		h, ctx, _, _ := heldPage(t)
+		h, ctx, v, f := heldPage(t)
 		h.navigated("S1", "F1", "L1", false)
 
 		held := h.frameDocOf("S1")
@@ -704,6 +732,11 @@ func TestACapWithinAPaintsMarginEndsNoHold(t *testing.T) {
 		h.painted("S1", "F1", "L1")
 		time.Sleep(3 * time.Millisecond)
 		synctest.Wait()
+		h.dispatch(ctx, v, inputTarget{"T1", held.doc}, "Input.insertText", typed("within the margin"))
+
+		if got := f.texts(); len(got) != 0 {
+			t.Errorf("within its paint's margin the page was typed %q", got)
+		}
 
 		if next := h.frameDocOf("S1"); next.doc == held.doc {
 			t.Error("the frame after a cap within its document's paint margin kept the held one's number")
