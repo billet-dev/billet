@@ -1604,7 +1604,7 @@ func (b *browser) watchCommits(ctx context.Context) {
 			}
 
 			if json.Unmarshal(ev.Params, &p) == nil && p.SessionID != "" {
-				b.hub.signInSessionGone(p.SessionID)
+				b.hub.sessionDetached(p.SessionID)
 			}
 
 			return

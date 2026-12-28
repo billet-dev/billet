@@ -132,10 +132,11 @@ func frameBytes(kind byte, payload []byte) []byte {
 	return buf
 }
 
-// livePage is one page there is to watch. doc is its document's number, never reused
-// in a browser and new at every commit of its main frame: a page's target outlives a
-// navigation, so an event bound to the target alone would follow the tab to the next
-// site. shown says a frame of that document was sent.
+// livePage is one page there is to watch. doc is the number its frames are sent under and
+// input names, never reused in a browser: new at every commit of its main frame, since a page's
+// target outlives a navigation and an event bound to the target alone would follow the tab to the
+// next site; and new as the cast moves on from it, so what was meant for one showing of it is
+// never taken in the next. shown says a frame under that number was sent.
 type livePage struct {
 	session string
 	target  string
@@ -153,9 +154,9 @@ type livePage struct {
 	painted   bool
 	// dialog is the one its script has open, or nil (#2452).
 	dialog *liveDialog
-	// visit counts the times the cast has moved on from it: what is down on it is of the visit it was
-	// begun in, and is left once that one is over, though the page is watched again (#2612).
-	visit uint64
+	// made is the number doc had as its document was made, which it keeps however often it is shown:
+	// what is left down on it is owed to that document (#2612).
+	made uint64
 }
 
 // frameHold is how the first frame read after a commit of the cast page is taken (#2155): it may
@@ -308,16 +309,23 @@ type hub struct {
 	// the watched page's.
 	dialogs    uint64
 	toldDialog []byte
+	// asking is the question told last, or nil.
+	asking *question
 	// early are the dialogs of pages not yet added, by session, and gestures the presses and touches
 	// pages were sent the beginning of, held by input.
 	early    map[string]*liveDialog
 	gestures []gesture
 	// signIns are the pages' HTTP sign-ins, by target (#2452).
 	signIns map[string]*signIns
+	// keeps numbers what is kept of what a person typed into one.
+	keeps uint64
 	// accounts are what Chrome asks about an account, by the page's session (#2452), and frames the
 	// sessions of the frames of another site, each with its page's.
 	accounts map[string]*accountAsk
 	frames   map[string]string
+	// detached are the sessions read as gone and not yet forgotten: whatever is still being made for one
+	// is for nobody.
+	detached map[string]struct{}
 	// dispatching is the session an input event is being dispatched to, and asked ends the wait for
 	// its reply (#2452).
 	dispatching string
@@ -326,7 +334,7 @@ type hub struct {
 
 func newHub(cdp cdpCaller, log *slog.Logger) *hub {
 	return &hub{cdp: cdp, log: log, early: map[string]*liveDialog{}, signIns: map[string]*signIns{},
-		accounts: map[string]*accountAsk{}, frames: map[string]string{},
+		accounts: map[string]*accountAsk{}, frames: map[string]string{}, detached: map[string]struct{}{},
 		kick: make(chan struct{}, 1), left: make(chan struct{}, 1), look: make(chan struct{}, 1), input: make(chan struct{}, 1), viewers: map[*viewer]struct{}{}}
 }
 
@@ -386,7 +394,8 @@ func (h *hub) castLocked(session string) {
 
 	if session != "" && session != h.lastCast {
 		if i := slices.IndexFunc(h.pages, func(p livePage) bool { return p.session == h.lastCast }); i >= 0 {
-			h.pages[i].visit++
+			h.docs++
+			h.pages[i].doc = h.docs
 		}
 
 		h.lastCast = session
@@ -525,13 +534,26 @@ func (h *hub) run(ctx context.Context) {
 			continue
 		}
 
+		// STILL THE PAGE WANTED AS EACH IS WRITTEN: one chosen since is not kept waiting behind a page
+		// brought in front of it, nor is a page shown that its viewer has left.
+		wanted := while(func() bool { return h.wants(want) })
+
 		// IN FRONT, since a tab behind another draws nothing to cast.
-		callBounded(ctx, h.cdp, want, "Page.bringToFront", nil)
+		if err := callIfBounded(ctx, h.cdp, wanted, want, "Page.bringToFront", nil); errors.Is(err, errCDPNotSent) {
+			h.notCast()
+
+			continue
+		}
 
 		params := map[string]any{"format": "jpeg", "quality": castQuality, "maxWidth": castMaxSide,
 			"maxHeight": castMaxSide, "everyNthFrame": 1}
 
-		err := callBoundedErr(ctx, h.cdp, want, "Page.startScreencast", params, castCallBound)
+		err := callIfBounded(ctx, h.cdp, wanted, want, "Page.startScreencast", params)
+		if errors.Is(err, errCDPNotSent) {
+			h.notCast()
+
+			continue
+		}
 
 		h.mu.Lock()
 
@@ -554,6 +576,25 @@ func (h *hub) run(ctx context.Context) {
 		}
 		h.mu.Unlock()
 	}
+}
+
+// wants says whether session is still the page to watch.
+func (h *hub) wants(session string) bool {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+
+	p, ok := h.currentLocked()
+
+	return ok && len(h.viewers) > 0 && p.session == session
+}
+
+// notCast is the page being cast given up before its cast began. NONE IS CAST THEN, so whichever is
+// wanted now is begun, the same one among them: whatever changed has woken the loop.
+func (h *hub) notCast() {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+
+	h.castLocked("")
 }
 
 // watchFocus reads the watched page's focused field every focusEvery until ctx ends,
@@ -585,6 +626,14 @@ func callBoundedErr(ctx context.Context, c cdpCaller, session, method string, pa
 	defer cancel()
 
 	return c.Call(ctx, session, method, params, nil)
+}
+
+// callIfBounded is callBoundedErr for a command written only while w holds.
+func callIfBounded(ctx context.Context, c cdpCaller, w *commit, session, method string, params any) error {
+	ctx, cancel := context.WithTimeout(ctx, castCallBound)
+	defer cancel()
+
+	return c.CallIf(ctx, w, session, method, params, nil)
 }
 
 func callResult(ctx context.Context, c cdpCaller, session, method string, params, result any) error {
@@ -694,7 +743,7 @@ func (h *hub) addPageAt(order uint64, session, target, address, title string) {
 	h.docs++
 
 	at, _ := slices.BinarySearchFunc(h.pages, order, func(p livePage, o uint64) int { return cmp.Compare(p.order, o) })
-	h.pages = slices.Insert(h.pages, at, livePage{session: session, target: target, doc: h.docs, order: order,
+	h.pages = slices.Insert(h.pages, at, livePage{session: session, target: target, doc: h.docs, made: h.docs, order: order,
 		url: clip(address), title: clip(title), dialog: h.early[session]})
 	delete(h.early, session)
 	h.tellPagesLocked()
@@ -708,6 +757,7 @@ func (h *hub) removePage(session, target string) {
 	defer h.mu.Unlock()
 
 	delete(h.early, session)
+	delete(h.detached, session)
 	h.forgetAccountsLocked(session)
 
 	before := len(h.pages)
@@ -754,7 +804,7 @@ func (h *hub) updatePage(target, address, title string) {
 	h.tellPagesLocked()
 }
 
-// noDoc is a frame read for a page the hub did not then have, which matches none.
+// noDoc is a frame read for a page the hub did not then have, or did not cast, which matches none.
 const noDoc uint64 = math.MaxUint64
 
 // navigated is a commit of session's page's main frame, frame, to document loader: a new
@@ -772,7 +822,7 @@ func (h *hub) navigated(session, frame, loader string, restored bool) {
 	}
 
 	h.docs++
-	h.pages[i].doc = h.docs
+	h.pages[i].doc, h.pages[i].made = h.docs, h.docs
 	h.pages[i].shown = false
 	h.pages[i].hold = holdNone
 	h.pages[i].mainFrame, h.pages[i].loader, h.pages[i].painted = frame, loader, restored
@@ -785,13 +835,14 @@ func (h *hub) navigated(session, frame, loader string, restored bool) {
 
 // frameDocOf is the document a screencast frame of session's page is stamped with as it is read
 // (#2155): its page's, but for the second frame read after a commit of the cast page, which is
-// stamped a document of its own, so input aimed at the first, held one never lands.
+// stamped a document of its own, so input aimed at the first, held one never lands. One read while
+// its page is not the cast one is of a showing that is over, and is stamped as nothing's.
 func (h *hub) frameDocOf(session string) uint64 {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 
 	i := slices.IndexFunc(h.pages, func(p livePage) bool { return p.session == session })
-	if i < 0 {
+	if i < 0 || session != h.casting {
 		return noDoc
 	}
 
@@ -1215,14 +1266,13 @@ func (h *hub) dispatch(ctx context.Context, v *viewer, ev inputTarget, method st
 		defer func() { h.touched(v, reached) }()
 	}
 
-	// AS IT CAME, not as its turn comes: the view may leave its page and be back by then.
-	h.mu.Lock()
-	now, _ := h.castingLocked()
-	session, visit := h.casting, now.visit
-	h.mu.Unlock()
-
 	h.lockInput()
 	defer h.unlockInput()
+
+	h.mu.Lock()
+	now, _ := h.castingLocked()
+	session := now.session
+	h.mu.Unlock()
 
 	// ONE CHECK UNDER ONE LOCK, of the session the event goes to as well as its page and
 	// document: two would let a change of cast come between them.
@@ -1233,7 +1283,7 @@ func (h *hub) dispatch(ctx context.Context, v *viewer, ev inputTarget, method st
 		p, ok := h.castingLocked()
 
 		return ok && p.session == session && p.shown && p.dialog == nil && v.input && h.holdsLocked(v) &&
-			ev.page == p.target && ev.doc == p.doc && p.visit == visit
+			ev.page == p.target && ev.doc == p.doc
 	}
 
 	if !still() {
@@ -1243,7 +1293,7 @@ func (h *hub) dispatch(ctx context.Context, v *viewer, ev inputTarget, method st
 		h.mu.Unlock()
 
 		if holds {
-			h.followGesture(v, session, visit, ev, method, params, false, nil)
+			h.followGesture(v, now, ev, method, params, false, nil)
 		}
 
 		return
@@ -1251,9 +1301,9 @@ func (h *hub) dispatch(ctx context.Context, v *viewer, ev inputTarget, method st
 
 	p, _ := params.(map[string]any) //nolint:errcheck // text is no gesture's, and is none here
 
-	if !h.settleGestures(v, ev, method, p, func(g *gesture) bool { return h.sendNeutral(ctx, session, ev, g, still) }) {
+	if !h.settleGestures(v, now.made, ev, method, p, func(g *gesture) bool { return h.sendNeutral(ctx, session, ev, g, still) }) {
 		h.pokeLeft()
-		h.followGesture(v, session, visit, ev, method, params, false, nil)
+		h.followGesture(v, now, ev, method, params, false, nil)
 
 		return
 	}
@@ -1286,7 +1336,7 @@ func (h *hub) dispatch(ctx context.Context, v *viewer, ev inputTarget, method st
 
 	wrote, err := send(session, method, params)
 	reached = wrote && !errors.Is(err, errCDPRefused)
-	h.followGesture(v, session, visit, ev, method, params, reached, told)
+	h.followGesture(v, now, ev, method, params, reached, told)
 
 	if errors.Is(err, errCDPNotSent) || errors.Is(context.Cause(cctx), errDialogOpened) {
 		return

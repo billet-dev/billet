@@ -43,8 +43,9 @@ type fakeCaller struct {
 	unwritten map[string]int
 	// before is called as a command written only if something still holds gets its turn.
 	before func(method string)
-	// during is called while such a command is being written.
-	during func(method string)
+	// during is called while such a command is being written, and refused once one is not to be.
+	during  func(method string)
+	refused func(method string)
 }
 
 func (f *fakeCaller) Call(_ context.Context, session, method string, params, result any) error {
@@ -88,7 +89,7 @@ func (f *fakeCaller) CallIf(ctx context.Context, w *commit, session, method stri
 	gate := f.hold[method]
 	started := f.started
 	never := f.unwritten[method] > 0
-	before := f.before
+	before, refused := f.before, f.refused
 
 	if never {
 		f.unwritten[method]--
@@ -112,6 +113,10 @@ func (f *fakeCaller) CallIf(ctx context.Context, w *commit, session, method stri
 	}
 
 	if !w.begin() {
+		if refused != nil {
+			refused(method)
+		}
+
 		return errCDPNotSent
 	}
 

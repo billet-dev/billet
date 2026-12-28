@@ -122,8 +122,8 @@ func TestAPagesDialogIsToldAndAnsweredByTheInputHolderAlone(t *testing.T) {
 		answer(holder, "T1", 2, true, "")
 		h.choose(holder, "T1")
 
-		if got := toldDialogTo(t, watching); !strings.Contains(got, `"id":2`) {
-			t.Errorf("watching it again a viewer was told %q, want its dialog", got)
+		if got := toldDialogTo(t, watching); !strings.Contains(got, `"id":3`) {
+			t.Errorf("watching it again a viewer was told %q, want its dialog under another number", got)
 		}
 
 		h.removePage("S1", "")

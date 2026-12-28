@@ -39,7 +39,8 @@ const (
 // accountAsk is what Chrome asks a person about an account, on one page. Whose accounts they are is
 // never logged.
 type accountAsk struct {
-	id uint64
+	question
+
 	// session is the one it was told on, the page's own or a frame's, and chrome the id it has there.
 	session  string
 	chrome   string

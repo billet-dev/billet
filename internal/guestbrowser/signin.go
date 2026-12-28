@@ -74,7 +74,8 @@ func (s *signIns) holds(session string) bool {
 
 // signIn is one challenge waiting for a person.
 type signIn struct {
-	id     uint64
+	question
+
 	origin string
 	realm  string
 	frame  string
@@ -99,10 +100,14 @@ type credential struct {
 	user, password string
 	// by is the viewer who typed it: it is forgotten once they hold the input no more.
 	by *viewer
-	// until is when it is given no more, and spent that it was given.
+	// kept numbers the times one was kept, until is when it is given no more, and spent that it was given.
+	kept  uint64
 	until time.Time
 	spent bool
 }
+
+// wipe drops what was typed into c, from whatever still points to it too.
+func wipe(c *credential) { c.user, c.password, c.spent = "", "", true }
 
 // reload is one reload a person's answer is typed for, and written is closed once its write has ended.
 type reload struct{ written chan struct{} }
@@ -147,6 +152,9 @@ func (h *hub) ownSignIns(page, target string) (*signIns, string, []string) {
 
 	h.mu.Lock()
 	defer h.mu.Unlock()
+
+	// GONE BEFORE IT WAS KNOWN HERE, it is gone all the same.
+	_, s.gone = h.detached[page]
 
 	var (
 		old  string
@@ -400,8 +408,19 @@ func (s *signIns) forget() {
 	s.reloading = nil
 
 	if g := s.given; g != nil {
-		g.user, g.password, g.spent, s.given = "", "", true, nil
+		wipe(g)
+		s.given = nil
 	}
+}
+
+// sessionDetached is Chrome's word that session is gone, as it is read. IT IS KEPT UNTIL THE SESSION IS
+// FORGOTTEN, so what is only now being made for its page is known to be for one that went.
+func (h *hub) sessionDetached(session string) {
+	h.mu.Lock()
+	h.detached[session] = struct{}{}
+	h.mu.Unlock()
+
+	h.signInSessionGone(session)
 }
 
 // signInSessionGone is a page's session gone, or one of the engine's sign-in sessions on it, and the
@@ -558,7 +577,7 @@ func (h *hub) giveLocked(s *signIns, ask *signIn, g *credential) signInCall {
 	s.asks = append(s.asks, ask)
 
 	call := s.reply(ask.session, ask.request, provide(g.user, g.password))
-	g.user, g.password, g.spent = "", "", true
+	wipe(g)
 
 	call.by = &g.by.act
 	call.still = func() bool {
@@ -787,19 +806,10 @@ func (h *hub) reloadSignedIn(ctx context.Context, session string, s *signIns, as
 			return
 		}
 
+		h.keeps++
 		s.given = given
-		until := time.Now().Add(signInGiven)
-		given.until = until
-
-		// NEVER KEPT PAST ITS TIME, asked for or not; nor dropped for a reload before it that was refused.
-		time.AfterFunc(signInGiven, func() {
-			h.mu.Lock()
-			defer h.mu.Unlock()
-
-			if s.given == given && given.until.Equal(until) {
-				s.given = nil
-			}
-		})
+		given.kept, given.until = h.keeps, time.Now().Add(signInGiven)
+		h.expireLocked(s, h.keeps)
 	}
 
 	params := map[string]any{}
@@ -841,10 +851,24 @@ func (h *hub) reloadSignedIn(ctx context.Context, session string, s *signIns, as
 
 	// GIVEN UP, what was typed is kept nowhere, the timer of an earlier try among the rest.
 	h.mu.Lock()
-	given.user, given.password, given.spent = "", "", true
+	wipe(given)
 	h.mu.Unlock()
 
 	h.signInNotDelivered()
+}
+
+// expireLocked has what s was given to keep, as kept, wiped once its time is over, asked for or not; and
+// never what it was given since. IT HOLDS THE NUMBER ALONE, not what was typed.
+func (h *hub) expireLocked(s *signIns, kept uint64) {
+	time.AfterFunc(signInGiven, func() {
+		h.mu.Lock()
+		defer h.mu.Unlock()
+
+		if g := s.given; g != nil && g.kept == kept {
+			wipe(g)
+			s.given = nil
+		}
+	})
 }
 
 // told is what a viewer is told of a sign-in: the origin that asks, as Chrome said it, and
