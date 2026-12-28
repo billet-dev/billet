@@ -1975,7 +1975,9 @@ const halfRemovedBudget = 10 * time.Minute
 // to the trash, which finishes its own. An image whose removal is cut short after an
 // openable sighting keeps its space for up to this much longer, then waits for the
 // pass that reaches it, then for the second sighting halfRemovedRecheck after the
-// first. One not openable when it was last asked about never waits this long.
+// first. Meanwhile its bytes count toward the pool's fill, so in a pool near its
+// threshold the pressure sweep may take a cache early for them. One not openable when
+// it was last asked about never waits this long.
 const openableRecheck = 6 * time.Hour
 
 // trashHeldRecheck is how long PurgeTrash leaves a trash entry a copy-on-write

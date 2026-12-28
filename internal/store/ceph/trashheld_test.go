@@ -205,7 +205,8 @@ func TestAnOpenableImageIsAskedAboutAgainOnlyAfterTheRecheck(t *testing.T) {
 
 // A POOL WHERE NOTHING CHANGES IS ASKED ABOUT ONCE IN SIX HOURS (#2709), however often it is purged:
 // each ask is an rbd process, so asking every fifteen minutes grew with the cache's size alone. An
-// image cut short that was never found openable is still finished in the usual two sightings.
+// image cut short that was never found openable is still finished fifteen minutes after its first
+// sighting, and no sooner.
 func TestPurgesOfAnUnchangedPoolAskAboutEachImageOnce(t *testing.T) {
 	t.Parallel()
 
@@ -222,8 +223,8 @@ func TestPurgesOfAnUnchangedPoolAskAboutEachImageOnce(t *testing.T) {
 			t.Fatal(err)
 		}
 
-		if clock.Sub(began) >= halfRemovedRecheck+2*time.Minute && f.halfRemoved[images[0]] {
-			t.Fatalf("a removal cut short was not finished %s after its first sighting", clock.Sub(began))
+		if past := clock.Sub(began); f.halfRemoved[images[0]] != (past < 15*time.Minute) {
+			t.Fatalf("%s after a removal cut short was first sighted, still there = %t", past, f.halfRemoved[images[0]])
 		}
 
 		*clock = clock.Add(90 * time.Second)
