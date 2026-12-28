@@ -51,7 +51,8 @@
       }
     ],
     "own_address": "RegisterRequest.workspaces.own_address",
-    "volume_bytes": 1454753302
+    "volume_bytes": 1454753302,
+    "cold_runners": true
   },
   "deployment": "RegisterRequest.deployment",
   "incarnation": "RegisterRequest.incarnation",

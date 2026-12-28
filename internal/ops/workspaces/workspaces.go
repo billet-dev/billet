@@ -551,6 +551,8 @@ func goldens(ctx context.Context, env cli.Env, args []string) error {
 		return showGolden(ctx, env, args[1:])
 	case "retire":
 		return retireGolden(ctx, env, args[1:])
+	case "forget-copy":
+		return forgetCopy(ctx, env, args[1:])
 	case "recheck-passkeys":
 		return recheckPasskeys(ctx, env, args[1:])
 	case "cancel":
@@ -562,7 +564,7 @@ func goldens(ctx context.Context, env cli.Env, args []string) error {
 	}
 
 	return fmt.Errorf("unknown goldens command %q; try ls, show, build, cancel, retire, "+
-		"recheck-passkeys, rebuilds or requests",
+		"forget-copy, recheck-passkeys, rebuilds or requests",
 		args[0])
 }
 
@@ -1215,6 +1217,42 @@ func retireGolden(ctx context.Context, env cli.Env, args []string) error {
 
 	fmt.Fprintf(env.Stdout, "Retired golden %s: no new workspace starts from it, and it is removed once "+
 		"nothing restored from it is still running.\n", id)
+
+	return nil
+}
+
+// forgetCopy records an operator's word that a golden's copy is gone from a host that moved to another provider
+// (#2498), which can remove none itself.
+func forgetCopy(ctx context.Context, env cli.Env, args []string) error {
+	fs := cli.NewFlagSet("billet workspaces goldens forget-copy", env.Stdout)
+	cfgPath := cli.AddConfigFlag(fs)
+	node := fs.String("node", "", "the host whose copy is gone, registered on another provider now (required)")
+	by := fs.String("by", "", "the operator saying so, recorded with it (required)")
+	reason := fs.String("reason", "", "how it is known to be gone, recorded with it (required)")
+
+	const usage = `billet workspaces goldens forget-copy <golden> --node NAME --by NAME --reason "..."`
+
+	id, err := oneID(fs, args, usage)
+	if err != nil {
+		return err
+	}
+
+	if strings.TrimSpace(*node) == "" || strings.TrimSpace(*by) == "" || strings.TrimSpace(*reason) == "" {
+		return fmt.Errorf("a word that a golden's copy is gone names the host, who and why: %s", usage)
+	}
+
+	a, _, closeDB, err := app.OpenOperator(ctx, *cfgPath)
+	if err != nil {
+		return err
+	}
+	defer closeDB()
+
+	if err := a.ForgetGoldenCopy(ctx, id, *node, operatorName(*by), *reason); err != nil {
+		return err
+	}
+
+	fmt.Fprintf(env.Stdout, "Recorded golden %s's copy on %s as gone, on your word. The golden is removed once no "+
+		"other host holds a copy and a host of its store has reclaimed its disk.\n", id, strings.TrimSpace(*node))
 
 	return nil
 }

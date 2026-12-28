@@ -188,7 +188,7 @@ const (
 	MinVersion = 12
 
 	// Version is the newest wire this build speaks, and the one it prefers.
-	Version = 146
+	Version = 147
 
 	// VersionNodeRelease is the version from which a registration names the
 	// node's release.
@@ -1817,13 +1817,23 @@ const (
 	// more. MinVersion does not move.
 	VersionAdoptedMemory = 145
 
+	// VersionColdRunners is the version from which a node whose host can start no runner from a
+	// snapshot says so (WorkspaceCapability.ColdRunners, #2498), so a tier's runner golden is built,
+	// copied and named only where one of its runners could be restored from it.
+	//
+	// REPORTED: a node below it says nothing, and is taken to restore them, as before. Only a node that
+	// cannot sends it, so every other's registration reaches an older plane unchanged; that one's is
+	// refused by an older plane's strict decoder, so the server is upgraded first. MinVersion does not
+	// move.
+	VersionColdRunners = 146
+
 	// VersionRunnerEnded is the version from which a node may ask whether the runner in a machine
 	// it adopted is over (GET leases/{lease}/runner/ended, #2665), and end the machine on two
 	// answers that it is.
 	//
 	// REPORTED, NEVER REFUSED: a node below it never asks and a plane below it is never asked, and
 	// the machine runs until it exits by itself, as before. MinVersion does not move.
-	VersionRunnerEnded = 146
+	VersionRunnerEnded = 147
 )
 
 // FormatListedAfter is an inventory's marker (VersionInventoryDated): the issuing plane's own id

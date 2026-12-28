@@ -12,5 +12,6 @@
     }
   ],
   "own_address": "WorkspaceCapability.own_address",
-  "volume_bytes": 99116406
+  "volume_bytes": 99116406,
+  "cold_runners": true
 }

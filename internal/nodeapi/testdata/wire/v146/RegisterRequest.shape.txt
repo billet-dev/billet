@@ -67,6 +67,8 @@ RegisterRequest.workspaces.own_address tag omitempty
 RegisterRequest.workspaces.own_address string
 RegisterRequest.workspaces.volume_bytes tag omitempty
 RegisterRequest.workspaces.volume_bytes int64
+RegisterRequest.workspaces.cold_runners tag omitempty
+RegisterRequest.workspaces.cold_runners bool
 RegisterRequest.deployment string
 RegisterRequest.incarnation string
 RegisterRequest.images tag omitempty

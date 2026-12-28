@@ -19,3 +19,5 @@ WorkspaceCapability.own_address tag omitempty
 WorkspaceCapability.own_address string
 WorkspaceCapability.volume_bytes tag omitempty
 WorkspaceCapability.volume_bytes int64
+WorkspaceCapability.cold_runners tag omitempty
+WorkspaceCapability.cold_runners bool

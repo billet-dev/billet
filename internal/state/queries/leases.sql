@@ -176,7 +176,7 @@ UPDATE leases SET failure_reason = @failure_reason
 UPDATE leases SET deregistered = 1 WHERE id = @id;
 
 -- name: RecordLeaseRunnerEnd :exec
--- Record the proof that a lease's own runner is over (migration 189). WRITTEN ONCE, the first
+-- Record the proof that a lease's own runner is over (migration 190). WRITTEN ONCE, the first
 -- proof standing, and unfenced as MarkLeaseDeregistered is: it is a fact about GitHub, whoever
 -- holds the lease. A lease that is gone gets no row.
 INSERT INTO lease_runner_ends (lease_id, cause, runner_id, ended_at)
