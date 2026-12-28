@@ -381,3 +381,79 @@ func TestTwoTargetsWithOneRequestNumberKeepTheirMachines(t *testing.T) {
 			ones.destroyed)
 	}
 }
+
+// A CANCELLATION THAT NAMES NO RUNNER ENDS ONLY ITS OWN JOB. GitHub gives a directly assigned
+// job the number 0, so its number is the one billet gave its job id; and a completion whose
+// job billet never numbered is set aside, never a teardown of request 0 or of another job's.
+func TestACancellationWithoutARunnerNeverReachesAnotherMachine(t *testing.T) {
+	t.Parallel()
+
+	for name, tc := range map[string]struct {
+		job      string
+		numbered bool
+	}{
+		"a job billet declined":    {job: "J-declined", numbered: true},
+		"a job billet never saw":   {job: "J-unknown"},
+		"a completion with no job": {},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			// ROOM FOR ONE, which the running job has.
+			tiers := []config.Tier{tier("a-work")}
+			a := newAllocator(t, alloc.Limits{MaxVCPU: tierVCPU, MaxMemory: 64 * config.GiB}, tiers)
+
+			var destroyed []int64
+
+			end := func(id int64) error {
+				destroyed = append(destroyed, id)
+
+				return nil
+			}
+			l := NewListener(a, tiers[0].Label, &fakeSession{}, WithRunner(&fakeRunner{onDestroy: end,
+				onDestroyCompleted: func(id int64, _ string) error { return end(id) }}))
+
+			if err := l.handle(t.Context(), directlyAssigned(1, "J-running", 1)); err != nil {
+				t.Fatalf("handle the running job: %v", err)
+			}
+
+			running, err := a.IdentifyDirectJob(t.Context(), "J-running")
+			if err != nil || l.running[running] == nil {
+				t.Fatalf("the running job is %d (%v) with lease %+v; want it running", running, err,
+					l.running[running])
+			}
+
+			if err := l.handle(t.Context(), directlyAssigned(2, "J-declined", 2)); err != nil {
+				t.Fatalf("handle the declined job: %v", err)
+			}
+
+			err = l.handle(t.Context(), &Message{MessageID: 3, Completed: []dispatch.Job{
+				{JobID: tc.job, Result: "canceled"}}})
+
+			want := []int64{}
+
+			if tc.numbered {
+				if err != nil {
+					t.Fatalf("handle the cancellation: %v", err)
+				}
+
+				id, exists, err := a.DirectJobIdentity(t.Context(), tc.job)
+				if err != nil || !exists || id == running {
+					t.Fatalf("the declined job's number is %d, %t, %v; want one of its own", id, exists, err)
+				}
+
+				want = append(want, id)
+			} else if !errors.Is(err, errQuarantinableCompletion) {
+				t.Errorf("handling it answered %v; want it set aside as having no safe identity", err)
+			}
+
+			if !slices.Equal(destroyed, want) {
+				t.Errorf("destroyed %v; want %v, and never 0 or the running job's %d", destroyed, want, running)
+			}
+
+			if _, err := a.Lease(t.Context(), l.running[running].ID); err != nil {
+				t.Errorf("the running job's lease: %v; want it open", err)
+			}
+		})
+	}
+}
