@@ -1085,7 +1085,11 @@ func TestAFailedLaunchParkedOverALostLeasesEntryIsAsked(t *testing.T) {
 			f.settle(t)
 			f.stillHeld(t, "while the ledger does not answer")
 			// AN ATTEMPT INSIDE THE OLD ENTRY ends by deleting it, and must not take the question along.
-			f.l.retireParked(t.Context(), &entry, entry.job)
+			if entry.releaseOnly {
+				f.l.deleteCompletionCleanup(entry.job)
+			} else {
+				f.l.retireParked(t.Context(), &entry, entry.job)
+			}
 			if past := entry.retireOnly || entry.releaseOnly; past == (f.l.cleanup[failedLaunchRequest] == &entry) {
 				t.Errorf("the question is asked in the old entry: %v, want its own only past the destroy", !past)
 			}
@@ -1342,4 +1346,30 @@ func TestAFailedDestroyLeavesALaterDeliverysObligation(t *testing.T) {
 	f.holder = nil
 	f.settle(t)
 	f.settled(t)
+}
+
+// A DESTROY A LOST LEASE LEFT OWED can end after the launch's question is parked over it, and ends as
+// one of a request it holds nothing for: neither way it settles takes the question with it.
+func TestAnOlderAttemptsEndLeavesAFailedLaunchsQuestion(t *testing.T) {
+	t.Parallel()
+
+	for name, end := range map[string]func(*Listener, dispatch.Job){
+		"settled":             (*Listener).deleteCompletionCleanup,
+		"its row not written": (*Listener).parkRetirement,
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			f := newFailedLaunch(t, true, (*failedLaunch).unread)
+			end(f.l, dispatch.Job{RequestID: failedLaunchRequest})
+			f.stillHeld(t, "after an older attempt ended")
+
+			f.readable(t)
+			f.settle(t)
+			f.settled(t)
+			if len(f.registry.names) == 0 {
+				t.Error("the runner's registration was never withdrawn")
+			}
+		})
+	}
 }

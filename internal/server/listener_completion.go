@@ -761,7 +761,9 @@ func (l *Listener) parkRetirement(job dispatch.Job) {
 		l.cleanup = make(map[int64]*pendingCleanup)
 	}
 	entry := l.cleanup[job.RequestID]
-	if entry != nil && entry.job.CompletionID > job.CompletionID {
+	// NOR OVER A FAILED LAUNCH'S QUESTION, parked while the attempt that ends here was out: what is
+	// owed now is its answer, which settles the runner's row too.
+	if entry != nil && (entry.launchUnsettled || entry.job.CompletionID > job.CompletionID) {
 		return
 	}
 	if entry == nil {
@@ -809,7 +811,8 @@ func (l *Listener) deleteCompletionCleanup(job dispatch.Job) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	entry := l.cleanup[job.RequestID]
-	if entry == nil {
+	// NOR A FAILED LAUNCH'S QUESTION, which only its answer closes.
+	if entry == nil || entry.launchUnsettled {
 		return
 	}
 	if entry.job.CompletionID != 0 && entry.job.CompletionID != job.CompletionID {
@@ -1049,13 +1052,10 @@ func (l *Listener) complete(ctx context.Context, job dispatch.Job) {
 			l.mu.Lock()
 			delete(l.running, job.RequestID)
 			delete(l.runningJobs, job.RequestID)
-			if retired {
-				if entry := l.cleanup[job.RequestID]; entry == nil ||
-					entry.job.CompletionID == 0 || entry.job.CompletionID == job.CompletionID {
-					delete(l.cleanup, job.RequestID)
-				}
-			}
 			l.mu.Unlock()
+			if retired {
+				l.deleteCompletionCleanup(job)
+			}
 
 			return
 		}
