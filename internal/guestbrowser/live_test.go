@@ -43,8 +43,9 @@ type fakeCaller struct {
 	unwritten map[string]int
 	// before is called as a command written only if something still holds gets its turn.
 	before func(method string)
-	// during is called while such a command is being written.
-	during func(method string)
+	// during is called while such a command is being written, and refused once one is not to be.
+	during  func(method string)
+	refused func(method string)
 }
 
 func (f *fakeCaller) Call(_ context.Context, session, method string, params, result any) error {
@@ -88,7 +89,7 @@ func (f *fakeCaller) CallIf(ctx context.Context, w *commit, session, method stri
 	gate := f.hold[method]
 	started := f.started
 	never := f.unwritten[method] > 0
-	before := f.before
+	before, refused := f.before, f.refused
 
 	if never {
 		f.unwritten[method]--
@@ -112,6 +113,10 @@ func (f *fakeCaller) CallIf(ctx context.Context, w *commit, session, method stri
 	}
 
 	if !w.begin() {
+		if refused != nil {
+			refused(method)
+		}
+
 		return errCDPNotSent
 	}
 
@@ -1009,10 +1014,7 @@ func TestTypedTextNeverReachesTheLog(t *testing.T) {
 	h := newHub(f, log)
 	h.addPage("S1", "T1", "", "")
 
-	h.mu.Lock()
-	h.casting = "S1"
-	h.mu.Unlock()
-
+	casts(h, "S1")
 	show(t, t.Context(), h, "S1")
 
 	v, _ := h.join(true)
@@ -1158,49 +1160,63 @@ func TestAViewerIsToldTheBrowserEndedBeforeItsConnectionCloses(t *testing.T) {
 	}
 }
 
-// A FOCUS READ ACROSS A COMMIT IS NOT TOLD: the page committed another document while it
-// was read, and the last one's field is not the new one's.
-func TestAFocusReadAcrossACommitIsNotTold(t *testing.T) {
+// A FOCUS READ ACROSS A COMMIT, OR ACROSS A CAST BEGUN AGAIN, IS NOT TOLD: the page committed another
+// document while it was read, or was left and shown again, and what was read may be of the time before.
+func TestAFocusReadAcrossACommitOrACastIsNotTold(t *testing.T) {
 	t.Parallel()
 
-	synctest.Test(t, func(t *testing.T) {
-		gate := make(chan struct{})
-		f := &fakeCaller{hold: map[string]chan struct{}{"Runtime.evaluate": gate}, started: make(chan string, 1)}
-		f.answer("Page.getFrameTree", func(string) string { return `{"frameTree":{"frame":{"id":"F"}}}` })
-		f.answer("Page.createIsolatedWorld", func(string) string { return `{"executionContextId":7}` })
-		f.answer("Runtime.evaluate", func(string) string {
-			return `{"result":{"value":"{\"tag\":\"input\",\"type\":\"password\"}"}}`
+	for name, across := range map[string]func(*hub){
+		"a commit": func(h *hub) { h.navigated("S1", "F1", "L1", false) },
+		"a cast begun again": func(h *hub) {
+			h.mu.Lock()
+			defer h.mu.Unlock()
+
+			h.castLocked("S1")
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			synctest.Test(t, func(t *testing.T) {
+				gate := make(chan struct{})
+				f := &fakeCaller{hold: map[string]chan struct{}{"Runtime.evaluate": gate}, started: make(chan string, 1)}
+				f.answer("Page.getFrameTree", func(string) string { return `{"frameTree":{"frame":{"id":"F"}}}` })
+				f.answer("Page.createIsolatedWorld", func(string) string { return `{"executionContextId":7}` })
+				f.answer("Runtime.evaluate", func(string) string {
+					return `{"result":{"value":"{\"tag\":\"input\",\"type\":\"password\"}"}}`
+				})
+
+				h, _ := startedHub(t, f)
+				h.addPage("S1", "T1", "", "")
+
+				v, _ := h.join(false)
+				synctest.Wait()
+				drain(v)
+
+				<-f.started
+				across(h)
+				drain(v)
+
+				f.mu.Lock()
+				f.hold = nil
+				f.mu.Unlock()
+				close(gate)
+				synctest.Wait()
+
+				h.mu.Lock()
+				focus := h.focus
+				h.mu.Unlock()
+
+				if focus != (Focus{}) {
+					t.Errorf("the focus read before was kept: %+v", focus)
+				}
+
+				if got, ok := drain(v).last(kindFocus); ok && !strings.Contains(string(got), `"tag":""`) {
+					t.Errorf("a viewer was told the field read before: %s", got)
+				}
+			})
 		})
-
-		h, _ := startedHub(t, f)
-		h.addPage("S1", "T1", "", "")
-
-		v, _ := h.join(false)
-		synctest.Wait()
-		drain(v)
-
-		<-f.started
-		h.navigated("S1", "F1", "L1", false)
-		drain(v)
-
-		f.mu.Lock()
-		f.hold = nil
-		f.mu.Unlock()
-		close(gate)
-		synctest.Wait()
-
-		h.mu.Lock()
-		focus := h.focus
-		h.mu.Unlock()
-
-		if focus != (Focus{}) {
-			t.Errorf("the focus read across a commit was kept: %+v", focus)
-		}
-
-		if got, ok := drain(v).last(kindFocus); ok && !strings.Contains(string(got), `"tag":""`) {
-			t.Errorf("a viewer was told the last document's field: %s", got)
-		}
-	})
+	}
 }
 
 // A SCREENCAST THAT DID NOT START IS TRIED AGAIN while its page is watched: a page that
@@ -1517,7 +1533,7 @@ func TestAFrameNothingStampedIsNeverShown(t *testing.T) {
 		_, _ = h.join(false)
 		synctest.Wait()
 
-		h.onFrame(ctx, "S1", frameParams(t, []byte("pixels"), 100), 0)
+		h.onFrame(ctx, "S1", frameParams(t, []byte("pixels"), 100), frameStamp{})
 
 		h.mu.Lock()
 		defer h.mu.Unlock()
@@ -1552,9 +1568,7 @@ func TestAFocusReportCountsTheHoldersSettledTouches(t *testing.T) {
 
 		h := newHub(f, quiet())
 		h.addPage("S1", "T1", "", "")
-		h.mu.Lock()
-		h.castLocked("S1")
-		h.mu.Unlock()
+		casts(h, "S1")
 
 		told := func(v *viewer) (Focus, bool) {
 			t.Helper()
@@ -1805,6 +1819,7 @@ func TestATouchSettlesFromItsAnswer(t *testing.T) {
 		h.pages[0].shown = true
 		on := inputTarget{h.pages[0].target, h.pages[0].doc}
 		h.mu.Unlock()
+		h.leftFor("S1")
 
 		send := func(kind string) {
 			h.dispatch(t.Context(), v, on, "Input.dispatchTouchEvent", map[string]any{"type": kind})

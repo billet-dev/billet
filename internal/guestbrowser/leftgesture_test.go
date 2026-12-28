@@ -114,6 +114,14 @@ func leftHub(t *testing.T) (*hub, *inputCaller, *viewer) {
 	return h, f, v
 }
 
+// casts has the view on session's page, as the hub's own loop would.
+func casts(h *hub, session string) {
+	h.mu.Lock()
+	h.castLocked(session)
+	h.mu.Unlock()
+	h.leftFor(session)
+}
+
 // awayAndBack has the view leave T1 and show it again before anything more is sent to either page.
 func awayAndBack(t *testing.T, h *hub, v *viewer) {
 	t.Helper()
@@ -392,9 +400,7 @@ func TestAPageStillCastKeepsItsFinger(t *testing.T) {
 
 	v, _ := h.join(true)
 
-	h.mu.Lock()
-	h.castLocked("S1")
-	h.mu.Unlock()
+	casts(h, "S1")
 	show(t, t.Context(), h, "S1")
 	finger(t, h, v, "T1", "touchStart", aFinger)
 	_ = f.took()
@@ -405,9 +411,7 @@ func TestAPageStillCastKeepsItsFinger(t *testing.T) {
 		t.Error("a page still cast was sent an end")
 	}
 
-	h.mu.Lock()
-	h.castLocked("S2")
-	h.mu.Unlock()
+	casts(h, "S2")
 
 	if ended := h.endLeft(t.Context()); !ended || !slices.Equal(f.took(), []string{"S1 touchCancel"}) {
 		t.Error("a page no longer cast was not sent its end")
@@ -626,9 +630,7 @@ func TestAnEventOfAnEarlierVisitIsNotSent(t *testing.T) {
 	v, _ := h.join(true)
 
 	cast := func(session string) {
-		h.mu.Lock()
-		h.castLocked(session)
-		h.mu.Unlock()
+		casts(h, session)
 		show(t, t.Context(), h, session)
 	}
 

@@ -1552,7 +1552,7 @@ func (e *Engine) events(ctx context.Context, b *browser) {
 				b.changed(p.TargetInfo)
 			}
 		case "Page.screencastFrame":
-			b.hub.onFrame(ctx, ev.Session, ev.Params, ev.Doc)
+			b.hub.onFrame(ctx, ev.Session, ev.Params, ev.Frame)
 		}
 	}
 }
@@ -1604,14 +1604,14 @@ func (b *browser) watchCommits(ctx context.Context) {
 			}
 
 			if json.Unmarshal(ev.Params, &p) == nil && p.SessionID != "" {
-				b.hub.signInSessionGone(p.SessionID)
+				b.hub.sessionDetached(p.SessionID)
 			}
 
 			return
 		}
 
 		if ev.Method == "Page.screencastFrame" {
-			ev.Doc = b.hub.frameDocOf(ev.Session)
+			ev.Frame = b.hub.frameDocOf(ev.Session)
 
 			return
 		}
