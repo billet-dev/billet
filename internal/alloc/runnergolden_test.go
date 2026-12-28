@@ -248,3 +248,59 @@ func TestARunnerGoldensBuilderIsPlacedWhereItsTierRuns(t *testing.T) {
 		t.Fatalf("a runner golden of the unpinned tier: builder %+v, %v, want one on %s", b, err, wsHost)
 	}
 }
+
+// A HOST THAT STARTS EVERY RUNNER COLD IS GIVEN NO RUNNER GOLDEN (#2498): none is built on it, saying what it lacks,
+// or copied to it, while its runners and its workspaces' goldens stay as they were; and a registration that says it no
+// more is believed.
+func TestAHostThatStartsRunnersColdIsGivenNoRunnerGolden(t *testing.T) {
+	t.Parallel()
+
+	a := newRunnerAllocator(t)
+	small := forkingTier("small")
+
+	register := func(cold bool) {
+		t.Helper()
+
+		reg := testRegistration(wsHost, config.ProviderFirecracker)
+		reg.VCPU, reg.Memory = 8, 16*config.GiB
+		reg.WireMax, reg.WireVersion = RunnerGoldenWireVersion, RunnerGoldenWireVersion
+		reg.RunsWorkspaces, reg.BuildsGoldens, reg.GoldenStore = true, true, wsStore
+		reg.GuestDisks, reg.ColdRunners = config.GuestDisksHolds, cold
+
+		if _, err := a.RegisterNode(t.Context(), reg); err != nil {
+			t.Fatalf("RegisterNode: %v", err)
+		}
+
+		if got, err := a.StartsRunnersCold(t.Context(), wsHost); err != nil || got != cold {
+			t.Fatalf("StartsRunnersCold = %t, %v, want %t", got, err, cold)
+		}
+	}
+
+	// ONE NEVER REGISTERED IS TAKEN TO, a cold start being always safe.
+	if cold, err := a.StartsRunnersCold(t.Context(), "never-registered"); err != nil || !cold {
+		t.Fatalf("StartsRunnersCold of a host never registered = %t, %v, want true", cold, err)
+	}
+
+	register(true)
+
+	if _, _, err := a.RequestGoldenBuild(t.Context(), runnerGoldenRequest("small")); !errors.Is(err, ErrNoCapacity) ||
+		!strings.Contains(err.Error(), "node.firecracker.workspace_network") {
+		t.Fatalf("a runner golden with only a host that starts runners cold: %v, want no room, naming what it needs", err)
+	}
+
+	if nodes, err := a.TierNodes(t.Context(), small); err != nil || len(nodes) != 0 {
+		t.Errorf("TierNodes = %v, %v, want none on a host that starts runners cold", nodes, err)
+	}
+
+	// ANOTHER GOLDEN IS BUILT THERE STILL: only a tier's runners are started cold.
+	if _, b, err := a.RequestGoldenBuild(t.Context(), GoldenBuildRequest{Kind: workspace.GoldenBase, Image: "ubuntu-2404-x64", VCPU: 2,
+		Memory: 4 * config.GiB, RequestedBy: "test"}); err != nil || b.Node != wsHost {
+		t.Errorf("a base golden: builder %+v, %v, want one on %s", b, err, wsHost)
+	}
+
+	register(false)
+
+	if _, b, err := a.RequestGoldenBuild(t.Context(), runnerGoldenRequest("small")); err != nil || b.Node != wsHost {
+		t.Fatalf("a runner golden once the host restores runners: builder %+v, %v, want one on %s", b, err, wsHost)
+	}
+}

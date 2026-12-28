@@ -116,12 +116,22 @@ UPDATE goldens
 UPDATE goldens SET shared = 1 WHERE id = @id;
 
 -- name: UpsertGoldenCopy :exec
+-- A copy recorded removed again keeps who said so (#2498): the controller may prove it a moment after an operator did.
 INSERT INTO golden_copies (golden_id, node, state, updated_at)
 VALUES (@golden_id, @node, @state, @updated_at)
-ON CONFLICT (golden_id, node) DO UPDATE SET state = excluded.state, updated_at = excluded.updated_at;
+ON CONFLICT (golden_id, node) DO UPDATE SET state = excluded.state, updated_at = excluded.updated_at,
+  forgotten_by = CASE WHEN excluded.state = 'removed' THEN golden_copies.forgotten_by ELSE '' END,
+  forgotten_reason = CASE WHEN excluded.state = 'removed' THEN golden_copies.forgotten_reason ELSE '' END;
+
+-- name: ForgetGoldenCopy :execrows
+-- An operator's word that a golden's copy on a host moved to another provider is gone (#2498).
+UPDATE golden_copies
+   SET state = 'removed', updated_at = @updated_at, forgotten_by = @forgotten_by,
+       forgotten_reason = @forgotten_reason
+ WHERE golden_id = @golden_id AND node = @node AND state <> 'removed';
 
 -- name: ListGoldenCopies :many
-SELECT golden_id, node, state, updated_at FROM golden_copies
+SELECT golden_id, node, state, updated_at, forgotten_by, forgotten_reason FROM golden_copies
  WHERE golden_id = @golden_id
  ORDER BY node;
 
