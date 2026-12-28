@@ -30,6 +30,9 @@ type pendingCleanup struct {
 	// succeeded. Retrying a remote destroy in either case can only delay the
 	// ledger release, and during shutdown that delay can be a full node timeout.
 	releaseOnly bool
+	// registeredNone means this lease's launch failed and the ledger said it had registered no
+	// runner, so a runner registered for its request is another lease's (settledRelease).
+	registeredNone bool
 	// inCustody means a node answered that it is holding this finished job's compute
 	// until it is gone. The answer is that PROCESS'S word and can end with it, so the
 	// completion is kept until the ledger says the lease ended (settleInCustody). In
@@ -297,9 +300,7 @@ func (l *Listener) attempt(ctx context.Context, job dispatch.Job) {
 	if entry.releaseOnly {
 		l.mu.Unlock()
 		if handled, settled := l.releaseParked(ctx, job.RequestID); handled && settled {
-			if !l.forgetCompletion(ctx, job) {
-				l.parkRetirement(job)
-			}
+			l.settledRelease(ctx, entry)
 		}
 
 		return
@@ -315,6 +316,26 @@ func (l *Listener) attempt(ctx context.Context, job dispatch.Job) {
 	}()
 
 	l.complete(ctx, job)
+}
+
+// settledRelease forgets what a release-only entry kept, once its lease is over.
+//
+// A LAUNCH THAT REGISTERED NO RUNNER HAS NONE TO SETTLE, unless a completion came for its request.
+// The ledger finds a runner by its request, and GitHub can hand a request out again while the first
+// machine for it still runs its job: that one's runner would be marked retired, and a node asking
+// about it would be told to end the machine.
+func (l *Listener) settledRelease(ctx context.Context, entry *pendingCleanup) {
+	// READ AFTER THE RELEASE: a completion can reach the entry while it is out.
+	l.mu.Lock()
+	job, none := entry.job, entry.registeredNone
+	l.mu.Unlock()
+
+	if none && job.Result == "" {
+		return
+	}
+	if !l.forgetCompletion(ctx, job) {
+		l.parkRetirement(job)
+	}
 }
 
 // seal stops the cleanup loop from starting any further destroys.

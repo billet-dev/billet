@@ -363,7 +363,7 @@ func (l *Listener) launchSettled(ctx context.Context, lease *alloc.Lease, job di
 		if _, pending := l.cleanup[job.RequestID]; !pending {
 			l.cleanup[job.RequestID] = &pendingCleanup{
 				job: job, lease: lease, outcome: alloc.PhaseFailed, releaseOnly: true,
-				failureReason: alloc.LaunchFailedReason,
+				failureReason: alloc.LaunchFailedReason, registeredNone: true,
 			}
 		}
 	}
