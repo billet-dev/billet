@@ -845,6 +845,7 @@ func (h *hub) removePage(session, target string) {
 		gone := (session != "" && p.session == session) || (target != "" && p.target == target)
 		if gone {
 			h.forgetAccountsLocked(p.session)
+			h.pageWentLocked(p.session)
 		}
 
 		return gone
@@ -865,6 +866,14 @@ func (h *hub) removePage(session, target string) {
 
 	h.tellPagesLocked()
 	h.poke()
+}
+
+// pageWentLocked ends the wait for the answer to what was written to session's page, which went: it is
+// over, and the page behind takes input at once (#2747).
+func (h *hub) pageWentLocked(session string) {
+	if h.asked != nil && h.dispatching == session {
+		h.asked(errPageGone)
+	}
 }
 
 // updatePage is a page's new address or title, as it is shown; what its document is,

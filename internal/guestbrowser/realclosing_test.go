@@ -117,6 +117,27 @@ func TestRealChromesWindowClosedByAClickGivesTheInputBack(t *testing.T) {
 		return frameMeta{}
 	}
 
+	// takes waits until page target takes input, and answers it as a frame of it says it.
+	takes := func(target string) frameMeta {
+		t.Helper()
+
+		h := r.running(t).hub
+
+		for end := time.Now().Add(20 * time.Second); time.Now().Before(end); time.Sleep(5 * time.Millisecond) {
+			h.mu.Lock()
+			p, ok := h.castingLocked()
+			h.mu.Unlock()
+
+			if ok && p.target == target && p.shown {
+				return frameMeta{Page: p.target, Doc: p.doc}
+			}
+		}
+
+		t.Fatal("the window never took input")
+
+		return frameMeta{}
+	}
+
 	click := func(meta frameMeta, x float64) {
 		t.Helper()
 
@@ -144,12 +165,10 @@ func TestRealChromesWindowClosedByAClickGivesTheInputBack(t *testing.T) {
 			t.Fatal(err)
 		}
 
-		// PAST THE HOLD'S BOUND, so the window takes the click.
-		shows(false)
-		time.Sleep(4 * firstPaintMargin)
+		window := takes(shows(false).Page)
 
 		began := time.Now()
-		click(shows(false), inWindow)
+		click(window, inWindow)
 
 		// THE PERSON CLICKS ON until the page behind hears one.
 		var heard []struct {
@@ -180,6 +199,7 @@ func TestRealChromesWindowClosedByAClickGivesTheInputBack(t *testing.T) {
 	t.Logf("from the window's click to the next one heard behind it: median %v, slowest %v, %d of %d a second or more",
 		took[len(took)/2], took[len(took)-1], held, rounds)
 
+	// A BOUND AND NO MEASURE: TestAnInputWhoseWindowWentHoldsNothingBack holds when the wait ends.
 	if slowest := took[len(took)-1]; slowest >= inputCallBound {
 		t.Errorf("the page behind took no input for %v, want less than the %v an unanswered click is waited for", slowest, inputCallBound)
 	}

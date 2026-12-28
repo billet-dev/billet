@@ -606,6 +606,9 @@ func (h *hub) endLeftOn(ctx context.Context, made uint64) bool {
 		}
 
 		p := h.pages[i]
+		if _, gone := h.detached[p.session]; gone {
+			return leaving{}, false
+		}
 
 		return leaving{ev: inputTarget{page: p.target, doc: p.doc}, session: p.session, holder: h.holder}, true
 	}
