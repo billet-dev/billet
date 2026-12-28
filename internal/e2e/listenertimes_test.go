@@ -50,6 +50,8 @@ func (*listenerTimes) KeptBoughtOutOfTurn(string) {}
 
 func (*listenerTimes) KeptCancelled(string) {}
 
+func (*listenerTimes) LedgerSilent(string) {}
+
 func (*listenerTimes) StepTook(string, string, time.Duration) {}
 
 func (l *listenerTimes) all() bool {

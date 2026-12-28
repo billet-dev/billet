@@ -21,6 +21,7 @@ type ListenerObserver struct {
 	kept          *prometheus.CounterVec
 	outOfTurn     *prometheus.CounterVec
 	keptCancelled *prometheus.CounterVec
+	ledgerSilent  *prometheus.CounterVec
 }
 
 // listenerBuckets run from a message handled at once to the 953 seconds one tier took to
@@ -75,10 +76,13 @@ func (r *Registry) ListenerObserver() (*ListenerObserver, error) {
 		keptCancelled: counter("billet_listener_kept_cancelled_total",
 			"Kept assignments GitHub cancelled before any runner took them: at their pickup deadline, after "+
 				"which GitHub assigns the job again, or by a person."),
+		ledgerSilent: counter("billet_listener_ledger_silences_total",
+			"Times the ledger renewed none of the tier's running jobs for longer than a lease lasts; the "+
+				"jobs are left running."),
 	}
 
 	for _, c := range []prometheus.Collector{o.polls, o.gaps, o.messages, o.steps, o.teardown, o.kept, o.outOfTurn,
-		o.keptCancelled} {
+		o.keptCancelled, o.ledgerSilent} {
 		if err := r.reg.Register(c); err != nil {
 			return nil, fmt.Errorf("metrics: register the listener timings: %w", err)
 		}
@@ -121,6 +125,11 @@ func (o *ListenerObserver) AssignmentsKept(tier string, n int) {
 // assignment.
 func (o *ListenerObserver) KeptBoughtOutOfTurn(tier string) {
 	o.outOfTurn.WithLabelValues(tier).Inc()
+}
+
+// LedgerSilent counts one silence of the ledger that outlasted a running job's lease.
+func (o *ListenerObserver) LedgerSilent(tier string) {
+	o.ledgerSilent.WithLabelValues(tier).Inc()
 }
 
 // KeptCancelled counts one kept assignment GitHub cancelled before a runner took it.

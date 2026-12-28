@@ -6660,9 +6660,8 @@ func TestASlowCloseDoesNotCostTheReleaseItsBudget(t *testing.T) {
 // alone cannot tell two incarnations apart, so the id stays occupied until the
 // first one is discharged.
 //
-// This became reachable when a lost running lease started leaving a cleanup
-// record behind — before that, a request in cleanup was always also in running,
-// which already blocked reassignment.
+// Reachable when a completion's destroy failed and its lease was lost afterwards: the
+// request is then in cleanup alone, and running no longer blocks reassignment.
 func TestARequestWithComputeStillOwedIsNotTakenAgain(t *testing.T) {
 	t.Parallel()
 
@@ -6675,8 +6674,8 @@ func TestARequestWithComputeStillOwedIsNotTakenAgain(t *testing.T) {
 		t.Fatalf("refillEscrow: %v", err)
 	}
 
-	// The state a lost running lease leaves: no lease, but a container this
-	// listener still has to destroy.
+	// The state a failed destroy leaves once its lease is lost: no lease, but a
+	// container this listener still has to destroy.
 	l.mu.Lock()
 	l.cleanup = map[int64]*pendingCleanup{7: {job: dispatch.Job{RequestID: 7}}}
 	l.mu.Unlock()
@@ -6708,113 +6707,13 @@ func TestARequestWithComputeStillOwedIsNotTakenAgain(t *testing.T) {
 	}
 }
 
-// LOSING A RUNNING LEASE LEAVES THE CONTAINER OWED.
-//
-// The heartbeat used to delete a running job outright when its lease could not
-// be renewed. That is right about the CAPACITY — fenced, it belongs to another
-// holder — and wrong about the compute: this listener launched a container, it
-// is still running, GitHub will not send the completion again, and with a runner
-// that cannot sweep nothing else would ever remove it. The record moves to the
-// cleanup set instead, where only a successful destroy discharges it.
-func TestARunningLeaseLostLeavesItsComputeOwed(t *testing.T) {
-	t.Parallel()
-
-	// IN A BUBBLE, so waiting past the TTL is the allocator's and the listener's
-	// clock moving, not the machine's.
-	synctest.Test(t, func(t *testing.T) {
-		const ttl = 300 * time.Millisecond
-
-		tiers := []config.Tier{tier("billet-4vcpu-a")}
-		a := newAllocator(t, alloc.Limits{MaxVCPU: 8, MaxMemory: 64 * config.GiB}, tiers,
-			alloc.WithLeaseTTL(ttl))
-
-		l := NewListener(a, tiers[0].Label, &fakeSession{}, WithRunner(&fakeRunner{}))
-
-		holdRunning(t, l, a, tiers[0].Label, 7)
-
-		// Reaped, so the heartbeat sees the fence a real reap produces.
-		time.Sleep(2 * ttl)
-
-		if _, err := a.Reap(t.Context()); err != nil {
-			t.Fatalf("reap: %v", err)
-		}
-
-		l.mu.Lock()
-		l.heartbeatHeld(t.Context())
-		_, stillRunning := l.running[7]
-		l.mu.Unlock()
-
-		if stillRunning {
-			t.Fatal("the listener kept a lease the reaper had taken, so this proves nothing")
-		}
-
-		if cleanupCount(l) != 1 {
-			t.Fatalf("a running job whose lease was reaped left no cleanup obligation (%d "+
-				"pending); its container is still on a host, GitHub will not redeliver the "+
-				"completion, and only an optional Sweeper would ever notice", cleanupCount(l))
-		}
-
-		// THE RIGHT REQUEST. Counting the map only proves something was recorded: an
-		// empty pendingCleanup{} satisfies a count and then destroys request 0, which
-		// is nobody's container.
-		l.mu.Lock()
-		entry, recorded := l.cleanup[7]
-		l.mu.Unlock()
-
-		if !recorded {
-			t.Fatal("a cleanup obligation was recorded under some other request id")
-		}
-
-		if entry.job.RequestID != 7 {
-			t.Errorf("the obligation names request %d, want 7; a destroy addressed to the "+
-				"wrong id leaves the real container running", entry.job.RequestID)
-		}
-
-		// AND THE SAME FOR A STALE LEASE, which is a different branch: `lost` is the
-		// allocator saying the lease is not ours, `stale` is the allocator saying
-		// nothing for longer than the lease could survive. Both end the claim; neither
-		// ends the obligation.
-		second := holdRunning(t, l, a, tiers[0].Label, 9)
-
-		l.mu.Lock()
-		l.confirmed[second.ID] = time.Now().Add(-2 * ttl)
-		l.mu.Unlock()
-
-		unreachable, cancel := context.WithCancel(t.Context())
-		cancel()
-
-		l.mu.Lock()
-		l.heartbeatHeld(unreachable)
-		_, stillRunningStale := l.running[9]
-		staleEntry, owed := l.cleanup[9]
-		l.mu.Unlock()
-
-		if stillRunningStale {
-			t.Fatal("a lease unconfirmed for longer than its TTL was still being advertised")
-		}
-
-		if !owed {
-			t.Fatal("a running job dropped for staleness left no cleanup obligation; the " +
-				"allocator never said the lease was lost, so there is even less reason to " +
-				"assume the container is gone")
-		}
-
-		// The same payload check as the lost branch. Asserting only that the key
-		// exists let an empty pendingCleanup{} through, whose retry then destroys
-		// request 0 and leaves the real container running.
-		if staleEntry.job.RequestID != 9 {
-			t.Errorf("the stale branch's obligation names request %d, want 9",
-				staleEntry.job.RequestID)
-		}
-	})
-}
-
 // UNCERTAINTY IS NOT ALLOWED TO OUTLAST THE LEASE.
 //
 // A renewal that cannot reach the allocator says nothing about ownership, so the
 // lease is kept — but only up to a point. Past the TTL with no confirmed
 // renewal, the reaper can have taken it, and "no evidence it is lost" has become
-// a reason to advertise capacity that is gone.
+// a reason to advertise capacity that is gone. Escrow only: a lease a machine runs
+// on is kept (TestASilentLedgerNeverEndsARunningJob).
 func TestALeaseUnconfirmedForLongerThanItsTTLIsDropped(t *testing.T) {
 	t.Parallel()
 
@@ -6829,14 +6728,27 @@ func TestALeaseUnconfirmedForLongerThanItsTTLIsDropped(t *testing.T) {
 
 		l := NewListener(a, tiers[0].Label, &fakeSession{}, WithRunner(&fakeRunner{}))
 
-		holdRunning(t, l, a, tiers[0].Label, 7)
+		lease, err := a.Reserve(t.Context(), tiers[0].Label)
+		if err != nil {
+			t.Fatalf("reserve: %v", err)
+		}
+
+		promised, err := a.Reserve(t.Context(), tiers[0].Label)
+		if err != nil {
+			t.Fatalf("reserve for a promise: %v", err)
+		}
+
+		l.mu.Lock()
+		l.held = append(l.held, lease)
+		l.acquiring[9] = &promise{lease: promised, at: time.Now()}
+		l.mu.Unlock()
 
 		// One good pass, so there is a confirmed renewal to measure from.
 		l.mu.Lock()
 		l.heartbeatHeld(t.Context())
 		l.mu.Unlock()
 
-		if _, ok := l.running[7]; !ok {
+		if len(l.Held()) != 1 {
 			t.Fatal("a healthy renewal dropped the lease")
 		}
 
@@ -6847,7 +6759,7 @@ func TestALeaseUnconfirmedForLongerThanItsTTLIsDropped(t *testing.T) {
 
 		l.mu.Lock()
 		l.heartbeatHeld(unreachable)
-		_, keptAtOnce := l.running[7]
+		keptAtOnce := len(l.held) == 1 && len(l.acquiring) == 1
 		l.mu.Unlock()
 
 		if !keptAtOnce {
@@ -6859,7 +6771,7 @@ func TestALeaseUnconfirmedForLongerThanItsTTLIsDropped(t *testing.T) {
 
 		l.mu.Lock()
 		l.heartbeatHeld(unreachable)
-		_, keptTooLong := l.running[7]
+		keptTooLong := len(l.held) != 0 || len(l.acquiring) != 0
 		l.mu.Unlock()
 
 		if keptTooLong {
@@ -8477,8 +8389,8 @@ func TestShutdownResolvesAReleaseOnlyLeaseFromQuarantine(t *testing.T) {
 //
 // A remote destroy has no bound and runs outside the mutex, and the heartbeat
 // runs the whole time. If it finds the lease fenced — which is exactly what the
-// reaper quarantining it looks like — it drops the entry and records a cleanup
-// obligation carrying no lease. The destroy then succeeds, PROVING the container
+// reaper quarantining it looks like — it drops the lease from `running`. The
+// destroy then succeeds, PROVING the container
 // is gone, and the code that would resolve the quarantine has nothing left to
 // name: the capacity stays charged until some node happens to report an
 // inventory, or forever if that node never comes back.

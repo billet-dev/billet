@@ -242,16 +242,11 @@ func (l *Listener) launchSettled(ctx context.Context, lease *alloc.Lease, job di
 	}
 
 	if err == nil {
-		// STILL OURS? The mutex was released for the duration of the launch, and
-		// the heartbeat runs in that window. If it found this lease fenced or
-		// missing it dropped it — the allocator has already given the capacity to
-		// somebody else — and the compute that just started is now referenced by
-		// nothing and accounted for by nothing.
-		//
-		// Destroying it is the only honest outcome: the machine is not billet's
-		// to use any more.
+		// STILL OURS? The mutex was released for the duration of the launch, and the
+		// heartbeat runs in that window: a lease the ledger said was lost has left
+		// `running`, and its request may have a newer one by now.
 		l.mu.Lock()
-		_, stillOurs := l.running[job.RequestID]
+		stillOurs := l.runsLocked(job.RequestID, lease)
 		l.mu.Unlock()
 
 		if stillOurs {
@@ -271,15 +266,12 @@ func (l *Listener) launchSettled(ctx context.Context, lease *alloc.Lease, job di
 			return true, nil
 		}
 
-		l.log.Error("the lease was reclaimed while its job was starting; destroying the "+
-			"compute, which is no longer backed by any capacity",
+		// ITS MACHINE IS LEFT TO ITS NODE, as any lost lease's is: quarantined, the node
+		// takes it over and ends it once it runs nothing; over altogether, it is the
+		// node's orphan. A destroy from here would name the request, which may be
+		// another machine's, and a job may have started on this one.
+		l.log.Warn("the lease was lost while its machine was starting; the machine is left to its node",
 			"tier", l.tier, "request", job.RequestID, "lease", lease.ID)
-
-		if destroyErr := l.destroyCompleted(ctx, job, lease, alloc.PhaseFailed); destroyErr != nil {
-			l.log.Error("could not destroy compute whose lease was reclaimed; it is running "+
-				"unaccounted for and needs manual cleanup",
-				"tier", l.tier, "request", job.RequestID, "error", destroyErr)
-		}
 
 		return false, nil
 	}
@@ -297,8 +289,10 @@ func (l *Listener) launchSettled(ctx context.Context, lease *alloc.Lease, job di
 			"tier", l.tier, "request", job.RequestID, "lease", lease.ID, "error", err)
 
 		l.mu.Lock()
-		delete(l.running, job.RequestID)
-		delete(l.runningJobs, job.RequestID)
+		if l.runsLocked(job.RequestID, lease) {
+			delete(l.running, job.RequestID)
+			delete(l.runningJobs, job.RequestID)
+		}
 		l.mu.Unlock()
 
 		return false, nil
@@ -383,7 +377,17 @@ func (l *Listener) launchSettled(ctx context.Context, lease *alloc.Lease, job di
 	// backing off, and refusing a re-assignment of that id until it clears.
 	// Archived as FAILED, because nothing ran: recording it as done would put a
 	// lie in the history.
+	//
+	// UNLESS THE REQUEST HAS A NEWER LEASE. This one can have been lost while its launch
+	// waited, and GitHub's redelivery bought another: what the request names now is that
+	// one's, and a release of this one still owed is the reaper's.
 	l.mu.Lock()
+
+	if _, held := l.running[job.RequestID]; held && !l.runsLocked(job.RequestID, lease) {
+		l.mu.Unlock()
+
+		return false, nil
+	}
 
 	delete(l.running, job.RequestID)
 	delete(l.runningJobs, job.RequestID)
@@ -404,6 +408,14 @@ func (l *Listener) launchSettled(ctx context.Context, lease *alloc.Lease, job di
 	l.mu.Unlock()
 
 	return false, nil
+}
+
+// runsLocked reports whether lease is the one this listener runs request under. Caller
+// holds l.mu.
+func (l *Listener) runsLocked(request int64, lease *alloc.Lease) bool {
+	held, ok := l.running[request]
+
+	return ok && held.ID == lease.ID
 }
 
 // leaseFor is the lease this listener currently associates with a request, from
