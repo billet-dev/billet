@@ -26,9 +26,21 @@ Run it, keep the last record's `cursor`, and run it again with `--since` that cu
 
 A cursor is opaque: it names the deployment, the number, the lease and a random mark drawn when that number was written. Store it and pass it back whole. An exporter that stores it after writing the records it covers reads a record twice at worst, after a crash between the two, and `lease_id` tells it so; one that stores it before can lose one.
 
-**A resume refuses what it cannot honour, and prints nothing.** It refuses a cursor from another deployment, and a cursor whose number is missing, or holds another lease or another mark, on this ledger. The second means the ledger was restored from a backup older than the cursor: its next leases take numbers the exporter already read past, possibly giving the same lease the same number again, and reading past them would skip leases in silence. Reconcile what was exported after the backup, then start from the last cursor the restored ledger still holds.
+**A resume refuses what it cannot honour, and prints nothing.** It refuses a cursor from another deployment, and a cursor whose number is missing, or holds another lease or another mark, on this ledger. The second means the ledger was restored from a backup older than the cursor: its next leases take numbers the exporter already read past, possibly giving the same lease the same number again, and reading past them would skip leases in silence. Reconcile what was exported after the backup, then start from the last cursor the restored ledger still holds. A cursor whose record `server.job_history_retention` deleted is refused in those words, and an export from the beginning says on its standard error how many older records are gone.
 
 Records carry what was known **when the lease closed and when the record is read**, and reading a lease once is not the same as having its final numbers. A late GitHub result fills a row that was missing one, so **a record with a `null` `billed_minutes` can gain one later, under the same number**: nothing moves it past your cursor, so keep such a lease and read it again from a cursor older than it. A redelivered completion can likewise turn `job_clock: billet` into `github`, with the interval it reads. An operator correcting a provisional verdict can change `conclusion`. A number and a lease do not change, and a `billed_minutes` read on `job_clock: github` does not.
+
+## Confirming what was stored
+
+A deployment that sets `server.job_history_retention` deletes old jobs, and their usage records with them. With `server.job_history_exported: true` it deletes a job only once an export is confirmed to hold it:
+
+```bash
+billet usage confirm [--config PATH] --cursor CURSOR
+```
+
+Run it after each export, with the cursor of the last record that was stored. The cursor is checked against the ledger as a resume's is, and one it cannot honour confirms nothing. The confirmed record itself is kept, so its cursor can still be resumed from. The last confirmation stands, whether it is further on than the one before or not. Confirm at least every 35 days, with the same cursor if nothing finished since: past that nothing is deleted, and `billet check` says so.
+
+A record with a `null` `billed_minutes` can gain one later, so confirm past it only once it no longer matters.
 
 ## The record
 

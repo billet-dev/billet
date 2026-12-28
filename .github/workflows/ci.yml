@@ -691,8 +691,8 @@ jobs:
           [ "$got" = off ] || { echo "vacuum_truncate is $got after the restart, want off" >&2; exit 1; }
       - name: Test the ledger backend against PostgreSQL
         run: CGO_ENABLED=1 scripts/ledger-postgres-tests.sh -race -timeout 20m -vet=off
-      - name: Test the capacity suite against PostgreSQL
-        run: go test -count=1 -timeout 20m ./internal/alloc/
+      - name: Test the capacity suite and the server against PostgreSQL
+        run: go test -count=1 -timeout 20m ./internal/alloc/ ./internal/server/
         env:
           BILLET_TEST_LEDGER: postgres
       # THE ARCHIVE'S POSTGRESQL DUMP, through the real pg_dump and pg_restore:
@@ -1374,6 +1374,13 @@ jobs:
       - name: Prove the ledger is copied and replaced only once nothing has it open
         if: matrix.group == 'upgrade'
         run: scripts/gates/scenario.sh ledger-proof
+
+      # No guest boots and none is promoted while the node still serves, and a candidate
+      # that refuses its images once it is stopped is rolled back by the role's own
+      # recovery (#2637).
+      - name: Prove no guest boots before the transaction stops the node
+        if: matrix.group == 'upgrade'
+        run: scripts/gates/scenario.sh guest-images-transaction
 
       - name: Prove a sealing key no controller holds fails the converge
         if: matrix.group == 'upgrade'

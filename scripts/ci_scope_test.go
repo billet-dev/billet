@@ -457,7 +457,7 @@ func TestCIScopeMapsEachPathToItsFamilies(t *testing.T) {
 		{"app/dist/index.html", families(append([]string{"app", "replay"}, application...)...)},
 		{"app/package-lock.json", families(append([]string{"app", "replay"}, application...)...)},
 		{"internal/api/openapi.json", families(append([]string{"app", "replay"}, application...)...)},
-		{"internal/server/listener_test.go", families(append([]string{"replay"}, application...)...)},
+		{"internal/server/listener_test.go", families(append([]string{"postgres", "replay"}, application...)...)},
 		{"internal/provider/docker/docker.go", families(append([]string{"postgres", "replay"}, application...)...)},
 		{"internal/provider/provider.go", families(append([]string{"postgres", "replay"}, application...)...)},
 		{"internal/provider/simulated/sim.go", families(append([]string{"postgres", "replay"}, application...)...)},

@@ -1,6 +1,7 @@
 package config
 
 import (
+	"errors"
 	"fmt"
 	"strings"
 	"time"
@@ -117,4 +118,57 @@ func (s *ServerConfig) TestResultsBound() (ByteSize, error) {
 	}
 
 	return s.TestResultsMaxBytes, nil
+}
+
+// MinJobHistoryRetention is the shortest server.job_history_retention accepted.
+//
+// GITHUB'S LIMITS, AND ROOM PAST THEM. A run lasts at most 35 days and is re-run at
+// most 30 days after it first ran (GitHub's documentation, read 2026-12-23), so past
+// 60 days no message names a job whose record is gone. The longest window a decision of
+// billet's reads history over is 30 days.
+const MinJobHistoryRetention = 60 * 24 * time.Hour
+
+// JobHistoryPolicy is what server.job_history_retention and
+// server.job_history_exported ask for.
+type JobHistoryPolicy struct {
+	// Retention is how long a finished job's record is kept; zero keeps every one.
+	Retention time.Duration
+	// Exported says something reads the usage export, so only a job whose export was
+	// confirmed goes.
+	Exported bool
+}
+
+// JobHistory parses the two settings, which are given together or not at all: whether
+// usage is exported decides whether deleting a record can lose a bill, and billet cannot
+// see that for itself.
+func (s *ServerConfig) JobHistory() (JobHistoryPolicy, error) {
+	if s == nil {
+		return JobHistoryPolicy{}, nil
+	}
+	raw := strings.TrimSpace(s.JobHistoryRetention)
+	if raw == "" {
+		if s.JobHistoryExported != nil {
+			return JobHistoryPolicy{}, errors.New("server.job_history_exported says whether a job's record may be " +
+				"deleted before its usage is exported, and nothing deletes one without " +
+				"server.job_history_retention; give both or neither")
+		}
+
+		return JobHistoryPolicy{}, nil
+	}
+	d, err := time.ParseDuration(raw)
+	if err != nil {
+		return JobHistoryPolicy{}, fmt.Errorf("server.job_history_retention: %q is not a duration in hours such as "+
+			"\"2160h\" (90 days): %w", s.JobHistoryRetention, err)
+	}
+	if d < MinJobHistoryRetention {
+		return JobHistoryPolicy{}, fmt.Errorf("server.job_history_retention: %s is shorter than 1440h (60 days), "+
+			"and GitHub can name a job again for over a month; give at least \"1440h\"", d)
+	}
+	if s.JobHistoryExported == nil {
+		return JobHistoryPolicy{}, errors.New("server.job_history_retention deletes the records `billet usage export` " +
+			"reads, so say whether anything exports them: server.job_history_exported: true keeps each job until " +
+			"`billet usage confirm` says its record was stored, and false deletes on age alone")
+	}
+
+	return JobHistoryPolicy{Retention: d, Exported: *s.JobHistoryExported}, nil
 }
