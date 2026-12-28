@@ -476,7 +476,10 @@ func (r *realEngine) submit(t *testing.T, session, next string) {
 
 	// ONCE THE PAGE HAS DRAWN: a key pressed as it has only just loaded is answered by Chrome and at times
 	// never reaches it (14 of 250 on a loaded host, none of 100 after two frames; 2026-12-28, Chrome 159).
+	// A page not in front draws nothing.
 	var ready bool
+
+	r.call(t, session, "Page.bringToFront", nil)
 	r.eval(t, session, "new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(() => done(true))))", &ready)
 
 	for _, typ := range []string{"rawKeyDown", "char", "keyUp"} {
@@ -994,16 +997,18 @@ func (r *realEngine) signIn(t *testing.T) {
 	r.submit(t, session, "http://"+siteAddr+"/address")
 
 	// THE ANSWER IS AT THE FORM'S OWN ADDRESS, so its loading is no sign the answer came:
-	// the page's text is, and a page that is only beginning has no body yet.
-	for deadline := time.Now().Add(30 * time.Second); ; {
-		r.eval(t, session, "document.body ? document.body.innerText : ''", &body)
+	// the page's text is. A READING THAT FAILS IS ASKED AGAIN: it met the page as it was replaced.
+	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
+	defer cancel()
 
-		if body == "saved" {
+	for {
+		err := evaluate(ctx, r.running(t).cdp, session, "document.body.innerText", &body)
+		if err == nil && body == "saved" {
 			break
 		}
 
-		if time.Now().After(deadline) {
-			t.Fatalf("the address form left %q, not its answer", body)
+		if ctx.Err() != nil {
+			t.Fatalf("the address form left %q, not its answer: %v", body, err)
 		}
 
 		time.Sleep(100 * time.Millisecond)

@@ -93,7 +93,8 @@ func TestRealChromeMapsAPointOnThePictureOntoThePage(t *testing.T) {
 	}
 
 	// EACH CASE NAVIGATES, so a frame of the last case's document is never taken for one of
-	// its own (squareInAFrame refuses the document before).
+	// its own (squareInAFrame refuses the document before), to an address of its own, since
+	// navigate knows the page has loaded by its address.
 	var lastDoc uint64
 
 	for _, setup := range []struct {
@@ -101,9 +102,9 @@ func TestRealChromeMapsAPointOnThePictureOntoThePage(t *testing.T) {
 		path   string
 		scroll [2]float64
 	}{
-		{"fitting, scrolled", "/target", [2]float64{100, 300}},
-		{"wide, at its top", "/target-wide", [2]float64{0, 0}},
-		{"wide, scrolled", "/target-wide", [2]float64{0, 300}},
+		{"fitting, scrolled", "/target?case=1", [2]float64{100, 300}},
+		{"wide, at its top", "/target-wide?case=2", [2]float64{0, 0}},
+		{"wide, scrolled", "/target-wide?case=3", [2]float64{0, 300}},
 	} {
 		t.Run(setup.name, func(t *testing.T) {
 			open(t, "before this case's taps")
