@@ -555,6 +555,21 @@ func TestALedgersSilenceIsDatedAndCountedWhole(t *testing.T) {
 		if f.said("renewed=1 expired=1") != 1 {
 			t.Fatalf("the return does not count the lease lost before it:\n%s", f.log)
 		}
+
+		// A LEASE LOST WHILE THE LEDGER ANSWERS belongs to no silence, the next one included.
+		f.l.mu.Lock()
+		f.l.silence.begin()
+		f.l.renewed(second, alloc.ErrFenced, time.Now(), true)
+		f.l.saySilence()
+		f.l.mu.Unlock()
+
+		time.Sleep(2 * lostLeaseTTL)
+		f.pass(t, silent)
+		f.pass(t, t.Context())
+
+		if f.said("renewed=1 expired=0") != 1 {
+			t.Fatalf("a silence counts a lease lost before it began:\n%s", f.log)
+		}
 	})
 }
 
