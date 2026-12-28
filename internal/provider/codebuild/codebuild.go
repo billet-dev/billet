@@ -402,7 +402,10 @@ func (p *Provider) computeTypesFor(spec provider.Spec) ([]config.RemoteShape, er
 // single biggest difference from ec2's ClientToken — measured there as still
 // refusing a changed relaunch long afterwards. So this bounds a retry inside one
 // call and NOTHING above it may retry a launch: see Launch, which asks rather than
-// retrying, and the api client, which does not retry an ambiguous StartBuild.
+// retrying, and the api client, which does not retry an ambiguous StartBuild. Asked again
+// after the window, or for another shape, StartBuild starts a second build; what holds one
+// build to a lease is that a launch a node took is never handed out again (nodeplane's
+// takeLocked, #2691).
 //
 // The shape is hashed rather than appended for ec2's reason: the token has a length
 // bound, this package keeps no table of compute types so a longer one AWS adds

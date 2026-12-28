@@ -10,6 +10,7 @@ import (
 	"net/http/httptest"
 	"path/filepath"
 	"sync"
+	"sync/atomic"
 	"testing"
 
 	"github.com/billet-dev/billet/internal/nodeapi"
@@ -115,6 +116,55 @@ func TestFetchCAReturnsOnlyThePinnedAuthority(t *testing.T) {
 	}
 	if !bytes.Equal(got, ca.CertPEM()) {
 		t.Fatalf("FetchCA returned %d bytes, want only the pinned certificate's %d", len(got), len(ca.CertPEM()))
+	}
+}
+
+// AN ENROLLMENT FOLLOWS NO REDIRECT (#2688): the address a person named is the one asked, and a join
+// token is never sent on to one an answer names. The redirect leads back to the same authority's
+// server, so only following it is what could make a call here succeed or reach the second path.
+func TestAnEnrollmentFollowsNoRedirect(t *testing.T) {
+	t.Parallel()
+	ca, err := wirecert.LoadOrCreateCA(filepath.Join(t.TempDir(), "ca"), "0123456789abcdef0123456789abcdef")
+	if err != nil {
+		t.Fatal(err)
+	}
+	serving, err := ca.IssueServer([]string{"127.0.0.1"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	conf, err := wirecert.BootstrapTLS(serving)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var asked, followed atomic.Int64
+	srv := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/elsewhere" {
+			followed.Add(1)
+
+			return
+		}
+		asked.Add(1)
+		http.Redirect(w, r, "/elsewhere", http.StatusTemporaryRedirect)
+	}))
+	srv.TLS = conf
+	srv.StartTLS()
+	t.Cleanup(srv.Close)
+
+	if _, _, err := FetchCA(t.Context(), srv.URL, ca.Fingerprint()); err == nil {
+		t.Error("FetchCA took a redirect for the authority")
+	}
+	if _, _, err := ConfirmAuthority(t.Context(), srv.URL, ca.CertPEM(), ca.Fingerprint()); err == nil {
+		t.Error("ConfirmAuthority took a redirect for the authority")
+	}
+	csr, _, err := wirecert.NewNodeCSR("n1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := Enroll(t.Context(), srv.URL, "n1", "tok", ca.CertPEM(), csr); err == nil {
+		t.Error("Enroll took a redirect for an admission")
+	}
+	if asked.Load() != 3 || followed.Load() != 0 {
+		t.Errorf("%d calls asked, want 3; %d redirects followed, want none", asked.Load(), followed.Load())
 	}
 }
 

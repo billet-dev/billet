@@ -676,19 +676,21 @@ func (h *handler) forOwnOrEndedLease(next http.HandlerFunc) http.HandlerFunc {
 	return h.guardLease(next, true)
 }
 
+// outOfTime is what a call that was cut short is answered, by a plane that cannot tell what it did.
+const outOfTime = "the control plane ran out of time; nothing is known to be done"
+
 // answered makes a route that wrote nothing answer an error, where it would answer an empty 200.
 //
 // FOR A ROUTE A NODE STARTS OR ENDS A MACHINE ON: the withdrawal of a runner, and the mark that a lease
-// is launching, without which the next sweep destroys the machine as an orphan. writeStoreErr writes
-// nothing for a call that was cancelled or ran out of time, which is right for a poll whose window
-// closed, and net/http then answers 200, which a node reads as done.
+// is launching, without which the next sweep destroys the machine as an orphan. writeStoreErr answers a
+// call that ran out of time itself; this holds whatever path of theirs writes nothing.
 func answered(next http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		out := &answerWriter{ResponseWriter: w}
 		next(out, r)
 
 		if !out.wrote {
-			writeErr(w, http.StatusGatewayTimeout, "", "the control plane ran out of time; nothing is known to be done")
+			writeErr(w, http.StatusGatewayTimeout, "", outOfTime)
 		}
 	}
 }
@@ -1695,7 +1697,10 @@ func (h *handler) poll(w http.ResponseWriter, r *http.Request) {
 	cmd, ok, err := h.plane.Poll(r.Context(), r.PathValue("node"),
 		r.Header.Get(nodeapi.HeaderIncarnation), destroysRunning(r)...)
 	if err != nil {
-		writeStoreErr(w, err)
+		// THE NODE HUNG UP OR ITS WINDOW CLOSED, and nothing it asked for was left undone.
+		if !errors.Is(err, context.Canceled) && !errors.Is(err, context.DeadlineExceeded) {
+			writeStoreErr(w, err)
+		}
 
 		return
 	}
@@ -2017,7 +2022,7 @@ func (h *handler) claimCustody(w http.ResponseWriter, r *http.Request) {
 						continue
 					case err != nil:
 						// COULD NOT TELL, said as such: a deadline here is the ledger's, not the
-						// caller's, and writeStoreErr would answer it with nothing.
+						// caller's.
 						writeErr(w, http.StatusServiceUnavailable, "",
 							"the ledger did not answer for lease "+id+"'s launch")
 
@@ -3956,9 +3961,10 @@ func writeStoreErr(w http.ResponseWriter, err error) {
 	case errors.Is(err, alloc.ErrForceRelease):
 		writeErr(w, http.StatusConflict, nodeapi.CodeForceRelease, err.Error())
 	case errors.Is(err, context.Canceled), errors.Is(err, context.DeadlineExceeded):
-		// The node hung up or the poll window closed. Nothing to say, and saying
-		// it into a closed connection achieves nothing.
-		return
+		// SAID, though the node may have hung up: written nothing, net/http answers an empty
+		// 200, which a node of an earlier release reads as done (#2688). Only a poll, which
+		// asks for nothing to be done, may end in silence.
+		writeErr(w, http.StatusGatewayTimeout, "", outOfTime)
 	default:
 		writeErr(w, http.StatusInternalServerError, "", err.Error())
 	}
