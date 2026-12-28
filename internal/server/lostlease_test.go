@@ -306,7 +306,7 @@ func TestASilentLedgerDoesNotKeepAFailedLaunchsLease(t *testing.T) {
 			t.Fatal("a lease whose node said nothing runs was kept through the silence, and would be renewed for good")
 		}
 
-		if f.said(saidSilent) != 0 {
+		if f.said(saidSilent) != 0 || f.l.lostRunning() != 0 {
 			t.Fatalf("a failed launch was told as a running job:\n%s", f.log)
 		}
 	})
@@ -468,4 +468,130 @@ func TestADrainThatLostARunningJobsLeaseSaysSo(t *testing.T) {
 	if dl.saw(finishedEarly) || !dl.saw("nothing is left to wait for here") {
 		t.Errorf("the drain says a job finished that it only lost the lease of:\n%s", dl.String())
 	}
+}
+
+// THE SAME FOR ONE THAT SUCCEEDS LATE, and for a member whose retirement ends late: what is
+// the newer lease's stays its own, and no machine is asked to end by a request two had.
+func TestALateLaunchOrRetirementLeavesTheRequestsNewerLeaseAlone(t *testing.T) {
+	t.Parallel()
+
+	older := strings.Repeat("0", 32)
+
+	for name, late := range map[string]func(*testing.T, *lostLease){
+		"a launch that succeeded": func(t *testing.T, f *lostLease) {
+			t.Helper()
+
+			lease := *f.lease
+			lease.ID = older
+
+			if started, err := f.l.launchSettled(t.Context(), &lease, dispatch.Job{RequestID: 7}, nil); started ||
+				err != nil {
+				t.Fatalf("the late success = %v, %v", started, err)
+			}
+		},
+		"a retired member": func(_ *testing.T, f *lostLease) {
+			f.l.dropPoolMember(alloc.PoolRunner{LeaseID: older, LaunchRequestID: 7})
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			synctest.Test(t, func(t *testing.T) {
+				f := newLostLease(t)
+
+				late(t, f)
+
+				if !f.held() {
+					t.Fatal("the newer lease left the listener that renews it")
+				}
+
+				f.untouched(t, "after an older lease's end")
+			})
+		})
+	}
+}
+
+// A SILENCE IS DATED FROM ITS OLDEST RENEWAL, counts every running job it covers, and keeps
+// count of the leases lost when the ledger comes back a batch at a time.
+func TestALedgersSilenceIsDatedAndCountedWhole(t *testing.T) {
+	t.Parallel()
+
+	synctest.Test(t, func(t *testing.T) {
+		f := newLostLease(t)
+
+		time.Sleep(lostLeaseTTL / 3)
+
+		second := holdRunning(t, f.l, f.a, "billet-4vcpu-a", 8)
+
+		silent, cancel := context.WithCancel(t.Context())
+		cancel()
+
+		f.l.mu.Lock()
+		f.l.confirmed[second.ID] = time.Now()
+		f.l.mu.Unlock()
+
+		time.Sleep(2 * lostLeaseTTL)
+		f.pass(t, silent)
+
+		if f.said("silent=1m10s running=2") != 1 {
+			t.Fatalf("the silence is not dated from its oldest renewal, or misses a job:\n%s", f.log)
+		}
+
+		// ONE BATCH ANSWERS, and says its lease is lost; the other still does not.
+		f.l.mu.Lock()
+		f.l.silence.begin()
+		first := f.l.renewed(second, alloc.ErrFenced, time.Now(), true)
+		other := f.l.renewed(f.lease, context.DeadlineExceeded, time.Now(), true)
+		f.l.saySilence()
+		delete(f.l.running, 8)
+		f.l.mu.Unlock()
+
+		if first != renewalLost || other != renewalUnknown || f.said(saidBack) != 0 {
+			t.Fatalf("a ledger that answered in part = %v, %v, said back %d times", first, other, f.said(saidBack))
+		}
+
+		f.pass(t, t.Context())
+
+		if f.said("renewed=1 expired=1") != 1 {
+			t.Fatalf("the return does not count the lease lost before it:\n%s", f.log)
+		}
+	})
+}
+
+// A LEASE AN OPERATOR'S FORCE HOLDS IS NOT RENEWED, and that is an answer: it neither begins
+// a silence nor keeps one open.
+func TestAForceUnderWayIsNoSilence(t *testing.T) {
+	t.Parallel()
+
+	synctest.Test(t, func(t *testing.T) {
+		f := newLostLease(t)
+
+		time.Sleep(2 * lostLeaseTTL)
+
+		answer := func(err error) renewal {
+			f.l.mu.Lock()
+			defer f.l.mu.Unlock()
+
+			f.l.silence.begin()
+			defer f.l.saySilence()
+
+			return f.l.renewed(f.lease, err, time.Now(), true)
+		}
+
+		if got := answer(alloc.ErrForceRelease); got != renewalUnknown || f.said(saidSilent) != 0 {
+			t.Fatalf("a refusal for a force = %v, and was told as a silence:\n%s", got, f.log)
+		}
+
+		answer(context.DeadlineExceeded)
+
+		if f.said(saidSilent) != 1 {
+			t.Fatalf("a real silence was not said, so nothing below is about its end:\n%s", f.log)
+		}
+
+		answer(alloc.ErrForceRelease)
+
+		if f.said(saidBack) != 1 {
+			t.Fatalf("the ledger answered and the silence is still open:\n%s", f.log)
+		}
+	})
 }

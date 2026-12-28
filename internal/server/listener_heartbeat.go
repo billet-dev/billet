@@ -200,7 +200,8 @@ func (l *Listener) heartbeatHeld(ctx context.Context) {
 	// then be escrowed by another tier while GitHub still believes this scale set
 	// has the job.
 	for id, lease := range l.running {
-		if renew(lease).advertisable() {
+		outcome := renew(lease)
+		if outcome.advertisable() {
 			continue
 		}
 
@@ -211,7 +212,9 @@ func (l *Listener) heartbeatHeld(ctx context.Context) {
 		// says what became of the machine; one whose lease is over altogether is the
 		// node's orphan, ended once the plane accepted the list it is in. A destroy a
 		// completion already asked for stays where it is.
-		l.letGo++
+		if outcome == renewalLost && !l.gone[lease.ID] {
+			l.letGo++
+		}
 
 		delete(l.running, id)
 		delete(l.runningJobs, id)
@@ -456,7 +459,9 @@ func (l *Listener) renewed(lease *alloc.Lease, err error, asked time.Time, launc
 		// pass, and renewed if nothing reaped it meanwhile.
 		if launched {
 			// A force under way answers, and says no: that is no silence.
-			if !errors.Is(err, alloc.ErrForceRelease) {
+			if errors.Is(err, alloc.ErrForceRelease) {
+				l.silence.answered = true
+			} else {
 				l.silence.kept(last, err)
 			}
 
@@ -485,19 +490,27 @@ type ledgerSilence struct {
 	// since is the oldest renewal a silence began after, zero while there is none.
 	since time.Time
 
+	// How many running jobs' leases the ledger said were lost, since the silence began or in
+	// the pass under way: a ledger can come back a batch at a time.
+	lost int
+
 	// What the pass under way found: the running jobs kept past their TTL with the oldest
-	// renewal among them and why, whether the ledger answered for any lease, and what it
-	// said of the running ones.
+	// renewal among them and why, whether the ledger answered for any lease, and how many
+	// running ones it renewed.
 	overdue  int
 	oldest   time.Time
 	err      error
 	answered bool
 	renewed  int
-	lost     int
 }
 
 func (s *ledgerSilence) begin() {
-	*s = ledgerSilence{since: s.since}
+	next := ledgerSilence{since: s.since}
+	if !s.since.IsZero() {
+		next.lost = s.lost
+	}
+
+	*s = next
 }
 
 func (s *ledgerSilence) kept(last time.Time, err error) {
