@@ -197,6 +197,7 @@ func (l *Listener) reconcilePool(ctx context.Context, desired int) error {
 	// be counted as none under a date after it (observedAt).
 	l.mu.Lock()
 	l.waitingFor, l.demandKnown, l.demandAt = max(desired-active, 0), demandCounted, l.observedAt
+	l.borrowedFor, l.countedAt = borrowed, l.statisticsAt
 	l.demandReleases = releases
 	l.mu.Unlock()
 
@@ -461,6 +462,7 @@ func (l *Listener) recountDemand(ctx context.Context, desired int) {
 	active, releases := counted.Serving, counted.Releases
 
 	l.waitingFor, l.demandKnown, l.demandReleases = max(desired-active, 0), true, releases
+	l.borrowedFor = counted.Borrowed
 }
 
 // poolLaunchBatch is how many pool members one pass starts at once on a tier
@@ -741,6 +743,11 @@ func (l *Listener) assignPoolSlot(ctx context.Context) (*alloc.Lease, dispatch.J
 // The retiring row is the crash-recovery journal: any failed phase is retried on
 // the next scale-set message before another idle member is selected.
 func (l *Listener) retirePoolMember(ctx context.Context, member alloc.PoolRunner) {
+	l.retireMember(ctx, member, alloc.PhaseDone)
+}
+
+// retireMember is retirePoolMember with the outcome its lease closes with.
+func (l *Listener) retireMember(ctx context.Context, member alloc.PoolRunner, outcome alloc.Phase) {
 	if l.retirementHeld(ctx, member) {
 		return
 	}
@@ -847,7 +854,7 @@ func (l *Listener) retirePoolMember(ctx context.Context, member alloc.PoolRunner
 
 	if lease != nil {
 		l.provedGone(member.LeaseID)
-		if err := l.releaseAbsent(ctx, member.LaunchRequestID, lease, alloc.PhaseDone, ""); !releaseSettled(err) {
+		if err := l.releaseAbsent(ctx, member.LaunchRequestID, lease, outcome, ""); !releaseSettled(err) {
 			l.log.Error("could not release a retired pool member; its capacity stays held", "tier", l.tier,
 				"runner", member.RunnerName, "lease", lease.ID, "error", err)
 			return

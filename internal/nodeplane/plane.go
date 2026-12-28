@@ -84,6 +84,9 @@ const defaultPollTimeout = 50 * time.Second
 
 // Plane tracks nodes and routes commands to them.
 type Plane struct {
+	// launches has a lock of its own, so asking about them waits on no registration.
+	launches launchRecord
+
 	// memory is each guarded node's newest memory reading (#754), which the
 	// allocator asks through MemoryReading.
 	memory memoryReadings
@@ -453,6 +456,8 @@ type abandonedCmd struct {
 	// leaseID is a launch's lease, for a late failure, which ends that lease's
 	// ownership and no other of its request's.
 	leaseID string
+	// tier is a launch's, for the report of what its host answered.
+	tier string
 	// fenced is a command dispatched to one process (pending.expectedIncarnation), whose
 	// late answer is accepted only from the process that took it (#2362).
 	fenced bool
@@ -507,12 +512,21 @@ func (n *node) rememberAbandoned(cmd nodeapi.Command, takenBy string, at time.Ti
 		entry.leaseID = cmd.Lease.ID
 		n.abandoned[cmd.ID] = entry
 	}
+	if cmd.Tier != nil {
+		entry := n.abandoned[cmd.ID]
+		entry.tier = cmd.Tier.Label
+		n.abandoned[cmd.ID] = entry
+	}
 }
 
 // pending is a command and the caller waiting for its result.
 type pending struct {
 	cmd  nodeapi.Command
 	done chan nodeapi.CommandResult
+	// answered is told what a queued launch's end says of its host, nil for one that was never
+	// queued, and timedOut that its whole time passed. For the report alone (launchRecord).
+	answered func(launchAnswer)
+	timedOut bool
 	// expectedProvider is the immutable backend placement selected. Registration
 	// may update the node object before this command is queued; dispatch refuses
 	// that stale choice rather than sending one backend's launch shape to another.
@@ -3984,6 +3998,7 @@ func (p *Plane) Result(nodeName, incarnation string, res nodeapi.CommandResult) 
 		delete(p.owners, pend.cmd.Lease.ID)
 	}
 
+	pend.told(launchAnswerOf(&res))
 	p.answerLocked(pend, res)
 
 	return nil
@@ -4354,6 +4369,10 @@ func (p *Plane) rememberLateLocked(key lateResult, entry abandonedCmd) {
 func (p *Plane) settleAbandonedLocked(
 	nodeName string, entry abandonedCmd, res nodeapi.CommandResult,
 ) error {
+	if entry.kind == nodeapi.CommandLaunch {
+		p.launchAnsweredLate(entry.tier, nodeName, launchAnswerOf(&res))
+	}
+
 	switch {
 	case entry.kind == nodeapi.CommandDestroy && res.OK &&
 		p.ownedByLocked(entry.requestID, nodeName, entry.incarnation):
@@ -4466,6 +4485,8 @@ func (p *Plane) expireStaleLocked() {
 		// Queued commands never reached it, so they are unambiguous: nothing
 		// started, and the caller may act on that certainty.
 		for _, pend := range n.queue {
+			// THE PLANE'S WORDS AND NOT THE HOST'S, which never answered.
+			pend.told(launchSilent)
 			p.answerLocked(pend, nodeapi.CommandResult{
 				ID: pend.cmd.ID,
 				Error: fmt.Sprintf("node %q went silent before taking this command, so nothing "+
