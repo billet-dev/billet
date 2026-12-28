@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"slices"
 	"strings"
 	"sync"
@@ -818,4 +819,107 @@ func TestAFrameThatWentIsToldOnce(t *testing.T) {
 			t.Errorf("Chrome was sent %q with %d gestures left, want %q and none", got, len(h.gestures), want)
 		}
 	})
+}
+
+// WHAT CLOSED ITS OWN WINDOW IS OVER AS THE WINDOW GOES (#2747): Chrome may never answer it, and the page
+// behind takes input at once. Nothing meant for that window, sent already or still to come, is written to
+// the page behind it, and nothing more to the window itself, its button's end among them.
+func TestAnInputWhoseWindowWentHoldsNothingBack(t *testing.T) {
+	t.Parallel()
+
+	press := map[string]any{"type": "mousePressed", "x": 9.0, "y": 9.0, "button": "left", "clickCount": 1}
+
+	for name, c := range map[string]struct {
+		goes   func(h *hub)
+		method string
+		params map[string]any
+		sent   string
+	}{
+		"its session read as gone": {func(h *hub) { h.sessionDetached("S2") }, mouseEvent, press, "S2 mousePressed 1 at 9,9"},
+		"its target known gone":    {func(h *hub) { h.removePage("", "T2") }, mouseEvent, press, "S2 mousePressed 1 at 9,9"},
+		"at a tap": {func(h *hub) { h.sessionDetached("S2") }, "Input.dispatchTouchEvent",
+			map[string]any{"type": "touchEnd", "touchPoints": []any{}}, "S2 touchEnd"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			synctest.Test(t, func(t *testing.T) {
+				h, f, v := leftHub(t)
+
+				h.addPage("S2", "T2", "https://b.example/", "")
+				h.frameAttached("F1", "S2")
+				synctest.Wait()
+				show(t, t.Context(), h, "S2")
+
+				window := inputTarget{"T2", castDoc(h)}
+
+				if c.method != mouseEvent {
+					h.dispatch(t.Context(), v, window, c.method, map[string]any{"type": "touchStart", "touchPoints": []any{}})
+					f.took()
+				}
+
+				f.mu.Lock()
+				f.silent = "S2"
+				f.mu.Unlock()
+
+				began := time.Now()
+				answered := make(chan time.Duration, 1)
+
+				go func() {
+					h.dispatch(t.Context(), v, window, c.method, c.params)
+					answered <- time.Since(began)
+				}()
+
+				synctest.Wait()
+
+				// THE END OF A FRAME IN IT ends no wait of the page's.
+				h.sessionDetached("F1")
+				synctest.Wait()
+
+				if len(answered) != 0 {
+					t.Fatal("a frame's end ended the page's wait")
+				}
+
+				time.Sleep(10 * time.Millisecond)
+				c.goes(h)
+
+				if took := <-answered; took != 10*time.Millisecond {
+					t.Errorf("the input was waited for %v, want until its window went, 10ms on", took)
+				}
+
+				mouse := func(at inputTarget, kind string) {
+					p := maps.Clone(press)
+					p["type"] = kind
+					h.dispatch(t.Context(), v, at, mouseEvent, p)
+				}
+
+				// READ AS GONE AND NOT YET FORGOTTEN, and what is left on pages asked for meanwhile.
+				mouse(window, "mouseReleased")
+				h.pokeLeft()
+				synctest.Wait()
+
+				h.removePage("S2", "")
+				synctest.Wait()
+				show(t, t.Context(), h, "S1")
+
+				mouse(window, "mousePressed")
+				mouse(window, "mouseReleased")
+				mouse(inputTarget{"T1", castDoc(h)}, "mouseMoved")
+				time.Sleep(2 * leftEndRetry)
+				synctest.Wait()
+
+				if got, want := f.took(), []string{c.sent, "S1 mouseMoved 1 at 9,9"}; !slices.Equal(got, want) {
+					t.Errorf("Chrome was sent %q, want %q", got, want)
+				}
+
+				// A TAP THE WINDOW WAS SENT is one it had, though it never answered.
+				h.mu.Lock()
+				defer h.mu.Unlock()
+
+				if v.touches.dropped != 0 {
+					t.Errorf("a touch the window was sent is counted as dropped: %+v", v.touches)
+				}
+			})
+		})
+	}
 }

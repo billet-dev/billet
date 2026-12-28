@@ -845,6 +845,7 @@ func (h *hub) removePage(session, target string) {
 		gone := (session != "" && p.session == session) || (target != "" && p.target == target)
 		if gone {
 			h.forgetAccountsLocked(p.session)
+			h.pageWentLocked(p.session)
 		}
 
 		return gone
@@ -865,6 +866,14 @@ func (h *hub) removePage(session, target string) {
 
 	h.tellPagesLocked()
 	h.poke()
+}
+
+// pageWentLocked ends the wait for the answer to what was written to session's page, which went: it is
+// over, and the page behind takes input at once (#2747).
+func (h *hub) pageWentLocked(session string) {
+	if h.asked != nil && h.dispatching == session {
+		h.asked(errPageGone)
+	}
 }
 
 // updatePage is a page's new address or title, as it is shown; what its document is,
@@ -1393,8 +1402,9 @@ func (h *hub) dispatch(ctx context.Context, v *viewer, ev inputTarget, method st
 		defer h.mu.Unlock()
 
 		p, ok := h.castingLocked()
+		_, gone := h.detached[session]
 
-		return ok && p.session == session && p.shown && p.dialog == nil && v.input && h.holdsLocked(v) &&
+		return ok && !gone && p.session == session && p.shown && p.dialog == nil && v.input && h.holdsLocked(v) &&
 			ev.page == p.target && ev.doc == p.doc
 	}
 
@@ -1450,7 +1460,8 @@ func (h *hub) dispatch(ctx context.Context, v *viewer, ev inputTarget, method st
 	reached = wrote && !errors.Is(err, errCDPRefused)
 	h.followGesture(v, now, ev, method, params, reached, told)
 
-	if errors.Is(err, errCDPNotSent) || errors.Is(context.Cause(cctx), errDialogOpened) {
+	if cause := context.Cause(cctx); errors.Is(err, errCDPNotSent) || errors.Is(cause, errDialogOpened) ||
+		errors.Is(cause, errPageGone) {
 		return
 	}
 
