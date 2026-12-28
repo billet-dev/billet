@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"log/slog"
 	"slices"
+	"strings"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -14,44 +15,84 @@ import (
 	"github.com/billet-dev/billet/internal/store/ceph"
 )
 
-// backlogStore is a store whose marking stops after budget new marks, as the Ceph store's does
-// after its minute, recording every step a pass or a sweep takes of it.
+// backlogStore is a store whose marking stops after budget writes, as the Ceph store's does after
+// its minute, and makes the marks under the scopes it is given exactly the plan's, a withdrawal
+// costing a write too. It records every step a pass or a sweep takes of it.
 type backlogStore struct {
 	quotaHolder
 	budget int
 	marked map[string]bool
 	steps  []string
-	// short says the pool is past its fill threshold with nothing pressure can take.
-	short bool
-	// fails fails the marking.
-	fails error
+	// pressure is what the pool's pressure sweeps answer, the last for every one after it; none
+	// is a pool with room.
+	pressure    []ceph.PressureReport
+	pressureErr error
+	// superseded is what the superseded sweep answers, and fails fails the marking.
+	superseded, fails error
+	// slow is how long the marking waits for the lock before it begins.
+	slow time.Duration
 }
 
-func (s *backlogStore) SetQuotaMarks(_ context.Context, _ []string, take []ceph.QuotaMark) ([]string, error) {
+var roomInPool = ceph.PressureReport{Read: true, Fill: 0.5, Target: 0.75, Threshold: 0.75, CeilingRead: true, Ceiling: 0.9}
+
+func (s *backlogStore) SetQuotaMarks(ctx context.Context, scopes []string, take []ceph.QuotaMark) ([]string, error) {
 	s.steps = append(s.steps, "mark")
 	if s.fails != nil {
 		return nil, s.fails
 	}
 
+	if s.slow > 0 {
+		select {
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		case <-time.After(s.slow):
+		}
+	}
+
+	wanted, leave := map[string]bool{}, map[string]bool{}
+	for _, m := range take {
+		if m.Leave {
+			leave[m.Key] = true
+		} else {
+			wanted[m.Key] = true
+		}
+	}
+
 	var stand []string
 
 	wrote := 0
-	for _, m := range take {
-		switch {
-		case m.Leave:
+	for _, k := range s.report.Keys {
+		if leave[k.Key] || !slices.ContainsFunc(scopes, func(scope string) bool { return strings.HasPrefix(k.Key, scope) }) {
 			continue
-		case s.marked[m.Key]:
-		case wrote == s.budget:
-			return stand, errors.Join(ceph.ErrQuotaMarkBudget, nil)
-		default:
-			s.marked[m.Key] = true
+		}
+
+		if s.marked[k.Key] != wanted[k.Key] {
+			if wrote == s.budget {
+				return stand, errors.Join(ceph.ErrQuotaMarkBudget, nil)
+			}
+
+			s.marked[k.Key] = wanted[k.Key]
 			wrote++
 		}
 
-		stand = append(stand, m.Key)
+		if wanted[k.Key] {
+			stand = append(stand, k.Key)
+		}
 	}
 
 	return stand, nil
+}
+
+// standing is how many keys are marked.
+func (s *backlogStore) standing() int {
+	n := 0
+	for _, marked := range s.marked {
+		if marked {
+			n++
+		}
+	}
+
+	return n
 }
 
 func (s *backlogStore) Evict(context.Context, time.Duration) error {
@@ -63,18 +104,24 @@ func (s *backlogStore) Evict(context.Context, time.Duration) error {
 func (s *backlogStore) EvictSuperseded(context.Context) error {
 	s.steps = append(s.steps, "superseded")
 
-	return nil
+	return s.superseded
 }
 
 func (s *backlogStore) EvictUnderPressure(context.Context) (ceph.PressureReport, error) {
 	s.steps = append(s.steps, "pressure")
 
-	report := ceph.PressureReport{Read: true, Fill: 0.5, Target: 0.75, Threshold: 0.75, CeilingRead: true, Ceiling: 0.9}
-	if s.short {
-		report.Fill = 0.9
+	if len(s.pressure) == 0 {
+		return roomInPool, s.pressureErr
 	}
 
-	return report, nil
+	report := s.pressure[0]
+	if len(s.pressure) > 1 {
+		s.pressure = s.pressure[1:]
+
+		return report, nil
+	}
+
+	return report, s.pressureErr
 }
 
 // since is what the store was asked after the first n steps.
@@ -136,8 +183,8 @@ func TestABacklogOfMarksIsFinishedByTheSweeps(t *testing.T) {
 		time.Sleep(3*supersededSweepEvery + time.Minute)
 		synctest.Wait()
 
-		if len(store.marked) != 7 {
-			t.Errorf("%d of 7 keys are marked after three sweeps", len(store.marked))
+		if store.standing() != 7 {
+			t.Errorf("%d of 7 keys are marked after three sweeps", store.standing())
 		}
 
 		before := len(store.steps)
@@ -155,33 +202,78 @@ func TestABacklogOfMarksIsFinishedByTheSweeps(t *testing.T) {
 	})
 }
 
-// A SWEEP MARKS AFTER THE PRESSURE SWEEP, AND NOT WHILE THE POOL IS SHORT OF ROOM (#2712), when
-// the next sweep must not wait for it; what is left stays left.
-func TestASweepMarksOnlyOnceThePoolHasRoom(t *testing.T) {
+// A SWEEP MARKS AFTER THE PRESSURE SWEEP, AND ONLY WITH ROOM IN THE POOL AND THE LOCK NOT IN
+// DOUBT (#2712), when the next sweep must not wait for it; what is left stays left.
+func TestASweepMarksOnlyWithRoomInThePool(t *testing.T) {
 	t.Parallel()
 
-	store, plane := newBacklog(time.Now(), 5, 2)
-	left := fullPassOf(t, store, plane, marksLeft{})
+	short := ceph.PressureReport{Read: true, Fill: 0.9, Target: 0.75, Threshold: 0.75}
+	took := short
+	took.Evicted = 9
+	doubtful := took
+	doubtful.LockInDoubt = true
 
-	store.short = true
-	before := len(store.steps)
-	left = sweepOf(t, store, plane, left)
+	for name, tc := range map[string]struct {
+		pressure    []ceph.PressureReport
+		pressureErr error
+		superseded  error
+		marks       bool
+	}{
+		"room": {marks: true},
+		// A SUPERSEDED SWEEP OUT OF ITS BUDGET, as every one is while a backlog stands.
+		"room, the sweep out of its budget": {superseded: errors.New("ceph: the cache lock was held 31s in all"), marks: true},
+		"room once pressure took some":      {pressure: []ceph.PressureReport{took, roomInPool}, marks: true},
+		"short, with nothing to take":       {pressure: []ceph.PressureReport{short}},
+		"a fill nobody read": {pressure: []ceph.PressureReport{{Target: 0.75, Threshold: 0.75}},
+			pressureErr: errors.New("no monitors")},
+		"a fill nobody read after a short one": {pressure: []ceph.PressureReport{took, {Target: 0.75, Threshold: 0.75}},
+			pressureErr: errors.New("no monitors")},
+		"pressure's lock in doubt": {pressure: []ceph.PressureReport{doubtful}},
+		"the superseded sweep's lock in doubt": {
+			superseded: fmt.Errorf("ceph: eviction stopped, %w", ceph.ErrCacheLockMayBeHeld)},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
 
-	if got := store.since(before); !slices.Equal(got, []string{"superseded", "pressure"}) {
-		t.Errorf("a sweep of a pool short of room did %v, want no marking", got)
+			store, plane := newBacklog(time.Now(), 5, 2)
+			left := fullPassOf(t, store, plane, marksLeft{})
+
+			store.pressure, store.pressureErr, store.superseded = tc.pressure, tc.pressureErr, tc.superseded
+			before := len(store.steps)
+			left = sweepOf(t, store, plane, left)
+			steps := store.since(before)
+
+			if marked := steps[len(steps)-1] == "mark"; marked != tc.marks || slices.Contains(steps[:len(steps)-1], "mark") {
+				t.Errorf("the sweep did %v, want marking last %v", steps, tc.marks)
+			}
+
+			if !left.due {
+				t.Error("the sweep forgot the marks left")
+			}
+		})
 	}
+}
 
-	if !left.due {
-		t.Fatal("a sweep that marked nothing forgot the marks left")
-	}
+// MARKING THAT WAITS PAST WHEN THE NEXT SWEEP IS DUE IS STOPPED THEN (#2712), what is left kept:
+// its own budget does not count its waits for the lock.
+func TestASweepsMarkingEndsWhenTheNextSweepIsDue(t *testing.T) {
+	t.Parallel()
 
-	store.short = false
-	before = len(store.steps)
-	sweepOf(t, store, plane, left)
+	synctest.Test(t, func(t *testing.T) {
+		store, plane := newBacklog(time.Now(), 5, 2)
+		left := fullPassOf(t, store, plane, marksLeft{})
 
-	if got := store.since(before); !slices.Equal(got, []string{"superseded", "pressure", "mark"}) {
-		t.Errorf("a sweep of a pool with room did %v, want the marking last", got)
-	}
+		store.slow = 3 * supersededSweepEvery
+		began := time.Now()
+
+		if left = sweepOf(t, store, plane, left); !left.due {
+			t.Error("a marking that was stopped forgot the backlog")
+		}
+
+		if took := time.Since(began); took != supersededSweepEvery {
+			t.Errorf("the sweep took %s, want it over when the next is due", took)
+		}
+	})
 }
 
 // A REPOSITORY THE PLANE COULD NOT ANSWER FOR PARTWAY IS UNFINISHED, NOT DONE (#2712), so the
@@ -195,9 +287,9 @@ func TestABacklogOutlivesAnAnswerThatCouldNotBeTold(t *testing.T) {
 	plane.errs = map[string]error{"acme/api": errors.New("GitHub throttled this deployment's App")}
 
 	left = sweepOf(t, store, plane, left)
-	if !left.due || len(store.marked) != 2 {
+	if !left.due || store.standing() != 2 {
 		t.Fatalf("after an answer that could not be told, due is %v with %d marked, want the backlog left at 2",
-			left.due, len(store.marked))
+			left.due, store.standing())
 	}
 
 	if refused := fullPassOf(t, store, plane, left); refused.due {
@@ -214,8 +306,8 @@ func TestABacklogOutlivesAnAnswerThatCouldNotBeTold(t *testing.T) {
 	left = sweepOf(t, store, plane, left)
 	left = sweepOf(t, store, plane, left)
 
-	if left.due || len(store.marked) != 5 {
-		t.Errorf("due is %v with %d of 5 marked, want the backlog finished", left.due, len(store.marked))
+	if left.due || store.standing() != 5 {
+		t.Errorf("due is %v with %d of 5 marked, want the backlog finished", left.due, store.standing())
 	}
 }
 
@@ -239,5 +331,78 @@ func TestAFailedMarkingKeepsWhatWasLeft(t *testing.T) {
 
 	if fresh := fullPassOf(t, store, plane, marksLeft{}); fresh.due {
 		t.Error("a full pass that failed with nothing left before it has the sweeps mark")
+	}
+}
+
+// WHAT A SWEEP CANNOT JUDGE KEEPS ITS MARK (#2712), under a quota too: a repository's list unread,
+// or cut short past a pull request it named before, undoes nothing of the backlog and leaves it
+// unfinished.
+func TestASweepThatCannotJudgeUndoesNothing(t *testing.T) {
+	t.Parallel()
+
+	for name, answer := range map[string]func(*closedPlane){
+		"unread": func(p *closedPlane) { p.errs = map[string]error{"acme/api": errors.New("throttled")} },
+		"cut short": func(p *closedPlane) {
+			p.answers = map[string]nodeapi.ClosedPullRequestsResponse{"acme/api": {AsOf: time.Now(), Numbers: []int64{5}}}
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			store, plane := newBacklog(time.Now(), 5, 2)
+			store.quotas = map[string]int64{quotaNamespace + ".scoped/untrusted/acme/api/": 50 << 30}
+			whole := plane.answers
+
+			left := fullPassOf(t, store, plane, marksLeft{})
+			first := []string{prKeyOf(1), prKeyOf(2)}
+
+			answer(plane)
+
+			left = sweepOf(t, store, plane, left)
+			for _, key := range first {
+				if !store.marked[key] {
+					t.Errorf("the sweep withdrew the mark of %s, which it could not judge", key)
+				}
+			}
+
+			if !left.due {
+				t.Fatal("the sweep forgot the backlog it could not judge")
+			}
+
+			plane.answers, plane.errs = whole, nil
+			left = sweepOf(t, store, plane, left)
+			left = sweepOf(t, store, plane, left)
+
+			if left.due || store.standing() != 5 {
+				t.Errorf("due is %v with %d of 5 marked, want the backlog finished", left.due, store.standing())
+			}
+		})
+	}
+}
+
+// A QUOTA'S BACKLOG OUTLIVES A COUNT THAT FAILED (#2712), which judges no quota.
+func TestAQuotasBacklogOutlivesAFailedCount(t *testing.T) {
+	t.Parallel()
+
+	store, _ := newBacklog(time.Now(), 5, 2)
+	store.quotas = map[string]int64{quotaNamespace + ".scoped/untrusted/acme/api/": 1 << 30}
+	store.count.Bytes = map[string]int64{}
+	for _, k := range store.report.Keys {
+		store.count.Bytes[k.Key] = 1 << 30
+	}
+
+	left := fullPassOf(t, store, &closedPlane{}, marksLeft{})
+	if !left.due || store.standing() != 2 {
+		t.Fatalf("due is %v with %d marked after the full pass, want 2 of the 4 past the quota", left.due, store.standing())
+	}
+
+	store.countErr = errors.New("rbd du did not answer")
+	if left = sweepOf(t, store, &closedPlane{}, left); !left.due || store.standing() != 2 {
+		t.Fatalf("due is %v with %d marked after a count that failed, want the 2 kept and the rest due", left.due, store.standing())
+	}
+
+	store.countErr = nil
+	if left = sweepOf(t, store, &closedPlane{}, left); left.due || store.standing() != 4 {
+		t.Errorf("due is %v with %d marked, want the 4 past the quota", left.due, store.standing())
 	}
 }

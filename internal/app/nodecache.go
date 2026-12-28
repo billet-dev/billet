@@ -594,18 +594,25 @@ type pressureEvictor interface {
 // ten minutes, and what nothing reads any more is taken first: pressure alone goes by last
 // use, and would take a current cache idle for days before a superseded one idle for hours.
 //
-// It reports whether the pool was still short of room when it ended, or the cache lock in doubt,
-// so the next sweep is wanted as soon as it is due.
+// It reports whether the pool has room, as last read, with the cache lock not in doubt: only then
+// may other background work follow it. A fill nobody read is not room.
 func sweepSuperseded(ctx context.Context, storage cacheEvictor, log *slog.Logger) bool {
+	inDoubt := false
+
 	if sweeper, ok := storage.(supersededEvictor); ok {
-		if err := sweeper.EvictSuperseded(ctx); err != nil && ctx.Err() == nil {
+		err := sweeper.EvictSuperseded(ctx)
+		if err != nil && ctx.Err() == nil {
 			log.Warn("could not sweep superseded cache generations; will retry", "error", err)
 		}
+
+		// A SWEEP THAT STOPPED AT ITS BUDGET ANSWERS AN ERROR TOO, as one does at every tick of a
+		// backlog, and leaves the lock free.
+		inDoubt = errors.Is(err, ceph.ErrCacheLockMayBeHeld)
 	}
 
 	pressed, ok := storage.(pressureEvictor)
 	if !ok || ctx.Err() != nil {
-		return false
+		return !inDoubt && ctx.Err() == nil
 	}
 
 	// PASS AFTER PASS WHILE THE POOL IS PAST ITS THRESHOLD (#2591): one pass a tick is the same
@@ -620,28 +627,28 @@ func sweepSuperseded(ctx context.Context, storage cacheEvictor, log *slog.Logger
 		report := evictPressed(ctx, pressed, log, first)
 		switch {
 		case ctx.Err() != nil || report.LockInDoubt || !report.Pressed():
-			return report.LockInDoubt || report.Pressed()
+			return ctx.Err() == nil && report.Read && !report.Pressed() && !inDoubt
 		case report.Deferred != nil:
 			deferred++
 			if deferred > pressureDeferrals {
-				return true
+				return false
 			}
 			wait := time.NewTimer(pressureDeferralWait)
 			select {
 			case <-ctx.Done():
 				wait.Stop()
 
-				return true
+				return false
 			case <-wait.C:
 			}
 		case report.Evicted == 0:
-			return true
+			return false
 		}
 		if time.Since(began) >= supersededSweepEvery {
 			log.Warn("the site's cache pool was past its fill threshold at its last reading and the next sweep "+
 				"is due, so eviction goes on after it", "after", time.Since(began).Round(time.Second))
 
-			return true
+			return false
 		}
 	}
 }

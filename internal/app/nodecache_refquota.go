@@ -112,6 +112,9 @@ type refRetiring struct {
 	// judged are the keys whose pull request the list answers for: listed as closed, or absent
 	// from a list read whole.
 	judged []string
+	// unjudged are the scope's other keys: every one where the list could not be told, and
+	// those a list cut short does not name.
+	unjudged []string
 	// bytes is what the retired keys' records say was written to them.
 	bytes        int64
 	couldNotTell error
@@ -122,10 +125,13 @@ type refQuotaOutcome struct {
 	// failed says it could not make its plan or set it, and stopped that it stopped at its
 	// budget with marks left to set.
 	failed, stopped bool
-	// asked says the plane was asked which pull requests closed, retired are the scopes it
-	// answered for, and untold those it could not.
+	// asked says the plane was asked which pull requests closed, retired are the scopes whose
+	// closed pull requests' caches it took, and untold those with keys it could not judge.
 	asked           bool
 	retired, untold []string
+	// quotas says a quota took keys, and quotasUntold that a repository's quota could not be
+	// judged for want of a count.
+	quotas, quotasUntold bool
 }
 
 // marksLeft is a marking pass's unfinished work, which the sweeps between full passes go on
@@ -134,6 +140,8 @@ type marksLeft struct {
 	due bool
 	// retiring are the scopes whose closed pull requests' caches the stopped pass was taking.
 	retiring []string
+	// quotas says it was taking keys past a quota.
+	quotas bool
 }
 
 // afterFullPass is what a full pass leaves the sweeps: its own unfinished work alone, so a
@@ -148,11 +156,11 @@ func (l marksLeft) afterFullPass(pass refQuotaOutcome) marksLeft {
 		return marksLeft{}
 	}
 
-	return marksLeft{due: true, retiring: pass.retired}
+	return marksLeft{due: true, retiring: pass.retired, quotas: pass.quotas}
 }
 
-// afterSweep is what a sweep's pass leaves the next. A repository the plane answered for before
-// and could not now is unfinished, not done: nothing of it was judged.
+// afterSweep is what a sweep's pass leaves the next. What the stopped pass judged and this one
+// could not, a repository's closed pull requests or its quota, is unfinished, not done.
 func (l marksLeft) afterSweep(pass refQuotaOutcome) marksLeft {
 	if pass.failed {
 		return l
@@ -169,36 +177,53 @@ func (l marksLeft) afterSweep(pass refQuotaOutcome) marksLeft {
 		}
 	}
 
+	quotas := l.quotas && pass.quotasUntold
+
 	if !pass.stopped {
-		return marksLeft{due: len(waiting) > 0, retiring: waiting}
+		return marksLeft{due: len(waiting) > 0 || quotas, retiring: waiting, quotas: quotas}
 	}
 
-	return marksLeft{due: true, retiring: slices.Concat(pass.retired, waiting)}
+	retiring := slices.Concat(pass.retired, waiting)
+	slices.Sort(retiring)
+
+	return marksLeft{due: true, retiring: slices.Compact(retiring), quotas: pass.quotas || quotas}
 }
 
 // sweepPass is one of the node's passes between full ones: the superseded and pressure sweeps,
 // then the marks an earlier pass left unset (#2712), so a backlog larger than one pass's budget is
 // marked sweep after sweep rather than once every cacheEvictionEvery. It answers what is still left.
 //
-// AFTER THE PRESSURE SWEEP, AND NOT WHILE THE POOL IS STILL SHORT OF ROOM: the next sweep waits
-// for this one to end, and pressure takes what is unused by itself, marked or not.
+// AFTER THE PRESSURE SWEEP, AND ONLY WITH ROOM IN THE POOL, as last read: the next sweep waits
+// for this one to end, and pressure takes what is unused by itself, marked or not. NOR PAST WHEN
+// THAT SWEEP IS DUE, since the marking's own budget counts only its holds of the lock, not its
+// waits for it.
 //
 // THE PLAN IS MADE AGAIN, never kept, so a key used since, or a repository back within its quota,
 // is judged by what holds now.
 func sweepPass(ctx context.Context, storage cacheEvictor, namespace string, closed closedPullsAsker,
 	left marksLeft, log *slog.Logger,
 ) marksLeft {
-	short := sweepSuperseded(ctx, storage, log)
-	if !left.due || short || ctx.Err() != nil {
+	due := time.Now().Add(supersededSweepEvery)
+
+	room := sweepSuperseded(ctx, storage, log)
+	if !left.due || !room {
 		return left
 	}
 
-	ctx, ok := bindStore(ctx, storage, log)
+	marking, cancel := context.WithDeadline(ctx, due)
+	defer cancel()
+
+	marking, ok := bindStore(marking, storage, log)
 	if !ok {
 		return left
 	}
 
-	return left.afterSweep(holdRefQuotas(ctx, storage, namespace, time.Now(), closed, log))
+	pass := markRefQuotas(marking, storage, namespace, time.Now(), closed, left.retiring, log)
+	if pass.failed && marking.Err() != nil && ctx.Err() == nil {
+		log.Info("stopped setting repositories' quota marks, since the next sweep is due; it goes on with them")
+	}
+
+	return left.afterSweep(pass)
 }
 
 // holdRefQuotas holds every scope's pull requests' ref keys to the quota recorded for it
@@ -210,6 +235,16 @@ func sweepPass(ctx context.Context, storage cacheEvictor, namespace string, clos
 // past the quota.
 func holdRefQuotas(ctx context.Context, storage any, namespace string, now time.Time, closed closedPullsAsker,
 	log *slog.Logger,
+) refQuotaOutcome {
+	return markRefQuotas(ctx, storage, namespace, now, closed, nil, log)
+}
+
+// markRefQuotas is holdRefQuotas going on with a pass that stopped taking the closed pull requests'
+// caches of retiring: a key of theirs it cannot judge keeps the mark it has. Withdrawn, as a full
+// pass does under a quota, every sweep GitHub's list could not be told in would undo the backlog's
+// own marks, and spend the budget on it.
+func markRefQuotas(ctx context.Context, storage any, namespace string, now time.Time, closed closedPullsAsker,
+	retiring []string, log *slog.Logger,
 ) refQuotaOutcome {
 	holder, ok := storage.(refQuotaHolder)
 	if !ok {
@@ -226,7 +261,11 @@ func holdRefQuotas(ctx context.Context, storage any, namespace string, now time.
 		return refQuotaOutcome{failed: true}
 	}
 
-	outcome := refQuotaOutcome{asked: plan.asked}
+	outcome := refQuotaOutcome{asked: plan.asked, quotasUntold: plan.uncounted != nil}
+	for _, t := range plan.takings {
+		outcome.quotas = outcome.quotas || len(t.take) > 0
+		outcome.quotasUntold = outcome.quotasUntold || t.couldNotTell != ""
+	}
 
 	if plan.unreadable > 0 {
 		log.Warn("some repositories' quotas for their pull requests' caches could not be read; those "+
@@ -241,9 +280,10 @@ func holdRefQuotas(ctx context.Context, storage any, namespace string, now time.
 	var take []ceph.QuotaMark
 
 	for _, r := range plan.retirings {
-		if r.couldNotTell == nil {
+		if len(r.retire) > 0 {
 			outcome.retired = append(outcome.retired, r.scope)
-		} else {
+		}
+		if len(r.unjudged) > 0 {
 			outcome.untold = append(outcome.untold, r.scope)
 		}
 
@@ -276,6 +316,24 @@ func holdRefQuotas(ctx context.Context, storage any, namespace string, now time.
 		}
 
 		take = append(take, t.take...)
+	}
+
+	taken := map[string]bool{}
+	for _, m := range take {
+		taken[m.Key] = true
+	}
+
+	for _, r := range plan.retirings {
+		if !slices.Contains(retiring, r.scope) {
+			continue
+		}
+
+		for _, key := range r.unjudged {
+			// A QUOTA'S TAKING STANDS, which needs no list.
+			if !taken[key] {
+				plan.leave = append(plan.leave, ceph.QuotaMark{Key: key, Leave: true})
+			}
+		}
 	}
 
 	marked, err := holder.SetQuotaMarks(ctx, plan.scopes, slices.Concat(take, plan.leave))
@@ -544,6 +602,10 @@ func retireClosedPulls(ctx context.Context, closed closedPullsAsker, namespace s
 		answer, err := a.answer, a.err
 		if err != nil {
 			r.couldNotTell = err
+			for _, h := range byScope[scope] {
+				r.unjudged = append(r.unjudged, h.key.Key)
+			}
+
 			out = append(out, r)
 
 			// THE REST WAIT FOR THE NEXT PASS once this one is over.
@@ -562,6 +624,8 @@ func retireClosedPulls(ctx context.Context, closed closedPullsAsker, namespace s
 		for _, h := range byScope[scope] {
 			if answer.Whole || digests[h.digest] {
 				r.judged = append(r.judged, h.key.Key)
+			} else {
+				r.unjudged = append(r.unjudged, h.key.Key)
 			}
 
 			if digests[h.digest] && h.key.Current != "" && h.key.LastUsed.Before(answer.AsOf) &&
