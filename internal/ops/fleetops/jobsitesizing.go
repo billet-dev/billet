@@ -126,6 +126,9 @@ func siteSizingDocumentOf(q siteQuery, r rightsizeReport, sel siteSelection) sit
 		doc.Partial = "PARTIAL: the window holds more jobs than one read takes, and its oldest were left out of " +
 			"every suggestion; shorten --since."
 	}
+	if deleted := rightsizeDeleted(&r); deleted != "" {
+		doc.Partial = strings.TrimSpace(deleted + ". " + doc.Partial)
+	}
 
 	byWorkflow := map[string]*siteSizingGroup{}
 	var order []string

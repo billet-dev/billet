@@ -158,7 +158,7 @@ type admissionQueue struct {
 	// refusedBefore is when a tier taken out of the line with its demand unmet (steppedOut)
 	// was first refused, kept until it buys or its demand is gone: its patience is not
 	// served twice.
-	refusedBefore map[string]time.Time
+	refusedBefore map[string]earlierRefusal
 	// lastRanks is the newest read of the targets' ranks any buyer brought, what the
 	// status report judges every waiter by, so it never says each of two waiters
 	// holds the other from reads taken at different times.
@@ -239,6 +239,16 @@ type waitingTier struct {
 	// lease as large runs on every host it could use. spent records that a pool pass
 	// has bought and not yet ended.
 	late, behindAsLarge, spent bool
+	// gap marks a wait for the runner that releases a target's stranded jobs, which no assigned
+	// job is behind (waitsForGap).
+	gap bool
+}
+
+// earlierRefusal is a refusal kept past a wait that ended unmet, and whether that wait was a
+// recovery's: neither kind takes the other's.
+type earlierRefusal struct {
+	at  time.Time
+	gap bool
 }
 
 // newAdmissionQueue builds the queue every listener of one control plane shares.
@@ -249,7 +259,7 @@ func newAdmissionQueue(policy config.AdmissionOrder) *admissionQueue {
 		now:           time.Now,
 		log:           slog.Default(),
 		waiting:       map[string]waitingTier{},
-		refusedBefore: map[string]time.Time{},
+		refusedBefore: map[string]earlierRefusal{},
 		launchFailed:  map[string]time.Time{},
 		oldestKept:    map[string]time.Time{},
 	}
@@ -627,6 +637,26 @@ func (q *admissionQueue) readHold(tier string, candidates []alloc.HoldCandidate,
 	}
 
 	q.planHolds()
+}
+
+// wanted reports whether another tier waits for room tier's purchase could take, however lately
+// it was refused, whatever holds it up and whether or not it holds the line: for a purchase no job
+// is waiting for, which gives way to every one that is, for a time its caller bounds.
+func (q *admissionQueue) wanted(tier string, view map[string]alloc.TierAdmission) bool {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+
+	for label := range q.waiting {
+		// WAITING FOR THE CEILING still, though room under it came free since it was refused.
+		where := view[label]
+		where.CeilingBound = where.CeilingBound || q.waiting[label].where.CeilingBound
+
+		if label != tier && !q.waiting[label].gap && where.CanGrow && competes(view[tier], where) {
+			return true
+		}
+	}
+
+	return false
 }
 
 // competes reports whether a buyer contends with a waiter for the same room.
@@ -1058,6 +1088,38 @@ func (q *admissionQueue) letPast(tier string, where alloc.TierAdmission, stalled
 // poll would otherwise keep resetting its own place in the order and never
 // reach the front.
 func (q *admissionQueue) waits(tier string, where alloc.TierAdmission) {
+	q.recordWait(tier, where, false)
+}
+
+// waitsForGap has a tier wait in the order for its target's recovery (buyForGap), at the back of
+// the line. It is no job's wait: it is not published, another recovery may buy past it where its
+// room is left, and a job that arrives on the tier begins a wait of its own.
+func (q *admissionQueue) waitsForGap(tier string, where alloc.TierAdmission) {
+	q.recordWait(tier, where, true)
+}
+
+// leavesGap ends a tier's wait for its target's recovery, and what is kept of it, and leaves a job's:
+// what the tier buys next for a job is not bought in the recovery's turn.
+func (q *admissionQueue) leavesGap(tier string) {
+	if q == nil {
+		return
+	}
+
+	q.mu.Lock()
+	defer q.mu.Unlock()
+
+	if q.refusedBefore[tier].gap {
+		delete(q.refusedBefore, tier)
+	}
+
+	if !q.waiting[tier].gap {
+		return
+	}
+
+	delete(q.waiting, tier)
+}
+
+func (q *admissionQueue) recordWait(tier string, where alloc.TierAdmission, gap bool) {
 	if q == nil {
 		return
 	}
@@ -1073,15 +1135,16 @@ func (q *admissionQueue) waits(tier string, where alloc.TierAdmission) {
 	// for a host which has since drained competes for where it could go NOW,
 	// while the wait that earns it the freed room is still dated from its first
 	// refusal.
-	if previous, ok := q.waiting[tier]; ok {
+	if previous, ok := q.waiting[tier]; ok && previous.gap == gap {
 		previous.where = where
 		if previous.refused.IsZero() {
-			previous.refused = q.firstRefused(tier, where.At)
+			previous.refused = q.firstRefused(tier, where.At, gap)
 		}
 		q.progressed(tier, previous)
 	} else {
 		now := q.now()
-		q.waiting[tier] = waitingTier{since: now, refused: q.firstRefused(tier, where.At), where: where, progress: now}
+		q.waiting[tier] = waitingTier{since: now, refused: q.firstRefused(tier, where.At, gap), where: where, progress: now,
+			gap: gap}
 	}
 
 	// A HEAD THAT WAS REFUSED KEEPS THE LINE until it buys, so what it is
@@ -1120,7 +1183,7 @@ func (q *admissionQueue) waitsOnLaunches(tier string, where alloc.TierAdmission)
 	q.mu.Lock()
 	defer q.mu.Unlock()
 
-	if previous, ok := q.waiting[tier]; ok {
+	if previous, ok := q.waiting[tier]; ok && !previous.gap {
 		previous.where = where
 		q.waiting[tier] = previous
 
@@ -1216,11 +1279,13 @@ func (q *admissionQueue) bought(tier string) {
 
 // firstRefused requires q.mu. It is when a tier refused at this instant was first refused
 // since it last bought, which is before it if the tier was taken out of the line meanwhile.
-func (q *admissionQueue) firstRefused(tier string, at time.Time) time.Time {
+func (q *admissionQueue) firstRefused(tier string, at time.Time, gap bool) time.Time {
 	if before, ok := q.refusedBefore[tier]; ok {
 		delete(q.refusedBefore, tier)
 
-		return before
+		if before.gap == gap {
+			return before.at
+		}
 	}
 
 	return at
@@ -1239,7 +1304,7 @@ func (q *admissionQueue) steppedOut(tier string) {
 	defer q.mu.Unlock()
 
 	if waiter, ok := q.waiting[tier]; ok && !waiter.refused.IsZero() {
-		q.refusedBefore[tier] = waiter.refused
+		q.refusedBefore[tier] = earlierRefusal{at: waiter.refused, gap: waiter.gap}
 	}
 
 	delete(q.waiting, tier)
@@ -1270,5 +1335,9 @@ func (q *admissionQueue) waitingSince(tier string) (time.Time, time.Time, bool) 
 
 	waiter, ok := q.waiting[tier]
 
-	return waiter.since, waiter.progress, ok
+	if !ok || waiter.gap {
+		return time.Time{}, time.Time{}, false
+	}
+
+	return waiter.since, waiter.progress, true
 }
