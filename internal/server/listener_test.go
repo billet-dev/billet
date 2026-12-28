@@ -6713,7 +6713,8 @@ func TestARequestWithComputeStillOwedIsNotTakenAgain(t *testing.T) {
 // A renewal that cannot reach the allocator says nothing about ownership, so the
 // lease is kept — but only up to a point. Past the TTL with no confirmed
 // renewal, the reaper can have taken it, and "no evidence it is lost" has become
-// a reason to advertise capacity that is gone.
+// a reason to advertise capacity that is gone. Escrow only: a lease a machine runs
+// on is kept (TestASilentLedgerNeverEndsARunningJob).
 func TestALeaseUnconfirmedForLongerThanItsTTLIsDropped(t *testing.T) {
 	t.Parallel()
 
@@ -6728,14 +6729,21 @@ func TestALeaseUnconfirmedForLongerThanItsTTLIsDropped(t *testing.T) {
 
 		l := NewListener(a, tiers[0].Label, &fakeSession{}, WithRunner(&fakeRunner{}))
 
-		holdRunning(t, l, a, tiers[0].Label, 7)
+		lease, err := a.Reserve(t.Context(), tiers[0].Label)
+		if err != nil {
+			t.Fatalf("reserve: %v", err)
+		}
+
+		l.mu.Lock()
+		l.held = append(l.held, lease)
+		l.mu.Unlock()
 
 		// One good pass, so there is a confirmed renewal to measure from.
 		l.mu.Lock()
 		l.heartbeatHeld(t.Context())
 		l.mu.Unlock()
 
-		if _, ok := l.running[7]; !ok {
+		if len(l.Held()) != 1 {
 			t.Fatal("a healthy renewal dropped the lease")
 		}
 
@@ -6746,7 +6754,7 @@ func TestALeaseUnconfirmedForLongerThanItsTTLIsDropped(t *testing.T) {
 
 		l.mu.Lock()
 		l.heartbeatHeld(unreachable)
-		_, keptAtOnce := l.running[7]
+		keptAtOnce := len(l.held) == 1
 		l.mu.Unlock()
 
 		if !keptAtOnce {
@@ -6758,7 +6766,7 @@ func TestALeaseUnconfirmedForLongerThanItsTTLIsDropped(t *testing.T) {
 
 		l.mu.Lock()
 		l.heartbeatHeld(unreachable)
-		_, keptTooLong := l.running[7]
+		keptTooLong := len(l.held) != 0
 		l.mu.Unlock()
 
 		if keptTooLong {
