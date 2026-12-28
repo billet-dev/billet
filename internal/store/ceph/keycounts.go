@@ -981,8 +981,8 @@ func (c *Client) applyQuotaMarks(ctx context.Context, now time.Time, pass *quota
 const quotaMarkBudget = time.Minute
 
 // ErrQuotaMarkBudget says SetQuotaMarks stopped at its budget, what it answers marked and
-// the next pass the rest.
-var ErrQuotaMarkBudget = errors.New("ceph: stopped setting quota marks at their budget; the next pass sets the rest")
+// a later pass the rest.
+var ErrQuotaMarkBudget = errors.New("ceph: stopped setting quota marks at their budget; a later pass sets the rest")
 
 // duBound bounds one `rbd du` of the whole cache pool, which reads every image's object map
 // and so takes longer the more the pool holds than the store's bound on one command.

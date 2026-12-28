@@ -338,7 +338,7 @@ func TestAPassStoppedAtItsBudgetSaysSo(t *testing.T) {
 	var logs bytes.Buffer
 	holdRefQuotas(t.Context(), holder, quotaNamespace, now, nil, slog.New(slog.NewTextHandler(&logs, nil)))
 
-	if !strings.Contains(logs.String(), "next pass sets the rest") || !strings.Contains(logs.String(), "level=INFO") ||
+	if !strings.Contains(logs.String(), "the next sweep goes on with them") || !strings.Contains(logs.String(), "level=INFO") ||
 		!strings.Contains(logs.String(), key) || strings.Contains(logs.String(), "could not take") {
 		t.Fatalf("the pass said:\n%s\nnot that it stopped at its budget", logs.String())
 	}
