@@ -84,6 +84,9 @@ const defaultPollTimeout = 50 * time.Second
 
 // Plane tracks nodes and routes commands to them.
 type Plane struct {
+	// launches has a lock of its own, so asking about them waits on no registration.
+	launches launchRecord
+
 	// memory is each guarded node's newest memory reading (#754), which the
 	// allocator asks through MemoryReading.
 	memory memoryReadings
@@ -211,6 +214,9 @@ type Plane struct {
 	// onRegistered, if set, is told each registered node whose registrations under way have all
 	// settled (#2279), so a pass it wakes finds its target; it must return at once.
 	onRegistered func(node string)
+	// pollsEnded closes once the wire is stopping (EndPolls).
+	pollsEnded chan struct{}
+	endPolls   sync.Once
 	// homes is the deployment's credential homes backend (WithHomes), "" for none.
 	homes string
 	// requireOwnAddress holds a workspace's start, a browser session's and a golden build's to a
@@ -450,6 +456,8 @@ type abandonedCmd struct {
 	// leaseID is a launch's lease, for a late failure, which ends that lease's
 	// ownership and no other of its request's.
 	leaseID string
+	// tier is a launch's, for the report of what its host answered.
+	tier string
 	// fenced is a command dispatched to one process (pending.expectedIncarnation), whose
 	// late answer is accepted only from the process that took it (#2362).
 	fenced bool
@@ -504,12 +512,21 @@ func (n *node) rememberAbandoned(cmd nodeapi.Command, takenBy string, at time.Ti
 		entry.leaseID = cmd.Lease.ID
 		n.abandoned[cmd.ID] = entry
 	}
+	if cmd.Tier != nil {
+		entry := n.abandoned[cmd.ID]
+		entry.tier = cmd.Tier.Label
+		n.abandoned[cmd.ID] = entry
+	}
 }
 
 // pending is a command and the caller waiting for its result.
 type pending struct {
 	cmd  nodeapi.Command
 	done chan nodeapi.CommandResult
+	// answered is told what a queued launch's end says of its host, nil for one that was never
+	// queued, and timedOut that its whole time passed. For the report alone (launchRecord).
+	answered func(launchAnswer)
+	timedOut bool
 	// expectedProvider is the immutable backend placement selected. Registration
 	// may update the node object before this command is queued; dispatch refuses
 	// that stale choice rather than sending one backend's launch shape to another.
@@ -786,6 +803,7 @@ func New(log *slog.Logger, deployment string, leaseTTL time.Duration, opts ...Op
 		now:            time.Now,
 		ttl:            leaseTTL,
 		poll:           defaultPollTimeout,
+		pollsEnded:     make(chan struct{}),
 		nodes:          map[string]*node{},
 		deployment:     deployment,
 		commandTimeout: defaultCommandTimeout,
@@ -3504,6 +3522,8 @@ func (p *Plane) Poll(ctx context.Context, nodeName, incarnation string, holding 
 			return nodeapi.Command{}, false, ctx.Err()
 		case <-timer.C:
 			return nodeapi.Command{}, false, nil
+		case <-p.pollsEnded:
+			return nodeapi.Command{}, false, nil
 		case <-wait:
 		}
 
@@ -3517,6 +3537,13 @@ func (p *Plane) Poll(ctx context.Context, nodeName, incarnation string, holding 
 		// without waiting leaves it behind, and this poll would otherwise answer
 		// empty at once instead of waiting out its window (#188).
 	}
+}
+
+// EndPolls answers every waiting poll with no command, now and from now on, because the
+// wire is stopping: a node's idle poll waits out its whole window otherwise, and holds the
+// stop until its bound cuts it.
+func (p *Plane) EndPolls() {
+	p.endPolls.Do(func() { close(p.pollsEnded) })
 }
 
 // takeAfterWake takes the node's next command once a poll has been woken,
@@ -3971,6 +3998,7 @@ func (p *Plane) Result(nodeName, incarnation string, res nodeapi.CommandResult) 
 		delete(p.owners, pend.cmd.Lease.ID)
 	}
 
+	pend.told(launchAnswerOf(&res))
 	p.answerLocked(pend, res)
 
 	return nil
@@ -4341,6 +4369,10 @@ func (p *Plane) rememberLateLocked(key lateResult, entry abandonedCmd) {
 func (p *Plane) settleAbandonedLocked(
 	nodeName string, entry abandonedCmd, res nodeapi.CommandResult,
 ) error {
+	if entry.kind == nodeapi.CommandLaunch {
+		p.launchAnsweredLate(entry.tier, nodeName, launchAnswerOf(&res))
+	}
+
 	switch {
 	case entry.kind == nodeapi.CommandDestroy && res.OK &&
 		p.ownedByLocked(entry.requestID, nodeName, entry.incarnation):
@@ -4453,6 +4485,8 @@ func (p *Plane) expireStaleLocked() {
 		// Queued commands never reached it, so they are unambiguous: nothing
 		// started, and the caller may act on that certainty.
 		for _, pend := range n.queue {
+			// THE PLANE'S WORDS AND NOT THE HOST'S, which never answered.
+			pend.told(launchSilent)
 			p.answerLocked(pend, nodeapi.CommandResult{
 				ID: pend.cmd.ID,
 				Error: fmt.Sprintf("node %q went silent before taking this command, so nothing "+

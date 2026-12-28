@@ -128,7 +128,11 @@ var validTransitions = map[Phase][]Phase{
 	PhaseDraining: {
 		PhaseReadyToInstall, PhaseRollingBack, PhaseBlocked, PhaseDecommissioned, PhaseExempt,
 	},
-	PhaseReadyToInstall: {PhaseInstalling, PhaseBlocked, PhaseDecommissioned, PhaseExempt},
+	// AND SO MAY ONE READY TO INSTALL: the coordinator writes that of a node it already saw on
+	// the target, so one seen on another release since has gone back.
+	PhaseReadyToInstall: {
+		PhaseInstalling, PhaseRollingBack, PhaseBlocked, PhaseDecommissioned, PhaseExempt,
+	},
 
 	// INSTALLING AND VERIFYING FALL BACK, they do not fall forward. Neither may
 	// reach committed without the other, because the only thing that distinguishes

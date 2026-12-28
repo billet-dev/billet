@@ -48,6 +48,9 @@ func (l *Listener) refillEscrowUngated(ctx context.Context, target, maxNew int) 
 // this tier buy, and records why it bought none when it did not, for the
 // declines reserve logs.
 func (l *Listener) buyForOffers(ctx context.Context, offers int) error {
+	// NEVER IN THE TURN OF THE RECOVERY, which began to wait before these came.
+	l.order.leavesGap(l.tier)
+
 	where := l.admission(ctx)
 	if !l.order.mayBuy(l.tier, where) {
 		l.refuse(l.orderRefusal(where), false)

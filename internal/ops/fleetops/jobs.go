@@ -24,7 +24,7 @@ func Jobs(ctx context.Context, env cli.Env, args []string) error {
 		return errors.New("usage: billet jobs show <lease> | billet jobs show --run <run id> | billet jobs wait | " +
 			"billet jobs runtimes | billet jobs export | billet jobs stats | billet jobs site --out DIR | " +
 			"billet jobs rightsize | billet jobs guest-memory backfill | billet jobs run-windows backfill | " +
-			"billet jobs attach <lease> | billet jobs release <lease>")
+			"billet jobs retention | billet jobs attach <lease> | billet jobs release <lease>")
 	}
 	switch args[0] {
 	case "show":
@@ -47,12 +47,14 @@ func Jobs(ctx context.Context, env cli.Env, args []string) error {
 		return cmdJobsRightsize(ctx, env, args[1:])
 	case "guest-memory":
 		return cmdJobsGuestMemory(ctx, env, args[1:])
+	case "retention":
+		return cmdJobsRetention(ctx, env, args[1:])
 	case "run-windows":
 		return cmdJobsRunWindows(ctx, env, args[1:])
 	}
 
 	return fmt.Errorf("unknown jobs command %q; try show, wait, runtimes, export, stats, site, rightsize, "+
-		"guest-memory, run-windows, attach or release", args[0])
+		"guest-memory, run-windows, retention, attach or release", args[0])
 }
 
 // cmdJobsShow prints one job's history and what the host measured it do, or
@@ -126,6 +128,9 @@ func cmdJobsShow(ctx context.Context, env cli.Env, args []string) error {
 	}
 	if !runGiven {
 		out, err := show(fs.Arg(0))
+		if errors.Is(err, alloc.ErrLeaseNotFound) {
+			return notKept(*cfgPath, err)
+		}
 		if err != nil {
 			return err
 		}
@@ -136,12 +141,12 @@ func cmdJobsShow(ctx context.Context, env cli.Env, args []string) error {
 		return nil
 	}
 
-	return showRun(ctx, env, a, *run, *asJSON, show)
+	return showRun(ctx, env, a, *cfgPath, *run, *asJSON, show)
 }
 
 // showRun prints every job of one workflow run, oldest assignment first: as
 // text, each record under a line naming it, or as one JSON array.
-func showRun(ctx context.Context, env cli.Env, a *alloc.Allocator, run int64, asJSON bool,
+func showRun(ctx context.Context, env cli.Env, a *alloc.Allocator, cfgPath string, run int64, asJSON bool,
 	show func(leaseID string) ([]byte, error),
 ) error {
 	leases, more, err := a.JobsOfRun(ctx, run)
@@ -149,8 +154,8 @@ func showRun(ctx context.Context, env cli.Env, a *alloc.Allocator, run int64, as
 		return err
 	}
 	if len(leases) == 0 {
-		return fmt.Errorf("billet jobs show: no job of run %d is recorded in this deployment's ledger: its "+
-			"jobs ran on other runners or another deployment, or it is not a workflow run's id", run)
+		return notKept(cfgPath, fmt.Errorf("billet jobs show: no job of run %d is recorded in this deployment's "+
+			"ledger: its jobs ran on other runners or another deployment, or it is not a workflow run's id", run))
 	}
 	if more {
 		fmt.Fprintf(env.Stderr, "billet jobs show: run %d has more than %d jobs recorded; the newest are "+

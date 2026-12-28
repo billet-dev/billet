@@ -186,6 +186,14 @@ func (l *Listener) acknowledgeHanded(ctx context.Context, messageID int64) {
 	}
 }
 
+// leftSet reports whether a runner of this tier was registered on a set the tier no longer serves,
+// as CountActiveRunnersAt counts one: by the set's number, or by its GitHub target, since each
+// target numbers its sets by itself (#2666). What was not recorded says nothing.
+func (l *Listener) leftSet(reg alloc.LeaseRegistration) bool {
+	return (reg.ScaleSetID != 0 && reg.ScaleSetID != l.scaleSetID) ||
+		(reg.Owner != "" && l.githubTarget != "" && !strings.EqualFold(reg.Owner, l.githubTarget))
+}
+
 // retireElsewhere retires this tier's idle members the node plane recorded to a set the tier no
 // longer serves, through the claim a surplus member's retirement takes, so a member GitHub says is
 // busy is reinstated (retirePoolMember). It answers whether it tried any.
@@ -210,7 +218,7 @@ func (l *Listener) retireElsewhere(ctx context.Context, runners []alloc.PoolRunn
 			continue
 		}
 
-		if reg.ScaleSetID == 0 || reg.ScaleSetID == l.scaleSetID {
+		if !l.leftSet(reg) {
 			continue
 		}
 
@@ -224,7 +232,8 @@ func (l *Listener) retireElsewhere(ctx context.Context, runners []alloc.PoolRunn
 		}
 
 		l.log.Info("retiring an idle pool member registered to a scale set this tier no longer serves",
-			"tier", l.tier, "runner", runners[i].RunnerName, "its_set", reg.ScaleSetID, "this_set", l.scaleSetID)
+			"tier", l.tier, "runner", runners[i].RunnerName, "its_set", reg.ScaleSetID, "its_target", reg.Owner,
+			"this_set", l.scaleSetID, "this_target", l.githubTarget)
 
 		runners[i].Status = alloc.PoolRunnerRetiring
 		l.retirePoolMember(ctx, runners[i])

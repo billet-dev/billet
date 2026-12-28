@@ -437,6 +437,11 @@ func ServeNodeWire(
 		MaxHeaderBytes:    16 << 10,
 	}
 
+	// AN IDLE COMMAND POLL IS ANSWERED THE MOMENT THE STOP BEGINS: every node holds one, so
+	// waiting for them cost every stop its whole five seconds (2026-12-25). Once Shutdown has
+	// begun, so the node's next poll meets no listener rather than this one again.
+	srv.RegisterOnShutdown(nodes.EndPolls)
+
 	go func() {
 		if err := srv.Serve(ln); err != nil && !errors.Is(err, http.ErrServerClosed) {
 			slog.Default().Error("the node listener stopped", "error", err)

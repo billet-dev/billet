@@ -1,6 +1,7 @@
 package alloc
 
 import (
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -594,6 +595,21 @@ func TestAWorkspaceComputeIsAlwaysCounted(t *testing.T) {
 	if len(leases) != 1 {
 		t.Fatalf("with 12 GiB available, 4 kept and a 4 GiB workspace running, sold %d 4 GiB leases, want 1",
 			len(leases))
+	}
+
+	// NOR IS IT ROOM BY THE HOST'S OWN MEASURE, or a guard doing its work would be
+	// reported as a host that starts nothing.
+	for available, want := range map[config.ByteSize][]MeasuredRoom{
+		// Refused, as the guard also holds back what the lease just sold has yet to use.
+		12 * config.GiB: {{Host: wsHost, Refused: true}}, 11 * config.GiB: nil,
+	} {
+		readings.mu.Lock()
+		readings.readings[wsHost+"\x00inc-1"] = MemoryReading{Available: available, At: now}
+		readings.mu.Unlock()
+
+		if room, err := a.MeasuredRooms(t.Context(), "small"); err != nil || !slices.Equal(room, want) {
+			t.Errorf("with %s available the measured room is %+v, %v, want %+v", available, room, err, want)
+		}
 	}
 }
 

@@ -327,8 +327,14 @@ type Listener struct {
 	// capacity for at its last reconciliation, demandKnown that it could be
 	// counted, and demandAt when. Guarded by mu; reported, never scheduled on.
 	waitingFor  int
+	borrowedFor int // runners of another tier that cover some of it since a runs_on swap
 	demandKnown bool
 	demandAt    time.Time
+	// countedAt is when GitHub gave the statistics waitingFor was counted from, guarded by
+	// mu, and statisticsAt when it gave those in hand, the loop's own and zero once a
+	// delivery has made them old. Reported alone.
+	countedAt    time.Time
+	statisticsAt time.Time
 	// answeredAt is when GitHub last answered this tier's poll with nothing new
 	// (dateEmptyAnswer). Guarded by mu; reported, never scheduled on.
 	answeredAt time.Time
@@ -482,7 +488,22 @@ type Listener struct {
 	// its own teardown on the same goroutine (destroyAll reads it only when not
 	// forcing, which is that teardown's call).
 	restartHandoff bool
-	handingOff     bool
+	// stopAsked says whether the whole control plane was asked to stop, or is nil for a listener
+	// that stops only when asked.
+	stopAsked func() bool
+	// registries finds the registry of another target this control plane serves, or nil.
+	registries func(target string) RunnerRegistry
+	// outOfReach is since when a retiring member's node could not be asked, by lease; zero once that
+	// was said. Under mu.
+	outOfReach map[string]time.Time
+	// gone is the leases of retiring members whose machine is proved gone, until their rows are
+	// forgotten. Under mu.
+	gone       map[string]bool
+	handingOff bool
+	// gap is this tier's target's recovery from a time without sessions, and gapClosed what a
+	// handoff's proved close is told to (sessiongap.go); nil recovers nothing.
+	gap       *gapRecovery
+	gapClosed func(ClosedSession)
 
 	// leadershipLost answers whether this process has stopped being this
 	// deployment's controller. Nil outside the control plane; see
@@ -802,18 +823,25 @@ func (l *Listener) Run(ctx context.Context) error {
 		// work should end, and ending it fails builds GitHub will not requeue.
 		destroyed := l.destroyAll(stopCtx, false, nil)
 
-		// A HANDOFF STOPS HERE: the session stays open and nothing is released, as
-		// WithRestartHandoff says. Closing the session is what would let GitHub
-		// lower the advertisement and orphan what it re-offers meanwhile, and the
-		// escrow behind that advertisement is reclaimed once it stops being
-		// renewed, exactly as after a crash.
+		// A HANDOFF STOPS HERE: its session is closed, so the next control plane opens its
+		// own at once, and nothing is released, as WithRestartHandoff says. The escrow is
+		// reclaimed once it stops being renewed, exactly as after a crash.
 		if l.handingOff {
+			closing := time.Now()
+			session := handoffSessionLeft
+
+			// ONLY A STOP SOMEBODY ASKED FOR closes it: another tier's failure stops this one too.
+			if l.stopAsked == nil || l.stopAsked() {
+				session = l.closeForHandoff(overall)
+				l.noteClosed(session, closing)
+			}
+
 			l.mu.Lock()
 			held, promised := len(l.held), len(l.acquiring)
 			l.mu.Unlock()
 
-			l.log.Info("handed over: closed no message session and handed back no capacity, "+
-				"for the next control plane to take over", "tier", l.tier, "running", l.Running(),
+			l.log.Info("handed over: handed back no capacity, for the next control plane to take over",
+				"tier", l.tier, "session", session, "running", l.Running(),
 				"held", held, "promised", promised)
 
 			return
@@ -897,6 +925,8 @@ func (l *Listener) Run(ctx context.Context) error {
 		}
 	}
 
+	l.noteOpened()
+
 	if err := l.refreshAdoptedCapacity(ctx); err != nil {
 		l.noteStop(ctx)
 
@@ -905,7 +935,7 @@ func (l *Listener) Run(ctx context.Context) error {
 
 	// A restart does not replay messages for work already assigned, so a listener
 	// that waits to be told about a backlog sits idle in front of one.
-	l.observed, l.observedStale = l.session.Statistics(), false
+	l.observed, l.observedStale, l.statisticsAt = l.session.Statistics(), false, l.clock()
 	l.reportOrphanedBacklog()
 	if l.observed != nil {
 		if err := l.reconcilePool(ctx, l.observed.TotalAssignedJobs); err != nil {
@@ -966,8 +996,8 @@ func (l *Listener) Run(ctx context.Context) error {
 			if l.handsOff(ctx) {
 				l.handingOff = true
 				l.log.Info("handing over to the next control plane: the jobs running here keep "+
-					"running and are re-adopted, and no message session is closed, so what "+
-					"GitHub assigns meanwhile is redelivered to the next session",
+					"running and are re-adopted, and what GitHub assigns meanwhile waits for "+
+					"the next session",
 					"tier", l.tier, "running", l.Running())
 
 				return ctx.Err()
@@ -1190,7 +1220,7 @@ func (l *Listener) Run(ctx context.Context) error {
 
 			switch {
 			case delivered:
-				l.observedStale = true
+				l.observedStale, l.statisticsAt = true, time.Time{}
 				l.undate()
 			case errors.Is(err, ErrNoMessage) && withdrawnWhenSent && l.observed != nil && !l.observedStale:
 				l.observedAt = l.clock()
@@ -1264,6 +1294,10 @@ func (l *Listener) Run(ctx context.Context) error {
 
 					return stopping(ctx, err)
 				}
+			}
+			// NO POOL PASS RUNS WITHOUT A COUNT, and none need ever come.
+			if l.observed == nil && !l.messageHeld() {
+				l.retireGivenBack(pollCtx)
 			}
 			// THE ADVERTISEMENT IS NOT A FLOOR UNDER THE ESCROW ANY MORE. It is a
 			// steady ceiling that nothing backs (steadyAdvertisement), so keeping

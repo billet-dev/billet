@@ -41,7 +41,7 @@ At 24 MiB nothing changed. At 16 MiB it saved 3 MiB a plane for fourteen times t
 
 Against the fake, which has no session expiry, one plane reopened its six sessions in 46 ms on SQLite and 68 ms on PostgreSQL, and all fifty restarted together in 0.66 s and 1.33 s. That is billet's own part of a restart, and it is small.
 
-**Against real GitHub a restart costs what GitHub charges for the session, clean or not.** One deployment of six tiers took 68.16 s and 67.55 s to have every session open again after a SIGTERM, and 67.90 s and 67.64 s after a SIGKILL. A clean stop is a handover: it closes no message session, so that what GitHub assigns meanwhile is redelivered to the next one, and so the next one waits out the old session's expiry either way. That is the 60 to 92 s bracket in `billet-github-protocol`'s measured facts. Queued jobs wait; none is lost.
+**Against real GitHub a restart costs what GitHub charges for the session, clean or not.** One deployment of six tiers took 68.16 s and 67.55 s to have every session open again after a SIGTERM, and 67.90 s and 67.64 s after a SIGKILL. A clean stop is a handover: it closes no message session, so that what GitHub assigns meanwhile is redelivered to the next one, and so the next one waits out the old session's expiry either way. That is the 60 to 92 s bracket in `billet-github-protocol`'s measured facts. Queued jobs wait; none is lost. (Since 2026-12-25 a clean stop closes its sessions, [#2598](https://github.com/billet-dev/billet/issues/2598), and only a killed control plane pays this; these figures were taken before.)
 
 ## What was not measured
 

@@ -2,7 +2,8 @@
 // and, for a viewer holding input, its pointer, touch, keys and text sent back. On a
 // phone a tap focuses a native field mirroring the page's own (its type, inputmode and
 // autocomplete), so the platform's keyboard, paste and password manager work; what is
-// typed is sent with insertText and the field cleared. Two fingers zoom and pan here,
+// typed is sent with insertText and the field cleared. That field lies unseen over the page's
+// own (#2599), so a person sees the page and types into it. Two fingers zoom and pan here,
 // never on the page. Nothing typed or shown is logged or stored.
 //
 // EVERY INPUT NAMES THE DOCUMENT IT WAS BEGUN ON: a press, a touch and the mirrored
@@ -11,6 +12,8 @@
 // the mirrored field and whatever it held.
 
 import {
+  FIELD_HEIGHT,
+  FIELD_WIDTH,
   Arm,
   fillsField,
   CLICK_SLOP,
@@ -43,10 +46,14 @@ import {
   modifiers,
   pinchZoom,
   pointerFrame,
+  replacesField,
+  slideFor,
+  slideWithin,
   readDialog,
   readJSON,
   textFrames,
   toPage,
+  toScreen,
   touchFrame,
 } from "./core.js";
 
@@ -54,6 +61,23 @@ import {
 // before it lets the keyboard go: the engine reads the focus four times a second, and a
 // view's budget may hold a frame back up to a second.
 const FOCUS_WAIT = 2500;
+
+// KEYS_WAIT is how long after a tap, in milliseconds, a phone's keyboard may take to come up before the
+// view offers the button that asks for it, and KEYS_HEIGHT the least of the view one covers.
+const KEYS_WAIT = 1000;
+const KEYS_HEIGHT = 80;
+
+// KEEP_SIZE is how long the picture keeps its size once typing ends, for the keyboard to go.
+const KEEP_SIZE = 600;
+
+// LONG_PRESS is how long a finger rests on the unseen field before it is the platform's (its menu, for
+// Paste) and no longer the page's.
+const LONG_PRESS = 400;
+
+// TAP_WIDTH and TAP_HEIGHT are the unseen field's size about a tap, on the page, until the page says
+// where its own is.
+const TAP_WIDTH = 120;
+const TAP_HEIGHT = 32;
 
 // MAX_FOCUS bounds a focus report's bytes, as the engine bounds what it reads of a field.
 const MAX_FOCUS = 4096;
@@ -116,6 +140,7 @@ export class LiveView {
     this.keyboard = root.querySelector("#keyboard");
     this.mirrorWrap = root.querySelector("#mirror");
     this.endedBox = root.querySelector("#ended");
+    this.bar = root.querySelector("#bar");
     this.recordingNote = root.querySelector("#recording");
     this.dialogFrom = root.querySelector("#dialog-from");
     this.dialogMessage = root.querySelector("#dialog-message");
@@ -149,7 +174,18 @@ export class LiveView {
     // for the keyboard button), and what the last focus report said of both (#1347).
     this.touches = 0;
     this.tapAt = null;
+    // typedAt is where the last tap was for as long as its field is typed into, which a swipe or the
+    // keyboard button leaves: it says only where to slide to.
+    this.typedAt = null;
     this.focusWord = null;
+    // unsaid is what was typed since a tap the page has not answered yet, and uncounted whether its engine
+    // counts no touches, and so never answers one on the field it already had.
+    this.unsaid = [];
+    this.uncounted = false;
+    // untouched says what a keyboard types is not known to be meant for the page or for what the view asks:
+    // nobody has touched a view an application's WebView shows, given the focus as its person may type, and so
+    // perhaps still typing in the application's own field. A touch, or Tab, says it is.
+    this.untouched = !!window.ReactNativeWebView;
     this.focusTimer = 0;
     this.drawing = false;
     this.pending = null;
@@ -162,6 +198,31 @@ export class LiveView {
     this.zoom = { scale: 1, x: 0, y: 0 };
     this.gesture = null;
     this.remoteTouch = null;
+    // fingers is how many are down on the picture or on the field over it.
+    this.fingers = 0;
+    // owed is a fit that waits for them to lift, and zoomedHere a picture zoomed since the last tap.
+    this.owed = false;
+    this.zoomedHere = false;
+    // tallKnown is false while tall may be a height a keyboard left.
+    this.tallKnown = true;
+    // overField is a touch that began on the unseen field, and longPress the timer that gives it to
+    // the platform.
+    this.overField = false;
+    this.longPress = 0;
+    // slide is how far the picture has moved for the field typed into to be above the keyboard, base
+    // the stage's size the picture was last fitted to, and keepUntil when it may shrink again.
+    // hold what a shorter stage would have moved it by.
+    this.slide = 0;
+    this.hold = 0;
+    this.base = null;
+    this.keepUntil = 0;
+    this.keepTimer = 0;
+    // tall is the view's height with no keyboard, at its width; askedAt when the keyboard was last
+    // asked for, and keysTimer what looks whether it came.
+    this.tall = { width: 0, height: 0 };
+    this.askedAt = 0;
+    this.keysTimer = 0;
+    this.keysSeen = false;
     this.press = null;
     this.starting = false;
     this.say("Connecting…");
@@ -249,6 +310,7 @@ export class LiveView {
 
   say(words) {
     this.status.textContent = words;
+    this.showBar();
   }
 
   onMessage(data) {
@@ -285,6 +347,7 @@ export class LiveView {
         const v = frame.payload.length <= MAX_FOCUS ? readJSON(frame.payload) : null;
         const records = !!(v && v.records_hosts === true);
         this.recordingNote.hidden = !records;
+        this.showBar();
         this.emit("session", { records_hosts: records });
         break;
       }
@@ -321,7 +384,10 @@ export class LiveView {
         const v = frame.payload.length <= MAX_FOCUS ? readJSON(frame.payload) : null;
         this.held = !!(v && v.held === true);
         this.root.classList.toggle("held", this.held);
-        this.emit("input", { held: this.held });
+        this.showBar();
+        // GIVEN INPUT, a WebView is given the focus: WAITS says a keyboard types nothing here before a touch.
+        this.untouched = this.untouched || (this.held && !!window.ReactNativeWebView);
+        this.emit("input", { held: this.held, waits: true });
         if (!this.held) {
           this.endMirror();
           this.dropGestures();
@@ -370,7 +436,7 @@ export class LiveView {
         if (this.canvas.width !== bitmap.width || this.canvas.height !== bitmap.height) {
           this.canvas.width = bitmap.width;
           this.canvas.height = bitmap.height;
-          this.fit();
+          this.fit(true);
         }
         this.ctx.drawImage(bitmap, 0, 0);
         bitmap.close();
@@ -379,7 +445,11 @@ export class LiveView {
           this.endMirror();
           this.dropGestures();
         }
+        const resized = !this.meta || this.meta.width !== screen.meta.width || this.meta.height !== screen.meta.height;
         this.meta = screen.meta;
+        if (resized) {
+          this.layout();
+        }
         this.showPicture();
         this.say(this.held ? "" : "Watching");
       })
@@ -405,16 +475,250 @@ export class LiveView {
     this.root.classList.toggle("showing", !!this.meta && (!this.dialog || this.dialog.page === this.meta.page));
   }
 
-  // fit sizes the canvas to the stage, keeping the page's proportions.
-  fit() {
+  // fit sizes the canvas to the stage, keeping the page's proportions. A KEYBOARD MAKES THE STAGE
+  // SHORTER, and the picture keeps the size it had while the person types: it slides instead.
+  fit(drawn = false) {
+    // A NEW PICTURE'S OWN SIZE waits for nothing: the last one's would stretch it.
     const box = this.stage.getBoundingClientRect();
+    if (this.pressed() && !drawn) {
+      this.owed = true;
+      // NOR DOES A SHORTER STAGE'S MIDDLE move it from under them.
+      if (this.base) {
+        this.hold = (this.base.height - box.height) / 2;
+        this.moveSurface();
+      }
+      this.layout();
+      return;
+    }
+    this.owed = false;
     if (!this.canvas.width || !box.width || !box.height) {
       return;
     }
-    const scale = Math.min(box.width / this.canvas.width, box.height / this.canvas.height);
+    const keeps = (this.root.classList.contains("typing") || clock() < this.keepUntil) && this.base && this.base.width === box.width &&
+      box.height < this.base.height;
+    if (!keeps) {
+      this.base = { width: box.width, height: box.height };
+    }
+    // AND ITS PLACE, which a shorter stage's middle would move from under the finger.
+    this.hold = (this.base.height - box.height) / 2;
+    const scale = Math.min(this.base.width / this.canvas.width, this.base.height / this.canvas.height);
     this.canvas.style.width = `${Math.floor(this.canvas.width * scale)}px`;
     this.canvas.style.height = `${Math.floor(this.canvas.height * scale)}px`;
     this.applyZoom();
+  }
+
+  // placed says the mirrored field lies unseen over the page's own.
+  placed() {
+    return this.root.classList.contains("placed");
+  }
+
+  // fieldBox is where on the page the field typed into is: the page's own field as its last report says,
+  // or about the tap until one names it. Null where that is not known (the keyboard button, an engine
+  // that says no place, #1347) or could not be followed (a picture zoomed here).
+  fieldBox() {
+    if (!this.field || !this.meta || !this.root.classList.contains("typing") || this.zoom.scale > 1) {
+      return null;
+    }
+    if (this.field.dataset.provisional) {
+      return this.tapAt && [this.tapAt.x - TAP_WIDTH / 2, this.tapAt.y - TAP_HEIGHT / 2, TAP_WIDTH, TAP_HEIGHT];
+    }
+    return this.reported();
+  }
+
+  // reported is where the page's last report puts its field on the document shown, or null.
+  reported() {
+    const boxes = this.focus && this.focusWord && sameDoc(this.focusDoc, this.meta) ? this.focusWord.boxes : null;
+    return Array.isArray(boxes) && Array.isArray(boxes[0]) ? boxes[0] : null;
+  }
+
+  // layout lays the mirrored field over the page's own, and slides the picture so that field is above
+  // the keyboard. WHERE IT CANNOT BE PLACED it is the field a person sees, over the picture's foot, so
+  // nothing is typed or filled into a place they are not looking at, and the picture slides so that
+  // what they tapped is not under it.
+  layout() {
+    const box = this.fieldBox();
+    const natural = () => {
+      const r = this.canvas.getBoundingClientRect();
+      return { left: r.left, top: r.top - this.slide, width: r.width, height: r.height };
+    };
+    const was = this.placed();
+    const at = box && toScreen(this.meta, natural(), box);
+    this.root.classList.toggle("placed", !!at);
+    this.showBar();
+    if (was !== !!at) {
+      // WHICH LAYS IT OUT, this time from where the picture then is.
+      this.fit();
+      return;
+    }
+    this.lift(!!at);
+    // A PICTURE ZOOMED AS THE PERSON TYPES is where they put it.
+    const typing = this.root.classList.contains("typing");
+    const kept = typing && this.zoom.scale > 1 && this.zoomedHere;
+    let slide = kept ? this.slide : 0;
+    if (typing && !kept && this.meta) {
+      const picture = natural();
+      const seen = this.seen();
+      const place = (y) => picture.top + (y / this.meta.height) * picture.height;
+      // WHERE THE PAGE SAYS ITS FIELD IS, but for a field no report has named yet: it is not the one the last
+      // named.
+      const said = this.field && this.field.dataset.provisional ? null : this.reported();
+      const shown = said && said[1] < this.meta.height && said[1] + said[3] > 0;
+      const whole = at ? { top: at.top, bottom: at.top + at.height }
+        : shown ? { top: place(said[1]), bottom: place(said[1] + said[3]) } : null;
+      // A TAP TELLS OF ITS OWN FIELD ALONE: the page may since have gone to another by itself. But one too
+      // small to be seen (an editor's own hidden one) says nothing of where the person is.
+      const seenField = said && said[2] * picture.width >= FIELD_WIDTH * this.meta.width &&
+        said[3] * picture.height >= FIELD_HEIGHT * this.meta.height;
+      const about = (tap) => (tap && (!seenField || tapInside(tap, [said]))
+        ? { top: place(tap.y) - TAP_HEIGHT / 2, bottom: place(tap.y) + TAP_HEIGHT / 2 } : null);
+      const tapped = about(this.tapAt) || about(this.typedAt);
+      const extent = { top: picture.top, bottom: picture.top + picture.height };
+      // A FIELD TALLER THAN HALF OF WHAT IS SEEN (an editor the size of the page) is typed into where the
+      // person tapped it.
+      const small = seenField && whole && whole.bottom - whole.top <= (seen.bottom - seen.top) / 2;
+      const where = small ? whole : tapped || whole;
+      // AND WITH NONE OF THESE it stays, within what the picture may slide.
+      slide = where ? slideFor(extent, where, seen) : slideWithin(extent, this.slide, seen);
+    }
+    // NOR DOES IT MOVE UNDER ONE: a swipe that scrolls the field would be fed back into itself.
+    if (this.pressed()) {
+      slide = this.slide;
+    }
+    if (at) {
+      const style = this.mirrorWrap.style;
+      style.left = `${at.left + (window.scrollX || 0)}px`;
+      style.top = `${at.top + slide + (window.scrollY || 0)}px`;
+      style.width = `${at.width}px`;
+      style.height = `${at.height}px`;
+    } else {
+      Object.assign(this.mirrorWrap.style, { left: "", top: "", width: "", height: "" });
+    }
+    if (slide !== this.slide) {
+      this.slide = slide;
+      this.moveSurface();
+    }
+  }
+
+  // pressed says a finger or a mouse button is down on the picture, and released lays out what waited
+  // for it to lift.
+  pressed() {
+    return this.fingers > 0 || !!this.press;
+  }
+
+  released() {
+    if (this.pressed()) {
+      return;
+    }
+    this.overField = false;
+    if (this.owed) {
+      this.fit();
+    }
+    this.layout();
+  }
+
+  // lifted ends what is kept of the fingers once none is down, whatever the last was on.
+  lifted(ev) {
+    if (ev.touches.length === 0 && (this.fingers > 0 || this.gesture)) {
+      this.fingers = 0;
+      this.gesture = null;
+      this.released();
+    }
+  }
+
+  // lift puts what lies over the picture's foot above a keyboard drawn over the page. The field placed
+  // over the page's own has a place of its own.
+  lift(placed) {
+    const view = window.visualViewport;
+    // FROM ABOVE THE SAFE AREA, where they lie without one.
+    const foot = this.root.getBoundingClientRect().bottom - (parseFloat(getComputedStyle(this.root).paddingBottom) || 0);
+    const up = view ? Math.max(0, foot - view.offsetTop - view.height) : 0;
+    const by = up > 0 ? `translateY(${-up}px)` : "";
+    this.bar.style.transform = by;
+    this.mirrorWrap.style.transform = placed ? "" : by;
+  }
+
+  // seen is what of the stage the person sees, its top and its bottom on the screen: what a keyboard
+  // drawn over the page, and what lies over the picture, leave of it.
+  seen() {
+    const box = this.stage.getBoundingClientRect();
+    const view = window.visualViewport;
+    const has = (c) => this.root.classList.contains(c);
+    const top = view ? Math.max(box.top, view.offsetTop) : box.top;
+    const over = [box.top + box.height];
+    if (view) {
+      over.push(view.offsetTop + view.height);
+    }
+    // THE BAR IS ABOVE THE BOX, and there whenever that is.
+    if (!has("quiet")) {
+      over.push(this.bar.getBoundingClientRect().top);
+    }
+    return { top, bottom: Math.max(top, Math.min(...over)) };
+  }
+
+  // keysUp says a phone's keyboard is up, by the height it takes of the view, which is all a page is
+  // told of one; false where it cannot be told, as in a frame of another page.
+  keysUp() {
+    const view = window.visualViewport;
+    return !!view && this.tall.height - view.height >= KEYS_HEIGHT;
+  }
+
+  // measure keeps the view's height with no keyboard.
+  measure() {
+    const view = window.visualViewport;
+    if (!view) {
+      return;
+    }
+    // NOTHING TYPED INTO, a shorter view is the page's own that holds it, and no keyboard.
+    const idle = !this.field && !this.dialog && clock() >= this.keepUntil;
+    if (idle || view.width !== this.tall.width || view.height > this.tall.height) {
+      // TURNED AS THE PERSON TYPES, its height may be a keyboard's leaving: nothing is said of one until it
+      // grows.
+      this.tallKnown = idle || view.width === this.tall.width;
+      this.tall = { width: view.width, height: view.height };
+    }
+  }
+
+  // onViewport follows the keyboard as it comes and goes.
+  onViewport() {
+    const view = window.visualViewport;
+    this.measure();
+    if (this.keysUp()) {
+      // A HEIGHT A KEYBOARD CAME AND TOOK FROM was the whole of it.
+      this.tallKnown = true;
+      this.keysSeen = true;
+      this.offerKeys(false);
+    } else if (this.keysSeen && this.field && this.tallKnown) {
+      // PUT AWAY BY THE PERSON, the field still theirs: the button brings it back.
+      this.offerKeys(true);
+    }
+    this.layout();
+  }
+
+  // checkKeys offers the keyboard button where a tap on the page's field brought no keyboard: a phone
+  // may refuse one for the first touch a page ever has.
+  checkKeys() {
+    this.keysSeen = this.keysSeen || (!!this.field && this.keysUp());
+    if (this.field && !this.field.dataset.provisional && clock() - this.askedAt >= KEYS_WAIT && this.tallKnown && !this.keysUp()) {
+      this.offerKeys(true);
+      // THE BUTTON MAY LIE OVER THE FIELD, which slides from under it.
+      this.layout();
+    }
+  }
+
+  offerKeys(on) {
+    this.root.classList.toggle("nokeys", on);
+    this.showBar();
+  }
+
+  // showBar takes the bar away while it says and offers nothing, and gives it room of its own only for
+  // what stays (live.css).
+  showBar() {
+    const has = (c) => this.root.classList.contains(c);
+    const button = has("held") && has("typing") && (!has("placed") || has("nokeys"));
+    // A PICTURE UNDER A FINGER KEEPS ITS SIZE, or what it presses would not be what it aimed at.
+    const stays = this.pressed() ? has("stays") : this.recordingNote.hidden === false || (has("held") && has("tabs"));
+    this.root.classList.toggle("stays", stays);
+    this.root.classList.toggle("quiet", this.status.textContent === "" && !stays && !button);
   }
 
   onPages(v) {
@@ -444,6 +748,7 @@ export class LiveView {
       select.append(opt);
     }
     this.root.classList.toggle("tabs", readable > 1);
+    this.showBar();
   }
 
   // onDialog shows the dialog the page's script has open, or takes it away. Everything it says is
@@ -467,6 +772,10 @@ export class LiveView {
     if (typing && this.answered !== this.dialog) {
       this.astray = true;
       at.blur();
+    }
+    // THE KEYBOARD GOES AFTER A DIALOG'S FIELD TOO.
+    if (typing) {
+      this.keepSize();
     }
     const answering = typing || [...this.dialogButtons.children, ...this.dialogAccounts.children].includes(at);
     this.dialog = dialog;
@@ -580,7 +889,7 @@ export class LiveView {
     if (!this.dialog) {
       return;
     }
-    if (this.held && !this.astray && document.activeElement !== this.pagesSelect) {
+    if (this.held && !this.astray && !this.untouched && document.activeElement !== this.pagesSelect) {
       const last = this.dialogButtons.children[this.dialogButtons.children.length - 1];
       (this.dialog.signin ? this.dialogUser : this.dialog.text === null ? last : this.dialogText).focus({ preventScroll: true });
     } else if (!this.held) {
@@ -655,7 +964,8 @@ export class LiveView {
     // AN ENGINE THAT COUNTS NO TOUCHES says neither where the field is nor when it was read.
     this.focusWord = v && Number.isSafeInteger(v.touches) && v.touches >= 0
       ? { touches: v.touches, dropped: Number.isSafeInteger(v.dropped) ? v.dropped : 0, boxes: v.boxes,
-        fills: fillsField(this.focus) } : null;
+        fills: fillsField(this.focus), secret: !!this.focus && this.focus.type === "password" } : null;
+    this.uncounted = !!v && !this.focusWord;
     if (!this.held) {
       return;
     }
@@ -663,11 +973,25 @@ export class LiveView {
     switch (this.arm.focus(kindOf(this.focus), this.focusDoc || this.meta, clock(), word)) {
       case "show":
         clearTimeout(this.focusTimer);
+        // WHAT WAS HELD IS SENT in the tap's time, its timer late or not, to a field of its kind.
+        if (this.unsaid.length > 0 && (clock() - this.arm.state.at >= FOCUS_WAIT ||
+            (this.field && !this.field.dataset.provisional && this.field.dataset.kind !== kindOf(this.focus)))) {
+          this.unsaid = [];
+        }
         this.showMirror(this.focus);
+        this.flush();
         break;
       case "end":
         this.endMirror();
         break;
+      default:
+        // THE FIELD MAY HAVE MOVED and be the same one.
+        this.layout();
+        break;
+    }
+    // AN ENGINE FOUND TO COUNT NO TOUCHES answers no tap: what was held for one goes on, in its order.
+    if (this.uncounted) {
+      this.flush();
     }
   }
 
@@ -679,7 +1003,13 @@ export class LiveView {
     // role in place. Unmeasured on a phone yet: whether Enter and a multi-line paste reach the
     // page from an input in a text area's role on every keyboard is #1330's run to say.
     const focused = !!this.field && document.activeElement === this.field;
-    if (this.field && keepsField(this.field.dataset.element, this.field.dataset.role, focused, want)) {
+    // WHAT WAS TYPED IN THE TAP'S OWN FIELD is held apart from it (unsaid), so nothing is in it to be carried
+    // over or lost.
+    const anew = !!this.field && replacesField({ provisional: this.field.dataset.provisional === "1", focused,
+      composing: this.mirror.composing || this.mirror.discarding === "composing",
+      inside: !!this.focusWord && tapInside(this.tapAt, this.focusWord.boxes),
+      keys: window.top !== window || this.keysUp() }, want);
+    if (this.field && !anew && keepsField(this.field.dataset.element, this.field.dataset.role, focused, want)) {
       const keeps = keepsComposition(this.field.dataset.provisional === "1", focused,
         this.field.dataset.element, want.element);
       // CHANGED IN PLACE, so a field a person is typing into keeps the keyboard (a field
@@ -708,6 +1038,8 @@ export class LiveView {
     }
     this.mirrorWrap.querySelector("label").textContent = want.label;
     this.root.classList.add("typing");
+    this.checkKeys();
+    this.layout();
   }
 
   // shape gives field the page's field's role, type, inputmode and autocomplete. An input
@@ -751,11 +1083,17 @@ export class LiveView {
     // ending as it leaves the page) reaches neither the new field's state nor the page.
     const live = () => this.field === field;
     field.addEventListener("beforeinput", (ev) => live() && this.beforeInput(ev));
-    field.addEventListener("compositionstart", () => live() && this.mirror.compositionStart());
+    field.addEventListener("compositionstart", () => {
+      if (live()) {
+        this.mirror.compositionStart();
+        this.root.classList.add("composing");
+      }
+    });
     field.addEventListener("compositionend", () => {
       if (!live()) {
         return;
       }
+      this.root.classList.remove("composing");
       this.act(this.mirror.compositionEnd(field.value, clock()));
       // A COMPOSITION'S TRAILING COMMIT, if a browser writes one, comes before the person
       // types again: what waits for it ends at their next key, or a second after the
@@ -764,17 +1102,34 @@ export class LiveView {
     });
     field.addEventListener("input", (ev) => live() &&
       this.act(this.mirror.input(field.value, ev.isComposing, typeof ev.inputType === "string" ? ev.inputType : "")));
+    // A PLATFORM THAT FILLS IT MAY SAY SO BY A CHANGE ALONE; after an input there is nothing left in it.
+    field.addEventListener("change", () => live() && field.value !== "" &&
+      this.act(this.mirror.input(field.value, false, "insertReplacementText")));
     field.addEventListener("keydown", (ev) => live() && this.mirrorKey(ev));
     field.addEventListener("focus", () => this.caretEnd());
+    // OVER THE PICTURE, IT TAKES WHAT THE PICTURE WOULD, and gives it to the page. A FINGER IS FOLLOWED TO ITS
+    // END though the field is replaced under it: a phone tells of it here alone, and the page would be left
+    // with a finger down.
+    for (const type of ["start", "move", "end", "cancel"]) {
+      field.addEventListener(`touch${type}`, (ev) => this.onFieldTouch(ev, type), { passive: false });
+    }
+    for (const type of ["down", "move", "up"]) {
+      field.addEventListener(`pointer${type}`, (ev) => live() && this.placed() && this.onPointer(ev, type));
+    }
+    field.addEventListener("wheel", (ev) => live() && this.placed() && this.onWheel(ev), { passive: false });
     // THE NEW FIELD IS THE FIELD BEFORE THE OLD ONE LEAVES, so what the old one fires as
     // it is removed is already not live.
     this.field = field;
+    this.mirrorWrap.querySelector("label").textContent = want.label;
+    this.root.classList.remove("composing");
     if (old && old.parentNode) {
+      // FOCUSED BEFORE THE OLD ONE GOES, so a phone's keyboard is never without a field and stays up.
       const focused = document.activeElement === old;
-      old.replaceWith(field);
+      old.parentNode.insertBefore(field, old);
       if (focused) {
         field.focus({ preventScroll: true });
       }
+      old.remove();
     } else {
       this.mirrorWrap.append(field);
     }
@@ -848,15 +1203,31 @@ export class LiveView {
       return;
     }
     if (step.backspace) {
-      this.sendAll(keyPress(this.meta, "Backspace"));
+      this.type(keyPress(this.meta, "Backspace"));
     }
     if (step.send) {
-      this.sendAll(textFrames(this.meta, step.send));
+      this.type(textFrames(this.meta, step.send));
     }
     if (step.reset && this.field) {
       this.field.value = SENTINEL;
       this.caretEnd();
     }
+  }
+
+  // type sends frames of what was typed, once the page has answered the tap before them, in the tap's time.
+  type(frames) {
+    if (!this.arm.asks() || this.uncounted) {
+      this.sendAll(frames);
+    } else if (clock() - this.arm.state.at < FOCUS_WAIT) {
+      this.unsaid.push(...frames);
+    } else {
+      this.endMirror();
+    }
+  }
+
+  // flush sends what was held.
+  flush() {
+    this.sendAll(this.unsaid.splice(0));
   }
 
   // tapLapsed ends a tap whose moment has passed with no field confirmed, its timer late
@@ -883,16 +1254,29 @@ export class LiveView {
     const mods = modifiers(ev);
     if ((ev.key === "Enter" && !enterTypesNewLine(this.field.dataset.role)) || MIRROR_KEYS.includes(ev.key)) {
       ev.preventDefault();
-      this.sendAll(keyPress(this.meta, ev.key, mods));
+      this.type(keyPress(this.meta, ev.key, mods));
     } else if (ev.key === "Enter") {
       ev.preventDefault();
-      this.sendAll(textFrames(this.meta, "\n"));
+      this.type(textFrames(this.meta, "\n"));
     }
+  }
+
+  // keepSize keeps the picture's size for as long as a keyboard takes to go.
+  keepSize() {
+    this.keepUntil = clock() + KEEP_SIZE;
+    clearTimeout(this.keepTimer);
+    this.keepTimer = setTimeout(() => this.fit(), KEEP_SIZE + 10);
   }
 
   // hideMirror hides the mirrored field and lets the keyboard go, keeping nothing in it.
   hideMirror() {
-    this.root.classList.remove("typing");
+    // THE KEYBOARD GOES AFTER THE FIELD: the picture keeps its size until it has.
+    if (this.root.classList.contains("typing")) {
+      this.keepSize();
+    }
+    clearTimeout(this.keysTimer);
+    this.keysSeen = false;
+    this.root.classList.remove("typing", "nokeys", "composing");
     if (this.field && document.activeElement === this.field) {
       this.field.blur();
     }
@@ -903,6 +1287,8 @@ export class LiveView {
   // its kind (a password's, an address's) is focused again before a new tap makes a field
   // for what the page then has in focus. The page's last word on its focus is kept.
   endMirror() {
+    this.typedAt = null;
+    this.unsaid = [];
     this.arm.end();
     clearTimeout(this.focusTimer);
     this.hideMirror();
@@ -912,6 +1298,7 @@ export class LiveView {
       this.field.remove();
       this.field = null;
     }
+    this.layout();
   }
 
   // dropGestures drops a press or a touch under way, its release or end with it: its
@@ -932,6 +1319,7 @@ export class LiveView {
     if (!this.held || !this.meta || this.dialog) {
       return;
     }
+    this.measure();
     // THE PAGE'S FIELD COUNTS ONLY ON THE DOCUMENT SHOWN: a field another document named
     // (the last one's, or the next one's before its frame) makes a plain field until the
     // document shown names one.
@@ -939,16 +1327,26 @@ export class LiveView {
     // it was last: the picture may have scrolled since. Any other tap waits for the report after
     // it, as one on no field does.
     this.tapAt = at;
+    this.typedAt = at || this.typedAt;
+    this.zoomedHere = false;
     const typing = this.field && !this.field.dataset.provisional && this.focus && this.field.dataset.kind === kindOf(this.focus);
     const landed = !at || !this.focusWord || (typing && tapInside(at, this.focusWord.boxes));
     const current = landed && this.focus && sameDoc(this.focusDoc, this.meta) ? this.focus : null;
+    this.unsaid = [];
     this.arm.tap(this.meta, clock(), kindOf(current), at ? this.touches : null);
     const want = current || mirrorFor({ tag: "input", type: "text" });
     // A FIELD SHAPED FOR ONE OF THE PAGE'S FIELDS (the last document's password's) is never
     // focused again for a tap that names none: a plain field is made in its place, in this
     // gesture, and nothing it held goes on.
     const stale = this.field && this.field.dataset.kind !== kindOf(want);
-    const made = !this.field || stale;
+    // A FIELD ALREADY FOCUSED RAISES NO KEYBOARD when it is focused again, so one is made in its place. In a
+    // frame, where the keyboard is never known to be up, the button alone does that.
+    const again = !!this.field && this.root.classList.contains("nokeys") && !this.mirror.composing &&
+      (!at || (window.top === window && document.activeElement === this.field));
+    if (again) {
+      this.offerKeys(false);
+    }
+    const made = !this.field || stale || again;
     const field = made ? this.makeField(want) : this.field;
     // THE TAP'S OWN FIELD, made for no field the page has named yet. A second tap before
     // the page named one makes it the second tap's own: what was being composed for the
@@ -974,8 +1372,13 @@ export class LiveView {
     // LABEL THE TAP'S, the page's field's or a plain one's.
     this.mirrorWrap.querySelector("label").textContent = want.label;
     this.root.classList.add("typing");
+    // PLACED BEFORE IT IS FOCUSED, or a phone scrolls to where it was.
+    this.layout();
     field.focus({ preventScroll: true });
     clearTimeout(this.focusTimer);
+    this.askedAt = clock();
+    clearTimeout(this.keysTimer);
+    this.keysTimer = setTimeout(() => this.checkKeys(), KEYS_WAIT);
     // NO FIELD TOOK THE FOCUS in the tap's time: the tap's authority ends with it. A timer
     // that runs early waits out what is left of the moment.
     const check = () => {
@@ -984,7 +1387,11 @@ export class LiveView {
         return;
       }
       const s = this.arm.state;
-      if (s && s.phase === "waiting") {
+      if (this.unsaid.length > 0 && clock() - s.at >= FOCUS_WAIT) {
+        this.endMirror();
+        return;
+      }
+      if (s && (s.phase === "waiting" || this.unsaid.length > 0)) {
         this.focusTimer = setTimeout(check, Math.max(1, FOCUS_WAIT - (clock() - s.at)));
       }
     };
@@ -1004,20 +1411,43 @@ export class LiveView {
     s.addEventListener("touchmove", (ev) => this.onTouch(ev, "move"), { passive: false });
     s.addEventListener("touchend", (ev) => this.onTouch(ev, "end"), { passive: false });
     s.addEventListener("touchcancel", (ev) => this.onTouch(ev, "cancel"), { passive: false });
-    this.root.addEventListener("keydown", (ev) => (this.dialog ? this.onDialogKey(ev) : this.astray || this.onKey(ev)));
+    // A FINGER BESIDE THE PICTURE counts among those down as one on it lifts, and lifts where nothing else
+    // hears it.
+    for (const type of ["touchend", "touchcancel"]) {
+      this.root.addEventListener(type, (ev) => this.lifted(ev));
+    }
+    this.root.addEventListener("keydown", (ev) => {
+      if (ev.key === "Tab") {
+        this.untouched = false;
+      }
+      if (this.dialog) {
+        return this.untouched || this.onDialogKey(ev);
+      }
+      return this.astray || this.onKey(ev);
+    });
     // ONE EDITED SINCE is not answered: its person is still typing.
     for (const field of [this.dialogText, this.dialogUser, this.dialogPassword]) {
       field.addEventListener("input", () => { this.answered = null; });
     }
     // A PERSON'S OWN ACT says where what they type next goes.
-    this.root.addEventListener("pointerdown", () => { this.astray = false; }, true);
+    this.root.addEventListener("pointerdown", () => {
+      this.astray = false;
+      this.untouched = false;
+    }, true);
     s.addEventListener("focus", () => { this.astray = false; });
     this.root.addEventListener("paste", (ev) => {
       if (!this.dialog && !this.astray) {
         this.onPaste(ev);
       }
     });
-    this.keyboard.addEventListener("click", () => this.focusMirror());
+    this.keyboard.addEventListener("click", () => {
+      this.focusMirror();
+    });
+    if (window.visualViewport) {
+      window.visualViewport.addEventListener("resize", () => this.onViewport());
+      window.visualViewport.addEventListener("scroll", () => this.onViewport());
+      this.onViewport();
+    }
     this.pagesSelect.addEventListener("change", () => {
       this.send(encodeFrame(KIND.select, { id: this.pagesSelect.value }));
     });
@@ -1042,6 +1472,13 @@ export class LiveView {
   // does not complete as a click. A release or a drag with no press of its own (its
   // press dropped with its document) sends nothing.
   onPointer(ev, type) {
+    this.takePointer(ev, type);
+    if (type === "up") {
+      this.released();
+    }
+  }
+
+  takePointer(ev, type) {
     if (ev.pointerType === "touch" || !this.meta || !this.held) {
       return;
     }
@@ -1056,6 +1493,10 @@ export class LiveView {
       const at = toPage(this.meta, rect, ev.clientX, ev.clientY);
       if (!at) {
         return;
+      }
+      // A PRESS ENDS A TAP not answered yet, and what waits for its answer.
+      if (this.arm.asks()) {
+        this.endMirror();
       }
       this.surface.focus({ preventScroll: true });
       this.surface.setPointerCapture(ev.pointerId);
@@ -1115,6 +1556,7 @@ export class LiveView {
       return;
     }
     this.press = null;
+    this.released();
     // A CANCELLED PRESS IS NO CLICK: the next press counts from one.
     this.clicks.reset();
     if (press.dropped) {
@@ -1141,6 +1583,12 @@ export class LiveView {
   // a second finger takes the gesture here, as a zoom and a pan of the picture, and
   // cancels the page's touch.
   onTouch(ev, type) {
+    this.fingers = ev.touches.length;
+    this.takeTouch(ev, type);
+    this.released();
+  }
+
+  takeTouch(ev, type) {
     ev.preventDefault();
     const touches = [...ev.touches];
     if (touches.length >= 2 || this.gesture) {
@@ -1185,6 +1633,8 @@ export class LiveView {
         return;
       }
       if (type === "start") {
+        // AS A TOUCH ENDS what waits.
+        this.unsaid = [];
         this.remoteTouch = { at: clock(), x: touches[0].clientX, y: touches[0].clientY,
           target: { page: this.meta.page, doc: this.meta.doc }, moved: false, on: { x: points[0].x, y: points[0].y } };
       }
@@ -1202,6 +1652,7 @@ export class LiveView {
       const off = type === "end" && (!t || !seen(t) || !toPage(this.meta, rect, t.clientX, t.clientY));
       if (this.send(touchFrame(tap.target, off ? "cancel" : type, [])) && type === "end" && !off) {
         this.touches++;
+        this.arm.again(this.touches);
       }
       // A TAP IS A PERSON'S GESTURE: the keyboard comes up in it, or never.
       if (type === "end" && t && !off && !tap.moved && sameDoc(tap.target, this.meta) && clock() - tap.at < 600 &&
@@ -1212,6 +1663,33 @@ export class LiveView {
         // says nothing of a report that counts this one too.
         this.tapAt = null;
       }
+    }
+  }
+
+  // onFieldTouch is a touch on the unseen field: the page's, as one on the picture under it is, but for a
+  // finger that rests on it, which is the platform's for its menu (Paste).
+  onFieldTouch(ev, type) {
+    clearTimeout(this.longPress);
+    if (type === "start") {
+      // A SECOND FINGER takes nothing from the first, which began over the picture.
+      this.overField = this.placed() || (this.overField && ev.touches.length > 1);
+      this.longPress = this.overField && setTimeout(() => {
+        if (this.remoteTouch && !this.remoteTouch.moved) {
+          this.send(touchFrame(this.remoteTouch.target, "cancel", []));
+          this.remoteTouch = null;
+        }
+      }, LONG_PRESS);
+    }
+    if (!this.overField) {
+      // A FIELD SINCE TAKEN AWAY tells no one above it.
+      this.lifted(ev);
+      return;
+    }
+    const had = !!this.remoteTouch;
+    // ITS DEFAULT IS KEPT AS IT BEGINS, or no finger could rest on it for the platform's menu.
+    this.onTouch({ touches: ev.touches, changedTouches: ev.changedTouches, preventDefault() {} }, type);
+    if ((had || this.gesture) && ev.cancelable !== false) {
+      ev.preventDefault();
     }
   }
 
@@ -1235,6 +1713,7 @@ export class LiveView {
     }
     const g = this.gesture;
     this.zoom = pinchZoom(g.start, g.centre, g.mid, g.dist, mid, dist);
+    this.zoomedHere = true;
     this.applyZoom();
   }
 
@@ -1253,13 +1732,20 @@ export class LiveView {
     const maxY = (h * (z.scale - 1)) / 2;
     z.x = Math.max(-maxX, Math.min(maxX, z.x));
     z.y = Math.max(-maxY, Math.min(maxY, z.y));
-    this.surface.style.transform = `translate(${z.x}px, ${z.y}px) scale(${z.scale})`;
+    this.moveSurface();
+    this.layout();
+  }
+
+  // moveSurface puts the picture where its zoom and its slide have it.
+  moveSurface() {
+    const z = this.zoom;
+    this.surface.style.transform = `translate(${z.x}px, ${z.y + this.hold + this.slide}px) scale(${z.scale})`;
   }
 
   // onKey is a desktop keyboard on the picture alone: the mirrored field, the page list
   // and the buttons keep their own keys.
   onKey(ev) {
-    if (!this.meta || !this.held || (ev.target !== this.surface && ev.target !== document.body)) {
+    if (!this.meta || !this.held || this.untouched || (ev.target !== this.surface && ev.target !== document.body)) {
       return;
     }
     // A KEY HELD ACROSS A CHANGE OF DOCUMENT repeats nothing into the next one: its press
@@ -1275,20 +1761,20 @@ export class LiveView {
     const frames = keyFromEvent(this.meta, ev);
     if (frames) {
       ev.preventDefault();
-      this.sendAll(frames);
+      this.type(frames);
     }
   }
 
   // onPaste types what was pasted on the picture, as text; the mirrored field's paste is
   // its input's.
   onPaste(ev) {
-    if (!this.meta || !this.held || (ev.target !== this.surface && ev.target !== document.body)) {
+    if (!this.meta || !this.held || this.untouched || (ev.target !== this.surface && ev.target !== document.body)) {
       return;
     }
     const text = ev.clipboardData ? ev.clipboardData.getData("text/plain") : "";
     ev.preventDefault();
     if (text) {
-      this.sendAll(textFrames(this.meta, text));
+      this.type(textFrames(this.meta, text));
     }
   }
 
@@ -1321,6 +1807,8 @@ export class LiveView {
     this.endMirror();
     this.dropGestures();
     this.onDialog(null);
+    clearTimeout(this.keepTimer);
+    clearTimeout(this.longPress);
     this.root.classList.remove("held", "typing", "unheard");
     this.root.classList.add("over");
     this.endedBox.querySelector("p").textContent = words;

@@ -189,10 +189,14 @@ func (l *Listener) launchReporting(ctx context.Context, lease *alloc.Lease, job 
 	// end of a launch dates a waiter's progress, so a waiter launching slot after
 	// slot keeps its line, and one launch longer than WaiterAllowance does not.
 	l.order.launchBegins(l.tier)
+	l.gap.launchBegan(lease.ID)
 	err := l.runner.Launch(ctx, lease, job)
 	l.order.launchEnds(l.tier)
 
-	return l.launchSettled(ctx, lease, job, err)
+	started, err := l.launchSettled(ctx, lease, job, err)
+	l.gap.launchOver(l.tier, lease.ID, started)
+
+	return started, err
 }
 
 // launchSettled is what follows a launch's call: err is what it returned, or
@@ -266,6 +270,10 @@ func (l *Listener) launchSettled(ctx context.Context, lease *alloc.Lease, job di
 
 		return false, nil
 	}
+	// THE NODE SAID NOTHING RUNS, or none was given the launch. Kept before anything here can fail, or
+	// the pool pass that retries would wait for a holder the plane has forgotten.
+	l.provedGone(lease.ID)
+
 	registrationCtx, registrationCancel := withoutCancelWithin(ctx, l.releaseGrace)
 	defer registrationCancel()
 	binding, bindingErr := l.alloc.PoolRunnerByLease(registrationCtx, lease.ID)
@@ -275,8 +283,15 @@ func (l *Listener) launchSettled(ctx context.Context, lease *alloc.Lease, job di
 				"tier", l.tier, "request", job.RequestID, "lease", lease.ID, "error", retireErr)
 			return false, nil
 		}
+		// A JOB THAT STARTED ON IT says what became of the lease; one that ran none failed. WITH
+		// NO REASON: this one transaction is all that stands between the launch and its room, and a
+		// reason would steer what reads one (jobstranded.sql). The release report reads the outcome.
+		outcome := alloc.PhaseDone
+		if binding.ActualRequestID == 0 && binding.RunID == 0 && binding.JobID == "" {
+			outcome = alloc.PhaseFailed
+		}
 		binding.Status = alloc.PoolRunnerRetiring
-		l.retirePoolMember(registrationCtx, binding)
+		l.retireMember(registrationCtx, binding, outcome)
 		return false, nil
 	}
 	if !errors.Is(bindingErr, alloc.ErrLeaseNotFound) {
@@ -284,6 +299,7 @@ func (l *Listener) launchSettled(ctx context.Context, lease *alloc.Lease, job di
 			"tier", l.tier, "request", job.RequestID, "lease", lease.ID, "error", bindingErr)
 		return false, nil
 	}
+	l.forgetRetired(lease.ID)
 
 	if errors.Is(err, dispatch.ErrWithdrawn) {
 		l.log.Info("handing back the capacity of a launch withdrawn before any node took it",

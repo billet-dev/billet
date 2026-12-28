@@ -227,19 +227,40 @@ type siteSelection struct {
 	// says the read left the oldest out, so the window holds more.
 	held    int
 	partial bool
+	// deleted is the latest finish of a job the history's retention deleted, where the
+	// window begins before it, and zero otherwise.
+	deleted time.Time
 	// capped says the window held more jobs than the limit, and chosen that
 	// --lease named the jobs listed.
 	capped, chosen bool
 }
 
+// short says why the jobs read may not be all the window's, empty where they are.
+func (s *siteSelection) short() string {
+	var why []string
+	if s.partial {
+		why = append(why, "the window holds more jobs than one read takes, and its oldest were not read")
+	}
+	if !s.deleted.IsZero() {
+		why = append(why, "server.job_history_retention deleted jobs that finished up to "+statsTime(s.deleted))
+	}
+
+	return strings.Join(why, "; and ")
+}
+
 // selectSiteJobs chooses the jobs a site lists from the window's, newest first.
 //
-// A LEASE NOT IN A PARTIAL READ IS COULD-NOT-TELL, never "outside the window":
-// the read left the window's oldest jobs out, and it may be one of them.
-func selectSiteJobs(current []alloc.JobFact, partial bool, q siteQuery) (siteSelection, error) {
+// A LEASE NOT IN A PARTIAL READ IS COULD-NOT-TELL, never "outside the window": the
+// read, or the history's retention, left the window's oldest jobs out, and it may be one
+// of them.
+func selectSiteJobs(facts *statsFacts, q siteQuery) (siteSelection, error) {
+	current := facts.current
 	inRepo := factsOfRepo(current, q.Repo)
-	sel := siteSelection{held: len(inRepo), partial: partial}
+	sel := siteSelection{held: len(inRepo), partial: facts.partial}
 	from := q.Now.Add(-q.Window)
+	if facts.deletedThrough.After(from) {
+		sel.deleted = facts.deletedThrough
+	}
 
 	if len(q.Leases) == 0 {
 		sel.listed = inRepo[:min(len(inRepo), q.Limit)]
@@ -254,10 +275,9 @@ func selectSiteJobs(current []alloc.JobFact, partial bool, q siteQuery) (siteSel
 		for _, lease := range q.Leases {
 			f, ok := started[lease]
 			switch {
-			case !ok && partial:
+			case !ok && sel.short() != "":
 				return siteSelection{}, fmt.Errorf("billet jobs site: could not tell whether lease %s started from "+
-					"%s to %s: the window holds more jobs than one read takes, and its oldest were not read; "+
-					"shorten --since", lease, statsTime(from), statsTime(q.Now))
+					"%s to %s: %s; shorten --since", lease, statsTime(from), statsTime(q.Now), sel.short())
 			case !ok:
 				return siteSelection{}, fmt.Errorf("billet jobs site: lease %s did not start from %s to %s (a job "+
 					"that never started has no row); widen --since to reach it", lease, statsTime(from),
@@ -315,7 +335,10 @@ func writeJobSite(ctx context.Context, a *alloc.Allocator, q siteQuery, records 
 	if facts.previous, facts.previousPartial, err = a.JobFacts(ctx, from.Add(-q.Window), from); err != nil {
 		return siteSummary{}, err
 	}
-	sel, err := selectSiteJobs(facts.current, facts.partial, q)
+	if facts.deletedThrough, err = a.HistoryDeletedThrough(ctx); err != nil {
+		return siteSummary{}, err
+	}
+	sel, err := selectSiteJobs(&facts, q)
 	if err != nil {
 		return siteSummary{}, err
 	}
@@ -598,21 +621,21 @@ func siteIndexOf(q siteQuery, sel siteSelection) (siteIndexDocument, []string) {
 	if q.Repo != "" {
 		doc.Empty = "No job of " + strconv.Quote(q.Repo) + " started in the window."
 	}
-	if sel.partial {
-		doc.Notices = append(doc.Notices, "PARTIAL: the window holds more jobs than one read takes, and its "+
-			"oldest were left out of the index and the views; shorten --since")
+	if short := sel.short(); short != "" {
+		doc.Notices = append(doc.Notices, "PARTIAL: "+short+", so the index and the views are without them; "+
+			"shorten --since")
 		// MORE THAN THE READ ONLY ACROSS EVERY REPOSITORY: the jobs left out may all
-		// be another repository's, so one repository's count is a lower bound.
+		// be another repository's, so one repository's count is a lower bound; and a
+		// deleted job that finished in the window may have started before it.
 		held, views = "more than "+held, "the views count every job read"
-		if q.Repo != "" {
+		if q.Repo != "" || !sel.partial {
 			held = "at least " + strconv.Itoa(sel.held)
 		}
 		scope := ""
 		if q.Repo != "" {
 			scope = " in " + strconv.Quote(q.Repo)
 		}
-		doc.Empty = "No job of the window" + scope + " was read that this index lists: the window holds more " +
-			"jobs than one read takes, and its oldest were left out; shorten --since."
+		doc.Empty = "No job of the window" + scope + " was read that this index lists: " + short + "; shorten --since."
 	}
 	switch {
 	case sel.chosen:
@@ -771,16 +794,14 @@ func siteViewOf(file, by string, sel siteSelection) *statsPageSite {
 
 	// A PARTIAL READ COUNTS THE JOBS READ, never the window's, and an absence in
 	// it is could-not-tell.
-	const unread = " It may have more: the window holds more jobs than one read takes, and its oldest were " +
-		"not read."
+	short := sel.short()
 	return &statsPageSite{nav: nav, group: func(g *statsGroup) (string, string) {
 		n, all := listed[g.Key], g.Current.Jobs
 		href := siteIndexLink(by, g.Key)
 		var text string
 		switch {
-		case all == 0 && sel.partial:
-			return "", "None of its jobs in this window was read: the window holds more jobs than one read " +
-				"takes, and its oldest were not read."
+		case all == 0 && short != "":
+			return "", "None of its jobs in this window was read: " + short + "."
 		case all == 0:
 			return "", "None of its jobs started in this window."
 		case n == 0:
@@ -790,8 +811,8 @@ func siteViewOf(file, by string, sel siteSelection) *statsPageSite {
 		default:
 			text = fmt.Sprintf("List its %s in this window.", jobsCount(all))
 		}
-		if sel.partial {
-			text += unread
+		if short != "" {
+			text += " It may have more: " + short + "."
 		}
 
 		return href, text

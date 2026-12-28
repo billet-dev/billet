@@ -261,17 +261,18 @@ func TestAPressADialogInterruptedIsEnded(t *testing.T) {
 		touch := func(kind string) {
 			h.dispatch(t.Context(), holder, inputTarget{"T1", castDoc(h)}, "Input.dispatchTouchEvent", map[string]any{"type": kind})
 		}
-		interrupted := func() {
+		interrupted := func(before func()) {
 			mouse("mousePressed")
 			touch("touchStart")
 			h.dialogOpened("S1", json.RawMessage(`{"type":"alert"}`))
 			mouse("mouseReleased")
 			mouse("mouseMoved")
 			touch("touchEnd")
+			before()
 			h.dialogClosed("S1")
 		}
 
-		interrupted()
+		interrupted(func() {})
 		mouse("mouseMoved")
 		mouse("mouseMoved")
 
@@ -282,8 +283,7 @@ func TestAPressADialogInterruptedIsEnded(t *testing.T) {
 
 		f.sent = nil
 
-		interrupted()
-		h.navigated("S1", "F1", "L1", false)
+		interrupted(func() { h.navigated("S1", "F1", "L1", false) })
 		show(t, t.Context(), h, "S1")
 		mouse("mouseMoved")
 
@@ -569,12 +569,14 @@ func TestNothingOvertakesAnEndNotSent(t *testing.T) {
 		f := &paramsCaller{}
 		h := newHub(f, quiet())
 
-		go h.run(t.Context())
-
+		// CAST BY HAND, so nothing but the events below asks for an end.
 		h.addPage("S1", "T1", "https://a.example/", "")
 
 		holder, _ := h.join(true)
-		synctest.Wait()
+
+		h.mu.Lock()
+		h.castLocked("S1")
+		h.mu.Unlock()
 		show(t, t.Context(), h, "S1")
 
 		mouse := func(kind, button string) {
@@ -634,12 +636,14 @@ func TestABeginningThePageNeverHadEndsTheOneBeforeIt(t *testing.T) {
 		f := &paramsCaller{}
 		h := newHub(f, quiet())
 
-		go h.run(t.Context())
-
+		// CAST BY HAND, so nothing but the events below asks for an end.
 		h.addPage("S1", "T1", "https://a.example/", "")
 
 		holder, _ := h.join(true)
-		synctest.Wait()
+
+		h.mu.Lock()
+		h.castLocked("S1")
+		h.mu.Unlock()
 		show(t, t.Context(), h, "S1")
 
 		const touchEvent = "Input.dispatchTouchEvent"

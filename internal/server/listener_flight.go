@@ -325,6 +325,11 @@ func (l *Listener) launchRoom() int {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 
+	return l.launchRoomLocked()
+}
+
+// launchRoomLocked is launchRoom for a caller that holds l.mu.
+func (l *Listener) launchRoomLocked() int {
 	return max(max(l.poolLaunchBatch, 1)-len(l.flights), 0)
 }
 
@@ -577,8 +582,12 @@ func (l *Listener) exchange(ctx context.Context, advertised int, reconcile bool)
 			if beside == nil {
 				beside = l.takeLaunchFailure()
 			}
-			if beside == nil && reconcile && l.observed != nil && !l.messageHeld() {
-				beside = l.reconcilePool(ctx, l.observed.TotalAssignedJobs)
+			if beside == nil && reconcile && !l.messageHeld() {
+				if l.observed != nil {
+					beside = l.reconcilePool(ctx, l.observed.TotalAssignedJobs)
+				} else {
+					beside = l.answerGapUncounted(ctx)
+				}
 				l.reportCapacity(ctx, nil, "")
 			}
 		}
