@@ -181,7 +181,7 @@ func TestARefusedJobItsFirstMachineRunsStartsNoOther(t *testing.T) {
 		t.Fatalf("read the first machine's runner: %v", err)
 	}
 
-	job := dispatch.Job{JobID: "J", RunID: 9, RunnerID: runner.RunnerID, RunnerName: runner.RunnerName}
+	job := dispatch.Job{JobID: "J", RunID: 9, RunnerID: 4242, RunnerName: runner.RunnerName}
 
 	if err := st.next.handle(t.Context(), &Message{MessageID: 2,
 		Statistics: &Statistics{TotalAssignedJobs: 2}, Started: []dispatch.Job{job}}); err != nil {
@@ -239,5 +239,135 @@ func TestARefusedOffersLeaseIsHeldAgain(t *testing.T) {
 
 	if _, running := l.running[st.request]; running {
 		t.Error("the refused job is counted as running")
+	}
+}
+
+// A MESSAGE THAT CARRIES NO COUNT NEVER READS AS A COUNT OF NONE: what was known stands, or
+// stays unknown, and the refusal says that only a count starts the job later.
+func TestARefusalWithoutACountSaysSoAndKeepsWhatWasKnown(t *testing.T) {
+	t.Parallel()
+
+	for name, known := range map[string]bool{"a count known": true, "none known": false} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			st := stageHeldRequest(t)
+			l := st.next
+
+			if !known {
+				l = st.listen()
+			}
+
+			st.launched = nil
+
+			if err := l.handle(t.Context(), &Message{MessageID: 2,
+				Assigned: []dispatch.Job{{JobID: "J"}}}); err != nil {
+				t.Fatalf("handle the assignment without a count: %v", err)
+			}
+
+			if len(st.launched) != 0 {
+				t.Errorf("launched %v; want nothing", st.launched)
+			}
+
+			said := st.lines.with(t, "not starting a second machine for an assigned job whose message "+
+				"carried no count of assigned jobs")
+			if len(said) != 1 || stringAttr(said[0], "open_lease") != st.first.ID ||
+				stringAttr(said[0], "lease") == "" || stringAttr(said[0], "lease") == st.first.ID {
+				t.Errorf("logged %v; want one line naming both leases, the open one %s", said, st.first.ID)
+			}
+
+			switch {
+			case known && (l.observed == nil || l.observed.TotalAssignedJobs != 2):
+				t.Errorf("the count is %+v; want the last one GitHub gave, 2", l.observed)
+			case !known && l.observed != nil:
+				t.Errorf("the count is %+v; want none known", l.observed)
+			}
+		})
+	}
+}
+
+// TWO ORGANIZATIONS NUMBER THEIR REQUESTS APART, so both can have a request 7. The second's
+// job is refused that number and takes a pool runner under one of its own, in the same
+// message, and the first's machine is untouched by all of it, the second job's end included.
+func TestTwoTargetsWithOneRequestNumberKeepTheirMachines(t *testing.T) {
+	t.Parallel()
+
+	const request = 7
+
+	tiers := []config.Tier{tier("a-one"), tier("b-two")}
+	a := newAllocator(t, alloc.Limits{MaxVCPU: 8 * tierVCPU, MaxMemory: 64 * config.GiB}, tiers)
+
+	type machines struct{ launched, destroyed []int64 }
+
+	listen := func(tier, target string, m *machines) *Listener {
+		return NewListener(a, tier, &fakeSession{}, WithGitHubTarget(target), WithRunner(&fakeRunner{
+			onLaunch: func(id int64) error {
+				m.launched = append(m.launched, id)
+
+				return nil
+			},
+			onDestroy: func(id int64) error {
+				m.destroyed = append(m.destroyed, id)
+
+				return nil
+			},
+			onDestroyCompleted: func(id int64, _ string) error {
+				m.destroyed = append(m.destroyed, id)
+
+				return nil
+			}}))
+	}
+
+	var ones, twos machines
+
+	one, two := listen(tiers[0].Label, "org-one", &ones), listen(tiers[1].Label, "org-two", &twos)
+
+	if err := one.handle(t.Context(), &Message{MessageID: 1, Statistics: &Statistics{TotalAssignedJobs: 1},
+		Assigned: []dispatch.Job{{JobID: "J-one", RequestID: request, RunID: 1}}}); err != nil {
+		t.Fatalf("the first organization's assignment: %v", err)
+	}
+
+	first := one.running[request]
+	if first == nil || !slices.Equal(ones.launched, []int64{request}) {
+		t.Fatalf("the first organization launched %v on %+v; want request %d", ones.launched, first, request)
+	}
+
+	job := dispatch.Job{JobID: "J-two", RequestID: request, RunID: 2}
+	if err := two.handle(t.Context(), &Message{MessageID: 1, Statistics: &Statistics{TotalAssignedJobs: 1},
+		Assigned: []dispatch.Job{job}}); err != nil {
+		t.Fatalf("the second organization's assignment: %v", err)
+	}
+
+	if len(twos.launched) != 1 || twos.launched[0] == request {
+		t.Fatalf("the second organization launched %v; want one runner, under another number", twos.launched)
+	}
+
+	runners, err := a.PoolRunners(t.Context(), tiers[1].Label)
+	if err != nil || len(runners) != 1 {
+		t.Fatalf("the second organization's runners: %v, %v; want one", runners, err)
+	}
+
+	job.RunnerID, job.RunnerName = 4242, runners[0].RunnerName
+	if err := two.handle(t.Context(), &Message{MessageID: 2, Statistics: &Statistics{TotalAssignedJobs: 1},
+		Started: []dispatch.Job{job}}); err != nil {
+		t.Fatalf("the second organization's start: %v", err)
+	}
+
+	job.Result = "succeeded"
+	if err := two.handle(t.Context(), &Message{MessageID: 3, Statistics: &Statistics{},
+		Completed: []dispatch.Job{job}}); err != nil {
+		t.Fatalf("the second organization's completion: %v", err)
+	}
+
+	if !slices.Equal(twos.destroyed, twos.launched) {
+		t.Errorf("the second organization's end destroyed %v; want its own machine, %v", twos.destroyed,
+			twos.launched)
+	}
+
+	held, err := a.Lease(t.Context(), first.ID)
+	if err != nil || held.Phase == alloc.PhaseDone || held.Phase == alloc.PhaseFailed ||
+		held.RequestID != request || one.running[request] == nil || len(ones.destroyed) != 0 {
+		t.Errorf("the first organization's machine is %+v (%v), destroyed %v; want it untouched", held, err,
+			ones.destroyed)
 	}
 }

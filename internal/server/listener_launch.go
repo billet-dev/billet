@@ -23,11 +23,13 @@ func (l *Listener) assign(ctx context.Context, job dispatch.Job) (*alloc.Lease, 
 	if err != nil {
 		return nil, false, err
 	}
-	return l.assignResolved(ctx, entry)
+	return l.assignResolved(ctx, entry, true)
 }
 
-// assignResolved consumes the resolved assignment without losing its aliases.
-func (l *Listener) assignResolved(ctx context.Context, entry resolvedJob) (*alloc.Lease, bool, error) {
+// assignResolved consumes the resolved assignment without losing its aliases. counted is
+// whether its message said how many jobs GitHub has assigned.
+func (l *Listener) assignResolved(ctx context.Context, entry resolvedJob, counted bool,
+) (*alloc.Lease, bool, error) {
 	commitments, err := l.resolveCommitments(ctx)
 	if err != nil {
 		return nil, false, err
@@ -150,9 +152,18 @@ func (l *Listener) assignResolved(ctx context.Context, entry resolvedJob) (*allo
 		}
 		l.sortHeld()
 
-		l.log.Warn("not starting a second machine for an assigned job: a lease already started for it is "+
-			"still open, and its machine may be running the job; the job starts once that lease is over "+
-			"(billet leases held shows what holds one)",
+		msg := "not starting a second machine for an assigned job: a lease already started for it is " +
+			"still open, and its machine may be running the job; the job starts once that lease is over " +
+			"(billet leases held shows what holds one)"
+		if !counted {
+			// ONLY A COUNT STARTS IT LATER, and no message like this has been seen: said apart,
+			// so that one is noticed.
+			msg = "not starting a second machine for an assigned job whose message carried no count of " +
+				"assigned jobs: a lease already started for it is still open; once that lease is over, the " +
+				"job starts only when GitHub's count asks for a runner"
+		}
+
+		l.log.Warn(msg,
 			"tier", l.tier, "request", job.RequestID, "job", job.JobID, "lease", lease.ID,
 			"open_lease", held.LeaseID, "open_lease_state", held.Phase, "node", held.Node)
 
