@@ -57,6 +57,11 @@ type signIns struct {
 	replying map[string]int
 	asks     []*signIn
 	given    *credential
+	// reloading is the reload of an answer's that is being written, or nil: also once another document
+	// came meanwhile, whose challenges are none of it.
+	reloading *reload
+	// gone is whether the page's own session went: nobody is asked anything more for it.
+	gone bool
 	// tried is the request that was last given an answer: challenged again, the answer was refused.
 	tried string
 }
@@ -99,6 +104,9 @@ type credential struct {
 	spent bool
 }
 
+// reload is one reload a person's answer is typed for, and written is closed once its write has ended.
+type reload struct{ written chan struct{} }
+
 // String keeps a credential out of anything that renders one.
 func (credential) String() string { return "[redacted]" }
 
@@ -111,8 +119,10 @@ type signInCall struct {
 	params          map[string]any
 	// of is the page whose session holds a request until this is delivered.
 	of *signIns
-	// still is asked as this is written, when it is not nil: a person's answer is theirs until then.
-	// written is called once it was, and otherwise answers what is sent instead when it was not.
+	// by is the leave of the viewer whose answer it gives, or nil for the engine's own. still is asked as
+	// this is written, when it is not nil. written is called as the whole of it was, its reply yet to
+	// come, and otherwise answers what is sent instead when it was not.
+	by        *act
 	still     func() bool
 	written   func()
 	otherwise func() signInCall
@@ -211,7 +221,7 @@ func (h *hub) takeSignIns(ctx context.Context, s *signIns) error {
 
 	// DOCUMENTS ALONE: every request taken is paused until it is let go on, and a page's others are
 	// many.
-	err := h.cdp.CallIf(ctx, owned, at.SessionID, "Fetch.enable", map[string]any{"handleAuthRequests": true,
+	err := h.cdp.CallIf(ctx, while(owned), at.SessionID, "Fetch.enable", map[string]any{"handleAuthRequests": true,
 		"patterns": []any{map[string]any{"urlPattern": "*", "resourceType": "Document"}}}, nil)
 
 	h.mu.Lock()
@@ -281,7 +291,7 @@ func (h *hub) leaveSignIns(ctx context.Context, page string, sessions []string) 
 		for range signInTries {
 			turn = false
 			lctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), castCallBound)
-			err = h.cdp.CallIf(lctx, still, "", "Target.detachFromTarget", map[string]any{"sessionId": o}, nil)
+			err = h.cdp.CallIf(lctx, while(still), "", "Target.detachFromTarget", map[string]any{"sessionId": o}, nil)
 
 			cancel()
 
@@ -340,37 +350,31 @@ func (h *hub) deliver(ctx context.Context, c signInCall) error {
 	)
 
 	for range signInTries {
-		turn, holds := false, false
 		cctx, cancel := context.WithTimeout(ctx, inputCallBound)
-		err = h.cdp.CallIf(cctx, func() bool {
-			turn, holds = true, c.still == nil || c.still()
-
-			return holds
-		}, c.session, c.method, c.params, nil)
+		err = h.cdp.CallIf(cctx, &commit{by: c.by, still: c.still, done: func(whole bool) {
+			if written = whole; whole && c.written != nil {
+				c.written()
+			}
+		}}, c.session, c.method, c.params, nil)
 
 		cancel()
 
-		written = holds && !errors.Is(err, errCDPClosed)
-
 		// NOTHING OF IT IS WRITTEN by a call whose turn never came, nor by a write that failed: one cut
-		// short closes the connection, and what follows with it.
-		if err == nil || ctx.Err() != nil || turn && !errors.Is(err, errCDPClosed) {
+		// short closes the connection, and what follows with it. One that no longer held never will be.
+		if written || ctx.Err() != nil || errors.Is(err, errCDPNotSent) {
 			break
 		}
 	}
 
-	switch {
-	case written && c.written != nil:
-		c.written()
-	case !written && c.otherwise != nil:
+	if !written && c.otherwise != nil {
 		return h.deliver(ctx, c.otherwise())
 	}
 
 	return err
 }
 
-// holdsLocked says whether v holds the input still, and has not ended.
-func (h *hub) holdsLocked(v *viewer) bool { return h.holder == v && !h.closed && !v.over() }
+// holdsLocked says whether v holds the input still, and may act.
+func (h *hub) holdsLocked(v *viewer) bool { return h.holder == v && !h.closed && !v.act.over.Load() }
 
 // asksLocked says whether ask still waits on the page s is of.
 func (h *hub) asksLocked(s *signIns, ask *signIn) bool {
@@ -393,19 +397,31 @@ func (h *hub) forgetSignInsLocked(v *viewer) {
 
 // forget drops what s keeps of what a person typed, from whatever still points to it too.
 func (s *signIns) forget() {
+	s.reloading = nil
+
 	if g := s.given; g != nil {
-		g.user, g.password, s.given = "", "", nil
+		g.user, g.password, g.spent, s.given = "", "", true, nil
 	}
 }
 
-// signInSessionGone is one of the engine's sign-in sessions gone, and the sign-ins it held with it:
-// Chrome let their requests go on.
+// signInSessionGone is a page's session gone, or one of the engine's sign-in sessions on it, and the
+// sign-ins it held with it: Chrome let their requests go on.
 func (h *hub) signInSessionGone(session string) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 
 	s := h.signInsOfLocked(session)
-	if s == nil || s.page == session {
+	if s == nil {
+		return
+	}
+
+	// A PAGE'S OWN SESSION GONE ends what its person was asked and typed, from now: the engine's own ones
+	// on it are left as the page is.
+	if s.page == session {
+		s.gone = true
+		s.forget()
+		h.dropAsksLocked(s, func(*signIn) bool { return true })
+
 		return
 	}
 
@@ -477,6 +493,16 @@ func (h *hub) challenged(session string, params json.RawMessage) (signInCall, bo
 	}
 
 	h.mu.Lock()
+
+	// A RELOAD BEING WRITTEN IS DECIDED FIRST: this may be its challenge, read before its write was said
+	// to have ended.
+	if s := h.signInsOfLocked(session); s != nil && s.reloading != nil {
+		written := s.reloading.written
+
+		h.mu.Unlock()
+		<-written
+		h.mu.Lock()
+	}
 	defer h.mu.Unlock()
 
 	s := h.signInsOfLocked(session)
@@ -484,7 +510,7 @@ func (h *hub) challenged(session string, params json.RawMessage) (signInCall, bo
 	answer := func(with map[string]any) (signInCall, bool) { return s.reply(session, p.RequestID, with), true }
 
 	// A PROXY'S IS NO SITE'S: a person is never asked for what the session's own way out wants.
-	if s == nil || p.Challenge.Source == "Proxy" {
+	if s == nil || s.gone || p.Challenge.Source == "Proxy" {
 		return answer(cancel)
 	}
 
@@ -534,6 +560,7 @@ func (h *hub) giveLocked(s *signIns, ask *signIn, g *credential) signInCall {
 	call := s.reply(ask.session, ask.request, provide(g.user, g.password))
 	g.user, g.password, g.spent = "", "", true
 
+	call.by = &g.by.act
 	call.still = func() bool {
 		h.mu.Lock()
 		defer h.mu.Unlock()
@@ -600,7 +627,7 @@ func (h *hub) frameCommitted(session, frame string, main bool, address, loader s
 	}
 
 	if main {
-		s.given = nil
+		s.forget()
 	}
 
 	h.dropAsksLocked(s, func(a *signIn) bool {
@@ -665,6 +692,7 @@ func (h *hub) answerSignIn(ctx context.Context, v *viewer, a dialogAnswer) bool 
 		}
 
 		call := s.reply(ask.session, ask.request, with)
+		call.by = &v.act
 		call.still = func() bool {
 			h.mu.Lock()
 			defer h.mu.Unlock()
@@ -721,8 +749,11 @@ func (h *hub) reloadSignedIn(ctx context.Context, session string, s *signIns, as
 		}
 	}
 
-	// GIVEN AS THE RELOAD IS WRITTEN, not before: a challenge read until then is another request's.
+	// GIVEN ONCE THE RELOAD IS WRITTEN, not before: a challenge read until then is another request's.
 	written := false
+
+	var now *reload
+
 	still := func() bool {
 		h.mu.Lock()
 		defer h.mu.Unlock()
@@ -734,7 +765,29 @@ func (h *hub) reloadSignedIn(ctx context.Context, session string, s *signIns, as
 			return false
 		}
 
-		s.given, written = given, true
+		now = &reload{written: make(chan struct{})}
+		s.reloading = now
+
+		return true
+	}
+	done := func(whole bool) {
+		h.mu.Lock()
+		defer h.mu.Unlock()
+
+		pending := s.reloading == now
+		if pending {
+			s.reloading = nil
+		}
+
+		close(now.written)
+
+		// NOT KEPT PAST ANOTHER DOCUMENT'S COMMIT, nor for one who may act no more, though the reload it
+		// was typed for was theirs.
+		if written = whole; !whole || !pending || !h.holdsLocked(given.by) {
+			return
+		}
+
+		s.given = given
 		until := time.Now().Add(signInGiven)
 		given.until = until
 
@@ -747,8 +800,6 @@ func (h *hub) reloadSignedIn(ctx context.Context, session string, s *signIns, as
 				s.given = nil
 			}
 		})
-
-		return true
 	}
 
 	params := map[string]any{}
@@ -767,7 +818,7 @@ func (h *hub) reloadSignedIn(ctx context.Context, session string, s *signIns, as
 
 		written = false
 		cctx, cancel := context.WithTimeout(ctx, inputCallBound)
-		err = h.cdp.CallIf(cctx, still, session, "Page.reload", params, nil)
+		err = h.cdp.CallIf(cctx, &commit{by: &given.by.act, still: still, done: done}, session, "Page.reload", params, nil)
 
 		cancel()
 
@@ -787,6 +838,11 @@ func (h *hub) reloadSignedIn(ctx context.Context, session string, s *signIns, as
 			break
 		}
 	}
+
+	// GIVEN UP, what was typed is kept nowhere, the timer of an earlier try among the rest.
+	h.mu.Lock()
+	given.user, given.password, given.spent = "", "", true
+	h.mu.Unlock()
 
 	h.signInNotDelivered()
 }

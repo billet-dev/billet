@@ -189,7 +189,7 @@ func (h *hub) answerDialog(ctx context.Context, v *viewer, payload []byte) {
 		defer h.mu.Unlock()
 
 		p, ok := h.currentLocked()
-		if !ok || !v.input || h.holder != v || p.target != a.Page || p.dialog == nil || p.dialog.id != a.ID {
+		if !ok || !v.input || !h.holdsLocked(v) || p.target != a.Page || p.dialog == nil || p.dialog.id != a.ID {
 			return false
 		}
 
@@ -210,7 +210,7 @@ func (h *hub) answerDialog(ctx context.Context, v *viewer, payload []byte) {
 	cctx, cancel := context.WithTimeout(ctx, inputCallBound)
 	defer cancel()
 
-	err := h.cdp.CallIf(cctx, still, session, "Page.handleJavaScriptDialog", params, nil)
+	err := h.cdp.CallIf(cctx, &commit{by: &v.act, still: still}, session, "Page.handleJavaScriptDialog", params, nil)
 	if err != nil && !errors.Is(err, errCDPNotSent) {
 		// NEITHER THE DIALOG NOR THE ANSWER IS NAMED: they are a page's words and a person's.
 		h.log.Info("a dialog's answer was not delivered")
@@ -379,7 +379,7 @@ func (h *hub) toldOf(session, method string) []string {
 func (h *hub) sendNeutral(ctx context.Context, session string, ev inputTarget, g *gesture, still func() bool) bool {
 	// AT ONCE, so many frames are waited for no longer than one.
 	unwritten := func(to []string, method string, params any) []string {
-		_, send, done := h.sending(ctx, session, ev, leftEndBound, still)
+		_, send, done := h.sending(ctx, nil, session, ev, leftEndBound, still)
 		defer done()
 
 		var each sync.WaitGroup

@@ -192,7 +192,9 @@ const (
 // each arrive (whether it holds input, that the browser ended).
 type viewer struct {
 	input bool
-	seq   uint64
+	// act is its leave to act on the page, which ends before its connection does.
+	act act
+	seq uint64
 	// endBy is when an ended viewer's last writes must be done, or zero while it lasts;
 	// deadlineMu orders choosing a write's deadline with setting it, so an end's never
 	// gives way to a write's longer one.
@@ -220,16 +222,9 @@ func newViewer(input bool) *viewer {
 		focus: make(chan []byte, 1), dialog: make(chan []byte, 1), ctrl: make(chan []byte, viewerControl), done: make(chan struct{})}
 }
 
-func (v *viewer) end() { v.once.Do(func() { close(v.done) }) }
-
-// over says whether v has ended, though the hub may not have been left yet.
-func (v *viewer) over() bool {
-	select {
-	case <-v.done:
-		return true
-	default:
-		return false
-	}
+func (v *viewer) end() {
+	v.act.stop()
+	v.once.Do(func() { close(v.done) })
 }
 
 // latest leaves msg as the one waiting in slot, replacing any not yet written. Only
@@ -259,9 +254,11 @@ func (v *viewer) sendCtrl(msg []byte) {
 // hub is one browser's live view: its pages, the screencast on the one being watched,
 // and its viewers.
 //
-// LOCK ORDER: input, then mu. input is held across a whole dispatch and across a change
-// of who holds input, so an event a replaced holder sent can never be dispatched after
-// the takeover.
+// LOCK ORDER: input, then the CDP writer's turn, then a viewer's act, then mu. handoff comes before an
+// act and mu, and is never held with input. input is held across a whole dispatch, its reply
+// among it, so one event's bookkeeping is done before the next is sent, whoever's it is. A change of who
+// holds the input does not wait for it: it ends the last holder's act, after which nothing more of
+// theirs is written.
 type hub struct {
 	cdp  cdpCaller
 	log  *slog.Logger
@@ -276,6 +273,8 @@ type hub struct {
 	// input is a lock of one slot, a channel so that a wait on it is one a test's bubble
 	// can see.
 	input chan struct{}
+	// handoff is held over a change of who holds the input to another viewer.
+	handoff sync.Mutex
 	// acks are the screencast's frame acknowledgements under way, added only by the
 	// events loop that hands the hub its frames and waited for by that loop when it ends:
 	// a WaitGroup added to while it is waited on panics.
@@ -1064,8 +1063,8 @@ func (h *hub) pollFocus(ctx context.Context) {
 // does not hold it is ended to make room. A view never waits on input.
 func (h *hub) join(input bool) (*viewer, byte) {
 	if input {
-		h.lockInput()
-		defer h.unlockInput()
+		h.handoff.Lock()
+		defer h.handoff.Unlock()
 	}
 
 	h.mu.Lock()
@@ -1094,6 +1093,18 @@ func (h *hub) join(input bool) (*viewer, byte) {
 
 		oldest.sendCtrl(frameBytes(kindEnded, nil))
 		h.removeLocked(oldest)
+	}
+
+	// WHAT THE LAST HOLDER HAD BEGUN TO WRITE IS WRITTEN, OR NEVER WILL BE, before another holds the input.
+	if last := h.holder; input && last != nil {
+		last.act.stop()
+		h.mu.Unlock()
+		last.act.settle()
+		h.mu.Lock()
+
+		if h.closed {
+			return nil, kindEnded
+		}
 	}
 
 	h.joined++
@@ -1146,13 +1157,10 @@ func (h *hub) removeLocked(v *viewer) {
 	v.end()
 }
 
-// leave removes a viewer. An input viewer's leaving waits for an event in flight, as a
-// change of holder does.
+// leave removes a viewer, once what it had begun to write is written.
 func (h *hub) leave(v *viewer) {
-	if v.input {
-		h.lockInput()
-		defer h.unlockInput()
-	}
+	v.end()
+	v.act.settle()
 
 	h.mu.Lock()
 	defer h.mu.Unlock()
@@ -1185,7 +1193,7 @@ func (h *hub) choose(v *viewer, target string) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 
-	if !v.input || h.holder != v {
+	if !v.input || !h.holdsLocked(v) {
 		return
 	}
 
@@ -1197,8 +1205,7 @@ func (h *hub) choose(v *viewer, target string) {
 }
 
 // dispatch sends one input event from v to the page and document it names, if v holds
-// input and that document is the one being watched. The input lock is held throughout,
-// so no change of holder can come between the check and the event.
+// input and that document is the one being watched, as the event is written.
 func (h *hub) dispatch(ctx context.Context, v *viewer, ev inputTarget, method string, params any) {
 	// COUNTED HOWEVER IT GOES, as its viewer counts each it sends: one dropped is over too, and is
 	// said to be.
@@ -1225,7 +1232,7 @@ func (h *hub) dispatch(ctx context.Context, v *viewer, ev inputTarget, method st
 
 		p, ok := h.castingLocked()
 
-		return ok && p.session == session && p.shown && p.dialog == nil && v.input && h.holder == v &&
+		return ok && p.session == session && p.shown && p.dialog == nil && v.input && h.holdsLocked(v) &&
 			ev.page == p.target && ev.doc == p.doc && p.visit == visit
 	}
 
@@ -1264,7 +1271,7 @@ func (h *hub) dispatch(ctx context.Context, v *viewer, ev inputTarget, method st
 
 	// THE FRAMES ARE READ AS A BEGINNING IS WRITTEN: one that came while it waited may be what it is
 	// pressed in, and one the page adds as it hears it had nothing down.
-	cctx, send, done := h.sending(ctx, session, ev, inputCallBound, func() bool {
+	cctx, send, done := h.sending(ctx, &v.act, session, ev, inputCallBound, func() bool {
 		if !still() {
 			return false
 		}
@@ -1293,8 +1300,8 @@ func (h *hub) dispatch(ctx context.Context, v *viewer, ev inputTarget, method st
 
 // sending begins the writing of input to document ev in session, within bound and while still: it
 // answers the context its writes have, how each is sent, to that session or one of its frames', and
-// what ends it. Under the input lock.
-func (h *hub) sending(ctx context.Context, session string, ev inputTarget, bound time.Duration, still func() bool) (
+// what ends it. by is whose doing it is, nil for the engine's own. Under the input lock.
+func (h *hub) sending(ctx context.Context, by *act, session string, ev inputTarget, bound time.Duration, still func() bool) (
 	context.Context, func(string, string, any) (bool, error), func(),
 ) {
 	// CHECKED AGAIN WHEN IT IS WRITTEN: a commit the engine read while the event waited
@@ -1328,23 +1335,21 @@ func (h *hub) sending(ctx context.Context, session string, ev inputTarget, bound
 		p, ok := params.(map[string]any)
 		pressing := ok && begins(p)
 
-		err := h.cdp.CallIf(cctx, func() bool {
+		err := h.cdp.CallIf(cctx, &commit{by: by, still: func() bool {
 			// NOTED BEFORE IT IS WRITTEN, by the wall clock the page reads too: its reply may be long in
 			// coming.
-			wrote, at = still(), time.Now().Round(0)
-			if wrote && pressing {
+			ok := still()
+			if at = time.Now().Round(0); ok && pressing {
 				h.notePress(ev, func(p *presses) { p.send(at) })
 			}
 
-			return wrote
-		}, to, method, params, nil)
-
-		// A WRITE THAT FAILED wrote nothing Chrome will act on.
-		if wrote && errors.Is(err, errCDPClosed) {
-			h.notePress(ev, func(p *presses) { p.unsend(at) })
-
-			return false, err
-		}
+			return ok
+		}, done: func(whole bool) {
+			// A WRITE THAT FAILED wrote nothing Chrome will act on.
+			if wrote = whole; !whole && pressing {
+				h.notePress(ev, func(p *presses) { p.unsend(at) })
+			}
+		}}, to, method, params, nil)
 
 		// NOR WILL THE PAGE HEAR A PRESS CHROME REFUSED, which is none it lost.
 		if pressing && errors.Is(err, errCDPRefused) {

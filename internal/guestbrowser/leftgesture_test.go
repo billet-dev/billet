@@ -28,7 +28,7 @@ type inputCaller struct {
 	gone string
 }
 
-func (f *inputCaller) CallIf(ctx context.Context, still func() bool, session, method string, params, result any) error {
+func (f *inputCaller) CallIf(ctx context.Context, w *commit, session, method string, params, result any) error {
 	if f.before != nil && strings.HasPrefix(method, "Input.") {
 		f.before()
 	}
@@ -44,7 +44,7 @@ func (f *inputCaller) CallIf(ctx context.Context, still func() bool, session, me
 		return errCDPNotSent
 	}
 
-	if err := f.fakeCaller.CallIf(ctx, still, session, method, params, result); err != nil {
+	if err := f.fakeCaller.CallIf(ctx, w, session, method, params, result); err != nil {
 		return err
 	}
 
