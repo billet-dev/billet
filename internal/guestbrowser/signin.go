@@ -398,18 +398,27 @@ func (s *signIns) forget() {
 	s.reloading = nil
 
 	if g := s.given; g != nil {
-		g.user, g.password, s.given = "", "", nil
+		g.user, g.password, g.spent, s.given = "", "", true, nil
 	}
 }
 
-// signInSessionGone is one of the engine's sign-in sessions gone, and the sign-ins it held with it:
-// Chrome let their requests go on.
+// signInSessionGone is a page's session gone, or one of the engine's sign-in sessions on it, and the
+// sign-ins it held with it: Chrome let their requests go on.
 func (h *hub) signInSessionGone(session string) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 
 	s := h.signInsOfLocked(session)
-	if s == nil || s.page == session {
+	if s == nil {
+		return
+	}
+
+	// A PAGE'S OWN SESSION GONE ends what its person was asked and typed, from now: the engine's own ones
+	// on it are left as the page is.
+	if s.page == session {
+		s.forget()
+		h.dropAsksLocked(s, func(*signIn) bool { return true })
+
 		return
 	}
 
@@ -615,7 +624,7 @@ func (h *hub) frameCommitted(session, frame string, main bool, address, loader s
 	}
 
 	if main {
-		s.given, s.reloading = nil, nil
+		s.forget()
 	}
 
 	h.dropAsksLocked(s, func(a *signIn) bool {

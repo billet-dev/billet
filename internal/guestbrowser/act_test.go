@@ -269,81 +269,145 @@ func TestAChallengeWaitsForItsReloadsWrite(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 
-			// OFF THE BUBBLE: what waits, waits on a lock, which a bubble does not count as waiting.
-			f := &fakeCaller{results: map[string]func(string) string{
-				"Target.attachToTarget": func(string) string { return `{"sessionId":"J1"}` },
-			}}
-			h, ctx := startedHub(t, f)
+			synctest.Test(t, func(t *testing.T) {
+				h, f, v := signInHub(t)
+				signInAsked(t, h, v, false)
 
-			if err := h.joinSignIns(ctx, "S1", "T1"); err != nil {
-				t.Fatal(err)
-			}
+				answered := make(chan signInCall, 1)
 
-			h.addPage("S1", "T1", "https://a.example/", "")
+				f.duringWrite("Page.reload", func() {
+					go func() {
+						if call, ok := h.challenged("J1", challenge("r2", "T1", "https://a.example")); ok {
+							answered <- call
+						}
+					}()
 
-			v, _ := h.join(true)
-			signInAsked(t, h, v, false)
+					if over {
+						v.end()
+					}
 
-			var early atomic.Bool
+					synctest.Wait()
 
-			type decided struct {
-				call signInCall
-				ok   bool
-			}
+					if len(answered) != 0 {
+						t.Error("the challenge was decided while its reload was being written")
+					}
+				})
 
-			answered := make(chan decided, 1)
+				h.answerDialog(t.Context(), v, signInAnswer(1, true, "u", "hunter2"))
+				synctest.Wait()
 
-			f.duringWrite("Page.reload", func() {
-				go func() {
-					call, ok := h.challenged("J1", challenge("r2", "T1", "https://a.example"))
-					answered <- decided{call, ok}
-				}()
-
-				if over {
-					v.end()
+				if len(answered) != 1 || h.deliver(t.Context(), <-answered) != nil {
+					t.Fatal("the challenge was not answered")
 				}
 
-				select {
-				case call := <-answered:
-					early.Store(true)
-					answered <- call
-				case <-time.After(200 * time.Millisecond):
+				want := map[bool]string{true: "CancelAuth", false: "hunter2"}[over]
+				if last := f.last(); !strings.Contains(last, `"requestId":"r2"`) || !strings.Contains(last, want) {
+					t.Errorf("the challenge was answered %q, want %s", last, want)
+				}
+
+				if !over {
+					return
+				}
+
+				h.leave(v)
+				h.frameCommitted("S1", "T1", true, signInPageAt, "L402")
+
+				next, _ := h.join(true)
+				if told := toldDialogTo(t, next); !strings.Contains(told, `"type":"signin"`) {
+					t.Errorf("the next to hold the input was told %q", told)
 				}
 			})
-
-			h.answerDialog(t.Context(), v, signInAnswer(1, true, "u", "hunter2"))
-
-			got := <-answered
-			if early.Load() {
-				t.Error("the challenge was decided while its reload was being written")
-			}
-
-			if !got.ok || h.deliver(t.Context(), got.call) != nil {
-				t.Fatal("the challenge was not answered")
-			}
-
-			want := map[bool]string{true: "CancelAuth", false: "hunter2"}[over]
-			if last := f.last(); !strings.Contains(last, `"requestId":"r2"`) || !strings.Contains(last, want) {
-				t.Errorf("the challenge was answered %q, want %s", last, want)
-			}
-
-			if !over {
-				return
-			}
-
-			if h.kept() != nil {
-				t.Error("what a viewer who may act no more typed was kept")
-			}
-
-			h.leave(v)
-			h.frameCommitted("S1", "T1", true, signInPageAt, "L402")
-
-			next, _ := h.join(true)
-			if told := toldDialogTo(t, next); !strings.Contains(told, `"type":"signin"`) {
-				t.Errorf("the next to hold the input was told %q", told)
-			}
 		})
 	}
+}
+
+// AND FOR THAT WRITE ALONE: another of the same viewer's, begun since, keeps the reader waiting for nothing.
+func TestAChallengeWaitsForNoOtherWrite(t *testing.T) {
+	t.Parallel()
+
+	synctest.Test(t, func(t *testing.T) {
+		h, _, v := signInHub(t)
+		now := &reload{written: make(chan struct{})}
+
+		h.mu.Lock()
+		h.signIns["T1"].reloading = now
+		h.mu.Unlock()
+
+		// ANOTHER WRITE of v's goes on throughout.
+		v.act.mu.Lock()
+		defer v.act.mu.Unlock()
+
+		decided := make(chan struct{})
+
+		go func() {
+			defer close(decided)
+
+			_, _ = h.challenged("J1", challenge("r2", "T1", "https://a.example"))
+		}()
+
+		synctest.Wait()
+
+		select {
+		case <-decided:
+			t.Error("the challenge did not wait for its reload's write")
+		default:
+		}
+
+		close(now.written)
+		<-decided
+	})
+}
+
+// A PAGE WHOSE OWN SESSION WENT IS GIVEN NOTHING, from the moment that is read: neither what was typed
+// for it nor its question outlasts it, though the engine's own session on it is there still.
+func TestAPageWhoseSessionWentIsGivenNothing(t *testing.T) {
+	t.Parallel()
+
+	synctest.Test(t, func(t *testing.T) {
+		h, _, v := signInHub(t)
+		signInAsked(t, h, v, false)
+		h.answerDialog(t.Context(), v, signInAnswer(1, true, "u", "hunter2"))
+
+		g := h.kept()
+		if g == nil {
+			t.Fatal("nothing was kept for the reload")
+		}
+
+		_, _ = h.challenged("J1", challenge("r9", "F1", "https://a.example"))
+		h.signInSessionGone("S1")
+
+		h.mu.Lock()
+		s := h.signIns["T1"]
+		asks, joined := len(s.asks), slices.Contains(s.joined, "J1")
+		h.mu.Unlock()
+
+		if h.kept() != nil || g.password != "" || asks != 0 || !joined {
+			t.Errorf("kept %v, its password wiped %v, %d asked, the engine's session known %v", h.kept() != nil, g.password == "", asks, joined)
+		}
+	})
+}
+
+// WHAT WAS TYPED IS WIPED AS ANOTHER DOCUMENT COMMITS, not only put aside: the timer that ends its time
+// keeps the rest of it until then.
+func TestAnotherDocumentWipesWhatWasTyped(t *testing.T) {
+	t.Parallel()
+
+	synctest.Test(t, func(t *testing.T) {
+		h, _, v := signInHub(t)
+		signInAsked(t, h, v, false)
+		h.answerDialog(t.Context(), v, signInAnswer(1, true, "u", "hunter2"))
+
+		g := h.kept()
+		if g == nil {
+			t.Fatal("nothing was kept for the reload")
+		}
+
+		h.frameCommitted("S1", "T1", true, "https://a.example/other", "L9")
+
+		if h.kept() != nil || g.user != "" || g.password != "" {
+			t.Error("what was typed outlasts another document's commit")
+		}
+	})
 }
 
 // A VIEWER'S ACT IS WRITTEN WITHIN ITS OWN BOUND, not its call's: a Chrome that reads nothing keeps a
