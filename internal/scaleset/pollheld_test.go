@@ -169,7 +169,7 @@ func TestOnlyThePollItselfIsDated(t *testing.T) {
 		var held pollHeld
 
 		ctx := context.WithValue(t.Context(), pollHeldKey{}, &held)
-		req, err := http.NewRequestWithContext(ctx, method, "https://github.invalid/", nil)
+		req, err := http.NewRequestWithContext(ctx, method, "https://github.invalid/", http.NoBody)
 		if err != nil {
 			t.Fatal(err)
 		}
