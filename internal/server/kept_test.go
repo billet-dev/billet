@@ -816,6 +816,23 @@ func TestATierThatKeepsNothingReadsNoCover(t *testing.T) {
 func TestARunnerOfTheFormerScaleSetCoversNoneOfTheNewSetsWork(t *testing.T) {
 	t.Parallel()
 
+	t.Run("another set", func(t *testing.T) {
+		t.Parallel()
+		formerSetCoversNothing(t, 999, "", "")
+	})
+
+	// NUMBERED BY EACH TARGET FOR ITSELF (#2666), so the number alone does not tell them apart.
+	t.Run("this number on another target", func(t *testing.T) {
+		t.Parallel()
+		formerSetCoversNothing(t, int64(keptSets[keptSmall]), "old-org", "new-org")
+	})
+}
+
+// formerSetCoversNothing puts the small tier's busy runner on set under owner, and moves the tier to
+// target.
+func formerSetCoversNothing(t *testing.T, set int64, owner, target string) {
+	t.Helper()
+
 	st := stageKept(t, 4, false)
 
 	runners, err := st.a.PoolRunners(t.Context(), keptSmall)
@@ -828,18 +845,31 @@ func TestARunnerOfTheFormerScaleSetCoversNoneOfTheNewSetsWork(t *testing.T) {
 		t.Fatalf("read the busy runner's lease: %v", err)
 	}
 
-	if err := st.a.RecordLeaseScaleSet(t.Context(), old.ID, old.Epoch, 999); err != nil {
+	if owner != "" {
+		if err := st.a.RecordLeaseGitHubTarget(t.Context(), old.ID, old.Epoch, owner); err != nil {
+			t.Fatalf("record the busy runner's former target: %v", err)
+		}
+	}
+
+	if err := st.a.RecordLeaseScaleSet(t.Context(), old.ID, old.Epoch, set); err != nil {
 		t.Fatalf("record the busy runner's former set: %v", err)
 	}
 
+	successor := st.listener(keptSmall)
+	WithGitHubTarget(target)(successor)
+
 	fresh := st.start.Add(KeptAssignmentUrgency)
-	if _, err := st.a.KeepAssignments(t.Context(), st.small.keptSet(), []alloc.KeptAssignment{
-		{JobID: "J-fresh", RunID: 11, RequestID: -98, ReceivedAt: fresh},
-	}); err != nil {
-		t.Fatalf("keep the fresh row: %v", err)
+	rows := []alloc.KeptAssignment{{JobID: "J-fresh", RunID: 11, RequestID: -98, ReceivedAt: fresh}}
+
+	if target != "" {
+		// KEPT UNDER THE NEW TARGET'S SET, as what it assigned is; the stage kept its own under none.
+		rows = append(rows, alloc.KeptAssignment{JobID: "J-kept", RunID: 10, RequestID: -97, ReceivedAt: st.start})
 	}
 
-	successor := st.listener(keptSmall)
+	if _, err := st.a.KeepAssignments(t.Context(), successor.keptSet(), rows); err != nil {
+		t.Fatalf("keep the rows: %v", err)
+	}
+
 	st.clock.set(fresh)
 
 	// TWO WAITING ON THE NEW SET, BY GITHUB'S COUNT, which holds nothing of the old runner's.

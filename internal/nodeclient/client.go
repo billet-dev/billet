@@ -2286,16 +2286,36 @@ func (c *Client) JITConfig(
 func (c *Client) RemoveRunner(
 	ctx context.Context, leaseID string, runnerID int64, runnerName string,
 ) error {
-	return c.do(ctx, http.MethodPost, c.leasePath(leaseID, "/runner/remove"), nodeapi.RemoveRunnerRequest{
-		RunnerID: runnerID, RunnerName: runnerName,
-	}, nil)
+	return c.withdrawRunner(ctx, leaseID, nodeapi.RemoveRunnerRequest{RunnerID: runnerID, RunnerName: runnerName})
 }
 
 // EnsureRunnerRemoved resolves a restart-surviving registration by its lease
 // and withdraws it before recovered custody touches compute.
 func (c *Client) EnsureRunnerRemoved(ctx context.Context, leaseID string) error {
-	return c.do(ctx, http.MethodPost, c.leasePath(leaseID, "/runner/remove"),
-		nodeapi.RemoveRunnerRequest{}, nil)
+	return c.withdrawRunner(ctx, leaseID, nodeapi.RemoveRunnerRequest{})
+}
+
+// withdrawRunner asks for a runner's withdrawal, which only 204 says was done.
+//
+// A MACHINE IS DESTROYED ON THIS ANSWER, and GitHub's refusal to remove a runner at work is what
+// keeps one whose launch only seemed to fail. A control plane of an earlier release answers a call
+// that ran out of time with an empty 200; every one that has the route answers a withdrawal, and a
+// registration already gone, with 204.
+func (c *Client) withdrawRunner(ctx context.Context, leaseID string, req nodeapi.RemoveRunnerRequest) error {
+	ctx, cancel := context.WithTimeout(ctx, c.reqTimeout)
+	defer cancel()
+
+	status, err := c.doStatus(ctx, nil, http.MethodPost, c.leasePath(leaseID, "/runner/remove"), req, nil)
+	if err != nil {
+		return err
+	}
+
+	if status != http.StatusNoContent {
+		return fmt.Errorf("nodeclient: the control plane did not say the runner of lease %s was withdrawn "+
+			"(it answered %d)", leaseID, status)
+	}
+
+	return nil
 }
 
 // RecoverRunner asks the control plane to preserve a proven-busy legacy

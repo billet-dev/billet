@@ -19,7 +19,7 @@
 #     module's changed packages again under the race detector, after them and under the
 #     same lock (VERIFY_RACE, #2068);
 #   - the ledger's tests against a throwaway PostgreSQL when internal/state (its
-#     migrations and queries) or internal/alloc changed against BASE (THE LEDGER ON
+#     migrations and queries), internal/alloc or internal/server changed against BASE (THE LEDGER ON
 #     POSTGRESQL);
 #   - lint.sh (golangci-lint over the module, for the host and each of darwin/arm64
 #     and linux/amd64 it is not) and lint-custom.sh (billetlint
@@ -461,8 +461,8 @@ if ! app_diff=$(git diff --name-only --no-renames "$base" -- "${app_inputs[@]}")
 fi
 
 # WHETHER THE LEDGER CHANGED: internal/state, its migrations and queries among it, and
-# internal/alloc, whose SQL is the ledger's. Read with its status, as docs/ is.
-ledger_inputs=(internal/state internal/alloc)
+# internal/alloc and internal/server, which write it. Read with its status, as docs/ is.
+ledger_inputs=(internal/state internal/alloc internal/server)
 if ! ledger_diff=$(git diff --name-only --no-renames "$base" -- "${ledger_inputs[@]}") ||
 	! ledger_new=$(git ls-files --others --exclude-standard -- "${ledger_inputs[@]}"); then
 	cannot_tell "could not read what changed of the ledger against $base"
@@ -595,8 +595,8 @@ step "the changed packages" env VERIFY_BASE="$base" VERIFY_REQUIRE_APP=1 VERIFY_
 
 # THE LEDGER ON POSTGRESQL, when it changed: #2062's SQL that only PostgreSQL refuses
 # reached main through this gate, which ran none (#2068). internal/state's tests with
-# BILLET_TEST_POSTGRES_DSN and internal/alloc's with BILLET_TEST_LEDGER=postgres, as CI's
-# test-postgres job runs them, against a container of CI's own image (pg_image, which
+# BILLET_TEST_POSTGRES_DSN and internal/alloc's and internal/server's with
+# BILLET_TEST_LEDGER=postgres, as CI's test-postgres job runs them, against a container of CI's own image (pg_image, which
 # scripts/premerge_test.go holds to that job's service) with CI's max_locks_per_transaction
 # and vacuum_truncate (#853: autovacuum truncating a catalog held a writer past its
 # lock_timeout), on a loopback port Docker picks, named for this run and removed after
@@ -636,17 +636,17 @@ ledger_on_postgres() {
 	fi
 	hostport=${hostport%%$'\n'*}
 	dsn="postgres://billet:billet@127.0.0.1:${hostport##*:}/billet?sslmode=disable"
-	say "internal/state and internal/alloc against $name (127.0.0.1:${hostport##*:})"
+	say "internal/state, internal/alloc and internal/server against $name (127.0.0.1:${hostport##*:})"
 	env BILLET_TEST_POSTGRES_DSN="$dsn" ${nice_cmd[@]+"${nice_cmd[@]}"} go test -count=1 -timeout 35m ./internal/state/ || ok=1
 	env BILLET_TEST_POSTGRES_DSN="$dsn" BILLET_TEST_LEDGER=postgres ${nice_cmd[@]+"${nice_cmd[@]}"} \
-		go test -count=1 -timeout 20m ./internal/alloc/ || ok=1
+		go test -count=1 -timeout 20m ./internal/alloc/ ./internal/server/ || ok=1
 	docker rm -f -v "$name" >/dev/null 2>&1 && pg_container=
 	return "$ok"
 }
 if [ -n "$ledger_diff$ledger_new" ]; then
 	step "the ledger on PostgreSQL" ledger_on_postgres
 else
-	say "neither internal/state nor internal/alloc changed against $base; the ledger is not tested against PostgreSQL"
+	say "none of internal/state, internal/alloc and internal/server changed against $base; the ledger is not tested against PostgreSQL"
 fi
 if [ "$pinned" -eq 1 ]; then
 	step lint "$here/lint.sh"

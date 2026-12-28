@@ -150,7 +150,7 @@ func TestEveryDrainingStopInTheRoleIsRequestedFirstAndReleasedAfter(t *testing.T
 	}
 	compare := taskIndex(services, "Compare the transaction's candidate config with the installed one")
 	block := services[at].Block
-	request := taskIndex(block, "Make the transaction's node stop a drain when the node will not run again or its config changes")
+	request := taskIndex(block, "Make the transaction's node stop a drain when the node will not run again, its config changes or a guest may boot")
 	stop := taskIndex(block, "Gracefully stop the billet node before changing its guest contract")
 	release := taskIndex(services, "Withdraw the drain request now that the node is where this converge leaves it")
 	if compare < 0 || compare >= at || request < 0 || stop < 0 || request >= stop || release <= at {
@@ -159,7 +159,9 @@ func TestEveryDrainingStopInTheRoleIsRequestedFirstAndReleasedAfter(t *testing.T
 	}
 	if request >= 0 {
 		guard := strings.Join(block[request].conditions(), " ")
-		for _, want := range []string{"not billet_node_should_run", "billet_candidate_config_compare.rc"} {
+		for _, want := range []string{
+			"not billet_node_should_run", "billet_candidate_config_compare.rc", "billet_guest_images_may_boot",
+		} {
 			if !strings.Contains(guard, want) {
 				t.Errorf("the transaction's request is guarded by %q, without %q", guard, want)
 			}

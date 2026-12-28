@@ -39,6 +39,7 @@ func TestAnExternalLedgerUpgradeSkipsExactlyTheLedgerSteps(t *testing.T) {
 		"stop-node", "read-ledger-ahead",
 		"stop-server",
 		"hide-binary",
+		"prove-drained",
 		"prepare-images",
 		"install-candidate",
 		"probe",
