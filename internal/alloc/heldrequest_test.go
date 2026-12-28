@@ -3,10 +3,20 @@ package alloc
 import (
 	"errors"
 	"sync"
+	"sync/atomic"
 	"testing"
 
 	"github.com/billet-dev/billet/internal/config"
 )
+
+// lastRequest is the last id freshRequest gave.
+var lastRequest atomic.Int64
+
+// freshRequest is a request no other lease of this test process has, for a fixture that
+// opens several leases and names none of their jobs: one request has one open lease.
+func freshRequest() int64 {
+	return 1_000_000 + lastRequest.Add(1)
+}
 
 // heldRequestFleet is a fleet with room for several leases of one tier.
 func heldRequestFleet(t *testing.T) *Allocator {
@@ -39,10 +49,14 @@ func reserveTwo(t *testing.T, a *Allocator) (*Lease, *Lease) {
 func TestARequestAnotherOpenLeaseHasIsRefused(t *testing.T) {
 	t.Parallel()
 
-	open, ended := 0, 0
+	if len(validTransitions) != 10 {
+		t.Fatalf("a lease has %d phases; this test was written for 10", len(validTransitions))
+	}
 
 	for phase := range validTransitions {
 		t.Run(string(phase), func(t *testing.T) {
+			t.Parallel()
+
 			a := heldRequestFleet(t)
 			first, second := reserveTwo(t, a)
 
@@ -55,16 +69,12 @@ func TestARequestAnotherOpenLeaseHasIsRefused(t *testing.T) {
 			err := a.Assign(t.Context(), second.ID, second.Epoch, 7, 41)
 
 			if phase == PhaseDone || phase == PhaseFailed {
-				ended++
-
 				if err != nil {
 					t.Fatalf("the first lease is %s and its request is still refused: %v", phase, err)
 				}
 
 				return
 			}
-
-			open++
 
 			held, ok := errors.AsType[*RequestHeldError](err)
 			if !ok || !errors.Is(err, ErrRequestHeld) {
@@ -81,10 +91,6 @@ func TestARequestAnotherOpenLeaseHasIsRefused(t *testing.T) {
 				t.Errorf("the refused lease is %+v, %v; want it still free", after, err)
 			}
 		})
-	}
-
-	if open < 7 || ended != 2 {
-		t.Errorf("went through %d open and %d ended phases; want at least 7 and 2", open, ended)
 	}
 }
 

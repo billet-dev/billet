@@ -506,7 +506,7 @@ func advanceTo(t *testing.T, a *Allocator, lease *Lease, phase Phase) {
 
 	for _, step := range order {
 		if step == PhaseAssigned {
-			if err := a.Assign(t.Context(), lease.ID, lease.Epoch, 1, 1); err != nil {
+			if err := a.Assign(t.Context(), lease.ID, lease.Epoch, 1, freshRequest()); err != nil {
 				t.Fatalf("Assign: %v", err)
 			}
 		} else if err := a.Advance(t.Context(), lease.ID, lease.Epoch, step); err != nil {
