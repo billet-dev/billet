@@ -1007,9 +1007,9 @@ func (l *Listener) complete(ctx context.Context, job dispatch.Job) {
 	// THE LEASE IS NOTED BEFORE THE DESTROY, because the maps can change during
 	// it. A remote destroy has no bound, and the heartbeat runs the whole time:
 	// if it finds this lease fenced — which is what the reaper quarantining it
-	// looks like — it drops the entry and records a cleanup obligation carrying
-	// no lease. The destroy then SUCCEEDS, proving the container is gone, and
-	// the code that would resolve the quarantine has nothing left to name. The
+	// looks like — it drops the entry. The destroy then SUCCEEDS, proving the
+	// container is gone, and the code that would resolve the quarantine has
+	// nothing left to name. The
 	// capacity stays charged until a node happens to report an inventory, or
 	// forever if that node never comes back.
 	before, beforeOutcome, _ := l.completionRelease(job.RequestID)
@@ -1063,6 +1063,11 @@ func (l *Listener) complete(ctx context.Context, job dispatch.Job) {
 			l.mu.Lock()
 			delete(l.running, job.RequestID)
 			delete(l.runningJobs, job.RequestID)
+			// A QUESTION THAT OUTLIVES THIS is asked of a machine its node now says it holds, so
+			// it is no longer taken for gone.
+			if entry := l.cleanup[job.RequestID]; entry != nil && entry.launchUnsettled && entry.lease != nil {
+				delete(l.gone, entry.lease.ID)
+			}
 			l.mu.Unlock()
 			if retired {
 				l.deleteCompletionCleanup(job)
@@ -1147,7 +1152,7 @@ func (l *Listener) complete(ctx context.Context, job dispatch.Job) {
 		_, held := l.running[job.RequestID]
 
 		if entry, ok := l.cleanup[job.RequestID]; ok {
-			// A heartbeat can create the obligation before GitHub's completion
+			// An earlier delivery can have left the obligation before GitHub's completion
 			// arrives. Keep the authoritative result so its retry takes the same
 			// result-dependent teardown path as this attempt. NOT OVER A LATER DELIVERY'S that came
 			// while this one was out: the ledger refuses to settle this one then.

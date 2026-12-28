@@ -52,10 +52,9 @@ type Outstanding struct {
 // rather than in this query.
 //
 // WHAT IT CANNOT SEE, stated rather than claimed away: compute whose lease has
-// already gone. A listener that loses a running lease keeps an in-memory
-// obligation to destroy what it launched, and a launch whose lease was reclaimed
-// can create compute it then fails to destroy. Neither is in the ledger, and
-// neither survives a restart of the process holding it. The ordinary cases are
+// already gone. A machine whose lease is over altogether is its node's orphan until
+// the node ends it, and a launch whose lease was reclaimed can create compute it then
+// fails to destroy. Neither is in the ledger. The ordinary cases are
 // covered — restart-adopted compute keeps its launching/online/busy/custody
 // lease, and an out-of-contact holder becomes quarantine, which is counted — but
 // a barrier built on the ledger cannot answer for compute the ledger never

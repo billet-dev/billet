@@ -404,6 +404,12 @@ type Listener struct {
 	// capacity.
 	confirmed map[string]time.Time
 
+	// What the heartbeats say of a ledger that has stopped renewing running jobs.
+	silence ledgerSilence
+
+	// The running jobs whose lease the ledger said is no longer this listener's.
+	letGo int
+
 	// What each option refused, keyed by the field it sets, so a later option
 	// replaces an earlier one's error along with its value.
 	configErrs map[string]error
@@ -1014,8 +1020,24 @@ func (l *Listener) Run(ctx context.Context) error {
 		}
 
 		if draining {
+			// NOT THE CONTROLLER ANY MORE, so no lease can be renewed or settled from here and a
+			// completion cannot be recorded: waiting would only keep the session from the one that is.
+			if l.fenced() {
+				l.log.Warn("no longer waiting for the jobs still running here, because another control plane "+
+					"holds the claim; they are left running and it takes their leases over",
+					"tier", l.tier, "running", l.Running())
+
+				return ctx.Err()
+			}
+
 			if l.drained() {
-				l.log.Info("everything running here has finished; stopping", "tier", l.tier)
+				if n := l.lostRunning(); n > 0 {
+					l.log.Warn("nothing is left to wait for here; stopping. The leases of some jobs running here "+
+						"were lost before, and their machines are left to their nodes and the next control plane",
+						"tier", l.tier, "lost", n)
+				} else {
+					l.log.Info("everything running here has finished; stopping", "tier", l.tier)
+				}
 
 				return ctx.Err()
 			}

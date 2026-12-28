@@ -17,8 +17,8 @@ import (
 //
 // The consequence is not a missed beat. `renew` is deliberately three-valued —
 // owned, lost, and no-answer — and a no-answer older than the lease's TTL
-// escalates to `renewalStale`, which drops the lease out of `running` and parks
-// it in the cleanup set for a destroy. That escalation is correct when the
+// escalates to `renewalStale`, which drops escrow that is still held (and, until
+// 2026-12-28, ended running jobs). That escalation is correct when the
 // ALLOCATOR is unreachable; here nothing was ever asked, and the "unreachable
 // allocator" is a lock this process is holding. So an ordinary stall — `assign`
 // and the completion paths hold this mutex across allocator writes — can
@@ -56,7 +56,16 @@ func TestAHeartbeatPassIsNotSpentWaitingForBilletsOwnLock(t *testing.T) {
 
 		l := NewListener(a, tiers[0].Label, &fakeSession{}, WithRunner(&fakeRunner{}))
 
-		lease := holdRunning(t, l, a, tiers[0].Label, 7)
+		// ESCROW, which is what a stale pass still drops: a running job's lease is kept
+		// whatever the pass did, so it could not tell the two orderings apart.
+		lease, err := a.Reserve(t.Context(), tiers[0].Label)
+		if err != nil {
+			t.Fatalf("reserve: %v", err)
+		}
+
+		l.mu.Lock()
+		l.held = append(l.held, lease)
+		l.mu.Unlock()
 
 		// One good pass, so there is a confirmed renewal for the staleness clock
 		// to measure from, exactly as a launched job has.
@@ -112,12 +121,12 @@ func TestAHeartbeatPassIsNotSpentWaitingForBilletsOwnLock(t *testing.T) {
 		synctest.Wait()
 
 		l.mu.Lock()
-		_, running := l.running[7]
+		kept := len(l.held) == 1
 		confirmed, seen := l.confirmed[lease.ID]
 		l.mu.Unlock()
 
-		if !running {
-			t.Fatalf("a healthy running job was dropped from the fleet's books because a "+
+		if !kept {
+			t.Fatalf("escrow that is still held was dropped from the fleet's books because a "+
 				"heartbeat pass spent its whole budget waiting for billet's own mutex; "+
 				"nothing was ever asked of the allocator (lease %s, confirmed=%v)",
 				lease.ID, seen)
@@ -125,7 +134,7 @@ func TestAHeartbeatPassIsNotSpentWaitingForBilletsOwnLock(t *testing.T) {
 
 		// A pass that ASKED updates the confirmation, and only a successful
 		// Heartbeat writes it, at the instant the stall ended. That is the
-		// positive signal: without it, "still running" would also be satisfied
+		// positive signal: without it, "still held" would also be satisfied
 		// by a loop that never ran at all.
 		if !seen || !confirmed.Equal(time.Now()) {
 			t.Fatalf("the pass released from the stall did not confirm the lease (seen=%v, "+

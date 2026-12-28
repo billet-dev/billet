@@ -14,6 +14,14 @@ if [ "${BILLET_CUT_PROTOCOL:-}" != preview-confirm ]; then
 	exit 1
 fi
 
+# FROM MAIN ALONE. release.yml builds for a run on main, so a cut started from another branch
+# would leave a tag nothing ever builds. Here, since every version of the workflow runs
+# this copy, and in the shell, since GitHub's own comparison ignores case.
+if [ "${GITHUB_REF:-}" != refs/heads/main ]; then
+	printf '::error::start Cut Release from main, not %s: only a run on main builds a release\n' "${GITHUB_REF:-an unnamed ref}" >&2
+	exit 1
+fi
+
 # Reject line injection before any grep or workflow-output operation sees the input.
 case "$requested" in
 	*[$'\n\r']*)

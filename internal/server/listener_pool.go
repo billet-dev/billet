@@ -1056,12 +1056,19 @@ func (l *Listener) longOutOfReach(leaseID string) bool {
 
 func (l *Listener) dropPoolMember(member alloc.PoolRunner) {
 	l.mu.Lock()
+	defer l.mu.Unlock()
+
 	delete(l.reinstated, member.LeaseID)
-	delete(l.running, member.LaunchRequestID)
-	delete(l.runningJobs, member.LaunchRequestID)
-	delete(l.acquiring, member.LaunchRequestID)
 	delete(l.confirmed, member.LeaseID)
-	l.mu.Unlock()
+
+	// ONLY WHAT IS THIS MEMBER'S: its request can have a newer lease by now.
+	if lease, ok := l.running[member.LaunchRequestID]; !ok || lease.ID == member.LeaseID {
+		delete(l.running, member.LaunchRequestID)
+		delete(l.runningJobs, member.LaunchRequestID)
+	}
+	if p, ok := l.acquiring[member.LaunchRequestID]; ok && p.lease.ID == member.LeaseID {
+		delete(l.acquiring, member.LaunchRequestID)
+	}
 }
 
 // restorePoolLease reconnects restart-safe pool identity to the completion

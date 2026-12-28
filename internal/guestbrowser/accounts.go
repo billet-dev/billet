@@ -39,7 +39,8 @@ const (
 // accountAsk is what Chrome asks a person about an account, on one page. Whose accounts they are is
 // never logged.
 type accountAsk struct {
-	id uint64
+	question
+
 	// session is the one it was told on, the page's own or a frame's, and chrome the id it has there.
 	session  string
 	chrome   string
@@ -187,7 +188,7 @@ func (h *hub) answerAccounts(ctx context.Context, v *viewer, a dialogAnswer) boo
 		defer h.mu.Unlock()
 
 		p, ok := h.currentLocked()
-		if !ok || !v.input || h.holder != v || p.target != a.Page || p.dialog != nil || h.signInLocked(p.target) != nil {
+		if !ok || !v.input || !h.holdsLocked(v) || p.target != a.Page || p.dialog != nil || h.signInLocked(p.target) != nil {
 			return false
 		}
 
@@ -223,7 +224,7 @@ func (h *hub) answerAccounts(ctx context.Context, v *viewer, a dialogAnswer) boo
 	cctx, cancel := context.WithTimeout(ctx, inputCallBound)
 	defer cancel()
 
-	if err := h.cdp.CallIf(cctx, still, ask.session, method, params, nil); err != nil && !errors.Is(err, errCDPNotSent) {
+	if err := h.cdp.CallIf(cctx, &commit{by: &v.act, still: still}, ask.session, method, params, nil); err != nil && !errors.Is(err, errCDPNotSent) {
 		h.log.Info("an answer about an account was not delivered")
 	}
 

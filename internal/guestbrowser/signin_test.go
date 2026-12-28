@@ -328,14 +328,23 @@ func TestAFramesSignInIsHeldForItsAnswer(t *testing.T) {
 			t.Fatalf("answered %d times by nobody who may", answered())
 		}
 
+		// SHOWN AGAIN it has another number, and the one before it answers nothing.
+		again := askedOf(t, v, "signin")
+
 		h.answerDialog(t.Context(), v, signInAnswer(1, true, "u", "p"))
+
+		if answered() != 0 {
+			t.Error("an answer to the sign-in as it was shown before was taken")
+		}
+
+		h.answerDialog(t.Context(), v, signInAnswer(again, true, "u", "p"))
 
 		if got := f.last(); !strings.HasPrefix(got, "J1 Fetch.continueWithAuth") || !strings.Contains(got, `"password":"p"`) ||
 			!strings.Contains(got, `"requestId":"r1"`) {
 			t.Errorf("the answer sent %q", got)
 		}
 
-		h.answerDialog(t.Context(), v, signInAnswer(1, true, "u", "p"))
+		h.answerDialog(t.Context(), v, signInAnswer(again, true, "u", "p"))
 
 		if answered() != 1 {
 			t.Errorf("one sign-in was answered %d times", answered())
@@ -348,7 +357,7 @@ func TestAFramesSignInIsHeldForItsAnswer(t *testing.T) {
 			t.Errorf("after a refused answer the holder was told %q", got)
 		}
 
-		h.answerDialog(t.Context(), v, signInAnswer(3, false, "u", "p"))
+		h.answerDialog(t.Context(), v, signInAnswer(4, false, "u", "p"))
 
 		if got := f.last(); !strings.Contains(got, "CancelAuth") || strings.Contains(got, "password") {
 			t.Errorf("a cancelled sign-in sent %q", got)
@@ -1126,14 +1135,25 @@ type turnsCaller struct {
 }
 
 func (c *turnsCaller) Call(ctx context.Context, session, method string, params, result any) error {
-	return c.CallIf(ctx, func() bool { return true }, session, method, params, result)
+	return c.CallIf(ctx, nil, session, method, params, result)
 }
 
-func (c *turnsCaller) CallIf(_ context.Context, still func() bool, _, _ string, _, _ any) error {
+func (c *turnsCaller) CallIf(_ context.Context, w *commit, _, _ string, _, _ any) error {
 	next := c.outcomes[0]
 	c.outcomes = c.outcomes[1:]
 
-	return next(still)
+	began := false
+	err := next(func() bool {
+		began = w.begin()
+
+		return began
+	})
+
+	if began {
+		w.end(!errors.Is(err, errCDPClosed))
+	}
+
+	return err
 }
 
 // EACH TRY HAS ITS OWN TURN: a write that failed whole, and then a turn that never came, leave the

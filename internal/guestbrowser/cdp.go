@@ -69,12 +69,12 @@ var hookEvents = map[string]bool{
 }
 
 // cdpCaller is what the engine asks Chrome through: a command in a session ("" is the
-// browser's), decoded into result; and one sent only if still holds when it is written,
-// in the writer's turn, so nothing that changed while it waited to be written is
+// browser's), decoded into result; and one sent only under a commit that holds when it is
+// written, in the writer's turn, so nothing that changed while it waited to be written is
 // overtaken.
 type cdpCaller interface {
 	Call(ctx context.Context, session, method string, params, result any) error
-	CallIf(ctx context.Context, still func() bool, session, method string, params, result any) error
+	CallIf(ctx context.Context, w *commit, session, method string, params, result any) error
 }
 
 // errCDPRefused is a command Chrome answered with a refusal, and did not act on.
@@ -89,9 +89,8 @@ type cdpEvent struct {
 	Session string
 	Method  string
 	Params  json.RawMessage
-	// Doc is what the engine stamped the event with as it was read: for a screencast
-	// frame, the document its page was then.
-	Doc uint64
+	// Frame is what the engine stamped the event with as it was read, if it is a screencast's frame.
+	Frame frameStamp
 	// Armed is a network event read once its launch's record was armed (#1587), so one read
 	// before it (the verification page's, queued) is never counted, whenever it is handled.
 	Armed bool
@@ -270,9 +269,9 @@ func (c *cdpConn) Call(ctx context.Context, session, method string, params, resu
 	return c.CallIf(ctx, nil, session, method, params, result)
 }
 
-// CallIf is Call, written only if still, when it is not nil, says so in the writer's
-// turn; one it said no to is errCDPNotSent.
-func (c *cdpConn) CallIf(ctx context.Context, still func() bool, session, method string, params, result any) error {
+// CallIf is Call, written only under w, asked in the writer's turn; one it said no to is
+// errCDPNotSent.
+func (c *cdpConn) CallIf(ctx context.Context, w *commit, session, method string, params, result any) error {
 	c.mu.Lock()
 	if c.closed {
 		c.mu.Unlock()
@@ -312,14 +311,14 @@ func (c *cdpConn) CallIf(ctx context.Context, still func() bool, session, method
 	c.wmu.Lock()
 
 	// ASKED IN THE TURN, not only before it: the write this one waited for may have been cut short.
-	if err := c.turn(ctx); err != nil {
+	if err := c.turn(ctx, w.bound()); err != nil {
 		c.wmu.Unlock()
 		c.forget(id)
 
 		return err
 	}
 
-	if still != nil && !still() {
+	if !w.begin() {
 		c.wmu.Unlock()
 		c.forget(id)
 
@@ -337,6 +336,7 @@ func (c *cdpConn) CallIf(ctx context.Context, still func() bool, session, method
 		c.mu.Unlock()
 	}
 
+	w.end(err == nil)
 	c.wmu.Unlock()
 
 	if err != nil {
@@ -386,8 +386,9 @@ func (c *cdpConn) CallIf(ctx context.Context, still func() bool, session, method
 }
 
 // turn says whether a call may write now, in its turn: its context lasts, the connection is open, and
-// its write has a bound. A pipe with no deadlines, as a test's, is bounded by its reader alone.
-func (c *cdpConn) turn(ctx context.Context) error {
+// its write has a bound: the context's, and most when it is not 0. A pipe with no deadlines, as a
+// test's, is bounded by its reader alone.
+func (c *cdpConn) turn(ctx context.Context, most time.Duration) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
@@ -404,6 +405,10 @@ func (c *cdpConn) turn(ctx context.Context) error {
 		deadline, set := ctx.Deadline()
 		if !set {
 			deadline = time.Now().Add(cdpWriteBound)
+		}
+
+		if by := time.Now().Add(most); most > 0 && by.Before(deadline) {
+			deadline = by
 		}
 
 		if d.SetWriteDeadline(deadline) != nil {

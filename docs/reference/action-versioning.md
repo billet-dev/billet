@@ -29,7 +29,7 @@ Each `actions/` tag is made from its release once that release is accepted. Ever
 
 They are not ranked, because the thing that makes one better is exactly what makes it worse.
 
-**`@actions/v0` and `@v0` move.** Each is force-pushed to every accepted release, so a workflow written once keeps getting fixes without anybody editing it. This is what it means for an ordinary compatible release not to require edits to workflow files. They are the only Billet references that ever change under you.
+**`@actions/v0` and `@v0` move.** Each is force-pushed to every accepted release that the stable channel names, so a workflow written once keeps getting fixes without anybody editing it. This is what it means for an ordinary compatible release not to require edits to workflow files. They are the only Billet references that ever change under you.
 
 **An exact tag never moves.** GitHub release immutability is enabled on this repository, so a published `v0.92.0` and its assets are frozen and carry GitHub's own release attestation. `actions/v0.92.0` has no GitHub release of its own; a rule on the repository refuses to move or delete it, and the release workflow publishes none until it has read that rule.
 

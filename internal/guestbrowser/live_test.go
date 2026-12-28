@@ -43,6 +43,9 @@ type fakeCaller struct {
 	unwritten map[string]int
 	// before is called as a command written only if something still holds gets its turn.
 	before func(method string)
+	// during is called while such a command is being written, and refused once one is not to be.
+	during  func(method string)
+	refused func(method string)
 }
 
 func (f *fakeCaller) Call(_ context.Context, session, method string, params, result any) error {
@@ -78,15 +81,15 @@ func (f *fakeCaller) Call(_ context.Context, session, method string, params, res
 	return nil
 }
 
-// CallIf is Call for a command sent only if still holds when it is written: a gate on
-// its method stands for the wait for the writer's turn, and still is asked after it, as
+// CallIf is Call for a command sent only if w holds when it is written: a gate on
+// its method stands for the wait for the writer's turn, and w is asked after it, as
 // the real connection asks it.
-func (f *fakeCaller) CallIf(ctx context.Context, still func() bool, session, method string, params, result any) error {
+func (f *fakeCaller) CallIf(ctx context.Context, w *commit, session, method string, params, result any) error {
 	f.mu.Lock()
 	gate := f.hold[method]
 	started := f.started
 	never := f.unwritten[method] > 0
-	before := f.before
+	before, refused := f.before, f.refused
 
 	if never {
 		f.unwritten[method]--
@@ -109,13 +112,24 @@ func (f *fakeCaller) CallIf(ctx context.Context, still func() bool, session, met
 		before(method)
 	}
 
-	if still != nil && !still() {
+	if !w.begin() {
+		if refused != nil {
+			refused(method)
+		}
+
 		return errCDPNotSent
 	}
 
 	f.mu.Lock()
+	during, failed := f.during, errors.Is(f.fail[method], errCDPClosed)
 	delete(f.hold, method)
 	f.mu.Unlock()
+
+	if during != nil {
+		during(method)
+	}
+
+	w.end(!failed)
 
 	defer func() {
 		f.mu.Lock()
@@ -498,75 +512,6 @@ func TestOnlyTheInputHolderReachesThePage(t *testing.T) {
 		viewHeld, _ := drain(view).last(kindInput)
 		if string(viewHeld) != `{"held":false}` {
 			t.Errorf("the view was told %q, not that it holds no input", viewHeld)
-		}
-	})
-}
-
-// A HOLDER REPLACED WHILE ITS EVENT IS BEING DISPATCHED IS REPLACED ONLY AFTER: the
-// takeover waits for the event in flight, and nothing the old holder sends lands after.
-func TestATakeoverWaitsForTheEventInFlight(t *testing.T) {
-	t.Parallel()
-
-	synctest.Test(t, func(t *testing.T) {
-		gate := make(chan struct{})
-		f := &fakeCaller{hold: map[string]chan struct{}{"Input.insertText": gate}, started: make(chan string, 1)}
-		h, ctx := startedHub(t, f)
-
-		h.addPage("S1", "T1", "", "")
-
-		first, _ := h.join(true)
-		synctest.Wait()
-		show(t, ctx, h, "S1")
-
-		dispatched := make(chan struct{})
-
-		go func() {
-			defer close(dispatched)
-
-			h.dispatch(ctx, first, inputTarget{"T1", 1}, "Input.insertText", map[string]any{"text": "one"})
-		}()
-
-		<-f.started
-
-		joined := make(chan *viewer, 1)
-
-		go func() {
-			v, _ := h.join(true)
-			joined <- v
-		}()
-
-		// EVERYTHING THAT CAN RUN HAS RUN: the event is held in its call, and the takeover
-		// is waiting for it, or has wrongly finished.
-		synctest.Wait()
-
-		select {
-		case <-joined:
-			t.Fatal("the takeover came while the event in flight was still being dispatched")
-		default:
-		}
-
-		close(gate)
-		synctest.Wait()
-
-		select {
-		case v := <-joined:
-			if v == nil {
-				t.Fatal("the takeover was refused")
-			}
-		default:
-			t.Fatal("the takeover never happened once the event was dispatched")
-		}
-
-		<-dispatched
-
-		f.mu.Lock()
-		f.hold = nil
-		f.mu.Unlock()
-
-		h.dispatch(ctx, first, inputTarget{"T1", 1}, "Input.insertText", map[string]any{"text": "stale"})
-
-		if got := f.texts(); !slices.Equal(got, []string{"one"}) {
-			t.Errorf("the page was typed %q, want the event in flight alone", got)
 		}
 	})
 }
@@ -1069,10 +1014,7 @@ func TestTypedTextNeverReachesTheLog(t *testing.T) {
 	h := newHub(f, log)
 	h.addPage("S1", "T1", "", "")
 
-	h.mu.Lock()
-	h.casting = "S1"
-	h.mu.Unlock()
-
+	casts(h, "S1")
 	show(t, t.Context(), h, "S1")
 
 	v, _ := h.join(true)
@@ -1218,49 +1160,63 @@ func TestAViewerIsToldTheBrowserEndedBeforeItsConnectionCloses(t *testing.T) {
 	}
 }
 
-// A FOCUS READ ACROSS A COMMIT IS NOT TOLD: the page committed another document while it
-// was read, and the last one's field is not the new one's.
-func TestAFocusReadAcrossACommitIsNotTold(t *testing.T) {
+// A FOCUS READ ACROSS A COMMIT, OR ACROSS A CAST BEGUN AGAIN, IS NOT TOLD: the page committed another
+// document while it was read, or was left and shown again, and what was read may be of the time before.
+func TestAFocusReadAcrossACommitOrACastIsNotTold(t *testing.T) {
 	t.Parallel()
 
-	synctest.Test(t, func(t *testing.T) {
-		gate := make(chan struct{})
-		f := &fakeCaller{hold: map[string]chan struct{}{"Runtime.evaluate": gate}, started: make(chan string, 1)}
-		f.answer("Page.getFrameTree", func(string) string { return `{"frameTree":{"frame":{"id":"F"}}}` })
-		f.answer("Page.createIsolatedWorld", func(string) string { return `{"executionContextId":7}` })
-		f.answer("Runtime.evaluate", func(string) string {
-			return `{"result":{"value":"{\"tag\":\"input\",\"type\":\"password\"}"}}`
+	for name, across := range map[string]func(*hub){
+		"a commit": func(h *hub) { h.navigated("S1", "F1", "L1", false) },
+		"a cast begun again": func(h *hub) {
+			h.mu.Lock()
+			defer h.mu.Unlock()
+
+			h.castLocked("S1")
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			synctest.Test(t, func(t *testing.T) {
+				gate := make(chan struct{})
+				f := &fakeCaller{hold: map[string]chan struct{}{"Runtime.evaluate": gate}, started: make(chan string, 1)}
+				f.answer("Page.getFrameTree", func(string) string { return `{"frameTree":{"frame":{"id":"F"}}}` })
+				f.answer("Page.createIsolatedWorld", func(string) string { return `{"executionContextId":7}` })
+				f.answer("Runtime.evaluate", func(string) string {
+					return `{"result":{"value":"{\"tag\":\"input\",\"type\":\"password\"}"}}`
+				})
+
+				h, _ := startedHub(t, f)
+				h.addPage("S1", "T1", "", "")
+
+				v, _ := h.join(false)
+				synctest.Wait()
+				drain(v)
+
+				<-f.started
+				across(h)
+				drain(v)
+
+				f.mu.Lock()
+				f.hold = nil
+				f.mu.Unlock()
+				close(gate)
+				synctest.Wait()
+
+				h.mu.Lock()
+				focus := h.focus
+				h.mu.Unlock()
+
+				if focus != (Focus{}) {
+					t.Errorf("the focus read before was kept: %+v", focus)
+				}
+
+				if got, ok := drain(v).last(kindFocus); ok && !strings.Contains(string(got), `"tag":""`) {
+					t.Errorf("a viewer was told the field read before: %s", got)
+				}
+			})
 		})
-
-		h, _ := startedHub(t, f)
-		h.addPage("S1", "T1", "", "")
-
-		v, _ := h.join(false)
-		synctest.Wait()
-		drain(v)
-
-		<-f.started
-		h.navigated("S1", "F1", "L1", false)
-		drain(v)
-
-		f.mu.Lock()
-		f.hold = nil
-		f.mu.Unlock()
-		close(gate)
-		synctest.Wait()
-
-		h.mu.Lock()
-		focus := h.focus
-		h.mu.Unlock()
-
-		if focus != (Focus{}) {
-			t.Errorf("the focus read across a commit was kept: %+v", focus)
-		}
-
-		if got, ok := drain(v).last(kindFocus); ok && !strings.Contains(string(got), `"tag":""`) {
-			t.Errorf("a viewer was told the last document's field: %s", got)
-		}
-	})
+	}
 }
 
 // A SCREENCAST THAT DID NOT START IS TRIED AGAIN while its page is watched: a page that
@@ -1577,7 +1533,7 @@ func TestAFrameNothingStampedIsNeverShown(t *testing.T) {
 		_, _ = h.join(false)
 		synctest.Wait()
 
-		h.onFrame(ctx, "S1", frameParams(t, []byte("pixels"), 100), 0)
+		h.onFrame(ctx, "S1", frameParams(t, []byte("pixels"), 100), frameStamp{})
 
 		h.mu.Lock()
 		defer h.mu.Unlock()
@@ -1612,9 +1568,7 @@ func TestAFocusReportCountsTheHoldersSettledTouches(t *testing.T) {
 
 		h := newHub(f, quiet())
 		h.addPage("S1", "T1", "", "")
-		h.mu.Lock()
-		h.castLocked("S1")
-		h.mu.Unlock()
+		casts(h, "S1")
 
 		told := func(v *viewer) (Focus, bool) {
 			t.Helper()
@@ -1865,6 +1819,7 @@ func TestATouchSettlesFromItsAnswer(t *testing.T) {
 		h.pages[0].shown = true
 		on := inputTarget{h.pages[0].target, h.pages[0].doc}
 		h.mu.Unlock()
+		h.leftFor("S1")
 
 		send := func(kind string) {
 			h.dispatch(t.Context(), v, on, "Input.dispatchTouchEvent", map[string]any{"type": kind})

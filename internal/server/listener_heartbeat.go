@@ -7,7 +7,6 @@ import (
 	"time"
 
 	"github.com/billet-dev/billet/internal/alloc"
-	"github.com/billet-dev/billet/internal/dispatch"
 )
 
 // heartbeatLoop renews this listener's leases until the context ends.
@@ -76,10 +75,9 @@ func (l *Listener) armOverrun(told *sync.WaitGroup) func() {
 // at the tick, a pass spends its deadline WAITING FOR BILLET'S OWN MUTEX and
 // then asks the allocator nothing — after which `renew` reads that silence as
 // the allocator's rather than as its own. Past the TTL that is `renewalStale`,
-// which drops a lease out of `running` and parks it in the cleanup set for a
-// destroy: an ordinary stall — `assign` and the completion paths hold this mutex
-// across allocator writes — manufacturing the conclusion that a healthy job's
-// lease may already have been reaped, and tearing down somebody's build for it.
+// which drops escrow that is still ours: an ordinary stall, since `assign` and the
+// completion paths hold this mutex across allocator writes, manufacturing the
+// conclusion that a lease may already have been reaped.
 // Bounding the ALLOCATOR CALLS is what the deadline is for, and they do not
 // begin until the lock is held.
 //
@@ -158,9 +156,14 @@ func (r renewal) advertisable() bool {
 // without a heartbeat while a long poll blocks for about 50, so escrow held across
 // two polls would be reclaimed underneath a listener still advertising it.
 //
-// A lease that cannot be renewed is DROPPED rather than retried — failure means the
-// allocator no longer agrees this listener owns it.
+// A lease the allocator says is not this listener's is DROPPED rather than retried.
+// Silence drops escrow once it has outlasted the TTL, and a running job's lease
+// never: its machine runs on whatever the ledger says, and the next answer says whose the
+// lease is.
 func (l *Listener) heartbeatHeld(ctx context.Context) {
+	l.silence.begin()
+	defer l.saySilence()
+
 	renew := l.renewAll(ctx)
 
 	kept := l.held[:0]
@@ -197,28 +200,25 @@ func (l *Listener) heartbeatHeld(ctx context.Context) {
 	// then be escrowed by another tier while GitHub still believes this scale set
 	// has the job.
 	for id, lease := range l.running {
-		if renew(lease).advertisable() {
+		outcome := renew(lease)
+		if outcome.advertisable() {
 			continue
 		}
 
-		// THE LEASE GOES; THE OBLIGATION DOES NOT. This listener launched a container and
-		// losing the ledger entry does not stop it running; GitHub will not send the
-		// completion again. So the entry moves to the cleanup set, where only a successful
-		// destroy discharges it — deleting it leaves the container reachable by nothing but
-		// an optional Sweeper.
+		// THE LEASE IS LOST AND ITS MACHINE IS LEFT ALONE. A reaper that found the lease
+		// expired says nobody renewed it, never that its job is over: the ledger may have
+		// been out of reach while the job ran on. So nothing is owed a destroy here. The
+		// lease is quarantined, still charged, until its completion settles it or its node
+		// says what became of the machine; one whose lease is over altogether is the
+		// node's orphan, ended once the plane accepted the list it is in. A destroy a
+		// completion already asked for stays where it is.
+		if outcome == renewalLost && !l.gone[lease.ID] {
+			l.letGo++
+		}
+
 		delete(l.running, id)
 		delete(l.runningJobs, id)
 		delete(l.confirmed, lease.ID)
-
-		// ONE PROVED GONE OWES NO DESTROY: its retirement releases this lease, or tries that
-		// again from its row, and a destroy would name a machine that no longer exists.
-		if l.gone[lease.ID] {
-			continue
-		}
-
-		if _, pending := l.cleanup[id]; !pending {
-			l.cleanup[id] = &pendingCleanup{job: dispatch.Job{RequestID: id}}
-		}
 	}
 
 	for id, p := range l.acquiring {
@@ -353,6 +353,13 @@ func (l *Listener) renewAll(ctx context.Context) func(*alloc.Lease) renewal {
 		}
 	}
 
+	launched := make(map[*alloc.Lease]bool, len(l.running))
+	for _, lease := range l.running {
+		// NOT ONE WHOSE NODE SAID NOTHING RUNS, whose failed launch could not be settled: it
+		// has no machine to leave alone, and renewing it would hold its room for good.
+		launched[lease] = !l.gone[lease.ID]
+	}
+
 	judged := make(map[*alloc.Lease]renewal, len(leases))
 
 	return func(lease *alloc.Lease) renewal {
@@ -368,7 +375,7 @@ func (l *Listener) renewAll(ctx context.Context) func(*alloc.Lease) renewal {
 			err = errNotAsked
 		}
 
-		r := l.renewed(lease, err, asked)
+		r := l.renewed(lease, err, asked, launched[lease])
 		judged[lease] = r
 
 		return r
@@ -380,9 +387,16 @@ func (l *Listener) renewAll(ctx context.Context) func(*alloc.Lease) renewal {
 var errNotAsked = errors.New("server: this lease was not in the pass's renewal")
 
 // renewed says what one lease's renewal answer means for this listener, the
-// renewal having been asked for at asked.
-func (l *Listener) renewed(lease *alloc.Lease, err error, asked time.Time) renewal {
+// renewal having been asked for at asked. launched is whether a machine may be running
+// against it, which silence never takes from this listener.
+func (l *Listener) renewed(lease *alloc.Lease, err error, asked time.Time, launched bool) renewal {
 	if err == nil {
+		l.silence.answered = true
+
+		if launched {
+			l.silence.renewed++
+		}
+
 		l.confirmed[lease.ID] = asked
 
 		return renewalOwned
@@ -401,8 +415,17 @@ func (l *Listener) renewed(lease *alloc.Lease, err error, asked time.Time) renew
 	// successful query and this check — is real but not schedulable from a test.
 	// The ordering costs nothing and the alternative is a known-wrong precedence.
 	if errors.Is(err, alloc.ErrFenced) || errors.Is(err, alloc.ErrLeaseNotFound) {
-		l.log.Warn("lost an escrowed lease; no longer advertising it",
-			"tier", l.tier, "lease", lease.ID, "error", err)
+		l.silence.answered = true
+
+		if launched {
+			l.silence.lost++
+
+			l.log.Warn("lost a running job's lease; its machine is left alone, and its completion or its node "+
+				"settles what the lease still holds", "tier", l.tier, "lease", lease.ID, "error", err)
+		} else {
+			l.log.Warn("lost an escrowed lease; no longer advertising it",
+				"tier", l.tier, "lease", lease.ID, "error", err)
+		}
 
 		delete(l.confirmed, lease.ID)
 
@@ -431,7 +454,23 @@ func (l *Listener) renewed(lease *alloc.Lease, err error, asked time.Time) renew
 		l.confirmed[lease.ID] = time.Now()
 	}
 
+	// A force under way answers, and says no: that is no silence, however lately the lease
+	// was renewed.
+	if launched && errors.Is(err, alloc.ErrForceRelease) {
+		l.silence.answered = true
+	}
+
 	if seen && time.Since(last) > l.alloc.LeaseTTL() {
+		// SILENCE NEVER GIVES UP A RUNNING JOB'S LEASE. It is asked for again at the next
+		// pass, and renewed if nothing reaped it meanwhile.
+		if launched {
+			if !errors.Is(err, alloc.ErrForceRelease) {
+				l.silence.kept(last, err)
+			}
+
+			return renewalUnknown
+		}
+
 		l.log.Error("could not renew an escrowed lease for longer than its TTL; it is no "+
 			"longer being advertised, because the reaper may already have reclaimed it",
 			"tier", l.tier, "lease", lease.ID, "since", time.Since(last).Round(time.Second),
@@ -446,4 +485,64 @@ func (l *Listener) renewed(lease *alloc.Lease, err error, asked time.Time) renew
 		"tier", l.tier, "lease", lease.ID, "error", err)
 
 	return renewalUnknown
+}
+
+// ledgerSilence is what one tier's heartbeats say of a ledger that has not renewed its
+// running jobs' leases for longer than a lease lasts. Guarded by the listener's mutex.
+type ledgerSilence struct {
+	// since is the oldest renewal a silence began after, zero while there is none.
+	since time.Time
+
+	// How many running jobs' leases the ledger said were lost, since the silence began or in
+	// the pass under way: a ledger can come back a batch at a time.
+	lost int
+
+	// What the pass under way found: the running jobs kept past their TTL with the oldest
+	// renewal among them and why, whether the ledger answered for any lease, and how many
+	// running ones it renewed.
+	overdue  int
+	oldest   time.Time
+	err      error
+	answered bool
+	renewed  int
+}
+
+func (s *ledgerSilence) begin() {
+	next := ledgerSilence{since: s.since}
+	if !s.since.IsZero() {
+		next.lost = s.lost
+	}
+
+	*s = next
+}
+
+func (s *ledgerSilence) kept(last time.Time, err error) {
+	s.overdue++
+
+	if s.oldest.IsZero() || last.Before(s.oldest) {
+		s.oldest, s.err = last, err
+	}
+}
+
+// saySilence says once that the ledger has been silent for longer than a running job's
+// lease lasts, and once that it is back: without it the jobs run on and nothing says that
+// nobody could renew them.
+func (l *Listener) saySilence() {
+	s := &l.silence
+
+	switch {
+	case s.since.IsZero() && s.overdue > 0:
+		s.since = s.oldest
+
+		l.timings.ledgerSilent(l.tier)
+		l.log.Error("the ledger has not renewed this tier's running jobs for longer than a lease lasts; "+
+			"their machines are left running and every lease is asked for again",
+			"tier", l.tier, "silent", time.Since(s.since).Round(time.Second), "running", s.overdue, "error", s.err)
+	case !s.since.IsZero() && s.answered && s.overdue == 0:
+		l.log.Info("the ledger answers again; a lease that expired meanwhile stays charged until its job's "+
+			"completion or its node settles it",
+			"tier", l.tier, "silent", time.Since(s.since).Round(time.Second), "renewed", s.renewed, "expired", s.lost)
+
+		s.since = time.Time{}
+	}
 }

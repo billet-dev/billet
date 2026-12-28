@@ -372,11 +372,11 @@ func TestACallWaitingBehindACutWriteIsNotWritten(t *testing.T) {
 	var asked atomic.Bool
 
 	go func() {
-		second <- c.CallIf(ctx, func() bool {
+		second <- c.CallIf(ctx, while(func() bool {
 			asked.Store(true)
 
 			return true
-		}, "S1", "Input.insertText", map[string]any{"text": "late"}, nil)
+		}), "S1", "Input.insertText", map[string]any{"text": "late"}, nil)
 	}()
 
 	// ITS WAIT FOR A REPLY IS THERE once it found the connection open, before it waits for its turn.
@@ -580,7 +580,7 @@ func TestACommandIsWrittenOnlyIfItsCheckHoldsInTheWritersTurn(t *testing.T) {
 
 	f := newFakeChrome(t)
 
-	if err := f.conn.CallIf(t.Context(), func() bool { return false }, "S1", "Input.insertText",
+	if err := f.conn.CallIf(t.Context(), while(func() bool { return false }), "S1", "Input.insertText",
 		map[string]any{"text": "stale"}, nil); !errors.Is(err, errCDPNotSent) {
 		t.Fatalf("CallIf with a failed check = %v, want errCDPNotSent", err)
 	}
@@ -588,7 +588,7 @@ func TestACommandIsWrittenOnlyIfItsCheckHoldsInTheWritersTurn(t *testing.T) {
 	done := make(chan error, 1)
 
 	go func() {
-		done <- f.conn.CallIf(t.Context(), func() bool { return true }, "S1", "Input.insertText",
+		done <- f.conn.CallIf(t.Context(), while(func() bool { return true }), "S1", "Input.insertText",
 			map[string]any{"text": "fresh"}, nil)
 	}()
 

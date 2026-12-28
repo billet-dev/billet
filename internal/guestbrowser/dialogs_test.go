@@ -29,6 +29,26 @@ func toldDialogTo(t *testing.T, v *viewer) string {
 	}
 }
 
+// askedOf is the number of the question of kind v was told, which its answer names.
+func askedOf(t *testing.T, v *viewer, kind string) int {
+	t.Helper()
+
+	told := toldDialogTo(t, v)
+
+	var msg struct {
+		Dialog struct {
+			ID   int    `json:"id"`
+			Type string `json:"type"`
+		} `json:"dialog"`
+	}
+
+	if err := json.Unmarshal([]byte(told), &msg); err != nil || msg.Dialog.Type != kind {
+		t.Fatalf("the viewer was told %q, %v, want a question of kind %s", told, err, kind)
+	}
+
+	return msg.Dialog.ID
+}
+
 const noDialog = `{"dialog":null}`
 
 // A PAGE'S DIALOG IS TOLD TO EVERY VIEWER AND ANSWERED BY THE ONE HOLDING INPUT (#2452), and only
@@ -122,8 +142,8 @@ func TestAPagesDialogIsToldAndAnsweredByTheInputHolderAlone(t *testing.T) {
 		answer(holder, "T1", 2, true, "")
 		h.choose(holder, "T1")
 
-		if got := toldDialogTo(t, watching); !strings.Contains(got, `"id":2`) {
-			t.Errorf("watching it again a viewer was told %q, want its dialog", got)
+		if got := toldDialogTo(t, watching); !strings.Contains(got, `"id":3`) {
+			t.Errorf("watching it again a viewer was told %q, want its dialog under another number", got)
 		}
 
 		h.removePage("S1", "")
@@ -574,9 +594,7 @@ func TestNothingOvertakesAnEndNotSent(t *testing.T) {
 
 		holder, _ := h.join(true)
 
-		h.mu.Lock()
-		h.castLocked("S1")
-		h.mu.Unlock()
+		casts(h, "S1")
 		show(t, t.Context(), h, "S1")
 
 		mouse := func(kind, button string) {
@@ -641,9 +659,7 @@ func TestABeginningThePageNeverHadEndsTheOneBeforeIt(t *testing.T) {
 
 		holder, _ := h.join(true)
 
-		h.mu.Lock()
-		h.castLocked("S1")
-		h.mu.Unlock()
+		casts(h, "S1")
 		show(t, t.Context(), h, "S1")
 
 		const touchEvent = "Input.dispatchTouchEvent"
@@ -734,7 +750,7 @@ type paramsCaller struct {
 	before func()
 }
 
-func (f *paramsCaller) CallIf(ctx context.Context, still func() bool, session, method string, params, result any) error {
+func (f *paramsCaller) CallIf(ctx context.Context, w *commit, session, method string, params, result any) error {
 	if f.before != nil {
 		f.before()
 	}
@@ -743,7 +759,7 @@ func (f *paramsCaller) CallIf(ctx context.Context, still func() bool, session, m
 		return ctx.Err()
 	}
 
-	if err := f.fakeCaller.CallIf(ctx, still, session, method, params, result); err != nil {
+	if err := f.fakeCaller.CallIf(ctx, w, session, method, params, result); err != nil {
 		return err
 	}
 
@@ -763,8 +779,8 @@ func (f *paramsCaller) CallIf(ctx context.Context, still func() bool, session, m
 // dialog until the dialog closes.
 type heldCaller struct{ fakeCaller }
 
-func (f *heldCaller) CallIf(ctx context.Context, still func() bool, session, method string, params, result any) error {
-	if err := f.fakeCaller.CallIf(ctx, still, session, method, params, result); err != nil {
+func (f *heldCaller) CallIf(ctx context.Context, w *commit, session, method string, params, result any) error {
+	if err := f.fakeCaller.CallIf(ctx, w, session, method, params, result); err != nil {
 		return err
 	}
 

@@ -257,12 +257,18 @@ func TestTheEngineHearsASignInSessionGo(t *testing.T) {
 
 	// AS IT IS READ, with no events loop running at all.
 	b.watchCommits(t.Context())
+	f.write(t, `{"method":"Target.detachedFromTarget","params":{"sessionId":"S2","targetId":"T2"}}`)
 	f.write(t, `{"method":"Target.detachedFromTarget","params":{"sessionId":"J1","targetId":"T1"}}`)
 
 	for deadline := time.Now().Add(10 * time.Second); len(b.hub.signInPages(false)) == 0; time.Sleep(5 * time.Millisecond) {
 		if time.Now().After(deadline) {
 			t.Fatal("a page whose sign-in session went is not joined again")
 		}
+	}
+
+	// SO IS A PAGE'S OWN, though its sign-ins are not yet known.
+	if s, _, _ := b.hub.ownSignIns("S2", "T2"); !s.gone {
+		t.Error("a page whose session went before its sign-ins were known is taken for one there still")
 	}
 }
 
@@ -276,7 +282,7 @@ func TestARestoredDocumentShowsNoSignIn(t *testing.T) {
 			waiting: map[string]chan string{}, info: map[string]targetInfo{}}
 		h.addPage("S1", "T1", "https://a.example/", "")
 		h.signIns["T1"] = &signIns{target: "T1", page: "S1", joined: []string{"J1"}, replying: map[string]int{},
-			asks: []*signIn{{id: 1, main: true, address: "https://a.example/in"}}}
+			asks: []*signIn{{question: question{id: 1}, main: true, address: "https://a.example/in"}}}
 		b.watchCommits(t.Context())
 
 		f.write(t, fmt.Sprintf(`{"method":"Page.frameNavigated","sessionId":"S1","params":{"type":%q,`+
