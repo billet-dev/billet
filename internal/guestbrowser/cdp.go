@@ -89,9 +89,8 @@ type cdpEvent struct {
 	Session string
 	Method  string
 	Params  json.RawMessage
-	// Doc is what the engine stamped the event with as it was read: for a screencast
-	// frame, the document its page was then.
-	Doc uint64
+	// Frame is what the engine stamped the event with as it was read, if it is a screencast's frame.
+	Frame frameStamp
 	// Armed is a network event read once its launch's record was armed (#1587), so one read
 	// before it (the verification page's, queued) is never counted, whenever it is handled.
 	Armed bool

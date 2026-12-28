@@ -241,6 +241,8 @@ jobs:
     # annotation and no log to read. The button simply stops working, and the last
     # person to press it is whoever finds out.
     permissions:
+      # The withdrawal's job alone uses it, and GitHub refuses the dispatch without it.
+      actions: read
       attestations: read
       contents: write
       id-token: write
@@ -265,6 +267,10 @@ jobs:
   # is real and documented rather than hidden: `@v0` gets fixes without an edit
   # and can change under a consumer; a commit SHA cannot change and gets nothing.
   # Both are supported; neither is called the safe one.
+  #
+  # ONLY TO THE RELEASE THE STABLE CHANNEL NAMES NOW, read in this job each time it runs:
+  # one run again after its release was withdrawn, or after the next one was cut, would
+  # otherwise take every `@v0` consumer back to it.
   advance-major:
     name: Advance the moving major tag
     needs: [cut, release]
@@ -277,8 +283,12 @@ jobs:
         with:
           fetch-depth: 0
 
+      - name: Install cosign
+        uses: sigstore/cosign-installer@v3
+
       - name: Point the major tag at the accepted release
         env:
+          GH_TOKEN: ${{ github.token }}
           TAG: ${{ needs.cut.outputs.tag }}
         run: |
           set -euo pipefail
@@ -294,6 +304,12 @@ jobs:
               ;;
           esac
           major="${TAG%%.*}"
+
+          named=$(scripts/mark-latest-release.sh)
+          if [[ "${named}" != "${TAG}" ]]; then
+            echo "The stable channel names ${named}, not ${TAG}, so \`${major}\` stays where it is." | tee -a "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
 
           # THE COMMIT THE RELEASE WAS BUILT FROM, resolved through the tag rather
           # than from a branch tip. The minor branch can have moved since the cut —
@@ -332,6 +348,12 @@ jobs:
         with:
           fetch-depth: 0
 
+      # Without it the channel cannot be proved: the next step publishes the exact tag,
+      # leaves the moving one and fails.
+      - name: Install cosign
+        continue-on-error: true
+        uses: sigstore/cosign-installer@v3
+
       - name: Tag the actions of the accepted release
         env:
           RELEASE_TAG: ${{ needs.cut.outputs.tag }}
@@ -340,4 +362,8 @@ jobs:
         run: |
           set -euo pipefail
           git fetch --force origin "refs/tags/${RELEASE_TAG}:refs/tags/${RELEASE_TAG}"
+          # Read here, each time this runs: the release can have been withdrawn since
+          # the major reached it. The exact tag is published whatever this answers.
+          STABLE_RELEASE=$(scripts/mark-latest-release.sh) || STABLE_RELEASE=
+          export STABLE_RELEASE
           scripts/publish-actions-tag.sh | tee -a "$GITHUB_STEP_SUMMARY"

@@ -437,6 +437,8 @@ func TestOnlyTheConfirmationThePreviewPrintedCuts(t *testing.T) {
 			wantWritten: "confirmed=false\n", wantSay: "**Not cut.**"},
 		{name: "a trailing space", confirm: exact + " ", wantStatus: 1,
 			wantWritten: "confirmed=false\n", wantSay: "**Not cut.**"},
+		{name: "a backtick", confirm: "`<img src=x>`", wantStatus: 1,
+			wantWritten: "confirmed=false\n", wantSay: "**Not cut.**"},
 		{name: "two lines", confirm: exact + "\n" + exact, wantStatus: 1},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -463,6 +465,10 @@ func TestOnlyTheConfirmationThePreviewPrintedCuts(t *testing.T) {
 			// but confirmed=true may ever let the cut step run.
 			if written != tc.wantWritten {
 				t.Errorf("GITHUB_OUTPUT = %q, want %q", written, tc.wantWritten)
+			}
+
+			if strings.Contains(report+stderr, "<img") {
+				t.Errorf("what was typed is in the run's own page:\n%s\n%s", report, stderr)
 			}
 
 			if tc.wantSay != "" && !strings.Contains(report, tc.wantSay) {

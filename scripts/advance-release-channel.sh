@@ -19,6 +19,8 @@ set -euo pipefail
 tag=${RELEASE_TAG:?RELEASE_TAG must name the release}
 channel=${BILLET_CHANNEL:-stable}
 branch=release-channel
+here=$(cd "$(dirname "$0")" && pwd)
+bot='41898282+github-actions[bot]@users.noreply.github.com'
 
 semver='^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$'
 if ! [[ $tag =~ $semver ]]; then
@@ -37,12 +39,24 @@ fi
 # COMPARED WITH sort -V AGAINST EVERY EXISTING TAG rather than against the current
 # channel statement: the statement can be missing (the first time this runs) or
 # stale, and neither is a reason to publish a regression.
-newest=$(git tag --list 'v*' --sort=-v:refname | head -n 1)
-if [[ $newest != "$tag" ]]; then
-	printf 'not advancing the %s channel: %s is newer than %s, so this release is a hotfix on an older series\n' \
-		"$channel" "$newest" "$tag"
+#
+# RELEASES ALONE: a prerelease tag is one this never publishes, so it holds nothing back.
+#
+# ORIGIN'S TAGS AS WELL AS THIS CHECKOUT'S, and asked again before each push: a newer release
+# can be cut while this one builds, and naming this one after it would read as that
+# release's withdrawal in every deployment that began it, whatever the channel says now.
+leave_to_newer() {
+	local listed newest
+	listed=$(git ls-remote --tags --refs origin 'v*')
+	newest=$({ git tag --list 'v*' && sed 's#.*refs/tags/##' <<<"$listed"; } |
+		{ grep -E "$semver" || true; } | sort -V | tail -n 1)
+	[[ $newest != "$tag" ]] || return 0
+
+	printf 'not advancing the %s channel: %s is newer than %s. If %s was never published, cut the next release\n' \
+		"$channel" "$newest" "$tag" "$newest"
 	exit 0
-fi
+}
+leave_to_newer
 
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
@@ -52,49 +66,105 @@ trap 'rm -rf "$work"' EXIT
 # actually download; hashing a local copy would vouch for a file nobody else can
 # see, and any difference between the two is exactly the thing worth catching.
 gh release download "$tag" --pattern release-manifest.json --dir "$work"
-
 digest=$(sha256sum "$work/release-manifest.json" | cut -d' ' -f1)
 
-# BUILT AND VALIDATED BY THE SAME PACKAGE THAT READS IT, so a publisher cannot
-# emit a statement its own fleet would refuse — which is otherwise discovered when
-# every deployment stops resolving the channel.
-go run ./scripts/mkchannelstatement \
-	--channel "$channel" \
-	--tag "$tag" \
-	--manifest-sha256 "$digest" \
-	--out "$work/$channel.json"
+# JUDGED AGAIN FROM THE START WHEN THE CHANNEL MOVED meanwhile, never pushed over it. A
+# withdrawal, or its renewal, can move it while this signs, and running the job again would
+# not help: its build stops at the assets this release already has, and the fix would stay
+# off the channel.
+tip=''
+for attempt in 1 2 3 4 5; do
+	leave_to_newer
 
-cosign sign-blob --yes --new-bundle-format \
-	--bundle "$work/$channel.sigstore.json" \
-	"$work/$channel.json"
+	# A WITHDRAWN RELEASE NEVER COMES BACK (#2611). withdraw-release.sh records each one
+	# on the channel's branch; running its release job again would otherwise point every
+	# deployment at it. An origin that cannot be asked is not one with no record.
+	heads=$(git ls-remote --heads origin "refs/heads/$branch")
 
-# THE BRANCH IS ORPHANED AND FAST-FORWARDED. It carries no source, only pointers,
-# so a full history of every channel advance is noise; what matters is that the
-# two files always move together, because a reader that fetched a new statement
-# and an old signature would refuse an authentic channel.
-git config user.name github-actions[bot]
-git config user.email 41898282+github-actions[bot]@users.noreply.github.com
+	# A CHANNEL THAT IS GONE IS FOR A PERSON: with it went the record of what was withdrawn, so
+	# one is made only where somebody says there never was one.
+	if [[ -z $heads && ( -n $tip || ${BILLET_CHANNEL_CREATE:-} != yes ) ]]; then
+		printf 'there is no %s branch, and with it went the record of what was withdrawn; restore it%s, or set BILLET_CHANNEL_CREATE=yes where there never was one\n' \
+			"$branch" "${tip:+ at $tip}" >&2
+		exit 1
+	fi
 
-if git ls-remote --exit-code --heads origin "$branch" >/dev/null 2>&1; then
-	git fetch origin "$branch:$branch"
-	git checkout "$branch"
-else
-	git checkout --orphan "$branch"
-	git rm -rf --cached . >/dev/null 2>&1 || true
-	find . -mindepth 1 -maxdepth 1 -not -name .git -exec rm -rf {} +
-fi
+	after=()
+	if [[ -n $heads ]]; then
+		git fetch --quiet --no-tags origin "+refs/heads/$branch:refs/billet/$branch"
+		tip=$(git rev-parse --verify "refs/billet/$branch^{commit}")
+		listing=$(git ls-tree --name-only "$tip")
+		if [[ $'\n'$listing$'\n' == *$'\n'withdrawn.tsv$'\n'* ]]; then
+			git show "$tip:withdrawn.tsv" >"$work/withdrawn"
+			gone=$(awk -F '\t' -v c="$channel" -v t="$tag" \
+				'$1 == c && $2 == t { found = 1 } END { print found + 0 }' "$work/withdrawn")
+			if [[ $gone != 0 ]]; then
+				printf '%s was withdrawn from the %s channel, which never names it again\n' \
+					"$tag" "$channel" >&2
+				exit 1
+			fi
+		fi
 
-cp "$work/$channel.json" "$channel.json"
-cp "$work/$channel.sigstore.json" "$channel.sigstore.json"
+		# A BRANCH WITH NO STATEMENT IS HALF OF ONE somebody put back, and what it lost with it
+		# is not known, so it is for a person too.
+		if ! grep -qx "$channel.json" <<<"$listing" && [[ ${BILLET_CHANNEL_CREATE:-} != yes ]]; then
+			printf 'the %s branch has no %s.json; restore the branch, or set BILLET_CHANNEL_CREATE=yes where there never was one\n' \
+				"$branch" "$channel" >&2
+			exit 1
+		fi
 
-git add "$channel.json" "$channel.sigstore.json"
+		# NOR DOES IT GO BACK BY ACCIDENT, where the newer release's tag is not on origin.
+		if grep -qx "$channel.json" <<<"$listing"; then
+			git show "$tip:$channel.json" >"$work/current.json"
+			after=(--after "$work/current.json")
+			named=$(jq -er '.tag | strings' "$work/current.json")
+			if [[ $named != "$tag" && $(printf '%s\n%s\n' "$named" "$tag" | sort -V | tail -n 1) == "$named" ]]; then
+				printf 'not advancing the %s channel: it already names %s, which is newer than %s\n' \
+					"$channel" "$named" "$tag"
+				exit 0
+			fi
+		fi
+	fi
 
-if git diff --cached --quiet; then
-	printf 'the %s channel already names %s\n' "$channel" "$tag"
-	exit 0
-fi
+	# BUILT AND VALIDATED BY THE SAME PACKAGE THAT READS IT, so a publisher cannot
+	# emit a statement its own fleet would refuse — which is otherwise discovered when
+	# every deployment stops resolving the channel. SIGNED AGAIN EACH TIME, dated
+	# after whatever it follows.
+	(cd "$here/.." && go run ./scripts/mkchannelstatement \
+		--channel "$channel" \
+		--tag "$tag" \
+		--manifest "$work/release-manifest.json" \
+		${after[@]+"${after[@]}"} \
+		--out "$work/$channel.json")
 
-git commit -m "$channel -> $tag"
-git push origin "HEAD:$branch"
+	cosign sign-blob --yes --new-bundle-format \
+		--bundle "$work/$channel.sigstore.json" \
+		"$work/$channel.json"
 
-printf 'the %s channel now names %s (manifest %s)\n' "$channel" "$tag" "$digest"
+	# THE BRANCH IS ORPHANED AND FAST-FORWARDED. It carries no source, only pointers, and
+	# the two files always move together, because a reader that fetched a new statement
+	# and an old signature would refuse an authentic channel. Made without a checkout.
+	export GIT_INDEX_FILE="$work/index"
+	if [[ -n $tip ]]; then git read-tree "$tip"; else git read-tree --empty; fi
+	for file in "$channel.json" "$channel.sigstore.json"; do
+		blob=$(git hash-object -w --no-filters "$work/$file")
+		git update-index --add --cacheinfo "100644,$blob,$file"
+	done
+	tree=$(git write-tree)
+	commit=$(printf '%s -> %s\n' "$channel" "$tag" |
+		git -c user.name='github-actions[bot]' -c user.email="$bot" commit-tree "$tree" ${tip:+-p "$tip"})
+	unset GIT_INDEX_FILE
+
+	# ONLY ONTO WHAT WAS JUDGED. No commit named means the branch must not exist, so one
+	# that was deleted is not made again without its record of withdrawals.
+	if git push --quiet --force-with-lease="refs/heads/$branch:$tip" origin "$commit:refs/heads/$branch"; then
+		printf 'the %s channel now names %s (manifest %s)\n' "$channel" "$tag" "$digest"
+		exit 0
+	fi
+
+	printf 'the %s channel could not be moved (attempt %d of 5)\n' "$channel" "$attempt" >&2
+done
+
+printf '%s is published, but the %s channel does not name it. Running this job again cannot finish that, because its build stops at the assets the release already has: cut the next release\n' \
+	"$tag" "$channel" >&2
+exit 1

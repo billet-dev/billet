@@ -318,6 +318,11 @@ changelog:
 release:
   draft: false
   prerelease: auto
+  # NEVER THE LATEST BY BEING PUBLISHED. install.sh takes GitHub's latest when it cannot read
+  # the channel, and a release published late, a hotfix on an older series or one withdrawn
+  # before its build ended is not that. mark-latest-release.sh marks the one the channel
+  # names, once it does.
+  make_latest: false
   # THE MANIFEST AND ITS SIGNATURE TRAVEL WITH THE RELEASE. `signs` above produced
   # them into dist/; these globs are what actually uploads them, and without both
   # entries a deployment following a channel finds a pointer to a release with

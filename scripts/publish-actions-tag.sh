@@ -8,6 +8,8 @@
 #   RELEASE_TAG      the published release, vX.Y.Z, present in this clone
 #   ACTIONS_REMOTE   the remote to publish to; origin by default
 #   GITHUB_REPOSITORY, GH_TOKEN   the repository whose tag rules are read
+#   STABLE_RELEASE   the release the signed stable channel names now, or empty
+#                    where that could not be read
 #
 # actions/vX.Y.Z NEVER MOVES. A run that finds it holding the same tree has
 # nothing to do, and one that finds another tree fails. The commit is made of
@@ -18,8 +20,9 @@
 # rule on refs/tags/actions/v*.*.* that refuses a move and a delete. These tags
 # have no GitHub release, so release immutability does not cover them.
 #
-# actions/vN FOLLOWS vN: it moves only while the remote's vN is this release, so
-# running an old release's job again never takes consumers back.
+# actions/vN FOLLOWS vN AND THE STABLE CHANNEL: it moves only while the remote's
+# vN is this release and the channel names it too, so running an old release's
+# job again never takes consumers back, nor to one withdrawn after vN reached it.
 #
 # THE SLASH IS FOR DEPENDABOT, which keeps a commit pinned as "# actions/v0.92.0"
 # current and never one pinned as "# actions-v0.92.0" (its version parser takes a
@@ -31,6 +34,7 @@ set -euo pipefail
 
 tag=${RELEASE_TAG:?RELEASE_TAG must name the release tag}
 remote=${ACTIONS_REMOTE:-origin}
+stable=${STABLE_RELEASE?STABLE_RELEASE must hold the release the stable channel names, or nothing}
 repository=${GITHUB_REPOSITORY:?GITHUB_REPOSITORY must name the repository whose tag rules are read}
 semver='^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$'
 
@@ -143,8 +147,15 @@ else
 	echo "$exact is already published at $commit"
 fi
 
+[ -n "$stable" ] || fail "the release the stable channel names could not be read, so $moving stays where it is; $exact is published"
+
 if [ "$(remote_ref "$major")" != "$release" ]; then
 	echo "$major is not $tag, so $moving stays where it is"
+	exit 0
+fi
+
+if [ "$stable" != "$tag" ]; then
+	echo "The stable channel names $stable, not $tag, so $moving stays where it is"
 	exit 0
 fi
 

@@ -98,11 +98,11 @@ func TestAChangeOfHolderWaitsForTheWriteBegun(t *testing.T) {
 			h.addPage("S1", "T1", "", "")
 
 			v, _ := h.join(true)
-			await(t, "the page to be cast", func() bool {
+			await(t, "the page to be brought forward", func() bool {
 				h.mu.Lock()
 				defer h.mu.Unlock()
 
-				return h.casting == "S1"
+				return h.casting == "S1" && h.lastCast == "S1"
 			})
 			show(t, ctx, h, "S1")
 
