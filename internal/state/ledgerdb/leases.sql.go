@@ -145,7 +145,8 @@ SELECT CAST((SELECT COUNT(*) FROM leases l
        CAST((SELECT COUNT(*) FROM leases l LEFT JOIN pool_runners p ON p.lease_id = l.id
               WHERE l.tier = $1 AND l.phase NOT IN ('done','failed') AND l.phase <> 'capacity'
                 AND l.deregistered = 0 AND CAST($2 AS BIGINT) <> 0
-                AND l.scale_set_id <> 0 AND l.scale_set_id <> $2
+                AND ((l.scale_set_id <> 0 AND l.scale_set_id <> $2)
+                     OR (CAST($3 AS TEXT) <> '' AND l.github_target <> '' AND LOWER(l.github_target) <> $3))
                 AND NOT (COALESCE(p.status, '') = 'retiring'
                          AND (p.actual_request_id = 0
                               OR EXISTS (SELECT 1 FROM job_history h WHERE h.lease_id = l.id AND h.result <> ''))))
@@ -193,11 +194,13 @@ type CountActiveRunnersAtRow struct {
 // job, so it is not subtracted.
 //
 // AND, AFTER A RUNS_ON SWAP (#2376), BY THE LISTENER'S SCALE SET: elsewhere, how many of the tier's
-// leases the node plane recorded to a set other than the one the listener serves now, which take
+// leases the node plane recorded to a set other than the one the listener serves now, by its number
+// or by its GitHub target, whose sets have numbers of their own (#2666), which take
 // none of its set's work (never one being retired as above, so none is counted twice); borrowed,
 // how many other tiers' leases it recorded to this set, which GitHub routes this set's work to and
 // whose running jobs its count of this set holds, the owner compared as the cover compares it. A
-// lease whose set is not recorded is its own tier's, as before, and a listener naming no set
+// lease whose set is not recorded is its own tier's, unless its owner is recorded and is another's,
+// and a listener naming no set
 // (0) counts neither. Borrowed is another tier's, whose closes move that tier's release generation
 // and not this one's, so only a purchase may read it, never the count a drain trusts.
 func (q *Queries) CountActiveRunnersAt(ctx context.Context, arg CountActiveRunnersAtParams) (CountActiveRunnersAtRow, error) {

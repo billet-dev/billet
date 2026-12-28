@@ -759,6 +759,15 @@ func (l *Listener) retirePoolMember(ctx context.Context, member alloc.PoolRunner
 	if errors.Is(err, alloc.ErrLeaseNotFound) {
 		lease = nil
 	}
+	if lease != nil && member.GitHubTarget == "" {
+		if member, err = l.fillMemberTarget(ctx, member); err != nil {
+			l.log.Error("could not tell which GitHub target a retiring pool member is registered on; its "+
+				"retirement is retried", "tier", l.tier, "runner", member.RunnerName, "lease", member.LeaseID,
+				"error", err)
+
+			return
+		}
+	}
 	// ONLY THE TARGET IT IS REGISTERED ON can say it runs no job; another answers that it has no such
 	// runner, which would be taken for its withdrawal. One whose lease is
 	// over holds nothing, and only its row is left to forget.
@@ -851,6 +860,21 @@ func (l *Listener) retirePoolMember(ctx context.Context, member alloc.PoolRunner
 	}
 	l.dropPoolMember(member)
 	l.forgetRetired(member.LeaseID)
+}
+
+// fillMemberTarget records on a member's row the target its lease has and it lacks, as a recovery
+// that could not finish leaves it, so that its withdrawal asks there and never this tier's own
+// target, which would answer that there is no such runner.
+func (l *Listener) fillMemberTarget(ctx context.Context, member alloc.PoolRunner) (alloc.PoolRunner, error) {
+	reg, err := l.alloc.LeaseRegistration(ctx, member.LeaseID)
+	if err != nil || reg.Owner == "" {
+		return member, err
+	}
+
+	member.GitHubTarget = reg.Owner
+
+	return member, l.alloc.RegisterPoolRunner(ctx, alloc.PoolRunner{LeaseID: member.LeaseID, Tier: member.Tier,
+		LaunchRequestID: member.LaunchRequestID, RunnerName: member.RunnerName, GitHubTarget: reg.Owner})
 }
 
 // forgetRetired drops what is kept of a lease between the tries of its member's retirement.
