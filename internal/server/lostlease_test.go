@@ -285,12 +285,15 @@ func TestASilentLedgerDoesNotKeepAFailedLaunchsLease(t *testing.T) {
 		silent, cancel := context.WithCancel(t.Context())
 		cancel()
 
+		// THE LOOKUP HAS A BUDGET OF ITS OWN, spent before the ledger answers it.
+		f.l.releaseGrace = -time.Second
+
 		if started, err := f.l.launchSettled(silent, f.lease, dispatch.Job{RequestID: 7},
 			errors.New("the node could not start it")); started || err != nil {
 			t.Fatalf("the failed launch = %v, %v", started, err)
 		}
 
-		if !f.held() {
+		if !f.held() || f.said("could not be resolved") != 1 {
 			t.Fatal("the launch was settled, so nothing below is about one that could not be")
 		}
 
