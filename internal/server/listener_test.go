@@ -3939,6 +3939,9 @@ type fakeSession struct {
 	// inspect the deadline the close was given.
 	onClose func(ctx context.Context) error
 	stats   *Statistics
+	// heldSince is when the poll GitHub may hold was sent, each poll's own start unless onPollCtx
+	// sets it, as the client's retry does.
+	heldSince time.Time
 	// acquired records every request id the listener asked GitHub to claim, so a
 	// test can assert WHICH class of message drove the acquisition. polled counts
 	// GetMessage calls, which is how a test tells "refused before starting" from
@@ -3967,6 +3970,7 @@ func (f *fakeSession) GetMessage(ctx context.Context, _ int64, maxCapacity int) 
 	f.acquiredMu.Lock()
 	f.polled++
 	f.acquiredMu.Unlock()
+	f.heldSince = time.Now()
 
 	if f.onPoll != nil {
 		f.onPoll(maxCapacity)
@@ -4010,6 +4014,8 @@ func (f *fakeSession) GetMessage(ctx context.Context, _ int64, maxCapacity int) 
 }
 
 func (f *fakeSession) Statistics() *Statistics { return f.stats }
+
+func (f *fakeSession) PollHeldSince() time.Time { return f.heldSince }
 
 func (f *fakeSession) DeleteMessage(_ context.Context, id int64) error {
 	if f.onDelete != nil {

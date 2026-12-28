@@ -55,6 +55,9 @@ const (
 	gapInspectWithin = 20 * time.Second
 	// gapStartedKept bounds the job runners looked at for one that listens.
 	gapStartedKept = 20
+	// gapPollHeld is the longest GitHub is taken to hold a poll: it held 1,464 with nothing to say
+	// for 50 or 51 s each (2026-12-26, at capacity 3 to 5), and one out for longer it did not get.
+	gapPollHeld = 55 * time.Second
 	// gapFillSays is how often a target fill gives no turn is spoken of.
 	gapFillSays = time.Hour
 )
@@ -63,8 +66,8 @@ const (
 type ClosedSession struct {
 	Tier       string
 	ScaleSetID int64
-	// ClosedAt is read before the close was asked for, so a gap counted from it is never
-	// shorter than the real one. ZERO WHERE NO CLOSE WAS PROVED, which proves no gap short.
+	// ClosedAt is until when GitHub is taken to have had a poll (notePolled), which is before the
+	// close was asked for. ZERO WHERE NO CLOSE WAS PROVED, which proves no gap short.
 	ClosedAt time.Time
 	// Owed is a stop that came before its own start's gap was answered: the target's jobs may
 	// still be waiting, however short the next gap is.
@@ -1270,17 +1273,60 @@ func (l *Listener) noteOpened() {
 		inspector = journaledInspector{RunnerInspector: inspector, a: l.alloc}
 	}
 
-	l.gap.sessionOpened(l.tier, l.scaleSetID, time.Now(), l.wakeLoop, inspector)
+	now := time.Now()
+	l.polled = polledAt{answered: now, until: now}
+	l.gap.sessionOpened(l.tier, l.scaleSetID, now, l.wakeLoop, inspector)
 }
 
-// noteClosed hands on what a handoff that asked for its session's close at leaves the next start.
+// PollHolder is a Session that says when the request GitHub may be holding for its last poll was
+// sent: zero once the client has retried it, since nothing says GitHub had a poll after that.
+type PollHolder interface {
+	PollHeldSince() time.Time
+}
+
+// polledAt is what a listener knows of its polls, on the loop's goroutine alone: when GitHub last
+// answered one, or the first session opened, and until when it is taken to have had one.
+type polledAt struct{ answered, until time.Time }
+
+// notePolled records a poll that ended at ended with err.
+//
+// AN UNANSWERED POLL COUNTS ONLY WHERE GITHUB COULD STILL HOLD IT: cancelled, in its first request,
+// for no longer than GitHub holds one, and sent before the silence ahead of it was a gap itself. AND
+// NEVER MORE THAN gapPollHeld PAST THE LAST ANSWER, since nothing says that request arrived: that is
+// the most a gap may wrongly be proved short by, whatever came before the request. Counting none would
+// make a long gap of nearly every restart, and each starts a runner.
+func (l *Listener) notePolled(session Session, ended time.Time, err error) {
+	if err == nil || errors.Is(err, ErrNoMessage) {
+		l.polled = polledAt{answered: ended, until: ended}
+
+		return
+	}
+
+	holder, ok := session.(PollHolder)
+	if !ok || !errors.Is(err, context.Canceled) {
+		return
+	}
+
+	// No time is a poll out for longer than any.
+	since := holder.PollHeldSince()
+	if ended.Sub(since) <= gapPollHeld && since.Sub(l.polled.answered) < sessionGapProved {
+		l.polled.until = l.polled.answered.Add(min(ended.Sub(l.polled.answered), gapPollHeld))
+	}
+}
+
+// noteClosed hands on what a handoff that asked for its session's close leaves the next start.
+//
+// DATED FROM WHEN GITHUB LAST HAD A POLL, not from the close: a stop during an outage closes a session
+// GitHub has heard nothing on for as long as it lasted (#2713).
+//
 // WHATEVER BECAME OF THE CLOSE, since the recovery's runners are there to retire either way, but
 // nothing from a controller already replaced, whose successor has its own account.
-func (l *Listener) noteClosed(outcome string, at time.Time) {
+func (l *Listener) noteClosed(outcome string) {
 	if l.gapClosed == nil || l.fenced() {
 		return
 	}
 
+	at := l.polled.until
 	if outcome != handoffSessionClosed {
 		at = time.Time{}
 	}
