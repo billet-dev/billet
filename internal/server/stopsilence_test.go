@@ -69,7 +69,9 @@ func TestAStopInTheMiddleOfAnOutageIsALongGap(t *testing.T) {
 					if retried {
 						want = 50 * time.Second
 					}
-					if got := time.Since(c.ClosedAt); got != want || c.Owed {
+					// ROUNDED: on a Mac SQLite waits for a lock with time.Sleep, a microsecond at a
+					// time, and inside the bubble that moves the clock.
+					if got := time.Since(c.ClosedAt).Round(time.Millisecond); got != want || c.Owed {
 						t.Errorf("recorded %+v, closed %s ago; want %s and nothing owed", c, got, want)
 					}
 				}
