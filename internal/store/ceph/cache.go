@@ -1968,11 +1968,15 @@ const halfRemovedBudget = 10 * time.Minute
 // openableRecheck is how long finishHalfRemoved waits before asking `rbd info`
 // again about a cache image it found openable. Each ask is an rbd process, and on
 // the reference deployment on 2026-10-12 a pass asked about each of 1,395 live
-// generations every ninety seconds. An image whose removal is cut short after an
-// openable sighting becomes eligible for its first unopenable sighting this much
-// later, then waits for the pass that reaches it, then for the second sighting
-// halfRemovedRecheck after the first.
-const openableRecheck = halfRemovedRecheck
+// generations every ninety seconds; every fifteen minutes, a pool of 5,000 still
+// cost 9,960 of them in twenty-five (#2709, a throwaway cluster, 2026-12-28).
+//
+// HOURS, SINCE ALMOST NOTHING CUTS A REMOVAL SHORT ANY MORE: cache images are moved
+// to the trash, which finishes its own. An image whose removal is cut short after an
+// openable sighting keeps its space for up to this much longer, then waits for the
+// pass that reaches it, then for the second sighting halfRemovedRecheck after the
+// first. One not openable when it was last asked about never waits this long.
+const openableRecheck = 6 * time.Hour
 
 // trashHeldRecheck is how long PurgeTrash leaves a trash entry a copy-on-write
 // child held before asking again when this client has removed no cache image

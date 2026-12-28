@@ -203,6 +203,47 @@ func TestAnOpenableImageIsAskedAboutAgainOnlyAfterTheRecheck(t *testing.T) {
 	}
 }
 
+// A POOL WHERE NOTHING CHANGES IS ASKED ABOUT ONCE IN SIX HOURS (#2709), however often it is purged:
+// each ask is an rbd process, so asking every fifteen minutes grew with the cache's size alone. An
+// image cut short that was never found openable is still finished in the usual two sightings.
+func TestPurgesOfAnUnchangedPoolAskAboutEachImageOnce(t *testing.T) {
+	t.Parallel()
+
+	c, f, clock, images := halfRemovedFixture(t, func(f *cacheFake) runner { return f.run })
+	for _, image := range images[1:] {
+		f.images[image] = true
+	}
+
+	f.halfRemoved[images[0]] = true
+	began := *clock
+
+	for clock.Sub(began) < 6*time.Hour {
+		if _, err := c.PurgeTrash(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+
+		if clock.Sub(began) >= halfRemovedRecheck+2*time.Minute && f.halfRemoved[images[0]] {
+			t.Fatalf("a removal cut short was not finished %s after its first sighting", clock.Sub(began))
+		}
+
+		*clock = clock.Add(90 * time.Second)
+	}
+
+	for _, image := range images[1:] {
+		if got := f.countCalls("info", image); got != 1 {
+			t.Errorf("%s was asked about %d times in six hours of purges, want once", image, got)
+		}
+	}
+
+	if _, err := c.PurgeTrash(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+
+	if got := f.countCalls("info", images[1]); got != 2 {
+		t.Errorf("%s was asked about %d times once six hours had passed, want twice", images[1], got)
+	}
+}
+
 // THE REMOVAL COUNT IS READ BEFORE THE ASK, so a generation removed while a
 // `trash rm` is in flight makes the entry due on the next pass rather than an hour
 // later.
