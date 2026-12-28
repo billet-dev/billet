@@ -716,7 +716,7 @@ func (h *hub) answerSignIn(ctx context.Context, v *viewer, a dialogAnswer) bool 
 			h.mu.Lock()
 			defer h.mu.Unlock()
 
-			if !h.holdsLocked(v) || !h.asksLocked(s, ask) {
+			if !h.holdsLocked(v) || !h.asksLocked(s, ask) || !h.askedStillLocked(&ask.question, a.ID) {
 				return false
 			}
 
@@ -739,7 +739,7 @@ func (h *hub) answerSignIn(ctx context.Context, v *viewer, a dialogAnswer) bool 
 		}
 	case *a.Accept:
 		h.mu.Unlock()
-		h.reloadSignedIn(ctx, p.session, s, ask, given(v, ask, a))
+		h.reloadSignedIn(ctx, p.session, s, ask, a.ID, given(v, ask, a))
 	default:
 		h.askedLocked(s, ask)
 		h.mu.Unlock()
@@ -756,9 +756,11 @@ func given(v *viewer, ask *signIn, a dialogAnswer) *credential {
 // signInNotDelivered says so, and names neither the site nor what a person typed.
 func (h *hub) signInNotDelivered() { h.log.Info("a sign-in's answer was not delivered") }
 
-// reloadSignedIn loads the 401 page ask was asked over again, in session, and has given for the
-// challenge that makes. THAT PAGE ALONE IS RELOADED, never one that took its place.
-func (h *hub) reloadSignedIn(ctx context.Context, session string, s *signIns, ask *signIn, given *credential) {
+// reloadSignedIn loads the 401 page ask was asked over again, in session, and has given, the answer to
+// it as it was shown under id, for the challenge that makes. THAT PAGE ALONE IS RELOADED, never one that took its place.
+func (h *hub) reloadSignedIn(ctx context.Context, session string, s *signIns, ask *signIn, id uint64,
+	given *credential,
+) {
 	forget := func() {
 		h.mu.Lock()
 		defer h.mu.Unlock()
@@ -780,7 +782,7 @@ func (h *hub) reloadSignedIn(ctx context.Context, session string, s *signIns, as
 		if given.spent || !slices.ContainsFunc(h.pages, func(q livePage) bool {
 			// A PAGE COMMITTED BEFORE IT WAS LISTED has no document named: Chrome's own check decides.
 			return q.session == session && (q.loader == ask.loader || q.loader == "")
-		}) || !h.holdsLocked(given.by) || !h.asksLocked(s, ask) {
+		}) || !h.holdsLocked(given.by) || !h.asksLocked(s, ask) || !h.askedStillLocked(&ask.question, id) {
 			return false
 		}
 

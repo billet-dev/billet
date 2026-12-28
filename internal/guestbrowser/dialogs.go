@@ -158,6 +158,11 @@ func (h *hub) askingLocked() *question {
 	return nil
 }
 
+// askedStillLocked says whether q is what is asked now, and as it was shown under id.
+func (h *hub) askedStillLocked(q *question, id uint64) bool {
+	return h.askingLocked() == q && q.id == id
+}
+
 // tellDialogLocked tells every viewer the watched page's dialog, if that is not what they were last
 // told.
 func (h *hub) tellDialogLocked() {

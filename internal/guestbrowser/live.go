@@ -288,7 +288,7 @@ type hub struct {
 	joined   uint64
 	selected string
 	casting  string
-	// lastCast is the page cast last, none being cast since perhaps.
+	// lastCast is the page brought forward last, whether or not it is cast.
 	lastCast string
 	last     []byte
 	world    int64
@@ -392,19 +392,15 @@ func (h *hub) castLocked(session string) {
 	h.casting = session
 	h.forgetDocumentLocked()
 
-	if session != "" && session != h.lastCast {
-		if i := slices.IndexFunc(h.pages, func(p livePage) bool { return p.session == h.lastCast }); i >= 0 {
+	// A CAST STARTED IS NO COMMIT: its first frame is taken as it is read (#2155).
+	if i := slices.IndexFunc(h.pages, func(p livePage) bool { return p.session == session }); i >= 0 {
+		// A HELD FRAME IS NOT ITS FIRST: one shown already, or still waiting to be, may be of the document
+		// before, and nothing may take it for this cast's.
+		if h.pages[i].hold == holdSecond {
 			h.docs++
 			h.pages[i].doc = h.docs
 		}
 
-		h.lastCast = session
-	}
-
-	h.pokeLeft()
-
-	// A CAST STARTED IS NO COMMIT: its first frame is taken as it is read (#2155).
-	if i := slices.IndexFunc(h.pages, func(p livePage) bool { return p.session == session }); i >= 0 {
 		h.pages[i].shown = false
 		h.pages[i].hold = holdNone
 	}
@@ -534,21 +530,7 @@ func (h *hub) run(ctx context.Context) {
 			continue
 		}
 
-		// STILL THE PAGE WANTED AS EACH IS WRITTEN: one chosen since is not kept waiting behind a page
-		// brought in front of it, nor is a page shown that its viewer has left.
-		wanted := while(func() bool { return h.wants(want) })
-
-		// IN FRONT, since a tab behind another draws nothing to cast.
-		if err := callIfBounded(ctx, h.cdp, wanted, want, "Page.bringToFront", nil); errors.Is(err, errCDPNotSent) {
-			h.notCast()
-
-			continue
-		}
-
-		params := map[string]any{"format": "jpeg", "quality": castQuality, "maxWidth": castMaxSide,
-			"maxHeight": castMaxSide, "everyNthFrame": 1}
-
-		err := callIfBounded(ctx, h.cdp, wanted, want, "Page.startScreencast", params)
+		err := h.cast(ctx, want)
 		if errors.Is(err, errCDPNotSent) {
 			h.notCast()
 
@@ -578,14 +560,57 @@ func (h *hub) run(ctx context.Context) {
 	}
 }
 
-// wants says whether session is still the page to watch.
-func (h *hub) wants(session string) bool {
+// cast brings the page session forward and begins its screencast. EACH IS WRITTEN ONLY WHILE IT IS THE
+// PAGE WANTED: one chosen since is not kept waiting behind a page brought in front of it, nor is a page
+// shown that its viewer has left. It answers errCDPNotSent for one wanted no more.
+func (h *hub) cast(ctx context.Context, session string) error {
+	wanted := func() bool {
+		h.mu.Lock()
+		defer h.mu.Unlock()
+
+		p, ok := h.currentLocked()
+
+		return ok && len(h.viewers) > 0 && p.session == session
+	}
+
+	fronted := false
+	front := &commit{still: func() bool {
+		if !wanted() {
+			return false
+		}
+
+		h.leftFor(session)
+
+		return true
+	}, done: func(whole bool) { fronted = whole }}
+
+	// IN FRONT, since a tab behind another draws nothing to cast: one not told to come is not cast. What
+	// Chrome says of it changes nothing.
+	if err := callIfBounded(ctx, h.cdp, front, session, "Page.bringToFront", nil); !fronted {
+		return err
+	}
+
+	return callIfBounded(ctx, h.cdp, while(wanted), session, "Page.startScreencast", map[string]any{"format": "jpeg",
+		"quality": castQuality, "maxWidth": castMaxSide, "maxHeight": castMaxSide, "everyNthFrame": 1})
+}
+
+// leftFor is the page cast last left for session, if that is another: what it was shown as is over. NOT
+// BEFORE session IS BROUGHT FORWARD, since a choice taken back leaves nothing.
+func (h *hub) leftFor(session string) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 
-	p, ok := h.currentLocked()
+	if session == h.lastCast {
+		return
+	}
 
-	return ok && len(h.viewers) > 0 && p.session == session
+	if i := slices.IndexFunc(h.pages, func(p livePage) bool { return p.session == h.lastCast }); i >= 0 {
+		h.docs++
+		h.pages[i].doc = h.docs
+	}
+
+	h.lastCast = session
+	h.pokeLeft()
 }
 
 // notCast is the page being cast given up before its cast began. NONE IS CAST THEN, so whichever is

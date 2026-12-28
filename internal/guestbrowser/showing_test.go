@@ -25,9 +25,25 @@ func TestAPageShownAgainHasAnotherNumber(t *testing.T) {
 		turn := func(target, session string) uint64 {
 			h.choose(v, target)
 			synctest.Wait()
+
+			for len(v.frame) > 0 {
+				<-v.frame
+			}
+
 			show(t, ctx, h, session)
 
-			return castDoc(h)
+			// AS ITS VIEWER IS TOLD IT.
+			frame, ok := frameOf(v)
+			if !ok {
+				t.Fatalf("%s was not shown", target)
+			}
+
+			meta, _ := parseFrame(t, frame)
+			if meta.Page != target {
+				t.Fatalf("%s was shown as %s", target, meta.Page)
+			}
+
+			return meta.Doc
 		}
 		types := func(doc uint64, text string) {
 			h.dispatch(ctx, v, inputTarget{"T1", doc}, "Input.insertText", typed(text))
@@ -57,9 +73,7 @@ func TestAPageShownAgainHasAnotherNumber(t *testing.T) {
 			t.Error("a frame read in the first showing was shown in the second")
 		}
 
-		show(t, ctx, h, "S1")
-
-		second := castDoc(h)
+		second := turn("T1", "S1")
 
 		types(first, "late")
 		types(second, "two")
@@ -291,4 +305,162 @@ func TestAnAnswersTimeOverWipesIt(t *testing.T) {
 			t.Error("what was typed outlived its time")
 		}
 	})
+}
+
+// A CHOICE TAKEN BACK BEFORE ITS PAGE CAME FORWARD LEAVES NOTHING: the page still in front keeps its
+// number, and the finger on it stays down.
+func TestAChoiceTakenBackLeavesNothing(t *testing.T) {
+	t.Parallel()
+
+	synctest.Test(t, func(t *testing.T) {
+		h, f, v := leftHub(t)
+		h.addPageAt(0, "S0", "T0", "https://b.example/", "")
+		synctest.Wait()
+		finger(t, h, v, "T1", "touchStart", aFinger)
+		_ = f.took()
+
+		before := castDoc(h)
+		back := false
+
+		f.fakeCaller.mu.Lock()
+		f.fakeCaller.before = func(method string) {
+			if method == "Page.bringToFront" && !back {
+				back = true
+
+				h.choose(v, "T1")
+			}
+		}
+		f.fakeCaller.mu.Unlock()
+
+		h.choose(v, "T0")
+		synctest.Wait()
+
+		if got := f.took(); !back || castDoc(h) != before || len(got) != 0 || len(h.gestures) != 1 {
+			t.Errorf("the page went from %d to %d, was sent %q and has %d gestures going on", before, castDoc(h), got, len(h.gestures))
+		}
+	})
+}
+
+// A HELD FRAME IS HELD THOUGH ITS PAGE'S CAST BEGINS AGAIN: it may show the document before, so neither
+// one still waiting to be shown nor input naming one already shown is taken for the new cast's.
+func TestAHeldFrameIsNotTheNextCasts(t *testing.T) {
+	t.Parallel()
+
+	synctest.Test(t, func(t *testing.T) {
+		h, ctx, v, f := heldPage(t)
+		h.navigated("S1", "F1", "L1", false)
+
+		held := h.frameDocOf("S1")
+
+		h.mu.Lock()
+		h.castLocked("")
+		h.castLocked("S1")
+		h.mu.Unlock()
+
+		h.onFrame(ctx, "S1", frameParams(t, []byte("maybe the old page"), 1), held)
+
+		if _, ok := frameOf(v); ok {
+			t.Error("a held frame of the cast before was shown as the new one's")
+		}
+
+		show(t, ctx, h, "S1")
+		h.dispatch(ctx, v, inputTarget{"T1", held}, "Input.insertText", typed("on the held frame"))
+
+		if got := f.texts(); len(got) != 0 {
+			t.Errorf("the page was typed %q", got)
+		}
+	})
+}
+
+// A PAGE NEVER TOLD TO COME FORWARD IS NOT CAST BEHIND ANOTHER: both are tried again.
+func TestAPageNotBroughtForwardIsTriedAgain(t *testing.T) {
+	t.Parallel()
+
+	synctest.Test(t, func(t *testing.T) {
+		f := &fakeCaller{unwritten: map[string]int{"Page.bringToFront": 1}}
+		h, _ := startedHub(t, f)
+		h.addPage("S1", "T1", "", "")
+		_, _ = h.join(true)
+		synctest.Wait()
+
+		if got := f.of("Page.startScreencast"); len(got) != 0 {
+			t.Errorf("a page not brought forward was cast: %v", got)
+		}
+
+		time.Sleep(2 * castRetry)
+		synctest.Wait()
+
+		if brought, cast := f.of("Page.bringToFront"), f.of("Page.startScreencast"); len(brought) != 1 || len(cast) != 1 {
+			t.Errorf("after its backoff the page was brought forward %d times and cast %d", len(brought), len(cast))
+		}
+	})
+}
+
+// AN ANSWER ALREADY WAITING TO BE WRITTEN IS TO THE SIGN-IN AS IT WAS SHOWN: one asked again meanwhile is
+// given nothing, and stays open.
+func TestAnAnswerWaitingIsForNoLaterShowing(t *testing.T) {
+	t.Parallel()
+
+	for _, tc := range []struct{ frame, command, elsewhere string }{
+		{"F2", "Fetch.continueWithAuth", "a dialog"},
+		{"T1", "Page.reload", "a dialog"},
+		{"F2", "Fetch.continueWithAuth", "another page"},
+		{"T1", "Page.reload", "another page"},
+	} {
+		frame, command := tc.frame, tc.command
+
+		t.Run(command+" "+tc.elsewhere, func(t *testing.T) {
+			t.Parallel()
+
+			synctest.Test(t, func(t *testing.T) {
+				h, f, v := signInHub(t)
+				_, _ = h.challenged("J1", challenge("r1", frame, "https://a.example"))
+				h.frameCommitted("S1", "T1", frame == "T1", signInPageAt, "L401")
+
+				gate, begun := make(chan struct{}), make(chan string, 1)
+
+				f.mu.Lock()
+				f.hold, f.started = map[string]chan struct{}{command: gate}, begun
+				f.mu.Unlock()
+
+				answered := make(chan struct{})
+
+				go func() {
+					defer close(answered)
+
+					h.answerDialog(t.Context(), v, signInAnswer(1, true, "u", "p"))
+				}()
+
+				<-begun
+
+				if tc.elsewhere == "a dialog" {
+					h.dialogOpened("S1", json.RawMessage(`{"url":"https://a.example/","message":"m","type":"alert"}`))
+					h.dialogClosed("S1")
+				} else {
+					h.addPage("S2", "T2", "", "")
+					h.choose(v, "T2")
+				}
+
+				f.mu.Lock()
+				f.started = nil
+				f.mu.Unlock()
+				close(gate)
+				<-answered
+
+				if got := f.of(command); len(got) != 0 {
+					t.Errorf("an answer to the sign-in as it was shown before was written: %v", got)
+				}
+
+				h.choose(v, "T1")
+				h.mu.Lock()
+				open := h.signInLocked("T1")
+				kept := h.signIns["T1"].given
+				h.mu.Unlock()
+
+				if open == nil || open.id == 1 || kept != nil {
+					t.Errorf("the sign-in asked again is %+v, with an answer kept: %v", open, kept != nil)
+				}
+			})
+		})
+	}
 }
