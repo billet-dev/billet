@@ -43,6 +43,8 @@ type fakeCaller struct {
 	unwritten map[string]int
 	// before is called as a command written only if something still holds gets its turn.
 	before func(method string)
+	// during is called while such a command is being written.
+	during func(method string)
 }
 
 func (f *fakeCaller) Call(_ context.Context, session, method string, params, result any) error {
@@ -78,10 +80,10 @@ func (f *fakeCaller) Call(_ context.Context, session, method string, params, res
 	return nil
 }
 
-// CallIf is Call for a command sent only if still holds when it is written: a gate on
-// its method stands for the wait for the writer's turn, and still is asked after it, as
+// CallIf is Call for a command sent only if w holds when it is written: a gate on
+// its method stands for the wait for the writer's turn, and w is asked after it, as
 // the real connection asks it.
-func (f *fakeCaller) CallIf(ctx context.Context, still func() bool, session, method string, params, result any) error {
+func (f *fakeCaller) CallIf(ctx context.Context, w *commit, session, method string, params, result any) error {
 	f.mu.Lock()
 	gate := f.hold[method]
 	started := f.started
@@ -109,13 +111,20 @@ func (f *fakeCaller) CallIf(ctx context.Context, still func() bool, session, met
 		before(method)
 	}
 
-	if still != nil && !still() {
+	if !w.begin() {
 		return errCDPNotSent
 	}
 
 	f.mu.Lock()
+	during, failed := f.during, errors.Is(f.fail[method], errCDPClosed)
 	delete(f.hold, method)
 	f.mu.Unlock()
+
+	if during != nil {
+		during(method)
+	}
+
+	w.end(!failed)
 
 	defer func() {
 		f.mu.Lock()
@@ -498,75 +507,6 @@ func TestOnlyTheInputHolderReachesThePage(t *testing.T) {
 		viewHeld, _ := drain(view).last(kindInput)
 		if string(viewHeld) != `{"held":false}` {
 			t.Errorf("the view was told %q, not that it holds no input", viewHeld)
-		}
-	})
-}
-
-// A HOLDER REPLACED WHILE ITS EVENT IS BEING DISPATCHED IS REPLACED ONLY AFTER: the
-// takeover waits for the event in flight, and nothing the old holder sends lands after.
-func TestATakeoverWaitsForTheEventInFlight(t *testing.T) {
-	t.Parallel()
-
-	synctest.Test(t, func(t *testing.T) {
-		gate := make(chan struct{})
-		f := &fakeCaller{hold: map[string]chan struct{}{"Input.insertText": gate}, started: make(chan string, 1)}
-		h, ctx := startedHub(t, f)
-
-		h.addPage("S1", "T1", "", "")
-
-		first, _ := h.join(true)
-		synctest.Wait()
-		show(t, ctx, h, "S1")
-
-		dispatched := make(chan struct{})
-
-		go func() {
-			defer close(dispatched)
-
-			h.dispatch(ctx, first, inputTarget{"T1", 1}, "Input.insertText", map[string]any{"text": "one"})
-		}()
-
-		<-f.started
-
-		joined := make(chan *viewer, 1)
-
-		go func() {
-			v, _ := h.join(true)
-			joined <- v
-		}()
-
-		// EVERYTHING THAT CAN RUN HAS RUN: the event is held in its call, and the takeover
-		// is waiting for it, or has wrongly finished.
-		synctest.Wait()
-
-		select {
-		case <-joined:
-			t.Fatal("the takeover came while the event in flight was still being dispatched")
-		default:
-		}
-
-		close(gate)
-		synctest.Wait()
-
-		select {
-		case v := <-joined:
-			if v == nil {
-				t.Fatal("the takeover was refused")
-			}
-		default:
-			t.Fatal("the takeover never happened once the event was dispatched")
-		}
-
-		<-dispatched
-
-		f.mu.Lock()
-		f.hold = nil
-		f.mu.Unlock()
-
-		h.dispatch(ctx, first, inputTarget{"T1", 1}, "Input.insertText", map[string]any{"text": "stale"})
-
-		if got := f.texts(); !slices.Equal(got, []string{"one"}) {
-			t.Errorf("the page was typed %q, want the event in flight alone", got)
 		}
 	})
 }

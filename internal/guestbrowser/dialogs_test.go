@@ -734,7 +734,7 @@ type paramsCaller struct {
 	before func()
 }
 
-func (f *paramsCaller) CallIf(ctx context.Context, still func() bool, session, method string, params, result any) error {
+func (f *paramsCaller) CallIf(ctx context.Context, w *commit, session, method string, params, result any) error {
 	if f.before != nil {
 		f.before()
 	}
@@ -743,7 +743,7 @@ func (f *paramsCaller) CallIf(ctx context.Context, still func() bool, session, m
 		return ctx.Err()
 	}
 
-	if err := f.fakeCaller.CallIf(ctx, still, session, method, params, result); err != nil {
+	if err := f.fakeCaller.CallIf(ctx, w, session, method, params, result); err != nil {
 		return err
 	}
 
@@ -763,8 +763,8 @@ func (f *paramsCaller) CallIf(ctx context.Context, still func() bool, session, m
 // dialog until the dialog closes.
 type heldCaller struct{ fakeCaller }
 
-func (f *heldCaller) CallIf(ctx context.Context, still func() bool, session, method string, params, result any) error {
-	if err := f.fakeCaller.CallIf(ctx, still, session, method, params, result); err != nil {
+func (f *heldCaller) CallIf(ctx context.Context, w *commit, session, method string, params, result any) error {
+	if err := f.fakeCaller.CallIf(ctx, w, session, method, params, result); err != nil {
 		return err
 	}
 
