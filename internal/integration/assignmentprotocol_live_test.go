@@ -45,8 +45,8 @@ import (
 //	BILLET_LIVE_DISPATCH_TOKEN_FILE=/path/token \
 //	go test ./internal/integration/ -run TestLiveAssignmentProtocol -v -count=1 -timeout 4h
 //
-// U8's and U9's jobs are queued by whoever runs them, so they need no dispatch
-// variables.
+// U8's, U9's and U10's jobs are queued by whoever runs them, so they need no
+// dispatch variables.
 //
 // The workflow takes a `runs_on` input naming the scale set and a
 // `sleep_seconds` input, and its one job sleeps. U2 also needs
@@ -59,7 +59,7 @@ import (
 func TestLiveAssignmentProtocol(t *testing.T) {
 	measure := strings.ToUpper(os.Getenv("BILLET_LIVE_MEASURE"))
 	if measure == "" {
-		t.Skip("BILLET_LIVE_MEASURE is unset; this measurement is opt-in (U2, U3, U4, U4-DROP, U6, U7, U8, U9, D1, C1, C2, C3)")
+		t.Skip("BILLET_LIVE_MEASURE is unset; this measurement is opt-in (U2, U3, U4, U4-DROP, U6, U7, U8, U9, U10, D1, C1, C2, C3)")
 	}
 
 	client, set := liveScaleSet(t)
@@ -71,7 +71,7 @@ func TestLiveAssignmentProtocol(t *testing.T) {
 			ScaleSetID: set.ID, StartedAt: time.Now().UTC(), Findings: map[string]any{},
 		},
 	}
-	if measure != "U8" && measure != "U9" && measure != "D1" {
+	if measure != "U8" && measure != "U9" && measure != "U10" && measure != "D1" {
 		p.dispatch = liveDispatcher(t)
 		p.dispatch.label = set.Name
 	}
@@ -95,6 +95,8 @@ func TestLiveAssignmentProtocol(t *testing.T) {
 		p.measureU8()
 	case "U9":
 		p.measureU9()
+	case "U10":
+		p.measureU10()
 	case "D1":
 		p.measureD1()
 	case "C1":
@@ -311,21 +313,33 @@ func (p *protocolProbe) open() {
 }
 
 // poll asks for one message at capacity, records it, and acknowledges it. A
-// poll that times out empty records nothing; a failed one records its error.
+// poll answered with nothing is logged and not recorded; a failed one records its error.
 func (p *protocolProbe) poll(capacity int) *server.Message {
 	p.t.Helper()
 
-	ctx, cancel := context.WithTimeout(p.t.Context(), 2*time.Minute)
+	return p.pollOn(p.t.Context(), capacity)
+}
+
+// pollOn is poll under a context of its own, whose end cancels the poll as a stop does.
+func (p *protocolProbe) pollOn(parent context.Context, capacity int) *server.Message {
+	p.t.Helper()
+
+	ctx, cancel := context.WithTimeout(parent, 2*time.Minute)
 	defer cancel()
 
 	p.mu.Lock()
 	session, last := p.session, p.lastID
 	p.mu.Unlock()
 
+	asked := time.Now()
 	msg, err := session.GetMessage(ctx, last, capacity)
 
 	switch {
 	case errors.Is(err, server.ErrNoMessage):
+		// LOGGED, since a wait that ends with no job is evidence only if GitHub answered it.
+		p.t.Logf("%s capacity=%d answered with nothing after %s", p.elapsed(), capacity,
+			time.Since(asked).Round(time.Second))
+
 		return nil
 	case err != nil:
 		p.record(protocolEvent{Capacity: capacity, Error: err.Error()})
@@ -883,6 +897,362 @@ func (p *protocolProbe) measureU9() {
 	}
 
 	p.find("u9_timeline", timeline)
+}
+
+// measureU10 is a planned stop that closes its session (#2598): what a successor that
+// opens one a few seconds later is refused, and when it hears of a job queued while no
+// session was open. BILLET_LIVE_U10 names what the stop finds: "unacknowledged", a job's
+// message not acknowledged, or "polling", that message acknowledged and a poll waiting,
+// which is cancelled. Each of BILLET_LIVE_ROUNDS rounds (default 1) writes
+// queue-<round>-held, waits for that job, closes, writes queue-<round>-gap, waits
+// BILLET_LIVE_U10_GAP (default 10s) and opens another. Whoever runs it queues one job for
+// each file as it appears in BILLET_LIVE_REPORT_DIR. The scale set is deleted at the end.
+// "expiring" and "expiring-abandoned" are measureExpiry's.
+func (p *protocolProbe) measureU10() {
+	dir := required(p.t, "BILLET_LIVE_REPORT_DIR")
+	gap := durationOr("BILLET_LIVE_U10_GAP", 10*time.Second)
+
+	rounds, err := strconv.Atoi(envOr("BILLET_LIVE_ROUNDS", "1"))
+	if err != nil || rounds < 1 {
+		p.t.Fatalf("BILLET_LIVE_ROUNDS=%q is not a positive count", os.Getenv("BILLET_LIVE_ROUNDS"))
+	}
+
+	ask := func(name string) {
+		if err := os.WriteFile(filepath.Join(dir, name), nil, 0o600); err != nil {
+			p.t.Fatalf("ask for a job: %v", err)
+		}
+	}
+
+	variant := envOr("BILLET_LIVE_U10", "unacknowledged")
+	if variant == "expiring" || variant == "expiring-abandoned" {
+		p.find("u10_variant", variant)
+		p.measureExpiry(ask, rounds, variant == "expiring-abandoned")
+
+		return
+	}
+
+	if variant != "unacknowledged" && variant != "polling" {
+		p.t.Fatalf("BILLET_LIVE_U10=%q names no variant (unacknowledged, polling, expiring, "+
+			"expiring-abandoned)", variant)
+	}
+
+	p.find("u10_variant", variant)
+
+	seen := map[string]bool{}
+
+	p.open()
+
+	for round := 1; round <= rounds; round++ {
+		key := func(what string) string { return fmt.Sprintf("round_%d_%s", round, what) }
+
+		ask(fmt.Sprintf("queue-%d-held", round))
+
+		held, message := p.holdOneAssignment(seen)
+		seen[held] = true
+
+		if variant == "polling" {
+			p.mu.Lock()
+			session := p.session
+			p.mu.Unlock()
+
+			if err := session.DeleteMessage(probeCtx(p.t), message); err != nil {
+				p.t.Fatalf("acknowledge message %d: %v", message, err)
+			}
+
+			polling, stop := context.WithTimeout(p.t.Context(), 3*time.Second)
+			waited := time.Now()
+			_, err := session.GetMessage(polling, message, 5)
+			stop()
+			p.find(key("cancelled_poll"), fmt.Sprintf("%v after %s", err, time.Since(waited).Round(time.Millisecond)))
+		}
+
+		began := time.Now()
+		p.closeSession()
+		p.find(key("close_took"), time.Since(began).Round(time.Millisecond).String())
+
+		closed := time.Now()
+		ask(fmt.Sprintf("queue-%d-gap", round))
+
+		select {
+		case <-time.After(gap):
+		case <-p.t.Context().Done():
+			p.t.Fatal("the test ended with its session closed")
+		}
+
+		refusals := 0
+		opening := time.Now()
+
+		for {
+			next, err := p.client.Session(probeCtx(p.t), p.set.ID, envOr("BILLET_LIVE_OWNER", "billet-measure"))
+			if err == nil {
+				p.mu.Lock()
+				p.session, p.lastID = next, 0
+				p.mu.Unlock()
+				p.find(key("statistics_at_open"), next.Statistics())
+
+				break
+			}
+
+			refusals++
+			p.record(protocolEvent{Error: fmt.Sprintf("open a successor: %v", err)})
+
+			if time.Since(opening) > 5*time.Minute {
+				p.t.Fatalf("no successor opened within 5 minutes of a clean close: %v", err)
+			}
+
+			select {
+			case <-time.After(time.Second):
+			case <-p.t.Context().Done():
+				p.t.Fatal("the test ended before a successor opened")
+			}
+		}
+
+		p.find(key("refusals"), refusals)
+		p.find(key("open_took"), time.Since(opening).Round(time.Millisecond).String())
+		p.find(key("no_session_for"), time.Since(closed).Round(time.Millisecond).String())
+
+		opened := time.Now()
+
+		for heldBack, gapJob := false, false; time.Since(opened) < 3*time.Minute && (!gapJob || (!heldBack && variant == "unacknowledged")); {
+			msg := p.poll(5)
+			if msg == nil {
+				continue
+			}
+
+			for _, j := range jobsOf(msg) {
+				at := fmt.Sprintf("%s %s after opening", j.Kind, time.Since(opened).Round(time.Millisecond))
+
+				switch {
+				case j.JobID == held && !heldBack:
+					heldBack = true
+					p.find(key("held_job"), at)
+				case !seen[j.JobID] && !gapJob:
+					gapJob = true
+					p.find(key("job_queued_in_the_gap"), at)
+				}
+
+				seen[j.JobID] = true
+			}
+		}
+	}
+
+	p.closeAndDelete()
+}
+
+// measureExpiry is a stop whose gap holds an assignment's five minutes. BILLET_LIVE_ROUNDS
+// jobs are assigned, acknowledged and given no runner while the session goes on polling, as
+// a listener does, waiting BILLET_LIVE_U10_PATIENCE (default 20m) for the first;
+// BILLET_LIVE_U10_AFTER (default 4m40s) after the first arrived the poll is
+// cancelled and the session closed, or, abandoned, only dropped, as a killed control plane
+// leaves it; another is opened BILLET_LIVE_U10_GAP (default 45s) later, or as soon as GitHub
+// allows, and listened on for BILLET_LIVE_U10_LISTEN (default 8m). Only a job whose own five
+// minutes fell while no session was open is judged: assigned again, cancelled and not, or
+// neither said, for the last message's statistics to settle. Its scale set is left as it is
+// unless BILLET_LIVE_U10_DELETE is set.
+func (p *protocolProbe) measureExpiry(ask func(string), jobs int, abandon bool) {
+	const (
+		kept          = 5 * time.Minute
+		assignedAgain = "assigned again"
+	)
+
+	again := map[int64]string{}
+
+	p.open()
+
+	for i := 1; i <= jobs; i++ {
+		ask(fmt.Sprintf("queue-%d-held", i))
+	}
+
+	var first time.Time
+
+	arrived := map[int64]time.Time{}
+	timeline := map[int64][]string{}
+	firstJob, outcome := map[int64]string{}, map[int64]string{}
+	at := func() string { return time.Since(first).Round(100 * time.Millisecond).String() }
+
+	// A LISTEN'S END CUTS ITS LAST POLL, as a stop does, so what waits for a job must not be
+	// many short ones: a poll takes GitHub about 50 s to answer with nothing.
+	listen := func(until time.Time, enough func() bool) {
+		for time.Now().Before(until) && !enough() && p.t.Context().Err() == nil {
+			polling, stop := context.WithDeadline(p.t.Context(), until)
+			msg := p.pollOn(polling, jobs+2)
+			stop()
+
+			if msg == nil {
+				continue
+			}
+
+			if first.IsZero() && len(msg.Assigned) > 0 {
+				first = time.Now()
+			}
+
+			for _, j := range jobsOf(msg) {
+				timeline[j.RunID] = append(timeline[j.RunID], fmt.Sprintf("%s %s %s %s", at(), j.Kind, j.JobID, j.Result))
+
+				// A MESSAGE SENT AGAIN CARRIES THE SAME JOB ID; an assignment made again has its own.
+				switch first, seen := firstJob[j.RunID]; {
+				case !seen:
+					firstJob[j.RunID] = j.JobID
+				case j.JobID != first && outcome[j.RunID] != assignedAgain:
+					outcome[j.RunID] = assignedAgain
+					again[j.RunID] = at()
+				case j.JobID == first && j.Result != "" && outcome[j.RunID] == "":
+					outcome[j.RunID] = "cancelled, and not assigned again"
+				}
+			}
+
+			for i := range msg.Assigned {
+				run := msg.Assigned[i].RunID
+				if _, seen := arrived[run]; !seen {
+					arrived[run] = time.Now()
+				}
+			}
+		}
+	}
+
+	never := func() bool { return false }
+
+	listen(time.Now().Add(durationOr("BILLET_LIVE_U10_PATIENCE", 20*time.Minute)), func() bool { return !first.IsZero() })
+
+	if first.IsZero() {
+		p.t.Fatal("no job was assigned in time")
+	}
+
+	listen(first.Add(durationOr("BILLET_LIVE_U10_AFTER", 4*time.Minute+40*time.Second)), never)
+
+	if !abandon {
+		p.closeSession()
+	}
+
+	gone := time.Now()
+	p.find("no_session_from", at())
+
+	select {
+	case <-time.After(durationOr("BILLET_LIVE_U10_GAP", 45*time.Second)):
+	case <-p.t.Context().Done():
+		p.t.Fatal("the test ended with its session closed")
+	}
+
+	held := 0
+
+	for {
+		next, err := p.client.Session(probeCtx(p.t), p.set.ID, envOr("BILLET_LIVE_OWNER", "billet-measure"))
+		if err == nil {
+			p.mu.Lock()
+			p.session, p.lastID = next, 0
+			p.mu.Unlock()
+			p.find("statistics_at_open", next.Statistics())
+
+			break
+		}
+
+		p.record(protocolEvent{Error: fmt.Sprintf("open a successor: %v", err)})
+
+		if errors.Is(err, server.ErrSessionHeld) {
+			held++
+		}
+
+		select {
+		case <-time.After(5 * time.Second):
+		case <-p.t.Context().Done():
+			p.t.Fatalf("no successor opened: %v", err)
+		}
+	}
+
+	back := time.Now()
+	p.find("refused_as_held", held)
+	p.find("no_session_until", at())
+
+	if abandon != (held > 0) {
+		p.t.Errorf("abandoned=%v, and its successor was refused as held %d time(s): this run is not the stop it names",
+			abandon, held)
+	}
+
+	listen(back.Add(durationOr("BILLET_LIVE_U10_LISTEN", 8*time.Minute)), never)
+
+	judged := map[int64]string{}
+
+	for run, came := range arrived {
+		if due := came.Add(kept); due.After(gone) && due.Add(10*time.Second).Before(back) {
+			judged[run] = strings.TrimSpace(outcome[run] + " " + again[run])
+			if outcome[run] == "" {
+				judged[run] = "nothing said of it"
+			}
+		}
+	}
+
+	p.find("timeline", timeline)
+	p.find("runs_whose_five_minutes_fell_in_the_gap", judged)
+
+	if len(judged) == 0 {
+		p.t.Error("no job's five minutes fell while no session was open, so this run measured nothing")
+	}
+
+	p.closeAndDelete()
+}
+
+// closeAndDelete ends a measurement's session and its scale set.
+func (p *protocolProbe) closeAndDelete() {
+	p.closeSession()
+
+	// ITS SET STAYS UNLESS ASKED: a set GitHub stopped serving is evidence, and a run that
+	// ended as planned deleted one (#2629, 2026-12-26).
+	if os.Getenv("BILLET_LIVE_U10_DELETE") == "" {
+		return
+	}
+
+	deleted, err := p.client.DeleteScaleSet(probeCtx(p.t), p.set.Name, "", []string{p.set.Name}, false)
+	if err != nil || !deleted {
+		p.t.Errorf("delete scale set %s: deleted %v, %v", p.set.Name, deleted, err)
+
+		return
+	}
+
+	p.setDeleted = true
+}
+
+// holdOneAssignment waits for a message assigning a job not seen before, and leaves that
+// message unacknowledged. A message with nothing new in it is acknowledged.
+func (p *protocolProbe) holdOneAssignment(seen map[string]bool) (string, int64) {
+	p.t.Helper()
+
+	for deadline := time.Now().Add(15 * time.Minute); time.Now().Before(deadline) && p.t.Context().Err() == nil; {
+		p.mu.Lock()
+		session, last := p.session, p.lastID
+		p.mu.Unlock()
+
+		ctx, cancel := context.WithTimeout(p.t.Context(), 2*time.Minute)
+		msg, err := session.GetMessage(ctx, last, 5)
+		cancel()
+
+		if err != nil && !errors.Is(err, server.ErrNoMessage) {
+			p.record(protocolEvent{Capacity: 5, Error: err.Error()})
+		}
+
+		if err != nil || msg == nil {
+			continue
+		}
+
+		p.record(protocolEvent{Capacity: 5, MessageID: msg.MessageID, Statistics: msg.Statistics, Jobs: jobsOf(msg)})
+
+		for i := range msg.Assigned {
+			if id := msg.Assigned[i].JobID; !seen[id] {
+				return id, msg.MessageID
+			}
+		}
+
+		if err := session.DeleteMessage(p.t.Context(), msg.MessageID); err != nil {
+			p.record(protocolEvent{Capacity: 5, Error: fmt.Sprintf("acknowledge %d: %v", msg.MessageID, err)})
+		}
+
+		p.mu.Lock()
+		p.lastID = msg.MessageID
+		p.mu.Unlock()
+	}
+
+	p.t.Fatalf("nothing new was assigned to %s within 15 minutes; queue one job on its label", p.set.Name)
+
+	return "", 0
 }
 
 // startRunnerNow is startRunner for a goroutine of the probe's own, which says what

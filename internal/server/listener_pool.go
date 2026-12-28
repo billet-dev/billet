@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"slices"
 	"sync"
 	"time"
 
@@ -42,6 +43,11 @@ func (l *Listener) reconcilePool(ctx context.Context, desired int) error {
 		}
 	}
 	l.recheckReinstated(ctx, runners)
+
+	// ASKED BEFORE THE RUNNERS ARE READ: a launch that ends after this has registered its member
+	// by the read below or is still counted as launching, never neither.
+	keep := l.gap.keeps()
+	keepLaunching := keep != "" && l.launchInFlight(keep)
 
 	// A RECONCILIATION THAT CANNOT READ ITS RUNNERS LEAVES THIS TIER'S DEBT UNKNOWN, which
 	// no other tier's urgent assignment goes past, rather than what it last said.
@@ -82,6 +88,11 @@ func (l *Listener) reconcilePool(ctx context.Context, desired int) error {
 
 	launched := false
 	slotsTaken := false
+
+	// A JOB'S RUNNER IS NOT BOUGHT IN THE RECOVERY'S TURN, which would cost the tiers behind it two.
+	if active+borrowed < desired {
+		l.order.leavesGap(l.tier)
+	}
 
 	for active+borrowed < desired {
 		// BOUGHT ONE AT A TIME, LAUNCHED TOGETHER. Each purchase still asks the
@@ -204,7 +215,8 @@ func (l *Listener) reconcilePool(ctx context.Context, desired int) error {
 	// it stands now, not as it stood before it bought. The tier that reached its
 	// own cap in the loop above could still grow when the loop began, and
 	// recording that answer is exactly the outage this fixes.
-	if active+borrowed < desired {
+	placed := l.gap.placed(l.tier)
+	if active+borrowed < desired || (placed && launched) {
 		admission = l.admission(ctx)
 	}
 
@@ -215,6 +227,13 @@ func (l *Listener) reconcilePool(ctx context.Context, desired int) error {
 		l.order.waits(l.tier, admission)
 		l.askForAHold(ctx, admission)
 	case active+borrowed < desired:
+		l.order.steppedOut(l.tier)
+	// THE GAP'S RUNNER WAITS IN LINE as this tier's own work would, once it has given way long
+	// enough, and is never published as demand.
+	case placed && admission.CanGrow:
+		l.order.waitsForGap(l.tier, admission)
+		l.askForAHold(ctx, admission)
+	case placed:
 		l.order.steppedOut(l.tier)
 	default:
 		l.order.served(l.tier)
@@ -231,7 +250,19 @@ func (l *Listener) reconcilePool(ctx context.Context, desired int) error {
 		l.refreshKept(ctx, cover, true)
 	}
 
+	// THE RUNNER A LONG TIME WITHOUT SESSIONS IS ANSWERED WITH (#2629), bought only once this
+	// tier's own demand is met, and after that demand is published without it.
+	if bought, err := l.buyForGap(ctx, active+borrowed < desired, admission); bought || err != nil {
+		return err
+	}
+
 	surplus := active - desired
+	if keepLaunching || (keep != "" && slices.ContainsFunc(runners, func(m alloc.PoolRunner) bool {
+		return m.LeaseID == keep && m.Status == alloc.PoolRunnerIdle
+	})) {
+		surplus--
+	}
+
 	if surplus <= 0 {
 		claims := l.offline.claims
 		l.retireOfflineMembers(ctx, runners)
@@ -244,7 +275,7 @@ func (l *Listener) reconcilePool(ctx context.Context, desired int) error {
 		invalidated := !l.demandKnown
 		l.mu.Unlock()
 
-		if invalidated || (surplus == 0 && desired > 0) {
+		if invalidated || (active == desired && desired > 0) {
 			l.recountDemand(ctx, desired)
 		}
 
@@ -265,7 +296,7 @@ func (l *Listener) reconcilePool(ctx context.Context, desired int) error {
 			break
 		}
 		if runners[i].Status != alloc.PoolRunnerIdle || l.launchInFlight(runners[i].LeaseID) ||
-			l.cleanupOwns(runners[i].LaunchRequestID) {
+			l.cleanupOwns(runners[i].LaunchRequestID) || runners[i].LeaseID == keep {
 			continue
 		}
 		// ATTEMPTED IS ENOUGH: a claim whose answer was lost may have been made.
@@ -555,6 +586,10 @@ func (l *Listener) backAssignment(ctx context.Context, requestID int64) error {
 	//
 	// AND WHATEVER REFUSES IT IS RECORDED for the decline that follows, which
 	// otherwise could not say whether the order or the allocator refused (#248).
+	//
+	// NEVER IN THE TURN OF THE RECOVERY, which began to wait before this job came.
+	l.order.leavesGap(l.tier)
+
 	where := l.admission(ctx)
 	if !l.order.mayBuy(l.tier, where) {
 		r := l.orderRefusal(where)
@@ -821,10 +856,11 @@ func (l *Listener) retirePoolMember(ctx context.Context, member alloc.PoolRunner
 // forgetRetired drops what is kept of a lease between the tries of its member's retirement.
 func (l *Listener) forgetRetired(leaseID string) {
 	l.mu.Lock()
-	defer l.mu.Unlock()
-
 	delete(l.gone, leaseID)
 	delete(l.outOfReach, leaseID)
+	l.mu.Unlock()
+
+	l.gap.retired(leaseID)
 }
 
 // provedGone records that nothing runs for a lease any more, so a retirement whose next step failed
