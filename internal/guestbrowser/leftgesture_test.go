@@ -819,3 +819,70 @@ func TestAFrameThatWentIsToldOnce(t *testing.T) {
 		}
 	})
 }
+
+// WHAT CLOSED ITS OWN WINDOW IS OVER AS THE WINDOW GOES (#2747): Chrome may never answer it, and the page
+// behind takes input at once. Nothing meant for that window, sent already or still to come, is written to
+// the page behind it, and nothing more to the window itself.
+func TestAnInputWhoseWindowWentHoldsNothingBack(t *testing.T) {
+	t.Parallel()
+
+	synctest.Test(t, func(t *testing.T) {
+		h, f, v := leftHub(t)
+
+		h.addPage("S2", "T2", "https://b.example/", "")
+		synctest.Wait()
+		show(t, t.Context(), h, "S2")
+
+		popup := inputTarget{"T2", castDoc(h)}
+		mouse := func(at inputTarget, kind string) {
+			h.dispatch(t.Context(), v, at, mouseEvent,
+				map[string]any{"type": kind, "x": 9.0, "y": 9.0, "button": "left", "clickCount": 1})
+		}
+
+		f.mu.Lock()
+		f.silent = "S2"
+		f.mu.Unlock()
+
+		began := time.Now()
+		answered := make(chan time.Duration, 1)
+
+		go func() {
+			mouse(popup, "mousePressed")
+			answered <- time.Since(began)
+		}()
+
+		synctest.Wait()
+
+		// ANOTHER SESSION'S END ends no wait of this one's.
+		h.sessionDetached("S1-frame")
+		synctest.Wait()
+
+		if len(answered) != 0 {
+			t.Fatal("another session's end ended the wait")
+		}
+
+		time.Sleep(10 * time.Millisecond)
+		h.sessionDetached("S2")
+
+		if took := <-answered; took != 10*time.Millisecond {
+			t.Errorf("the input was waited for %v, want until its window went, 10ms on", took)
+		}
+
+		// READ AS GONE AND NOT YET FORGOTTEN: its session is sent nothing more.
+		mouse(popup, "mouseReleased")
+
+		h.removePage("S2", "")
+		synctest.Wait()
+		show(t, t.Context(), h, "S1")
+
+		mouse(popup, "mousePressed")
+		mouse(popup, "mouseReleased")
+		mouse(inputTarget{"T1", castDoc(h)}, "mouseMoved")
+		time.Sleep(2 * leftEndRetry)
+		synctest.Wait()
+
+		if got, want := f.took(), []string{"S2 mousePressed 1 at 9,9", "S1 mouseMoved 1 at 9,9"}; !slices.Equal(got, want) {
+			t.Errorf("Chrome was sent %q, want %q", got, want)
+		}
+	})
+}

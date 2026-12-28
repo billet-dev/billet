@@ -418,6 +418,11 @@ func (s *signIns) forget() {
 func (h *hub) sessionDetached(session string) {
 	h.mu.Lock()
 	h.detached[session] = struct{}{}
+
+	// WHAT IT WAS WRITTEN IS OVER, and the page behind it takes input at once (#2747).
+	if h.asked != nil && h.dispatching == session {
+		h.asked(errPageGone)
+	}
 	h.mu.Unlock()
 
 	h.signInSessionGone(session)

@@ -1393,8 +1393,9 @@ func (h *hub) dispatch(ctx context.Context, v *viewer, ev inputTarget, method st
 		defer h.mu.Unlock()
 
 		p, ok := h.castingLocked()
+		_, gone := h.detached[session]
 
-		return ok && p.session == session && p.shown && p.dialog == nil && v.input && h.holdsLocked(v) &&
+		return ok && !gone && p.session == session && p.shown && p.dialog == nil && v.input && h.holdsLocked(v) &&
 			ev.page == p.target && ev.doc == p.doc
 	}
 
@@ -1450,7 +1451,8 @@ func (h *hub) dispatch(ctx context.Context, v *viewer, ev inputTarget, method st
 	reached = wrote && !errors.Is(err, errCDPRefused)
 	h.followGesture(v, now, ev, method, params, reached, told)
 
-	if errors.Is(err, errCDPNotSent) || errors.Is(context.Cause(cctx), errDialogOpened) {
+	if cause := context.Cause(cctx); errors.Is(err, errCDPNotSent) || errors.Is(cause, errDialogOpened) ||
+		errors.Is(cause, errPageGone) {
 		return
 	}
 
