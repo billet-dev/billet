@@ -235,9 +235,10 @@ func TestADeclineAfterAReleaseDroppedThePromiseIsAnError(t *testing.T) {
 	l.mu.Lock()
 	delete(l.running, 5)
 	l.acquiring[5] = &promise{lease: lease, at: time.Now()}
-	l.cleanup[5] = &pendingCleanup{
+	entry := &pendingCleanup{
 		job: dispatch.Job{RequestID: 5}, lease: lease, outcome: alloc.PhaseDone, releaseOnly: true,
 	}
+	l.cleanup[5] = entry
 	l.draining = true
 	l.mu.Unlock()
 
@@ -260,6 +261,7 @@ func TestADeclineAfterAReleaseDroppedThePromiseIsAnError(t *testing.T) {
 	if promised {
 		t.Fatal("the settled release left its promise behind")
 	}
+	l.settledRelease(t.Context(), entry)
 
 	assertDeclinedAsAnError(t, l, lines, 5)
 }

@@ -1264,6 +1264,7 @@ func TestARequestStaysRefusedUntilItsRunnersRowIsSettled(t *testing.T) {
 	f.l.mu.Lock()
 	delete(f.l.running, failedLaunchRequest)
 	f.l.mu.Unlock()
+	f.l.forgetRetired(f.lease.ID)
 	f.settled(t)
 	if !f.completion(t).Retired {
 		t.Error("the completion is still owed")
