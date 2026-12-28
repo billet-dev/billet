@@ -82,8 +82,10 @@ func TestARequestAnotherOpenLeaseHasIsRefused(t *testing.T) {
 					"want ErrRequestHeld", phase, err)
 			}
 
-			if held.LeaseID != first.ID || held.Phase != phase || held.RequestID != 41 {
-				t.Errorf("the refusal names %+v; want lease %s in phase %s", held, first.ID, phase)
+			if held.LeaseID != first.ID || held.Phase != phase || held.RequestID != 41 ||
+				held.Node == "" || held.Node != first.TargetNode {
+				t.Errorf("the refusal names %+v; want lease %s in phase %s on %q", held,
+					first.ID, phase, first.TargetNode)
 			}
 
 			after, err := a.Lease(t.Context(), second.ID)

@@ -306,7 +306,18 @@ func LeasesQuarantined(ctx context.Context, env cli.Env, args []string) error {
 		return nil
 	}
 
-	w := tabwriter.NewWriter(env.Stdout, 0, 0, 3, ' ', 0)
+	printQuarantinedTo(env.Stdout, held)
+
+	fmt.Fprintf(env.Stdout, "\nEach is holding its host's capacity because the container behind it has not\n")
+	fmt.Fprintf(env.Stdout, "been confirmed gone. A host that comes back frees them by itself. For one that\n")
+	fmt.Fprintf(env.Stdout, "never will:\n\n  billet leases release <lease> --force\n")
+
+	return nil
+}
+
+// printQuarantinedTo renders the quarantined table.
+func printQuarantinedTo(out io.Writer, held []alloc.QuarantinedLease) {
+	w := tabwriter.NewWriter(out, 0, 0, 3, ' ', 0)
 
 	fmt.Fprintln(w, "LEASE\tTIER\tNODE\tVCPU\tMEMORY\tSINCE\tJOB WAITING")
 
@@ -317,12 +328,6 @@ func LeasesQuarantined(ctx context.Context, env cli.Env, args []string) error {
 	}
 
 	_ = w.Flush()
-
-	fmt.Fprintf(env.Stdout, "\nEach is holding its host's capacity because the container behind it has not\n")
-	fmt.Fprintf(env.Stdout, "been confirmed gone. A host that comes back frees them by itself. For one that\n")
-	fmt.Fprintf(env.Stdout, "never will:\n\n  billet leases release <lease> --force\n")
-
-	return nil
 }
 
 // beforeForcing is the page that says how to check, on each backend, that a job's machine

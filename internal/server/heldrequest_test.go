@@ -1,6 +1,7 @@
 package server
 
 import (
+	"errors"
 	"log/slog"
 	"slices"
 	"testing"
@@ -59,7 +60,12 @@ func stageHeldRequest(t *testing.T) *heldRequestStage {
 	st.request, st.first, st.launched = request, before.running[request], nil
 	st.next = st.listen()
 
-	if err := st.next.handle(t.Context(), directlyAssigned(1, "J", 2)); err != nil {
+	err = st.next.handle(t.Context(), directlyAssigned(1, "J", 2))
+	if slices.Contains(st.launched, request) {
+		t.Fatalf("J was given a second machine while its first lease is open: launched %v (%v)", st.launched, err)
+	}
+
+	if err != nil {
 		t.Fatalf("handle the assignment again: %v", err)
 	}
 
@@ -100,12 +106,8 @@ func TestAJobHandedOverAgainGetsNoSecondMachine(t *testing.T) {
 
 	st := stageHeldRequest(t)
 
-	if slices.Contains(st.launched, st.request) {
-		t.Fatalf("J was given a second machine while its first lease is open: launched %v", st.launched)
-	}
-
 	if len(st.launched) != 1 {
-		t.Errorf("launched %v; want one runner, for the other job", st.launched)
+		t.Fatalf("launched %v; want one runner, for the other job", st.launched)
 	}
 
 	if got := st.kept(t); !slices.Equal(got, []string{"J"}) {
@@ -118,7 +120,14 @@ func TestAJobHandedOverAgainGetsNoSecondMachine(t *testing.T) {
 	if len(said) != 1 || stringAttr(said[0], "open_lease") != st.first.ID ||
 		stringAttr(said[0], "lease") == "" || stringAttr(said[0], "lease") == st.first.ID ||
 		stringAttr(said[0], "open_lease_state") != string(alloc.PhaseAssigned) {
-		t.Errorf("logged %v; want one line naming the refused lease and the open one, %s", said, st.first.ID)
+		t.Fatalf("logged %v; want one line naming the refused lease and the open one, %s", said, st.first.ID)
+	}
+
+	// THE LEASE BOUGHT FOR J IS STILL HELD HERE, so the other job's runner took it: a lease in no
+	// book is charged and never renewed.
+	if took := st.next.running[st.launched[0]]; took == nil || took.ID != stringAttr(said[0], "lease") {
+		t.Errorf("the other job's runner has lease %+v; want the refused one, %s", took,
+			stringAttr(said[0], "lease"))
 	}
 }
 
@@ -167,8 +176,16 @@ func TestARefusedJobItsFirstMachineRunsStartsNoOther(t *testing.T) {
 	st := stageHeldRequest(t)
 	st.launched = nil
 
-	if err := st.next.endKept(t.Context(), &Message{Started: []dispatch.Job{{JobID: "J"}}}); err != nil {
-		t.Fatalf("end what the start names: %v", err)
+	runner, err := st.a.PoolRunnerByLease(t.Context(), st.first.ID)
+	if err != nil {
+		t.Fatalf("read the first machine's runner: %v", err)
+	}
+
+	job := dispatch.Job{JobID: "J", RunID: 9, RunnerID: runner.RunnerID, RunnerName: runner.RunnerName}
+
+	if err := st.next.handle(t.Context(), &Message{MessageID: 2,
+		Statistics: &Statistics{TotalAssignedJobs: 2}, Started: []dispatch.Job{job}}); err != nil {
+		t.Fatalf("handle the start: %v", err)
 	}
 
 	if got := st.kept(t); len(got) != 0 {
@@ -177,8 +194,15 @@ func TestARefusedJobItsFirstMachineRunsStartsNoOther(t *testing.T) {
 
 	st.reconcile(t, st.next, 2)
 
-	if err := st.a.Release(t.Context(), st.first.ID, st.first.Epoch, alloc.PhaseDone); err != nil {
-		t.Fatalf("end the first lease: %v", err)
+	job.Result = "succeeded"
+
+	if err := st.next.handle(t.Context(), &Message{MessageID: 3,
+		Statistics: &Statistics{TotalAssignedJobs: 1}, Completed: []dispatch.Job{job}}); err != nil {
+		t.Fatalf("handle the completion: %v", err)
+	}
+
+	if _, err := st.a.Lease(t.Context(), st.first.ID); !errors.Is(err, alloc.ErrLeaseNotFound) {
+		t.Fatalf("the first lease after its job completed: %v; want it over", err)
 	}
 
 	st.reconcile(t, st.next, 1)
