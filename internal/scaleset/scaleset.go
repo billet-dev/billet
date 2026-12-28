@@ -229,19 +229,20 @@ func (s *session) PollHeldSince() time.Time {
 	return time.Time{}
 }
 
-// pollHeld is carried by a poll's context to datePolls, which every request made for it passes.
+// pollHeld is carried by a poll's context to datePolls, which every request made for it passes: the
+// poll itself, the one GET among them, and what renews the client's credentials.
 type pollHeld struct{ atomic.Pointer[time.Time] }
 
 type pollHeldKey struct{}
 
-// datePolls dates a poll's request, and undates it at the first retry, which says that the one before
+// datePolls dates a poll's request, unless it is already cancelled and so never sent, and undates it at the first retry, which says that the one before
 // failed; then it calls next. retryablehttp calls it before each attempt, once the wait between them
 // is over, so an answer that refuses a request undates it sooner (undatePoll). NOT IN CheckRetry,
 // which the vendored client replaces when it renews its credentials.
 func datePolls(next retryablehttp.RequestLogHook) retryablehttp.RequestLogHook {
 	return func(log retryablehttp.Logger, req *http.Request, attempt int) {
-		if held, ok := req.Context().Value(pollHeldKey{}).(*pollHeld); ok {
-			if now := time.Now(); attempt == 0 {
+		if held, ok := req.Context().Value(pollHeldKey{}).(*pollHeld); ok && req.Method == http.MethodGet {
+			if now := time.Now(); attempt == 0 && req.Context().Err() == nil {
 				held.Store(&now)
 			} else {
 				held.Store(nil)

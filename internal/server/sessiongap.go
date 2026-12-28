@@ -55,8 +55,8 @@ const (
 	gapInspectWithin = 20 * time.Second
 	// gapStartedKept bounds the job runners looked at for one that listens.
 	gapStartedKept = 20
-	// gapPollHeld is the longest GitHub is taken to hold a poll: it was measured to hold one with
-	// nothing to say for about 50 s, and a request out for longer is one it did not get.
+	// gapPollHeld is the longest GitHub is taken to hold a poll: it held 1,464 with nothing to say
+	// for 50 or 51 s each (2026-12-26, at capacity 3 to 5), and one out for longer it did not get.
 	gapPollHeld = 55 * time.Second
 	// gapFillSays is how often a target fill gives no turn is spoken of.
 	gapFillSays = time.Hour
@@ -66,8 +66,8 @@ const (
 type ClosedSession struct {
 	Tier       string
 	ScaleSetID int64
-	// ClosedAt is read before the close was asked for, so a gap counted from it is never
-	// shorter than the real one. ZERO WHERE NO CLOSE WAS PROVED, which proves no gap short.
+	// ClosedAt is until when GitHub is taken to have had a poll (notePolled), which is before the
+	// close was asked for. ZERO WHERE NO CLOSE WAS PROVED, which proves no gap short.
 	ClosedAt time.Time
 	// Owed is a stop that came before its own start's gap was answered: the target's jobs may
 	// still be waiting, however short the next gap is.

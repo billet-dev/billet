@@ -113,6 +113,17 @@ func TestACancelledPollIsDatedUnlessItWasRetried(t *testing.T) {
 				cancel()
 			}()
 
+			// ONE CALLED ONCE ITS CONTEXT IS OVER was never sent, so nobody holds it.
+			over, end := context.WithCancel(t.Context())
+			end()
+
+			if _, err := session.GetMessage(over, 0, 0); !errors.Is(err, context.Canceled) {
+				t.Fatalf("a poll under a cancelled context answered %v", err)
+			}
+			if since := holder.PollHeldSince(); !since.IsZero() {
+				t.Fatalf("a poll that was never sent is said to be held since %v", since)
+			}
+
 			called := time.Now()
 
 			// THE LISTENER KNOWS A STOP BY THIS ERROR, through every layer of the client's.

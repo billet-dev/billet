@@ -138,3 +138,22 @@ func TestHowLongAStopTakesGitHubToHaveBeenPolled(t *testing.T) {
 		})
 	}
 }
+
+// A POLL ENDS WHERE IT RETURNED, not when the loop came to its answer, which may be a launch later.
+func TestAPollIsHeldUntilItReturned(t *testing.T) {
+	t.Parallel()
+
+	synctest.Test(t, func(t *testing.T) {
+		at := time.Now()
+		l := NewListener(nil, "a", &fakeSession{longPoll: 20 * time.Second}, WithBackgroundLaunches())
+		l.afterPollDated = func() { time.Sleep(time.Minute) }
+
+		if answer := l.exchange(t.Context(), 1, false); !errors.Is(answer.err, ErrNoMessage) {
+			t.Fatalf("the poll answered %v", answer.err)
+		}
+
+		if got := l.polled.until.Sub(at); got != 20*time.Second {
+			t.Errorf("held until %s after it was sent, want 20s", got)
+		}
+	})
+}
