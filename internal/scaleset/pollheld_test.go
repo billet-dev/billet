@@ -40,12 +40,13 @@ func TestACancelledPollIsDatedUnlessItWasRetried(t *testing.T) {
 		drops bool
 	}{
 		// TWO, since net/http itself may send the first again on a new connection.
-		"lost, then retried":            {config: appKey, drops: true},
-		"held, with an App key":         {config: appKey, dated: true},
-		"held, with a token source":     {config: source, dated: true},
-		"retried, with an App key":      {config: appKey, first: http.StatusBadGateway},
-		"retried, with a token source":  {config: source, first: http.StatusBadGateway},
-		"refused, and waiting to retry": {config: appKey, first: http.StatusServiceUnavailable, waits: true},
+		"lost, then retried":                {config: appKey, drops: true},
+		"held, with an App key":             {config: appKey, dated: true},
+		"held, with a token source":         {config: source, dated: true},
+		"retried, with an App key":          {config: appKey, first: http.StatusBadGateway},
+		"retried, with a token source":      {config: source, first: http.StatusBadGateway},
+		"refused, and waiting to retry":     {config: appKey, first: http.StatusServiceUnavailable, waits: true},
+		"told to slow down, and waiting to": {config: appKey, first: http.StatusTooManyRequests, waits: true},
 		// The vendored client has the shared one retry this too, once it has renewed its credentials.
 		"refused, then retried": {config: appKey, first: http.StatusUnauthorized},
 	} {
@@ -65,12 +66,12 @@ func TestACancelledPollIsDatedUnlessItWasRetried(t *testing.T) {
 						scaleSetJSON(7, testSetName), f.URL+"/queue", "queue-token"))
 				case strings.HasPrefix(r.URL.Path, "/queue"):
 					switch n := polls.Add(1); {
-					case n == 1:
-						// ONE POLL ANSWERED FIRST, whose date the next must not keep.
+					case n <= 2:
+						// TWO POLLS ANSWERED FIRST, whose dates the next must not keep.
 						w.WriteHeader(http.StatusAccepted)
-					case c.drops && n <= 3:
+					case c.drops && n <= 4:
 						panic(http.ErrAbortHandler)
-					case n == 2 && c.first != 0:
+					case n == 3 && c.first != 0:
 						if c.waits {
 							w.Header().Set("Retry-After", "3600")
 							defer close(held)
@@ -108,10 +109,18 @@ func TestACancelledPollIsDatedUnlessItWasRetried(t *testing.T) {
 			defer cancel()
 
 			go func() {
-				<-held
+				select {
+				case <-held:
+				case <-ctx.Done():
+					return
+				case <-time.After(time.Minute):
+					t.Error("the poll to hold never reached GitHub")
+				}
 				// THE REFUSAL HAS TO REACH THE CLIENT FIRST, or the stop finds the request still out.
-				for until := time.Now().Add(5 * time.Second); c.waits && time.Now().Before(until); {
-					if holder.PollHeldSince().IsZero() {
+				for until := time.Now().Add(time.Minute); c.waits && !holder.PollHeldSince().IsZero(); {
+					if time.Now().After(until) {
+						t.Error("the refusal never undated the poll")
+
 						break
 					}
 					time.Sleep(time.Millisecond)
@@ -130,6 +139,10 @@ func TestACancelledPollIsDatedUnlessItWasRetried(t *testing.T) {
 				t.Fatalf("a poll that was never sent is said to be held since %v", since)
 			}
 
+			if _, err := session.GetMessage(t.Context(), 0, 0); !errors.Is(err, server.ErrNoMessage) {
+				t.Fatalf("GetMessage: %v", err)
+			}
+
 			called := time.Now()
 
 			// THE LISTENER KNOWS A STOP BY THIS ERROR, through every layer of the client's.
@@ -145,5 +158,34 @@ func TestACancelledPollIsDatedUnlessItWasRetried(t *testing.T) {
 				t.Errorf("dated %s after the poll was called, want a time within it", since.Sub(called))
 			}
 		})
+	}
+}
+
+// WHAT RENEWS THE CLIENT'S CREDENTIALS IS NO POLL, though it goes under the poll's context.
+func TestOnlyThePollItselfIsDated(t *testing.T) {
+	t.Parallel()
+
+	for method, dated := range map[string]bool{http.MethodGet: true, http.MethodPost: false, http.MethodPatch: false} {
+		var held pollHeld
+
+		ctx := context.WithValue(t.Context(), pollHeldKey{}, &held)
+		req, err := http.NewRequestWithContext(ctx, method, "https://github.invalid/", nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		datePolls(nil)(nil, req, 0)
+
+		if (held.Load() != nil) != dated {
+			t.Errorf("a %s is dated %v, want %t", method, held.Load(), dated)
+		}
+
+		before := time.Now().Add(-time.Second)
+		held.Store(&before)
+		datePolls(nil)(nil, req, 0)
+
+		if (held.Load() == &before) == dated {
+			t.Errorf("a %s after a poll leaves %v, want the poll's date replaced: %t", method, held.Load(), dated)
+		}
 	}
 }
