@@ -1,6 +1,7 @@
 package guestbrowser
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -56,7 +57,7 @@ func TestAPageShownAgainHasAnotherNumber(t *testing.T) {
 
 		turn("T2", "S2")
 
-		if got := h.frameDocOf("S1"); got != noDoc {
+		if got := h.frameDocOf("S1"); got.doc != noDoc {
 			t.Errorf("a frame of a page the view had left was stamped %d", got)
 		}
 
@@ -364,7 +365,7 @@ func TestAHeldFrameIsNotTheNextCasts(t *testing.T) {
 		}
 
 		show(t, ctx, h, "S1")
-		h.dispatch(ctx, v, inputTarget{"T1", held}, "Input.insertText", typed("on the held frame"))
+		h.dispatch(ctx, v, inputTarget{"T1", held.doc}, "Input.insertText", typed("on the held frame"))
 
 		if got := f.texts(); len(got) != 0 {
 			t.Errorf("the page was typed %q", got)
@@ -463,4 +464,125 @@ func TestAnAnswerWaitingIsForNoLaterShowing(t *testing.T) {
 			})
 		})
 	}
+}
+
+// A FRAME IS OF THE CAST IT WAS READ IN: one still waiting to be shown as its page's cast began again is
+// not the new cast's, though its page kept its number, its hold having been released meanwhile.
+func TestAFrameOfAnEarlierCastIsNotShown(t *testing.T) {
+	t.Parallel()
+
+	synctest.Test(t, func(t *testing.T) {
+		h, ctx, v, _ := heldPage(t)
+		h.navigated("S1", "F1", "L1", false)
+
+		waiting := h.frameDocOf("S1")
+		h.painted("S1", "F1", "L1")
+		time.Sleep(2 * firstPaintMargin)
+
+		before := castDoc(h)
+
+		h.mu.Lock()
+		h.castLocked("S1")
+		h.mu.Unlock()
+
+		h.onFrame(ctx, "S1", frameParams(t, []byte("maybe the old page"), 1), waiting)
+
+		if _, ok := frameOf(v); ok || castDoc(h) != before {
+			t.Errorf("a frame of the cast before was shown: %v, its page numbered %d and then %d", ok, before, castDoc(h))
+		}
+
+		show(t, ctx, h, "S1")
+	})
+}
+
+// A CAST WHOSE START WAS NEVER ANSWERED MAY BE RUNNING: a page that commits before it is tried again has
+// its first frame held, since it may be of the document before.
+func TestACastThatMayBeRunningHoldsItsPagesFirstFrame(t *testing.T) {
+	t.Parallel()
+
+	for name, tc := range map[string]struct {
+		unanswered string
+		held       bool
+	}{
+		"its start is not answered": {"Page.startScreencast", true},
+		"it was stopped":            {"", false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			synctest.Test(t, func(t *testing.T) {
+				f := &fakeCaller{}
+				if tc.unanswered != "" {
+					f.fail = map[string]error{tc.unanswered: context.DeadlineExceeded}
+				}
+
+				h, ctx := startedHub(t, f)
+				h.addPage("S1", "T1", "", "")
+				v, _ := h.join(true)
+				synctest.Wait()
+
+				if tc.unanswered == "" {
+					h.leave(v)
+					synctest.Wait()
+				}
+
+				h.navigated("S1", "F1", "L1", false)
+
+				f.mu.Lock()
+				f.fail = nil
+				f.mu.Unlock()
+
+				if tc.unanswered == "" {
+					v, _ = h.join(true)
+				} else {
+					time.Sleep(2 * castRetry)
+				}
+
+				synctest.Wait()
+
+				first := h.frameDocOf("S1")
+				h.onFrame(ctx, "S1", frameParams(t, []byte("the first"), 1), first)
+				h.dispatch(ctx, v, inputTarget{"T1", first.doc}, "Input.insertText", typed("on the first"))
+
+				if got := f.texts(); (len(got) == 0) != tc.held {
+					t.Errorf("on the first frame the page was typed %q, want it held: %v", got, tc.held)
+				}
+			})
+		})
+	}
+}
+
+// A PAGE THAT WAS NEVER TOLD TO COME FORWARD REPLACED NOTHING: the one in front keeps its number, and the
+// finger on it stays down.
+func TestAPageThatNeverCameForwardReplacesNothing(t *testing.T) {
+	t.Parallel()
+
+	synctest.Test(t, func(t *testing.T) {
+		h, f, v := leftHub(t)
+		h.addPageAt(0, "S0", "T0", "https://b.example/", "")
+		synctest.Wait()
+		finger(t, h, v, "T1", "touchStart", aFinger)
+		_ = f.took()
+
+		before := castDoc(h)
+
+		// ITS TURN CAME, and none of it was written.
+		f.fakeCaller.mu.Lock()
+		f.fail = map[string]error{"Page.bringToFront": errCDPClosed}
+		f.fakeCaller.mu.Unlock()
+
+		h.choose(v, "T0")
+		synctest.Wait()
+
+		f.fakeCaller.mu.Lock()
+		f.fail = nil
+		f.fakeCaller.mu.Unlock()
+
+		h.choose(v, "T1")
+		synctest.Wait()
+
+		if got := f.took(); castDoc(h) != before || len(got) != 0 || len(h.gestures) != 1 {
+			t.Errorf("the page went from %d to %d, was sent %q and has %d gestures going on", before, castDoc(h), got, len(h.gestures))
+		}
+	})
 }

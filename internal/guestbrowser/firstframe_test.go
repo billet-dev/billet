@@ -48,34 +48,34 @@ func TestTheFirstFrameAfterACommitTakesNoInput(t *testing.T) {
 			t.Fatal("the first frame after a commit was not shown")
 		}
 
-		if meta, img := parseFrame(t, frame); string(img) != "maybe the old page" || meta.Doc != held {
-			t.Fatalf("the held frame was shown as %q of document %d, want document %d", img, meta.Doc, held)
+		if meta, img := parseFrame(t, frame); string(img) != "maybe the old page" || meta.Doc != held.doc {
+			t.Fatalf("the held frame was shown as %q of document %d, want document %d", img, meta.Doc, held.doc)
 		}
 
-		h.dispatch(ctx, holder, inputTarget{"T1", held}, "Input.insertText", typed("on-the-held-frame"))
+		h.dispatch(ctx, holder, inputTarget{"T1", held.doc}, "Input.insertText", typed("on-the-held-frame"))
 
 		next := h.frameDocOf("S1")
 		if next == held {
-			t.Fatalf("the second frame after a commit was stamped the held frame's document %d", held)
+			t.Fatalf("the second frame after a commit was stamped the held frame's document %d", held.doc)
 		}
 
 		h.onFrame(ctx, "S1", frameParams(t, []byte("the new page"), 2), next)
 
 		if frame, ok := frameOf(holder); !ok {
 			t.Fatal("the second frame after a commit was not shown")
-		} else if meta, _ := parseFrame(t, frame); meta.Doc != next {
-			t.Fatalf("the second frame was shown as document %d, want %d", meta.Doc, next)
+		} else if meta, _ := parseFrame(t, frame); meta.Doc != next.doc {
+			t.Fatalf("the second frame was shown as document %d, want %d", meta.Doc, next.doc)
 		}
 
-		h.dispatch(ctx, holder, inputTarget{"T1", held}, "Input.insertText", typed("aimed-at-the-held-frame"))
-		h.dispatch(ctx, holder, inputTarget{"T1", next}, "Input.insertText", typed("on-the-new-page"))
+		h.dispatch(ctx, holder, inputTarget{"T1", held.doc}, "Input.insertText", typed("aimed-at-the-held-frame"))
+		h.dispatch(ctx, holder, inputTarget{"T1", next.doc}, "Input.insertText", typed("on-the-new-page"))
 
 		// NOR ONCE ITS DOCUMENT HAS PAINTED, OR ITS CAP HAS PASSED.
 		h.painted("S1", "F1", "L1")
 		time.Sleep(firstFrameCap + firstPaintMargin)
 		synctest.Wait()
 
-		h.dispatch(ctx, holder, inputTarget{"T1", held}, "Input.insertText", typed("late-on-the-held-frame"))
+		h.dispatch(ctx, holder, inputTarget{"T1", held.doc}, "Input.insertText", typed("late-on-the-held-frame"))
 
 		if got := f.texts(); !slices.Equal(got, []string{"on-the-new-page"}) {
 			t.Errorf("the page was typed %q, want only what named the frame after the held one", got)
@@ -113,7 +113,7 @@ func TestAHeldFrameTakesInputOnceItsDocumentHasPainted(t *testing.T) {
 					time.Sleep(2 * firstPaintMargin)
 					synctest.Wait()
 
-					h.dispatch(ctx, holder, inputTarget{"T1", held}, "Input.insertText", typed("before-its-paint"))
+					h.dispatch(ctx, holder, inputTarget{"T1", held.doc}, "Input.insertText", typed("before-its-paint"))
 
 					h.painted("S1", "F1", "L1")
 				}
@@ -121,12 +121,12 @@ func TestAHeldFrameTakesInputOnceItsDocumentHasPainted(t *testing.T) {
 				time.Sleep(firstPaintMargin / 2)
 				synctest.Wait()
 
-				h.dispatch(ctx, holder, inputTarget{"T1", held}, "Input.insertText", typed("within-the-margin"))
+				h.dispatch(ctx, holder, inputTarget{"T1", held.doc}, "Input.insertText", typed("within-the-margin"))
 
 				time.Sleep(firstPaintMargin / 2)
 				synctest.Wait()
 
-				h.dispatch(ctx, holder, inputTarget{"T1", held}, "Input.insertText", typed("after-the-margin"))
+				h.dispatch(ctx, holder, inputTarget{"T1", held.doc}, "Input.insertText", typed("after-the-margin"))
 
 				if got := f.texts(); !slices.Equal(got, []string{"after-the-margin"}) {
 					t.Errorf("the page was typed %q, want only what came after its paint's margin", got)
@@ -149,12 +149,12 @@ func TestARestoredDocumentsHeldFrameWaitsOnlyItsMargin(t *testing.T) {
 		held := h.frameDocOf("S1")
 		h.onFrame(ctx, "S1", frameParams(t, []byte("restored"), 1), held)
 
-		h.dispatch(ctx, holder, inputTarget{"T1", held}, "Input.insertText", typed("on-the-held-frame"))
+		h.dispatch(ctx, holder, inputTarget{"T1", held.doc}, "Input.insertText", typed("on-the-held-frame"))
 
 		time.Sleep(firstPaintMargin)
 		synctest.Wait()
 
-		h.dispatch(ctx, holder, inputTarget{"T1", held}, "Input.insertText", typed("after-the-margin"))
+		h.dispatch(ctx, holder, inputTarget{"T1", held.doc}, "Input.insertText", typed("after-the-margin"))
 
 		if got := f.texts(); !slices.Equal(got, []string{"after-the-margin"}) {
 			t.Errorf("the page was typed %q, want only what came after the restored frame's margin", got)
@@ -178,12 +178,12 @@ func TestAHeldFrameWithNoPaintTakesInputAtTheCap(t *testing.T) {
 		time.Sleep(firstFrameCap - firstPaintMargin)
 		synctest.Wait()
 
-		h.dispatch(ctx, holder, inputTarget{"T1", held}, "Input.insertText", typed("before-the-cap"))
+		h.dispatch(ctx, holder, inputTarget{"T1", held.doc}, "Input.insertText", typed("before-the-cap"))
 
 		time.Sleep(firstPaintMargin)
 		synctest.Wait()
 
-		h.dispatch(ctx, holder, inputTarget{"T1", held}, "Input.insertText", typed("at-the-cap"))
+		h.dispatch(ctx, holder, inputTarget{"T1", held.doc}, "Input.insertText", typed("at-the-cap"))
 
 		if got := f.texts(); !slices.Equal(got, []string{"at-the-cap"}) {
 			t.Errorf("the page was typed %q, want only what came at the cap", got)
@@ -218,13 +218,13 @@ func TestAnEarlierHoldsReleaseReleasesNoLaterHold(t *testing.T) {
 		time.Sleep(firstPaintMargin)
 		synctest.Wait()
 
-		h.dispatch(ctx, holder, inputTarget{"T1", held}, "Input.insertText", typed("before-its-own-paint"))
+		h.dispatch(ctx, holder, inputTarget{"T1", held.doc}, "Input.insertText", typed("before-its-own-paint"))
 
 		h.painted("S1", "F1", "L2")
 		time.Sleep(firstPaintMargin)
 		synctest.Wait()
 
-		h.dispatch(ctx, holder, inputTarget{"T1", held}, "Input.insertText", typed("after-its-own-paint"))
+		h.dispatch(ctx, holder, inputTarget{"T1", held.doc}, "Input.insertText", typed("after-its-own-paint"))
 
 		if got := f.texts(); !slices.Equal(got, []string{"after-its-own-paint"}) {
 			t.Errorf("the page was typed %q, want only what came after the second document's own paint", got)
@@ -254,7 +254,7 @@ func TestAHoldsReleaseReleasesNothingOnceItsCastStartedAgain(t *testing.T) {
 		time.Sleep(firstFrameCap + firstPaintMargin)
 		synctest.Wait()
 
-		h.dispatch(ctx, holder, inputTarget{"T1", held}, "Input.insertText", typed("before-a-frame-of-the-cast"))
+		h.dispatch(ctx, holder, inputTarget{"T1", held.doc}, "Input.insertText", typed("before-a-frame-of-the-cast"))
 
 		if got := f.texts(); len(got) != 0 {
 			t.Errorf("the page was typed %q before a frame of its new cast was shown", got)
@@ -307,6 +307,8 @@ func TestOnlyTheCastPagesCommitHoldsAFrame(t *testing.T) {
 			t.Fatalf("a commit of the cast page holds %d, want its first frame held", got)
 		}
 
+		// ONCE STOPPED, that is: one that may be running still can send the frame before's.
+		h.runs(casting, false)
 		h.mu.Lock()
 		h.castLocked(casting)
 		h.mu.Unlock()

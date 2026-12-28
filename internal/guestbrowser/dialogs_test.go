@@ -29,6 +29,26 @@ func toldDialogTo(t *testing.T, v *viewer) string {
 	}
 }
 
+// askedOf is the number of the question of kind v was told, which its answer names.
+func askedOf(t *testing.T, v *viewer, kind string) int {
+	t.Helper()
+
+	told := toldDialogTo(t, v)
+
+	var msg struct {
+		Dialog struct {
+			ID   int    `json:"id"`
+			Type string `json:"type"`
+		} `json:"dialog"`
+	}
+
+	if err := json.Unmarshal([]byte(told), &msg); err != nil || msg.Dialog.Type != kind {
+		t.Fatalf("the viewer was told %q, %v, want a question of kind %s", told, err, kind)
+	}
+
+	return msg.Dialog.ID
+}
+
 const noDialog = `{"dialog":null}`
 
 // A PAGE'S DIALOG IS TOLD TO EVERY VIEWER AND ANSWERED BY THE ONE HOLDING INPUT (#2452), and only

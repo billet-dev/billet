@@ -113,10 +113,12 @@ func TestAChoiceOfAccountIsMadeByTheInputHolderAlone(t *testing.T) {
 		answer(holder, "T1", 3, false, nil)
 		want("under a script's dialog")
 		h.dialogClosed("S1")
-		_ = toldDialogTo(t, holder)
+
+		again := askedOf(t, holder, "accounts")
+
 		answer(holder, "T1", 3, false, nil)
 		want("as it was shown before the script's dialog")
-		answer(holder, "T1", 5, false, nil)
+		answer(holder, "T1", again, false, nil)
 		want("cancelled", `S1 FedCm.dismissDialog {"dialogId":"9","triggerCooldown":true}`)
 
 		// WHAT ASKS A PERSON NOTHING is not shown, and ends what was.
