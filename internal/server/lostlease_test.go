@@ -382,13 +382,13 @@ func TestASilentLedgerDoesNotKeepAFailedLaunchsLease(t *testing.T) {
 			t.Fatalf("the failed launch = %v, %v", started, err)
 		}
 
-		if !f.held() || f.said("could not be resolved") != 1 {
+		if !f.held() || f.said("could not say what a failed launch registered") != 1 || !f.l.launchUnsettled(7) {
 			t.Fatal("the launch was settled, so nothing below is about one that could not be")
 		}
 
 		for range 2 {
 			time.Sleep(lostLeaseTTL)
-			f.pass(t, silent)
+			f.l.heartbeatPass(silent)
 		}
 
 		if f.held() {
@@ -398,6 +398,12 @@ func TestASilentLedgerDoesNotKeepAFailedLaunchsLease(t *testing.T) {
 		if f.said(saidSilent) != 0 || f.l.lostRunning() != 0 {
 			t.Fatalf("a failed launch was told as a running job:\n%s", f.log)
 		}
+
+		// ITS QUESTION OUTLIVES IT, and asks for nothing to be ended meanwhile.
+		if !f.l.launchUnsettled(7) {
+			t.Fatal("nothing will ask again what the launch registered")
+		}
+		f.untouched(t, "while the question was open")
 	})
 }
 

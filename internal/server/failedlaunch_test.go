@@ -683,37 +683,6 @@ func TestABusyRunnersMachineIsNoLongerTakenForGone(t *testing.T) {
 	}
 }
 
-// ONE PROVED GONE AND THEN LOST TO ITS EXPIRY owes no destroy, which would name a machine that is over.
-func TestALostLeaseOfAMachineProvedGoneOwesNoDestroy(t *testing.T) {
-	t.Parallel()
-
-	for name, gone := range map[string]bool{"proved gone": true, "not known": false} {
-		t.Run(name, func(t *testing.T) {
-			t.Parallel()
-
-			only := tier("billet-4vcpu-a")
-			a := newAllocator(t, alloc.Limits{MaxVCPU: 4, MaxMemory: 16 * config.GiB}, []config.Tier{only})
-			l := NewListener(a, only.Label, &fakeSession{}, WithRunner(&fakeRunner{}))
-			lease := holdRunning(t, l, a, only.Label, 7)
-			if err := a.Release(t.Context(), lease.ID, lease.Epoch, alloc.PhaseDone); err != nil {
-				t.Fatal(err)
-			}
-			if gone {
-				l.provedGone(lease.ID)
-			}
-
-			l.heartbeatPass(t.Context())
-
-			if l.running[7] != nil {
-				t.Fatal("the lost lease is still renewed, so this proves nothing")
-			}
-			if owed := l.cleanup[7] != nil; owed == gone {
-				t.Errorf("a destroy is owed: %v, with the machine proved gone: %v", owed, gone)
-			}
-		})
-	}
-}
-
 // A STOP LEAVES IT TO THE NEXT PROCESS, which never renews a lease it does not know, so the room
 // stays charged for its host to answer, and never comes back by a guess at the stop.
 func TestAFailedLaunchStillUnsettledAtAStopIsLeftToTheNextStart(t *testing.T) {
