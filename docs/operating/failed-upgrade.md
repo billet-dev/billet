@@ -185,6 +185,7 @@ The way out is to remove the claim by hand. **In any other case that is dangerou
      [ -n "$R" ] && [ "$(readlink $A)" = "$R" ] &&
      grep -q '"step": *"rolled_back"' "$R/journal.json" &&
      grep -q '"ledger": *"external"' "$R/journal.json" &&
+     ! grep -q '"untouched": *true' "$R/journal.json" &&
      grep -q "\"from_version\": *\"$OLD\"" "$R/journal.json" &&
      grep -q "\"to_version\": *\"$NEW\"" "$R/journal.json" &&
      billet version | grep -q "^billet $OLD "
@@ -574,7 +575,7 @@ The handoff rows used test builds, because billet refuses `node.stop: handoff` o
 
 The steps for going back were run as they are printed here, except for recording the release, which used a local copy of the installer. The ones that replace a ledger were also run with the wrong old release named, with the ledger held open, and against another deployment's id: each stopped and left the ledger as it was. The quick way was pasted into a root shell over SSH and the connection cut at 30 different moments. The binary was always whole, and pasting the block again always finished the job.
 
-[The steps for a standby that cannot finish going back](#a-standby-that-cannot-finish-going-back) were run as printed on 2026-12-28, on two packaged control planes sharing one PostgreSQL 18 ledger and running no node, between two test builds of one commit. The standby then ran the new release and took over within seconds of the other one stopping. The same steps left the claim in place with the wrong old release named, with a server that a unit assertion kept from starting, with a masked server whose log still held an earlier refusal, with another process holding the upgrade lock before the server was stopped and again before the last step, and with the claim changed to another upgrade's. A new release that also changed the ledger's schema was not tried: its server's log says something else, so the steps stop there.
+[The steps for a standby that cannot finish going back](#a-standby-that-cannot-finish-going-back) were run as printed on 2026-12-28, on two packaged control planes sharing one PostgreSQL 18 ledger and running no node, between two test builds of one commit. The standby then ran the new release and took over within seconds of the other one stopping. The same steps left the claim in place with the wrong old release named, with an upgrade that had stopped nothing yet, with a server that a unit assertion kept from starting, with a masked server whose log still held an earlier refusal, with another process holding the upgrade lock before the server was stopped and again before the last step, and with the claim changed to another upgrade's. A new release that also changed the ledger's schema was not tried: its server's log says something else, so the steps stop there.
 
 **Not rehearsed:**
 
