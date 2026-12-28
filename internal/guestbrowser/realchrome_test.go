@@ -474,6 +474,11 @@ func (r *realEngine) typeInto(t *testing.T, session, sel, text string) {
 func (r *realEngine) submit(t *testing.T, session, next string) {
 	t.Helper()
 
+	// ONCE THE PAGE HAS DRAWN: a key pressed as it has only just loaded is answered by Chrome and at times
+	// never reaches it (14 of 250 on a loaded host, none of 100 after two frames; 2026-12-28, Chrome 159).
+	var ready bool
+	r.eval(t, session, "new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(() => done(true))))", &ready)
+
 	for _, typ := range []string{"rawKeyDown", "char", "keyUp"} {
 		p := map[string]any{"type": typ, "key": "Enter", "code": "Enter", "windowsVirtualKeyCode": 13}
 		if typ == "char" {
@@ -989,9 +994,9 @@ func (r *realEngine) signIn(t *testing.T) {
 	r.submit(t, session, "http://"+siteAddr+"/address")
 
 	// THE ANSWER IS AT THE FORM'S OWN ADDRESS, so its loading is no sign the answer came:
-	// the page's text is.
+	// the page's text is, and a page that is only beginning has no body yet.
 	for deadline := time.Now().Add(30 * time.Second); ; {
-		r.eval(t, session, "document.body.innerText", &body)
+		r.eval(t, session, "document.body ? document.body.innerText : ''", &body)
 
 		if body == "saved" {
 			break
