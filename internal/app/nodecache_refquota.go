@@ -163,22 +163,29 @@ func sweepPass(ctx context.Context, storage cacheEvictor, namespace string, clos
 	return goOnRetiring(ctx, storage, namespace, time.Now(), closed, retiring, log)
 }
 
-// goOnLimit is how long a sweep goes on with a full pass's marks, all told: the marking's own
-// budget counts its holds of the lock, not its waits for it, and a sweep that began late, behind a
-// long full pass, has the next one due already. Its budget and a half fit in it, measured under two
-// minutes with jobs asking for the lock (2026-12-28).
-const goOnLimit = 3 * time.Minute
+const (
+	// goOnLimit is how long a sweep goes on with a full pass's marks, all told but for the lock's
+	// release: the marking's own budget counts its holds of the lock, not its waits for it, and a
+	// sweep that began late, behind a long full pass, has the next one due already. A budget's
+	// marking took under two minutes with jobs asking for the lock (2026-12-28).
+	goOnLimit = 3 * time.Minute
+	// goOnAsking is how much of it the questions to the plane may take together, its registration
+	// included, so what was answered is marked; and goOnAskTimeout bounds one.
+	goOnAsking     = goOnLimit / 2
+	goOnAskTimeout = 30 * time.Second
+)
 
 // goOnRetiring marks the caches of the closed pull requests of the scopes retiring, and answers
-// the scopes it did not finish: every one where it stopped or failed or the index holds a record
-// it could not read, and one whose list GitHub could not tell or cut short.
+// the scopes it did not finish, in the order the next sweep is to ask: every one where it stopped
+// or failed or the index holds a record it could not read, one it did not reach, one whose list
+// was cut short, and LAST THOSE THE PLANE COULD NOT TELL, so repositories slow to answer never keep
+// the others from being asked.
 //
-// IT ONLY ADDS, unlike a full pass, which sets every mark. Each key it does not take is left as it
-// is, so what it cannot judge, or another node's pass marked, is never undone every ten minutes;
-// only a key whose removal is under way, its pointer gone, is finished by the store, as in every
-// pass. AND IT TAKES NOTHING FOR A QUOTA, whose count would not know what an earlier pass has
-// already taken. The next full pass settles both. A key used since is judged again by the store
-// under the lock, and not taken.
+// IT ONLY ADDS, unlike a full pass, which sets every mark: it names no scope, so the store touches
+// no key but those it takes, and what it cannot judge, or another node's pass marked, is never
+// undone every ten minutes. AND IT TAKES NOTHING FOR A QUOTA, whose count would not know what an
+// earlier pass has already taken. The next full pass settles both. A key used since is judged again
+// by the store under the lock, and not taken.
 func goOnRetiring(ctx context.Context, storage any, namespace string, now time.Time, closed closedPullsAsker,
 	retiring []string, log *slog.Logger,
 ) []string {
@@ -187,8 +194,11 @@ func goOnRetiring(ctx context.Context, storage any, namespace string, now time.T
 		return nil
 	}
 
+	asking, done := context.WithTimeout(ctx, goOnAsking)
+	defer done()
+
 	// A PLANE THAT CANNOT SAY YET leaves everything to the next sweep.
-	if !planeAnswersClosed(ctx, closed) {
+	if !planeAnswersClosed(asking, closed) {
 		return retiring
 	}
 
@@ -201,78 +211,84 @@ func goOnRetiring(ctx context.Context, storage any, namespace string, now time.T
 		return retiring
 	}
 
-	var asked []ceph.KeyGenerations
-
+	keys := map[string][]ceph.KeyGenerations{}
 	for _, k := range report.Keys {
-		if scope, _, ok := node.CacheKeyRef(namespace, k.Key); ok && slices.Contains(retiring, scope) {
-			asked = append(asked, k)
+		if scope, _, ok := node.CacheKeyRef(namespace, k.Key); ok {
+			keys[scope] = append(keys[scope], k)
 		}
 	}
 
 	var (
-		scopes, unfinished []string
-		marks              []ceph.QuotaMark
-		take               int
+		take                  []ceph.QuotaMark
+		told, waiting, untold []string
 	)
 
-	for _, r := range retireClosedPulls(ctx, closed, namespace, asked, now) {
-		if r.couldNotTell != nil || !r.whole {
-			unfinished = append(unfinished, r.scope)
-		}
+	for _, scope := range retiring {
+		if asking.Err() != nil {
+			waiting = append(waiting, scope)
 
-		if len(r.retire) == 0 {
 			continue
 		}
 
-		taken := map[string]bool{}
-		for _, m := range r.retire {
-			taken[m.Key] = true
-		}
+		question, cancel := context.WithTimeout(asking, goOnAskTimeout)
 
-		for _, k := range report.Keys {
-			if strings.HasPrefix(k.Key, r.scope) && !taken[k.Key] {
-				marks = append(marks, ceph.QuotaMark{Key: k.Key, Leave: true})
+		for _, r := range retireClosedPulls(question, closed, namespace, keys[scope], now) {
+			switch {
+			case r.couldNotTell != nil:
+				untold = append(untold, scope)
+			case !r.whole:
+				waiting = append(waiting, scope)
+			default:
+				told = append(told, scope)
 			}
+
+			take = append(take, r.retire...)
 		}
 
-		scopes, marks, take = append(scopes, r.scope), append(marks, r.retire...), take+len(r.retire)
+		cancel()
 	}
 
-	// A RECORD NOBODY COULD READ may be a key of any of them.
-	if report.Unreadable > 0 {
-		unfinished = retiring
-	}
-
-	// CUT OFF WHILE IT ASKED, it does not know of the scopes it never reached.
 	if ctx.Err() != nil {
 		return retiring
 	}
 
-	if len(scopes) == 0 {
-		return unfinished
+	// WHAT IS LEFT SHOULD THE MARKING STOP, and should it finish. A record nobody could read may
+	// be a key of any scope.
+	stopped := slices.Concat(waiting, told, untold)
+
+	finished := slices.Concat(waiting, untold)
+	if report.Unreadable > 0 {
+		finished = stopped
 	}
 
-	marked, err := holder.SetQuotaMarks(ctx, scopes, marks)
+	if len(take) == 0 {
+		return finished
+	}
+
+	marked, err := holder.SetQuotaMarks(ctx, nil, take)
 
 	switch {
 	case onlyBudgetStop(err):
 		log.Info("went on retiring closed pull requests' caches within the sweep's budget; the next sweep goes on",
-			"marked", len(marked), "of", take)
+			"marked", len(marked), "of", len(take))
 
-		return retiring
+		return stopped
+	case errors.Is(ctx.Err(), context.DeadlineExceeded):
+		log.Info("stopped retiring closed pull requests' caches at the sweep's limit; the next sweep goes on",
+			"error", err)
+
+		return stopped
 	case err != nil:
 		if ctx.Err() == nil {
 			log.Warn("could not go on retiring closed pull requests' caches; will retry", "error", err)
-		} else {
-			log.Info("stopped retiring closed pull requests' caches at the sweep's limit; the next sweep goes on")
 		}
 
-		return retiring
+		return stopped
 	}
 
-	log.Info("marked every cache of the closed pull requests a full pass left", "marked", len(marked), "of", take)
+	log.Info("marked the caches of closed pull requests a full pass left", "marked", len(marked), "of", len(take))
 
-	return unfinished
+	return finished
 }
 
 // holdRefQuotas holds every scope's pull requests' ref keys to the quota recorded for it

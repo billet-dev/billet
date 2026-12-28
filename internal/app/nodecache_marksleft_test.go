@@ -62,7 +62,12 @@ func (s *backlogStore) SetQuotaMarks(ctx context.Context, scopes []string, take 
 
 	wrote := 0
 	for _, k := range s.report.Keys {
-		if leave[k.Key] || !slices.ContainsFunc(scopes, func(scope string) bool { return strings.HasPrefix(k.Key, scope) }) {
+		// WITH NO SCOPES THE KEYS TAKEN ALONE, as the store.
+		if len(scopes) == 0 && !wanted[k.Key] {
+			continue
+		}
+
+		if leave[k.Key] || len(scopes) > 0 && !slices.ContainsFunc(scopes, func(scope string) bool { return strings.HasPrefix(k.Key, scope) }) {
 			continue
 		}
 
@@ -295,7 +300,7 @@ func TestASweepOfAnUnregisteredNodeKeepsTheBacklog(t *testing.T) {
 			t.Errorf("the sweep did %v and left %v, want no marking and %v", store.since(before), got, left)
 		}
 
-		if waited := time.Since(began); waited < closedPullsRegisterWait || waited > goOnLimit {
+		if waited := time.Since(began); waited != goOnAsking {
 			t.Errorf("the sweep waited %s for the registration", waited)
 		}
 	})
@@ -310,6 +315,61 @@ func (p unregisteredPlane) ClosedPullRequests(context.Context, string, string) (
 	p.t.Error("a node not registered asked the plane")
 
 	return nodeapi.ClosedPullRequestsResponse{}, errors.New("not registered")
+}
+
+// slowPlane answers for acme/api alone, and holds every other question until its asker gives up.
+type slowPlane struct {
+	*closedPlane
+	order []string
+}
+
+func (p *slowPlane) ClosedPullRequests(ctx context.Context, owner, repository string,
+) (nodeapi.ClosedPullRequestsResponse, error) {
+	p.order = append(p.order, repository)
+	if repository == "api" {
+		return p.closedPlane.ClosedPullRequests(ctx, owner, repository)
+	}
+
+	<-ctx.Done()
+
+	return nodeapi.ClosedPullRequestsResponse{}, ctx.Err()
+}
+
+// REPOSITORIES SLOW TO ANSWER NEVER KEEP THE OTHERS FROM BEING MARKED (#2712), however many come
+// first: what was answered is marked in the same sweep, and the slow go last in the next.
+func TestSlowRepositoriesDoNotStarveTheRest(t *testing.T) {
+	t.Parallel()
+
+	synctest.Test(t, func(t *testing.T) {
+		store, plane := newBacklog(time.Now(), 3, 9)
+
+		var retiring []string
+		for _, slow := range []string{"a1", "a2", "a3", "a4"} {
+			store.report.Keys = append(store.report.Keys, ceph.KeyGenerations{Key: refKeyOf("acme/"+slow, "e"),
+				Current: "billet-cache/cache-g-60-x", LastUsed: time.Now().Add(-3 * time.Hour)})
+			retiring = append(retiring, quotaNamespace+".scoped/untrusted/acme/"+slow+"/")
+		}
+
+		retiring = append(retiring, quotaNamespace+".scoped/untrusted/acme/api/")
+		asker := &slowPlane{closedPlane: plane}
+
+		for range 2 {
+			began := time.Now()
+			retiring = sweepPass(t.Context(), store, quotaNamespace, asker, retiring, slog.New(slog.DiscardHandler))
+
+			if took := time.Since(began); took > goOnLimit {
+				t.Errorf("a sweep took %s, past its limit", took)
+			}
+		}
+
+		if store.standing() != 3 {
+			t.Errorf("%d of the 3 keys answered for are marked after two sweeps; asked %v", store.standing(), asker.order)
+		}
+
+		if len(retiring) != 4 || slices.ContainsFunc(retiring, func(s string) bool { return strings.Contains(s, "/api/") }) {
+			t.Errorf("left is %v, want the four slow repositories alone", retiring)
+		}
+	})
 }
 
 // AN INDEX RECORD NOBODY COULD READ MAY BE A KEY OF THE BACKLOG (#2712), which is not finished then.
