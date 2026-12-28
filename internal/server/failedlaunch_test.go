@@ -604,6 +604,7 @@ func TestAFailedLaunchsRunnerIsNotClaimedOnceItsJobStarts(t *testing.T) {
 		}
 
 		refused := &refusedWrites{}
+		f.db.Observe(refused)
 		status, err := "", error(nil)
 		done := make(chan struct{})
 		if txErr := f.db.Tx(t.Context(), func(tx *sql.Tx) error {
@@ -619,7 +620,6 @@ func TestAFailedLaunchsRunnerIsNotClaimedOnceItsJobStarts(t *testing.T) {
 				status = member.Status
 			}()
 			time.Sleep(300 * time.Millisecond)
-			f.db.Observe(refused)
 
 			return nil
 		}); txErr != nil {
@@ -652,6 +652,7 @@ func (r *refusedWrites) WriteHeld(_ time.Duration, committed bool) {
 		r.n.Add(1)
 	}
 }
+
 // GITHUB'S WORD THAT A RUNNER IS BUSY takes back the node's that its machine is gone, though the
 // ledger could not write it down.
 func TestABusyRunnersMachineIsNoLongerTakenForGone(t *testing.T) {
@@ -1021,4 +1022,154 @@ func TestAFailedLaunchIsArchivedByWhetherAJobStarted(t *testing.T) {
 			t.Errorf("%s: archived as %s, want %s", name, got, tc.want)
 		}
 	}
+}
+
+// A LATER DELIVERY FOR THE REQUEST KEEPS THE OBLIGATION from an attempt that had taken up an earlier
+// one, whose settlement the ledger refuses for ever.
+func TestAnEarlierCompletionDoesNotTakeAFailedLaunchBack(t *testing.T) {
+	t.Parallel()
+
+	f := newFailedLaunch(t, false, (*failedLaunch).unread)
+	f.readable(t)
+	f.completes(t, "", "Canceled")
+
+	f.l.mu.Lock()
+	earlier := f.l.cleanup[failedLaunchRequest].job
+	f.l.mu.Unlock()
+
+	later := earlier
+	later.CompletionID++
+	if _, err := f.l.recordCompletion(t.Context(), later); err != nil {
+		t.Fatal(err)
+	}
+	if !f.l.parkCompletion(t.Context(), later) {
+		t.Fatal("the later completion was not parked")
+	}
+
+	f.l.complete(t.Context(), earlier)
+	f.settle(t)
+	f.settled(t)
+	if !f.completion(t).Retired {
+		t.Error("the later completion is still owed")
+	}
+}
+
+// WHAT A LOST LEASE LEFT OWED knew nothing of the launch: its question is asked all the same, and the
+// job it was bought for is named.
+func TestAFailedLaunchParkedOverALostLeasesEntryIsAsked(t *testing.T) {
+	t.Parallel()
+
+	for name, entry := range map[string]pendingCleanup{
+		"a row to retire":  {retireOnly: true},
+		"a release":        {releaseOnly: true},
+		"a destroy of old": {},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			f := newFailedLaunch(t, false, func(f *failedLaunch) error {
+				entry.job = dispatch.Job{RequestID: failedLaunchRequest}
+				f.l.mu.Lock()
+				f.l.cleanup = map[int64]*pendingCleanup{failedLaunchRequest: &entry}
+				f.l.mu.Unlock()
+
+				return f.unread()
+			})
+			f.settle(t)
+			f.stillHeld(t, "while the ledger does not answer")
+			if f.l.cleanup[failedLaunchRequest] != &entry {
+				t.Error("what was owed was replaced")
+			}
+
+			f.readable(t)
+			f.settle(t)
+			f.settled(t)
+
+			var job string
+			if err := f.db.View(t.Context(), func(tx state.Querier) error {
+				return tx.QueryRowContext(t.Context(),
+					`SELECT github_job_id FROM job_history WHERE lease_id = $1`, f.lease.ID).Scan(&job)
+			}); err != nil || job != "job-11" {
+				t.Errorf("the failure names job %q, %v, want job-11", job, err)
+			}
+		})
+	}
+}
+
+// losingRegistry has the lease dropped while the removal is asked, which then fails.
+type losingRegistry struct{ f *failedLaunch }
+
+func (r *losingRegistry) RemoveRunner(context.Context, int64, string) (int64, error) {
+	r.f.l.mu.Lock()
+	delete(r.f.l.running, failedLaunchRequest)
+	r.f.l.mu.Unlock()
+
+	return 0, errors.New("GitHub is unreachable")
+}
+
+// A LEASE LOST DURING THE RETIREMENT keeps the question open, since GitHub can still say its runner is
+// busy and the pool's journal renews nothing.
+func TestAFailedLaunchsLeaseLostDuringItsRetirementIsRenewedOnceBusy(t *testing.T) {
+	t.Parallel()
+
+	f := newFailedLaunch(t, true, (*failedLaunch).unread)
+	f.readable(t)
+	f.l.registry = &losingRegistry{f: f}
+	f.settle(t)
+	if entry := f.l.cleanup[failedLaunchRequest]; entry == nil || !entry.launchUnsettled {
+		t.Fatalf("the question was closed with nobody renewing the lease: %+v", entry)
+	}
+
+	f.registry.busy = map[string]bool{f.runner.name: true}
+	f.l.registry = f.registry
+	// AS THE CAPACITY PASS LISTS A LEASE NOBODY HERE RENEWS.
+	f.l.adopted = map[string]bool{f.lease.ID: true}
+	f.settle(t)
+
+	if lease := f.l.running[failedLaunchRequest]; lease == nil || lease.ID != f.lease.ID {
+		t.Errorf("the lease renewed here is %+v, want %s", lease, f.lease.ID)
+	}
+	if len(f.l.adopted) != 0 {
+		t.Errorf("the lease is counted twice: %v", f.l.adopted)
+	}
+}
+
+// ON THE FIRST TRY TOO: a launch reported as failed whose runner already has a job, with the ledger
+// answering, is asked of nobody and ended by nobody.
+func TestAFailedLaunchAlreadyBusyIsKeptAtOnce(t *testing.T) {
+	t.Parallel()
+
+	only := tier("billet-4vcpu-a")
+	a := newAllocator(t, alloc.Limits{MaxVCPU: 4, MaxMemory: 16 * config.GiB}, []config.Tier{only})
+	registry := &fakeRunnerRegistry{}
+	runner := &busyFailure{journaledFailureRunner{allocator: a}}
+	l := NewListener(a, only.Label, &fakeSession{}, WithRunnerRegistry(registry), WithRunner(runner))
+	lease := holdRunning(t, l, a, only.Label, 7)
+
+	if err := l.launch(t.Context(), lease, dispatch.Job{RequestID: 7}); err != nil {
+		t.Fatal(err)
+	}
+
+	if len(registry.names) != 0 || len(runner.destroyed) != 0 {
+		t.Errorf("removed %v and destroyed %v under a running job", registry.names, runner.destroyed)
+	}
+	if l.running[7] == nil || l.cleanup[7] != nil || len(l.gone) != 0 {
+		t.Errorf("renewed %v, owed %+v, gone %v, want it renewed and nothing else", l.running[7], l.cleanup[7], l.gone)
+	}
+	if member, err := a.PoolRunnerByLease(t.Context(), lease.ID); err != nil || member.Status != alloc.PoolRunnerBusy {
+		t.Errorf("the runner is %q, %v, want busy", member.Status, err)
+	}
+}
+
+// busyFailure fails a launch whose runner GitHub has already given a job.
+type busyFailure struct{ journaledFailureRunner }
+
+func (r *busyFailure) Launch(ctx context.Context, lease *alloc.Lease, job dispatch.Job) error {
+	failed := r.journaledFailureRunner.Launch(ctx, lease, job)
+	if _, err := r.allocator.StartPoolRunner(ctx, lease.ID, lease.Tier, 91, r.name, 8, 9, "job",
+		alloc.JobIdentity{}); err != nil {
+		return errors.Join(dispatch.ErrCustody, err)
+	}
+
+	return failed
 }

@@ -415,10 +415,6 @@ func (l *Listener) settleFailedLaunch(ctx context.Context, lease *alloc.Lease) (
 	}
 
 	if member.Status != alloc.PoolRunnerBusy {
-		l.mu.Lock()
-		dropped := l.running[member.LaunchRequestID] == nil
-		l.mu.Unlock()
-
 		member.Status = alloc.PoolRunnerRetiring
 		l.retireMember(ctx, member, failedLaunchOutcome(member))
 
@@ -434,8 +430,13 @@ func (l *Listener) settleFailedLaunch(ctx context.Context, lease *alloc.Lease) (
 		if err != nil {
 			return true, fmt.Errorf("server: read a failed launch's runner after its retirement: %w", err)
 		}
-		// UNLESS ITS LEASE WAS LOST HERE already: the journal renews none, and GitHub can still say
-		// that the runner is busy.
+
+		l.mu.Lock()
+		dropped := l.running[member.LaunchRequestID] == nil
+		l.mu.Unlock()
+
+		// UNLESS ITS LEASE IS NO LONGER RENEWED HERE: the journal renews none, and GitHub can still
+		// say that the runner is busy.
 		if dropped && member.Status != alloc.PoolRunnerBusy {
 			return true, errRetirementUnfinished
 		}
@@ -501,6 +502,8 @@ func (l *Listener) keepBusyLaunch(ctx context.Context, member alloc.PoolRunner) 
 	if renewed {
 		l.mu.Lock()
 		l.running[member.LaunchRequestID] = lease
+		// NOT COUNTED TWICE: a lease lost here can have been taken for adopted compute.
+		delete(l.adopted, lease.ID)
 		l.mu.Unlock()
 	}
 
@@ -541,8 +544,12 @@ func (l *Listener) parkFailedLaunch(job dispatch.Job, lease *alloc.Lease) {
 		entry = &pendingCleanup{job: job}
 		l.cleanup[job.RequestID] = entry
 	}
+	// ONE MADE FOR A LEASE THAT WAS LOST names no job, and what it knew came before this answer.
+	if entry.job.Result == "" && entry.job.JobID == "" {
+		entry.job = job
+	}
 	entry.lease = lease
-	entry.launchUnsettled = true
+	entry.launchUnsettled, entry.releaseOnly, entry.retireOnly = true, false, false
 	entry.outcome, entry.failureReason = alloc.PhaseFailed, alloc.LaunchFailedReason
 
 	l.wakeCleanup()
@@ -619,6 +626,13 @@ func (l *Listener) completesFailedLaunch(ctx context.Context, job dispatch.Job) 
 		l.mu.Unlock()
 
 		return false
+	}
+	// A LATER DELIVERY OWNS THE OBLIGATION, and the ledger refuses to settle this one. The next
+	// attempt takes that one up.
+	if entry.job.CompletionID > job.CompletionID {
+		l.mu.Unlock()
+
+		return true
 	}
 	entry.job = job
 	parked := entry.lease
