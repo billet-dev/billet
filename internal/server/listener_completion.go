@@ -706,8 +706,10 @@ func (l *Listener) completionRelease(requestID int64) (*alloc.Lease, alloc.Phase
 	defer l.mu.Unlock()
 
 	entry, lease := l.cleanup[requestID], l.running[requestID]
-	// NOT A FAILED LAUNCH'S PARKED COPY while a newer one is held: it names no node, and a
-	// restart would destroy by what is recorded here.
+	// NOT A FAILED LAUNCH'S PARKED COPY while the running one is held. The parked one is from
+	// before the launch, so it names no node and says failed; the running one was read again when
+	// a completion named the runner. Destroyed or recorded by the parked one, now or after a
+	// restart, a machine whose node cannot be reached is taken for gone and its room given back.
 	if entry != nil && entry.lease != nil && (!entry.launchUnsettled || lease == nil) {
 		outcome := entry.outcome
 		if outcome == "" {

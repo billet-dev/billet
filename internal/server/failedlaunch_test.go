@@ -34,8 +34,9 @@ type failedLaunch struct {
 	holder error
 	// bound is each destroy asked of the node that holds the lease.
 	bound []string
-	// asked runs while the node is asked.
-	asked func()
+	// asked runs while the node is asked, and clocked whenever the allocator reads its clock.
+	asked   func()
+	clocked func()
 }
 
 const failedLaunchRequest = 11
@@ -49,7 +50,13 @@ func newFailedLaunch(t *testing.T, registered bool, broken func(*failedLaunch) e
 	tiers := []config.Tier{tier("billet-4vcpu-a")}
 
 	a, err := alloc.New(f.db, alloc.Limits{MaxVCPU: 4, MaxMemory: 16 * config.GiB}, tiers,
-		alloc.WithClock(func() time.Time { return f.now }))
+		alloc.WithClock(func() time.Time {
+			if f.clocked != nil {
+				f.clocked()
+			}
+
+			return f.now
+		}))
 	if err != nil {
 		t.Fatalf("alloc.New: %v", err)
 	}
@@ -1552,25 +1559,113 @@ func TestAnOpenQuestionIsNeverCompletedByItsRequestAlone(t *testing.T) {
 	r := &custodyFirst{failingLaunch: failing}
 	f.l.runner = r
 
-	job := dispatch.Job{RequestID: failedLaunchRequest, RunID: 101, JobID: "job-11", RunnerName: f.runner.name}
-	if !f.l.parkCompletion(t.Context(), job) {
-		t.Fatal("a completion with no result went past the open question")
-	}
-
-	f.settle(t)
+	// THE LEDGER ANSWERS AGAIN BEFORE THE MESSAGE, which reads it, and nothing has asked it yet.
+	f.readable(t)
+	f.delivers(t, dispatch.Job{RequestID: failedLaunchRequest, RunID: 101, JobID: "job-11",
+		RunnerName: f.runner.name})
 	f.stillHeld(t, "after a completion with no result")
 
 	if r.asked != 0 || len(f.bound) != 0 {
 		t.Fatalf("%d destroys by the request and %v of the holder, with the question still open", r.asked, f.bound)
 	}
 
-	f.readable(t)
 	f.settle(t)
 
 	if r.asked != 0 || len(f.bound) == 0 {
 		t.Errorf("%d destroys by the request and %v of the holder, want the holder alone", r.asked, f.bound)
 	}
 	f.settled(t)
+}
+
+// delivers has GitHub's message of one completed job handled.
+func (f *failedLaunch) delivers(t *testing.T, job dispatch.Job) {
+	t.Helper()
+
+	if err := f.l.handle(t.Context(), &Message{MessageID: 5, Completed: []dispatch.Job{job},
+		Statistics: &Statistics{}}); err != nil {
+		t.Fatalf("handle the completion: %v", err)
+	}
+}
+
+// A COMPLETION THAT NAMES THE RUNNER IS BOUND TO THE NODE THE LEDGER NAMES from the moment it is
+// recorded, never to the parked copy, which names none: a force or a restart acts on what is held
+// here before the question is asked again.
+func TestACompletionOfAnOpenQuestionIsBoundToItsHolder(t *testing.T) {
+	t.Parallel()
+
+	f := newFailedLaunch(t, true, (*failedLaunch).unread)
+	f.l.backgroundLaunches = true
+	f.readable(t)
+	f.started(t, failedLaunchRequest, "job-11")
+	f.delivers(t, dispatch.Job{RequestID: failedLaunchRequest, RunID: 101, JobID: "job-11",
+		RunnerName: f.runner.name, Result: "Succeeded"})
+	f.stillHeld(t, "after the completion was parked")
+
+	if f.node == "" {
+		t.Fatal("the launch was put on no node, so this proves nothing")
+	}
+	if got := f.completion(t); got.LeaseNode != f.node || got.Outcome != string(alloc.PhaseDone) {
+		t.Errorf("recorded for node %q as %s, want %q as done", got.LeaseNode, got.Outcome, f.node)
+	}
+
+	lease, outcome, _ := f.l.completionRelease(failedLaunchRequest)
+	if lease == nil || lease.Node != f.node || outcome != alloc.PhaseDone {
+		t.Fatalf("held for a destroy: %+v as %s, want node %q as done", lease, outcome, f.node)
+	}
+
+	// THE FORCE, before the cleanup loop has asked again, with the holder out of reach.
+	f.holder = dispatch.ErrHolderUnavailable
+	f.l.seal()
+	f.l.destroyAll(t.Context(), true, nil)
+
+	want := holderAsk(failedLaunchRequest, f.lease.ID, f.node, f.lease.Epoch, alloc.PhaseDone, "Succeeded")
+	if !slices.Equal(f.bound, []string{want}) || len(f.runner.destroyed) != 0 {
+		t.Errorf("asked %v of the holder and %v by request alone, want %q", f.bound, f.runner.destroyed, want)
+	}
+	if _, err := f.a.Lease(t.Context(), f.lease.ID); err != nil {
+		t.Errorf("the room was given back with its holder out of reach: %v", err)
+	}
+}
+
+// A REQUEST IS FREE AS SOON AS ITS LAST OBLIGATION SETTLES, in the attempt that settled it: GitHub's
+// next job under it is refused until then.
+func TestASettledFailedLaunchFreesItsRequestInTheSameAttempt(t *testing.T) {
+	t.Parallel()
+
+	t.Run("by the loop", func(t *testing.T) {
+		t.Parallel()
+
+		f := newFailedLaunch(t, false, (*failedLaunch).unread)
+		f.readable(t)
+		f.completes(t, "", "Canceled")
+
+		f.l.retryCleanup(t.Context())
+		f.l.attempts.Wait()
+		f.settled(t)
+	})
+
+	t.Run("by a completion", func(t *testing.T) {
+		t.Parallel()
+
+		f := newFailedLaunch(t, false, (*failedLaunch).unread)
+		f.readable(t)
+
+		job := dispatch.Job{RequestID: failedLaunchRequest, RunID: 101, Result: "Canceled", CompletionID: 5}
+		if _, err := f.l.recordCompletion(t.Context(), job); err != nil {
+			t.Fatalf("recordCompletion: %v", err)
+		}
+
+		// ITS RELEASE ALONE IS OWED.
+		f.l.mu.Lock()
+		delete(f.l.running, failedLaunchRequest)
+		delete(f.l.gone, f.lease.ID)
+		f.l.cleanup[failedLaunchRequest] = &pendingCleanup{job: job, lease: f.lease,
+			outcome: alloc.PhaseFailed, releaseOnly: true}
+		f.l.mu.Unlock()
+
+		f.l.complete(t.Context(), job)
+		f.settled(t)
+	})
 }
 
 // A FAILED LAUNCH FOUND RUNNING A JOB never takes the renewal from the request's newer lease.
@@ -1670,8 +1765,15 @@ func TestAFailedLaunchIsKnownAsOneUntilItsLeaseIsLetGo(t *testing.T) {
 	delete(f.l.cleanup, failedLaunchRequest)
 	f.l.mu.Unlock()
 
-	seen := 0
-	f.l.log = slog.New(onLine{Handler: slog.DiscardHandler, line: "could not start the compute", then: func() {
+	// LOOKED AT INSIDE THE RELEASE, the last thing before the lease leaves the book, which reads
+	// the allocator's clock.
+	releasing, seen := false, 0
+	f.l.log = slog.New(onLine{Handler: slog.DiscardHandler, line: "could not start the compute",
+		then: func() { releasing = true }})
+	f.clocked = func() {
+		if !releasing {
+			return
+		}
 		seen++
 
 		f.l.mu.Lock()
@@ -1680,15 +1782,16 @@ func TestAFailedLaunchIsKnownAsOneUntilItsLeaseIsLetGo(t *testing.T) {
 		if !held || !gone {
 			t.Errorf("held %t, known as failed %t, want both until it is let go", held, gone)
 		}
-	}})
+	}
 
 	if _, err := f.l.launchSettled(t.Context(), f.lease, dispatch.Job{RequestID: failedLaunchRequest},
 		errors.New("the node could not start it")); err != nil {
 		t.Fatal(err)
 	}
+	f.clocked = nil
 
-	if seen != 1 {
-		t.Fatalf("the line was logged %d times, so this proves nothing", seen)
+	if seen == 0 {
+		t.Fatal("nothing looked while the lease was released, so this proves nothing")
 	}
 	f.settled(t)
 }
