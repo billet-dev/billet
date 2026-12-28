@@ -338,7 +338,7 @@ func (alwaysMints) JITConfig(_ context.Context, _ int, runnerName, _ string) (no
 	return mintedFor(runnerName), nil
 }
 
-func (alwaysMints) RemoveRunner(context.Context, int64, string) error { return nil }
+func (alwaysMints) RemoveRunner(context.Context, int64, string) (int64, error) { return 0, nil }
 
 // ValidatePrivatePool answers that GitHub keeps public repositories out, which
 // an untrusted docker tier needs before every mint (ADR-034).

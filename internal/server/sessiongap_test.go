@@ -201,22 +201,22 @@ func (w *gapWorld) InspectRunner(_ context.Context, name string, id int64) (Runn
 
 func (*gapWorld) WithdrawRunner(context.Context, int64) error { return nil }
 
-func (w *gapWorld) RemoveRunner(_ context.Context, _ int64, name string) error {
+func (w *gapWorld) RemoveRunner(_ context.Context, id int64, name string) (int64, error) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
 
 	if w.busy {
 		w.refused++
 
-		return fmt.Errorf("remove %s: %w", name, ErrRunnerBusy)
+		return 0, fmt.Errorf("remove %s: %w", name, ErrRunnerBusy)
 	}
 	if w.unwithdrawn > 0 {
 		w.unwithdrawn--
 
-		return errors.New("HTTP 502")
+		return 0, errors.New("HTTP 502")
 	}
 
-	return nil
+	return id, nil
 }
 
 // Write keeps the server's log.

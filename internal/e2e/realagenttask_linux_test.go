@@ -1,14 +1,12 @@
 package e2e
 
 import (
-	"bytes"
 	"context"
 	"crypto/rand"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -51,8 +49,8 @@ type taskStack struct {
 }
 
 // newTaskStack is the stack over env and homes, golden images naming every image the run
-// builds a golden of.
-func newTaskStack(t *testing.T, env realWorkspaceHost, homes realHomes, images []string) *taskStack {
+// builds a golden of, its workspaces reaching example.com and the hosts allow names.
+func newTaskStack(t *testing.T, env realWorkspaceHost, homes realHomes, images []string, allow ...string) *taskStack {
 	t.Helper()
 
 	ts := &taskStack{env: env, homes: homes, owners: map[string]agentauth.Owner{}}
@@ -90,7 +88,7 @@ func newTaskStack(t *testing.T, env realWorkspaceHost, homes realHomes, images [
 	ts.ownerStack = newOwnerStackOn(t, []stackOpt{overTheWire, withBackend(config.ProviderFirecracker, build),
 		withNodeHomes(nodeHomes)}, func() *config.WorkspacesConfig {
 		return &config.WorkspacesConfig{GoldenImages: images, MaxVCPU: 2, MaxMemory: config.GiB,
-			Network: &config.WorkspaceNetwork{Egress: &config.TierEgress{Allow: []string{"example.com"}}},
+			Network: &config.WorkspaceNetwork{Egress: &config.TierEgress{Allow: append([]string{"example.com"}, allow...)}},
 			Homes:   &config.HomesConfig{Backend: config.HomesCephFS, CephFS: &homes.cfg}}
 	})
 
@@ -127,14 +125,8 @@ func (ts *taskStack) tearDown(t *testing.T) func() {
 				continue
 			}
 
-			homeCtx, cancelHome := settleContext(t)
-			out, err := exec.CommandContext(homeCtx, "ceph", "--conf", ts.homes.cfg.ConfPath, "--keyring",
-				ts.homes.adminKeyring, "fs", "subvolume", "rm", ts.homes.cfg.FS, ts.provisioner.Name(o),
-				"--group_name", ts.homes.cfg.Group, "--force").CombinedOutput()
-			cancelHome()
-
-			if err != nil {
-				t.Errorf("cleanup: remove the home: %v: %s", err, bytes.TrimSpace(out))
+			if err := removeRealHome(t, ts.homes, ts.provisioner.Name(o)); err != nil {
+				t.Errorf("cleanup: %v", err)
 			}
 		}
 
@@ -164,6 +156,11 @@ func (ts *taskStack) golden(t *testing.T, image string) workspace.Golden {
 		}
 
 		g = got
+
+		// ONE THAT FAILED is never published, so its reason is said now and not a timeout.
+		if got.State == workspace.GoldenFailed {
+			t.Fatalf("golden %s of %s failed: %s", g.ID, image, got.Detail)
+		}
 
 		return got.State == workspace.GoldenPublished
 	})
@@ -203,13 +200,23 @@ func (ts *taskStack) workspace(t *testing.T, env cli.Env, name string, golden wo
 	ts.owners[ws.CurrentCompute] = agentauth.Owner{Org: ws.OrganisationID, User: ws.OwnerID}
 
 	waitUntilWithin(t, 6*time.Minute, "workspace "+name+" to run", func() bool {
-		return workspaceIn(t, ts.stack, ws.ID).State == workspace.StateRunning
+		got := workspaceIn(t, ts.stack, ws.ID)
+		if got.State == workspace.StateFailed {
+			compute, err := ts.alloc.WorkspaceCompute(t.Context(), ws.CurrentCompute)
+			t.Fatalf("workspace %s failed: %s (%v)", name, compute.Detail, err)
+		}
+
+		return got.State == workspace.StateRunning
 	})
 
 	sh := openHomeShell(t, ts.provider, provider.InstanceName(workspaceIn(t, ts.stack, ws.ID).CurrentCompute))
 
 	waitUntilWithin(t, 2*time.Minute, "workspace "+name+"'s agent to run", func() bool {
 		out, _ := sh.run(t, "systemctl is-active billet-guest-coding-agent.service")
+		if out == "failed" {
+			said, _ := sh.run(t, "systemctl status --no-pager -n 15 billet-guest-coding-agent.service | cut -c1-200")
+			t.Fatalf("workspace %s's agent failed: %s", name, said)
+		}
 
 		return out == "active"
 	})

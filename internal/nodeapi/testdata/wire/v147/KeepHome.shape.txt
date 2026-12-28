@@ -1,0 +1,4 @@
+KeepHome.owed tag omitempty
+KeepHome.owed bool
+KeepHome.last tag omitempty
+KeepHome.last bool

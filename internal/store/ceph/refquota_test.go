@@ -756,6 +756,53 @@ func TestAKeyLeftUnjudgedKeepsItsMark(t *testing.T) {
 	}
 }
 
+// WITH NO SCOPES ONLY THE KEYS TAKEN ARE TOUCHED (#2712): one marked before keeps its mark, one with
+// no pointer whose removal is under way is not marked further, and a key taken is still judged by its
+// last use.
+func TestNoScopesTouchesOnlyTheKeysTaken(t *testing.T) {
+	t.Parallel()
+
+	f := newCacheFake()
+	c := evictingClient(t, f, f.run)
+	idle := time.Now().UTC().Add(-3 * time.Hour)
+	taken, used, marked, going := "acme/api/taken", "acme/api/used", "acme/api/marked", "acme/api/going"
+
+	for i, key := range []string{taken, used, marked} {
+		handle := expiredGeneration(idle, byte('a'+i))
+		f.addVolume(handle)
+
+		record := cachePointer{Key: key, Generation: handle, Handle: handle, UsedAt: idle, Expired: key == marked}
+		if key == used {
+			record.UsedAt = time.Now().UTC()
+		}
+
+		setIndexRecord(t, f, c, pointerKey(key), record)
+		setIndexRecord(t, f, c, generationKey(key, handle), record)
+	}
+
+	old, published := expiredGeneration(idle, 'd'), expiredGeneration(idle, 'e')
+	for _, handle := range []string{old, published} {
+		f.addVolume(handle)
+		setIndexRecord(t, f, c, generationKey(going, handle),
+			cachePointer{Key: going, Generation: handle, Handle: handle, UsedAt: idle, Expired: handle == old})
+	}
+
+	answered, err := c.SetQuotaMarks(t.Context(), nil, []QuotaMark{{Key: taken, LastUsed: idle}, {Key: used, LastUsed: idle}})
+	if err != nil || !slices.Equal(answered, []string{taken}) {
+		t.Fatalf("SetQuotaMarks = %v, %v; want %s alone marked", answered, err, taken)
+	}
+
+	for key, want := range map[string]bool{taken: true, used: false, marked: true} {
+		if got := quotaMarked(t, f, c, pointerKey(key)); got != want {
+			t.Errorf("%s is marked %t, want %t", key, got, want)
+		}
+	}
+
+	if quotaMarked(t, f, c, generationKey(going, published)) {
+		t.Error("a generation of a key that was not taken was marked")
+	}
+}
+
 // THE SWEEP TAKES WHAT IS SUPERSEDED BEFORE WHAT ONLY A MARK TOOK (#1733), so hundreds of closed
 // pull requests' caches never stand between it and a key every job publishes.
 func TestTheSweepTakesTheSupersededBeforeTheMarked(t *testing.T) {

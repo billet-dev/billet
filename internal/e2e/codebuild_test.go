@@ -1013,3 +1013,7 @@ func (j *cbJIT) count() int {
 
 	return j.minted
 }
+
+func (*cbJIT) RunnerEnded(context.Context, string) (node.RunnerEnd, error) {
+	return node.RunnerEndUnknown, nil
+}

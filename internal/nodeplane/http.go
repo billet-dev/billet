@@ -34,7 +34,7 @@ import (
 type JITSource interface {
 	Describe(ctx context.Context, name, group string) (*JITSet, []string, error)
 	JITConfig(ctx context.Context, scaleSetID int, runnerName, workFolder string) (JITRegistration, error)
-	RemoveRunner(ctx context.Context, runnerID int64, runnerName string) error
+	RemoveRunner(ctx context.Context, runnerID int64, runnerName string) (int64, error)
 	RecoverRunner(ctx context.Context, runnerName string) (JITRunnerRecovery, error)
 }
 
@@ -467,6 +467,7 @@ func Handler(log *slog.Logger, p *Plane, store LeaseStore, jit JITSource, opts .
 	mux.HandleFunc("POST /v1/nodes/{node}/jit", h.forNode(h.jitConfig))
 	mux.HandleFunc("POST /v1/nodes/{node}/leases/{lease}/runner/remove", answered(h.forOwnOrEndedLease(h.removeRunner)))
 	mux.HandleFunc("POST /v1/nodes/{node}/leases/{lease}/runner/recover", h.forOwnLease(h.recoverRunner))
+	mux.HandleFunc("GET /v1/nodes/{node}/leases/{lease}/runner/ended", h.forOwnLease(h.runnerEnded))
 	mux.HandleFunc("POST /v1/nodes/{node}/renew", h.forNode(h.renew))
 	mux.HandleFunc("POST /v1/nodes/{node}/logs", h.forNode(h.logChunk))
 	mux.HandleFunc("POST /v1/nodes/{node}/streams/{stream}", h.forNode(h.stream))
@@ -675,19 +676,21 @@ func (h *handler) forOwnOrEndedLease(next http.HandlerFunc) http.HandlerFunc {
 	return h.guardLease(next, true)
 }
 
+// outOfTime is what a call that was cut short is answered, by a plane that cannot tell what it did.
+const outOfTime = "the control plane ran out of time; nothing is known to be done"
+
 // answered makes a route that wrote nothing answer an error, where it would answer an empty 200.
 //
 // FOR A ROUTE A NODE STARTS OR ENDS A MACHINE ON: the withdrawal of a runner, and the mark that a lease
-// is launching, without which the next sweep destroys the machine as an orphan. writeStoreErr writes
-// nothing for a call that was cancelled or ran out of time, which is right for a poll whose window
-// closed, and net/http then answers 200, which a node reads as done.
+// is launching, without which the next sweep destroys the machine as an orphan. writeStoreErr answers a
+// call that ran out of time itself; this holds whatever path of theirs writes nothing.
 func answered(next http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		out := &answerWriter{ResponseWriter: w}
 		next(out, r)
 
 		if !out.wrote {
-			writeErr(w, http.StatusGatewayTimeout, "", "the control plane ran out of time; nothing is known to be done")
+			writeErr(w, http.StatusGatewayTimeout, "", outOfTime)
 		}
 	}
 }
@@ -1694,7 +1697,10 @@ func (h *handler) poll(w http.ResponseWriter, r *http.Request) {
 	cmd, ok, err := h.plane.Poll(r.Context(), r.PathValue("node"),
 		r.Header.Get(nodeapi.HeaderIncarnation), destroysRunning(r)...)
 	if err != nil {
-		writeStoreErr(w, err)
+		// THE NODE HUNG UP OR ITS WINDOW CLOSED, and nothing it asked for was left undone.
+		if !errors.Is(err, context.Canceled) && !errors.Is(err, context.DeadlineExceeded) {
+			writeStoreErr(w, err)
+		}
 
 		return
 	}
@@ -2016,7 +2022,7 @@ func (h *handler) claimCustody(w http.ResponseWriter, r *http.Request) {
 						continue
 					case err != nil:
 						// COULD NOT TELL, said as such: a deadline here is the ledger's, not the
-						// caller's, and writeStoreErr would answer it with nothing.
+						// caller's.
 						writeErr(w, http.StatusServiceUnavailable, "",
 							"the ledger did not answer for lease "+id+"'s launch")
 
@@ -3041,7 +3047,7 @@ func (h *handler) jitConfig(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		cleanupCtx, cleanupCancel := context.WithTimeout(context.WithoutCancel(r.Context()), 30*time.Second)
 		defer cleanupCancel()
-		if removeErr := src.RemoveRunner(cleanupCtx, reg.ID(), reg.RunnerName()); removeErr != nil {
+		if _, removeErr := src.RemoveRunner(cleanupCtx, reg.ID(), reg.RunnerName()); removeErr != nil {
 			err = errors.Join(err, fmt.Errorf("remove unjournaled runner %q: %w",
 				reg.RunnerName(), removeErr))
 		}
@@ -3140,10 +3146,12 @@ func (h *handler) removeRunner(w http.ResponseWriter, r *http.Request) {
 		writeStoreErr(w, err)
 		return
 	}
-	if err := src.RemoveRunner(r.Context(), binding.RunnerID, binding.RunnerName); err != nil {
+	removed, err := src.RemoveRunner(r.Context(), binding.RunnerID, binding.RunnerName)
+	if err != nil {
 		writeStoreErr(w, err)
 		return
 	}
+	h.recordRemoved(r.Context(), binding.LeaseID, removed)
 	// The registration is gone from GitHub, so stop counting this verified lease
 	// as a live runner even if its custody teardown lingers — otherwise a node
 	// that removed a runner during ambiguous-launch cleanup leaves the lease
@@ -3700,10 +3708,12 @@ func (h *handler) recoverRunner(w http.ResponseWriter, r *http.Request) {
 			if !resolve() {
 				return
 			}
-			if err := src.RemoveRunner(r.Context(), binding.RunnerID, binding.RunnerName); err != nil {
+			removed, err := src.RemoveRunner(r.Context(), binding.RunnerID, binding.RunnerName)
+			if err != nil {
 				writeStoreErr(w, err)
 				return
 			}
+			h.recordRemoved(r.Context(), leaseID, removed)
 			writeJSON(w, http.StatusOK, nodeapi.RecoverRunnerResponse{State: nodeapi.RunnerRecoveryRetired})
 			return
 		case alloc.PoolRunnerRetired:
@@ -3758,10 +3768,12 @@ func (h *handler) recoverRunner(w http.ResponseWriter, r *http.Request) {
 	// authoritative busy binding wins and keeps its compute. A crash between the
 	// operations leaves the charged quarantine and is retried safely.
 	if recovery.Present {
-		if err := src.RemoveRunner(r.Context(), recovery.RunnerID, req.RunnerName); err != nil {
+		removed, err := src.RemoveRunner(r.Context(), recovery.RunnerID, req.RunnerName)
+		if err != nil {
 			writeStoreErr(w, err)
 			return
 		}
+		h.recordRemoved(r.Context(), leaseID, removed)
 	}
 	retiringID := int64(0)
 	if recovery.Present {
@@ -3949,9 +3961,10 @@ func writeStoreErr(w http.ResponseWriter, err error) {
 	case errors.Is(err, alloc.ErrForceRelease):
 		writeErr(w, http.StatusConflict, nodeapi.CodeForceRelease, err.Error())
 	case errors.Is(err, context.Canceled), errors.Is(err, context.DeadlineExceeded):
-		// The node hung up or the poll window closed. Nothing to say, and saying
-		// it into a closed connection achieves nothing.
-		return
+		// SAID, though the node may have hung up: written nothing, net/http answers an empty
+		// 200, which a node of an earlier release reads as done (#2688). Only a poll, which
+		// asks for nothing to be done, may end in silence.
+		writeErr(w, http.StatusGatewayTimeout, "", outOfTime)
 	default:
 		writeErr(w, http.StatusInternalServerError, "", err.Error())
 	}

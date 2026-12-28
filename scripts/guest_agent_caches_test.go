@@ -92,6 +92,8 @@ func TestTheAgentConfiguresOnlyTheBuildCachesTheNodeOffers(t *testing.T) {
 				`[credential "` + endpoint + `"]`,
 				"\thelper = " + jobBillet + " cache git-credential",
 				"\tuseHttpPath = true",
+				`[http "` + endpoint + `"]`,
+				"\tproxy =",
 			},
 		},
 		{

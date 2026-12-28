@@ -291,7 +291,7 @@ func (l *Listener) install(session Session) {
 	l.closing = nil
 	l.recoverCause = nil
 	l.lastMessageID = 0
-	l.observed, l.observedStale = session.Statistics(), false
+	l.observed, l.observedStale, l.statisticsAt = session.Statistics(), false, l.clock()
 	l.undate()
 
 	l.mu.Lock()

@@ -8,7 +8,9 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"runtime"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -318,6 +320,162 @@ func TestACallToAChromeThatStoppedReadingEnds(t *testing.T) {
 
 	if err := c.Call(after, "", "Browser.getVersion", nil, nil); !errors.Is(err, errCDPClosed) || time.Since(began) > time.Second {
 		t.Errorf("a call after a write cut short in the pipe: %v after %v, want errCDPClosed at once", err, time.Since(began))
+	}
+}
+
+// cutPipe is Chrome's input that takes the first part of the first command given it, once let, and
+// everything after.
+type cutPipe struct {
+	begun, let chan struct{}
+	writes     atomic.Int32
+	noDeadline error
+}
+
+func (p *cutPipe) Write(b []byte) (int, error) {
+	if p.writes.Add(1) > 1 {
+		return len(b), nil
+	}
+
+	close(p.begun)
+	<-p.let
+
+	return 3, os.ErrDeadlineExceeded
+}
+
+func (p *cutPipe) SetWriteDeadline(time.Time) error { return p.noDeadline }
+func (p *cutPipe) Close() error                     { return nil }
+
+// A CALL WAITING BEHIND A WRITE CUT SHORT ADDS NOTHING TO HALF A MESSAGE: it found the connection
+// open as it came, and is refused in its turn, before its own check is asked.
+func TestACallWaitingBehindACutWriteIsNotWritten(t *testing.T) {
+	t.Parallel()
+
+	outR, outW := io.Pipe()
+	t.Cleanup(func() { _ = outW.Close() })
+
+	in := &cutPipe{begun: make(chan struct{}), let: make(chan struct{})}
+	c := newCDP(outR, in)
+	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
+
+	defer cancel()
+
+	first, second := make(chan error, 1), make(chan error, 1)
+
+	go func() { first <- c.Call(ctx, "", "Browser.getVersion", nil, nil) }()
+
+	select {
+	case <-in.begun:
+	case <-ctx.Done():
+		t.Fatal("the first call never wrote")
+	}
+
+	var asked atomic.Bool
+
+	go func() {
+		second <- c.CallIf(ctx, func() bool {
+			asked.Store(true)
+
+			return true
+		}, "S1", "Input.insertText", map[string]any{"text": "late"}, nil)
+	}()
+
+	// ITS WAIT FOR A REPLY IS THERE once it found the connection open, before it waits for its turn.
+	for waiting := 0; waiting < 2; {
+		c.mu.Lock()
+		waiting = len(c.waits)
+		c.mu.Unlock()
+
+		if ctx.Err() != nil {
+			t.Fatal("the second call never came to wait")
+		}
+
+		runtime.Gosched()
+	}
+
+	close(in.let)
+
+	if err := <-first; !errors.Is(err, errCDPClosed) {
+		t.Errorf("the call cut short = %v, want errCDPClosed", err)
+	}
+
+	if err := <-second; !errors.Is(err, errCDPClosed) {
+		t.Errorf("the call behind it = %v, want errCDPClosed", err)
+	}
+
+	if n := in.writes.Load(); n != 1 {
+		t.Errorf("%d writes reached the pipe, want the one cut short alone", n)
+	}
+
+	if asked.Load() {
+		t.Error("the call behind it was asked whether it still held, as if it would be written")
+	}
+}
+
+// A CONNECTION CUT SHORT IS CLOSED BEFORE THE TURN IS GIVEN UP: held from being marked closed, the
+// call keeps its turn.
+func TestACutWriteKeepsItsTurnUntilTheConnectionIsClosed(t *testing.T) {
+	t.Parallel()
+
+	outR, outW := io.Pipe()
+	t.Cleanup(func() { _ = outW.Close() })
+
+	in := &cutPipe{begun: make(chan struct{}), let: make(chan struct{})}
+	c := newCDP(outR, in)
+	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
+
+	defer cancel()
+
+	done := make(chan error, 1)
+
+	go func() { done <- c.Call(ctx, "", "Browser.getVersion", nil, nil) }()
+
+	select {
+	case <-in.begun:
+	case <-ctx.Done():
+		t.Fatal("the call never wrote")
+	}
+
+	c.mu.Lock()
+	close(in.let)
+
+	gaveUp := false
+
+	for began := time.Now(); !gaveUp && time.Since(began) < 200*time.Millisecond; runtime.Gosched() {
+		if gaveUp = c.wmu.TryLock(); gaveUp {
+			c.wmu.Unlock()
+		}
+	}
+
+	c.mu.Unlock()
+
+	if err := <-done; !errors.Is(err, errCDPClosed) {
+		t.Errorf("the call cut short = %v, want errCDPClosed", err)
+	}
+
+	if gaveUp {
+		t.Error("the turn was given up with the connection not yet closed")
+	}
+}
+
+// A WRITE NOTHING WOULD BOUND IS NOT BEGUN.
+func TestACallWhosePipeTakesNoDeadlineIsNotWritten(t *testing.T) {
+	t.Parallel()
+
+	outR, outW := io.Pipe()
+	t.Cleanup(func() { _ = outW.Close() })
+
+	in := &cutPipe{noDeadline: os.ErrNoDeadline}
+	in.writes.Store(1)
+
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+
+	if err := newCDP(outR, in).Call(ctx, "", "Browser.getVersion", nil, nil); !errors.Is(err, errCDPClosed) {
+		t.Errorf("Call = %v, want errCDPClosed", err)
+	}
+
+	if n := in.writes.Load(); n != 1 {
+		t.Errorf("%d commands were written with no bound", n-1)
 	}
 }
 

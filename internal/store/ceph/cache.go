@@ -2814,7 +2814,7 @@ func (c *Client) Evict(ctx context.Context, olderThan time.Duration) error {
 	// otherwise keep a key's fence record, and under a budget of its own; never
 	// after a release that may have left the lock held, which every writer waits on.
 	var fences error
-	if !errors.Is(evicted, errCacheLockMayBeHeld) {
+	if !errors.Is(evicted, ErrCacheLockMayBeHeld) {
 		_, fences = c.CollectFences(ctx)
 	}
 
@@ -2957,7 +2957,7 @@ func (c *Client) EvictUnderPressure(ctx context.Context) (PressureReport, error)
 	c.prunePressureLineage()
 
 	report.Evicted, err = c.evictInRounds(ctx, pressureIdle, pressureSweepBudget, evictPressure, pressureSweepLimit)
-	report.LockInDoubt = errors.Is(err, errCacheLockMayBeHeld)
+	report.LockInDoubt = errors.Is(err, ErrCacheLockMayBeHeld)
 	c.deferPressureTried()
 
 	return report, err
@@ -3196,7 +3196,7 @@ rounds:
 			// so nothing more of the pass runs; the lock's stale age recovers it.
 			if release != nil {
 				stopped = errors.Join(r.stop, fmt.Errorf("ceph: eviction stopped, %w: %w",
-					errCacheLockMayBeHeld, release))
+					ErrCacheLockMayBeHeld, release))
 
 				break rounds
 			}
@@ -3242,9 +3242,9 @@ rounds:
 	return removed, errors.Join(stopped, failures.err())
 }
 
-// errCacheLockMayBeHeld means a release of the cache lock failed, so the lock may
+// ErrCacheLockMayBeHeld means a release of the cache lock failed, so the lock may
 // still be held and nothing more of the pass takes it.
-var errCacheLockMayBeHeld = errors.New("the cache lock may still be held")
+var ErrCacheLockMayBeHeld = errors.New("the cache lock may still be held")
 
 // evictionRound is what one hold of the cache lock did of a round of eviction.
 type evictionRound struct {

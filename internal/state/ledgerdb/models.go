@@ -344,10 +344,12 @@ type Golden struct {
 }
 
 type GoldenCopy struct {
-	GoldenID  string
-	Node      string
-	State     string
-	UpdatedAt string
+	GoldenID        string
+	Node            string
+	State           string
+	UpdatedAt       string
+	ForgottenBy     string
+	ForgottenReason string
 }
 
 type GoldenRebuild struct {

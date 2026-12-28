@@ -55,6 +55,7 @@ var largeTables = map[string]string{
 	"job_destinations":         "a row for each address a job reached, until its detail is retired",
 	"job_destination_openings": "one row a job, until its detail is retired",
 	"job_test_results":         "one wide row a job that ran tests, for its retention",
+	"lease_runner_ends":        "one row a job whose runner was proved over, never deleted",
 	"kept_assignments":         "one row a job GitHub assigned, kept past its end",
 	"alert_marks":              "a row for each rule a job was judged by, for its retention",
 	"alert_outbox":             "one row a notice, for its retention",

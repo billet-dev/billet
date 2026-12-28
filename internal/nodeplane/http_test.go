@@ -334,8 +334,11 @@ type fakeStore struct {
 	computeErr    error
 	deregisterErr error
 	holdErr       error
+	endErr        error
 
 	hold *alloc.LeaseHold
+	// ends is the proof recorded that each lease's runner is over.
+	ends map[string]alloc.RunnerEnd
 
 	lease       *alloc.Lease
 	launched    map[string]bool
@@ -714,8 +717,10 @@ func (f *fakeStore) RetireRecoveredPoolRunner(
 }
 
 type returnedJIT struct {
-	removed    []string
-	removeErr  error
+	removed   []string
+	removeErr error
+	// removedID is the id GitHub accepts the DELETE of, zero for a runner it does not list.
+	removedID  int64
 	onRemove   func()
 	recovery   nodeplane.JITRunnerRecovery
 	recoverErr error
@@ -735,12 +740,12 @@ func (*returnedJIT) JITConfig(context.Context, int, string, string) (nodeplane.J
 // answer every untrusted docker tier in these tests needs before a mint.
 func (*returnedJIT) ValidatePrivatePool(context.Context, string, int) error { return nil }
 
-func (j *returnedJIT) RemoveRunner(_ context.Context, _ int64, name string) error {
+func (j *returnedJIT) RemoveRunner(_ context.Context, _ int64, name string) (int64, error) {
 	j.removed = append(j.removed, name)
 	if j.onRemove != nil {
 		j.onRemove()
 	}
-	return j.removeErr
+	return j.removedID, j.removeErr
 }
 
 func (j *returnedJIT) RecoverRunner(

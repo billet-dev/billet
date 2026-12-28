@@ -175,6 +175,26 @@ UPDATE leases SET failure_reason = @failure_reason
 -- forever.
 UPDATE leases SET deregistered = 1 WHERE id = @id;
 
+-- name: RecordLeaseRunnerEnd :exec
+-- Record the proof that a lease's own runner is over (migration 190). WRITTEN ONCE, the first
+-- proof standing, and unfenced as MarkLeaseDeregistered is: it is a fact about GitHub, whoever
+-- holds the lease. A lease that is gone gets no row.
+INSERT INTO lease_runner_ends (lease_id, cause, runner_id, ended_at)
+SELECT l.id, CAST(@cause AS TEXT), CAST(@runner_id AS BIGINT), CAST(@ended_at AS TEXT)
+  FROM leases AS l
+ WHERE l.id = @lease_id
+    ON CONFLICT (lease_id) DO NOTHING;
+
+-- name: ReadLeaseRunnerEnd :one
+-- The proof that a lease's own runner is over, empty when none was recorded, and no row for a
+-- lease the ledger does not hold.
+SELECT CAST(COALESCE(e.cause, '') AS TEXT) AS cause,
+       CAST(COALESCE(e.runner_id, 0) AS BIGINT) AS runner_id,
+       CAST(COALESCE(e.ended_at, '') AS TEXT) AS ended_at
+  FROM leases AS l
+  LEFT JOIN lease_runner_ends AS e ON e.lease_id = l.id
+ WHERE l.id = @lease_id;
+
 -- name: RecordLeaseGitHubTarget :exec
 -- Record the GitHub owner a lease's runner is about to be registered on.
 --

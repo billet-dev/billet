@@ -283,8 +283,15 @@ func (l *Listener) launchSettled(ctx context.Context, lease *alloc.Lease, job di
 				"tier", l.tier, "request", job.RequestID, "lease", lease.ID, "error", retireErr)
 			return false, nil
 		}
+		// A JOB THAT STARTED ON IT says what became of the lease; one that ran none failed. WITH
+		// NO REASON: this one transaction is all that stands between the launch and its room, and a
+		// reason would steer what reads one (jobstranded.sql). The release report reads the outcome.
+		outcome := alloc.PhaseDone
+		if binding.ActualRequestID == 0 && binding.RunID == 0 && binding.JobID == "" {
+			outcome = alloc.PhaseFailed
+		}
 		binding.Status = alloc.PoolRunnerRetiring
-		l.retirePoolMember(registrationCtx, binding)
+		l.retireMember(registrationCtx, binding, outcome)
 		return false, nil
 	}
 	if !errors.Is(bindingErr, alloc.ErrLeaseNotFound) {
@@ -356,7 +363,7 @@ func (l *Listener) launchSettled(ctx context.Context, lease *alloc.Lease, job di
 		if _, pending := l.cleanup[job.RequestID]; !pending {
 			l.cleanup[job.RequestID] = &pendingCleanup{
 				job: job, lease: lease, outcome: alloc.PhaseFailed, releaseOnly: true,
-				failureReason: alloc.LaunchFailedReason,
+				failureReason: alloc.LaunchFailedReason, registeredNone: true,
 			}
 		}
 	}

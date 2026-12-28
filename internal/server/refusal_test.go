@@ -623,3 +623,61 @@ func TestATierNoHostCanPlacePublishesAHostShortage(t *testing.T) {
 		t.Errorf("a tier with no work waiting published a host shortage: %+v", got.Listener)
 	}
 }
+
+// WHAT A READER JUDGES ROOM BY: when GitHub gave the count, which stays as it is published
+// again, and whether every launch the tier may have under way is.
+func TestAReportSaysWhenItsCountWasGivenAndWhetherLaunchesAreFull(t *testing.T) {
+	t.Parallel()
+
+	tier := tierOf("linux", 4)
+	a, _, listeners := loggedListeners(t, []config.Tier{tier}, 64, config.AdmissionFair)
+	l := listeners[0]
+	l.backgroundLaunches, l.poolLaunchBatch = true, 1
+
+	given := time.Date(2026, 12, 27, 0, 0, 0, 0, time.UTC)
+	l.kept.answeredAt = given
+
+	if err := l.handle(t.Context(), &Message{MessageID: 1, Statistics: &Statistics{}}); err != nil {
+		t.Fatalf("handle: %v", err)
+	}
+
+	report := func() alloc.ListenerCapacity {
+		l.reportCapacity(t.Context(), nil, "")
+
+		got, err := a.CapacityReport(t.Context(), tier.Label)
+		if err != nil {
+			t.Fatalf("read the report: %v", err)
+		}
+
+		return got.Listener
+	}
+
+	if err := l.reconcilePool(t.Context(), 0); err != nil {
+		t.Fatalf("reconcile: %v", err)
+	}
+
+	for range 2 {
+		if got := report(); got.CountedAt != given.Format(time.RFC3339Nano) || got.LaunchesFull {
+			t.Errorf("the report is %+v, want the count of %s and room for a launch", got, given)
+		}
+	}
+
+	// WORK DELIVERED WITH NO STATISTICS leaves the old count to go by, and undated.
+	l.observedStale, l.statisticsAt = true, time.Time{}
+
+	if err := l.reconcilePool(t.Context(), 0); err != nil {
+		t.Fatalf("reconcile: %v", err)
+	}
+
+	if got := report(); got.CountedAt != "" || got.Unstarted == nil {
+		t.Errorf("the report is %+v, want a count with no date", got)
+	}
+
+	l.mu.Lock()
+	l.flights = map[string]*launchFlight{"l1": {}}
+	l.mu.Unlock()
+
+	if got := report(); !got.LaunchesFull {
+		t.Errorf("a tier with its one launch under way reports %+v", got)
+	}
+}

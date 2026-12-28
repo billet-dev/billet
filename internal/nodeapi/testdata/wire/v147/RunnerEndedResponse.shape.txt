@@ -1,0 +1,3 @@
+RunnerEndedResponse.state string
+RunnerEndedResponse.cause tag omitempty
+RunnerEndedResponse.cause string

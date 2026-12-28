@@ -173,13 +173,13 @@ type targetRegistry struct {
 	asked int
 }
 
-func (r *targetRegistry) RemoveRunner(context.Context, int64, string) error {
+func (r *targetRegistry) RemoveRunner(context.Context, int64, string) (int64, error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 
 	r.asked++
 
-	return r.err
+	return 0, r.err
 }
 
 // A RUNNER OF THE TARGET ITS TIER LEFT is withdrawn there, where GitHub can say it is busy, and one
@@ -340,7 +340,7 @@ type withdrawingProvisioner struct {
 	at targetRegistry
 }
 
-func (p *withdrawingProvisioner) RemoveRunner(ctx context.Context, id int64, name string) error {
+func (p *withdrawingProvisioner) RemoveRunner(ctx context.Context, id int64, name string) (int64, error) {
 	return p.at.RemoveRunner(ctx, id, name)
 }
 

@@ -151,7 +151,9 @@ type ReadOps interface {
 	ListRevokedCerts(ctx context.Context) ([]ledgerdb.RevokedCert, error)
 	ListRolloutHistory(ctx context.Context, maxRows int64) ([]ledgerdb.Rollout, error)
 	ReadNewestRolloutForTarget(ctx context.Context, targetDigest string) (ledgerdb.Rollout, error)
+	ListRolloutNodeSteps(ctx context.Context, rolloutID string) ([]ledgerdb.ListRolloutNodeStepsRow, error)
 	ListRolloutNodePhases(ctx context.Context, rolloutID string) ([]ledgerdb.ListRolloutNodePhasesRow, error)
+	ListJobOutcomesByMinute(ctx context.Context, arg ledgerdb.ListJobOutcomesByMinuteParams) ([]ledgerdb.ListJobOutcomesByMinuteRow, error)
 	ListRolloutNodes(ctx context.Context, rolloutID string) ([]ledgerdb.ListRolloutNodesRow, error)
 	ListRunningLeasesWithReplacedHolder(ctx context.Context, arg ledgerdb.ListRunningLeasesWithReplacedHolderParams) ([]ledgerdb.ListRunningLeasesWithReplacedHolderRow, error)
 	ListScaleSets(ctx context.Context, org string) ([]ledgerdb.ListScaleSetsRow, error)
@@ -285,6 +287,7 @@ type ReadOps interface {
 	ListJobRunWindowPage(ctx context.Context,
 		arg ledgerdb.ListJobRunWindowPageParams) ([]ledgerdb.ListJobRunWindowPageRow, error)
 	ReadJobTestResults(ctx context.Context, leaseID string) (ledgerdb.JobTestResult, error)
+	ReadLeaseRunnerEnd(ctx context.Context, id string) (ledgerdb.ReadLeaseRunnerEndRow, error)
 	ReadLeaseHold(ctx context.Context, leaseID string) (ledgerdb.LeaseHold, error)
 	ListHoldingLeaseHolds(ctx context.Context) ([]ledgerdb.LeaseHold, error)
 	ListJobTestResults(ctx context.Context, arg ledgerdb.ListJobTestResultsParams) ([]ledgerdb.ListJobTestResultsRow, error)
@@ -312,6 +315,7 @@ type ReadOps interface {
 	ReadNodeIncarnation(ctx context.Context, name string) (string, error)
 	ReadNodeLiveness(ctx context.Context, name string) (int64, error)
 	ReadNodeProvider(ctx context.Context, name string) (string, error)
+	ReadNodeColdRunners(ctx context.Context, name string) (int64, error)
 	ReadNodeRegistration(ctx context.Context, name string) (ledgerdb.ReadNodeRegistrationRow, error)
 	ReadNodeSize(ctx context.Context, name string) (ledgerdb.ReadNodeSizeRow, error)
 	ReadPoolRunnerByLease(ctx context.Context, leaseID string) (ledgerdb.PoolRunner, error)
@@ -712,6 +716,7 @@ type WriteOps interface {
 	InsertRollout(ctx context.Context, arg ledgerdb.InsertRolloutParams) error
 	InsertRolloutNode(ctx context.Context, arg ledgerdb.InsertRolloutNodeParams) error
 	MarkLeaseDeregistered(ctx context.Context, id string) error
+	RecordLeaseRunnerEnd(ctx context.Context, arg ledgerdb.RecordLeaseRunnerEndParams) error
 	MarkLeaseFailure(ctx context.Context, arg ledgerdb.MarkLeaseFailureParams) error
 	MarkNodeDraining(ctx context.Context, arg ledgerdb.MarkNodeDrainingParams) (int64, error)
 	CordonNode(ctx context.Context, arg ledgerdb.CordonNodeParams) (ledgerdb.CordonNodeRow, error)
@@ -852,6 +857,7 @@ type WriteOps interface {
 	TrimJobGuestMemory(ctx context.Context, packed string) error
 	TrimJobEgress(ctx context.Context, packed string) error
 	TrimJobTestResults(ctx context.Context, packed string) error
+	TrimLeaseRunnerEnds(ctx context.Context, packed string) error
 	TrimJobHistory(ctx context.Context, packed string) (int64, error)
 	TrimLeases(ctx context.Context, packed string) (int64, error)
 	TrimJobIdentities(ctx context.Context, arg ledgerdb.TrimJobIdentitiesParams) (int64, error)
@@ -1015,6 +1021,7 @@ type WriteOps interface {
 	SetWorkspaceState(ctx context.Context, arg ledgerdb.SetWorkspaceStateParams) (int64, error)
 	SetWorkspaceViewState(ctx context.Context, arg ledgerdb.SetWorkspaceViewStateParams) (int64, error)
 	UpsertGoldenCopy(ctx context.Context, arg ledgerdb.UpsertGoldenCopyParams) error
+	ForgetGoldenCopy(ctx context.Context, arg ledgerdb.ForgetGoldenCopyParams) (int64, error)
 	UpsertNodeFingerprint(ctx context.Context, arg ledgerdb.UpsertNodeFingerprintParams) error
 	DeleteNodeFingerprintsFor(ctx context.Context, image string) error
 

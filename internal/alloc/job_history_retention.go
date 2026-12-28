@@ -351,6 +351,7 @@ func trimJobRows(ctx context.Context, q state.WriteOps, packed string, jobs int)
 		{"destinations", q.TrimJobDestinations}, {"destination openings", q.TrimJobDestinationOpenings},
 		{"guest reports", q.TrimJobGuestReports}, {"guest memory", q.TrimJobGuestMemory},
 		{"egress", q.TrimJobEgress}, {"test results", q.TrimJobTestResults},
+		{"runner ends", q.TrimLeaseRunnerEnds},
 	} {
 		if err := table.trim(ctx, packed); err != nil {
 			return fmt.Errorf("alloc: delete old jobs' %s: %w", table.name, err)

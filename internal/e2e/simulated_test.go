@@ -73,18 +73,33 @@ type gatedProvider struct {
 	failLists   atomic.Int64
 	failedLists atomic.Int64
 
+	// launchErr, when set, is what every Launch answers, after its compute started where
+	// launchStarts, both under mu.
+	launchErr    error
+	launchStarts bool
+
 	// browserEgress is each browser session's egress as its node asked the backend for it,
 	// by instance name, under mu.
 	browserEgress map[string]*egress.Policy
 }
 
-// LaunchBrowser records the session's egress as its node asked for it, and launches it.
+// Launch records the instance asked for, and launches it unless failLaunch says it fails.
 func (g *gatedProvider) Launch(ctx context.Context, spec provider.Spec) (*provider.Instance, error) {
 	g.mu.Lock()
 	g.launched = append(g.launched, spec.Name)
+	failed, starts := g.launchErr, g.launchStarts
 	g.mu.Unlock()
 
-	return g.Provider.Launch(ctx, spec)
+	if failed != nil && !starts {
+		return nil, failed
+	}
+
+	inst, err := g.Provider.Launch(ctx, spec)
+	if failed != nil && err == nil {
+		return nil, failed
+	}
+
+	return inst, err
 }
 
 // launches answers how many times each instance was asked for.
@@ -100,6 +115,7 @@ func (g *gatedProvider) launches() map[string]int {
 	return n
 }
 
+// LaunchBrowser records the session's egress as its node asked for it, and launches it.
 func (g *gatedProvider) LaunchBrowser(ctx context.Context, spec provider.Spec, snapshot string,
 	want provider.SnapshotEvidence,
 ) (*provider.Instance, error) {

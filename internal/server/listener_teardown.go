@@ -598,7 +598,7 @@ func (l *Listener) releaseAll(ctx context.Context, destroyed map[int64]bool) {
 			}
 		}
 		if releaseSettled(err) {
-			l.forgetCompletion(ctx, entry.job)
+			l.settledRelease(ctx, entry)
 		}
 	}
 

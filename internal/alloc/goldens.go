@@ -437,7 +437,8 @@ func (a *Allocator) placeGoldenBuildTx(ctx context.Context, tx *sql.Tx, p *prepa
 
 	node, site, cost, ok, err := a.placeWorkspaceCompute(ctx, tx, p.req.VCPU, p.req.Memory,
 		func(n nodeRow, c workspaceCaps) bool {
-			if serves != nil && !serves[n.name] {
+			// AND ONLY WHERE ITS TIER'S RUNNERS ARE RESTORED (#2498).
+			if serves != nil && (!serves[n.name] || c.coldRunners) {
 				return false
 			}
 
@@ -467,7 +468,8 @@ func (a *Allocator) placeGoldenBuildTx(ctx context.Context, tx *sql.Tx, p *prepa
 		}
 
 		if p.req.Kind == workspace.GoldenRunner {
-			at += fmt.Sprintf(" that tier %s could run on", p.req.Tier)
+			at += fmt.Sprintf(" that tier %s could run on and that starts runners from a snapshot (a Firecracker "+
+				"node needs node.firecracker.workspace_network)", p.req.Tier)
 		}
 
 		at += a.ownAddressWords()
@@ -873,6 +875,95 @@ func (a *Allocator) MarkGoldenCopy(ctx context.Context, id, node string, st work
 	})
 }
 
+// goldenHostMovedTx says which provider node is registered on now, and whether that is another than the one
+// golden id was built on.
+func goldenHostMovedTx(ctx context.Context, q state.ReadOps, id, node string) (string, bool, error) {
+	golden, err := q.ReadGolden(ctx, id)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", false, fmt.Errorf("%w: %s", ErrGoldenNotFound, id)
+	} else if err != nil {
+		return "", false, fmt.Errorf("alloc: read golden %s: %w", id, err)
+	}
+
+	now, err := q.ReadNodeProvider(ctx, node)
+	if err != nil {
+		return "", false, fmt.Errorf("alloc: read which provider node %s is on: %w", node, err)
+	}
+
+	return now, now != golden.Provider, nil
+}
+
+// GoldenHostMoved says which provider node is registered on now, and whether that is another than the one golden
+// id was built on, whose node can remove no copy of it (#2498).
+func (a *Allocator) GoldenHostMoved(ctx context.Context, id, node string) (string, bool, error) {
+	var (
+		now   string
+		moved bool
+	)
+
+	err := a.db.View(ctx, func(tx querier) error {
+		var err error
+		now, moved, err = goldenHostMovedTx(ctx, state.ReadQueries(tx), id, node)
+
+		return err
+	})
+
+	return now, moved, err
+}
+
+// ForgetGoldenCopy records an operator's word that golden id's copy on node is gone (#2498), taken only for a
+// golden being removed, so nothing runs from the copy, and a host registered on another provider than the
+// golden's: any other host's node removes its own copy and proves it.
+func (a *Allocator) ForgetGoldenCopy(ctx context.Context, id, node, by, reason string) error {
+	node, by, reason = strings.TrimSpace(node), strings.TrimSpace(by), strings.TrimSpace(reason)
+	if node == "" || by == "" || reason == "" {
+		return fmt.Errorf("%w: a word that a golden's copy is gone names the host, who and why", ErrWorkspaceRefused)
+	}
+
+	return a.db.Tx(ctx, func(tx *sql.Tx) error {
+		q := state.WriteQueries(tx)
+
+		golden, err := readGoldenTx(ctx, q, id)
+		if err != nil {
+			return err
+		}
+
+		if golden.State != workspace.GoldenRemoving {
+			return fmt.Errorf("%w: golden %s is %s, not removing: a copy is forgotten only once its golden was "+
+				"retired and nothing restored from it is still charged", ErrWorkspaceRefused, id, golden.State)
+		}
+
+		copies, err := q.ListGoldenCopies(ctx, id)
+		if err != nil {
+			return fmt.Errorf("alloc: list golden %s's copies: %w", id, err)
+		}
+
+		if !slices.ContainsFunc(copies, func(c ledgerdb.GoldenCopy) bool {
+			return c.Node == node && workspace.CopyState(c.State) != workspace.CopyRemoved
+		}) {
+			return fmt.Errorf("%w: golden %s has no copy on %s left to forget", ErrWorkspaceRefused, id, node)
+		}
+
+		now, moved, err := goldenHostMovedTx(ctx, q, id, node)
+		if err != nil {
+			return err
+		}
+
+		if !moved {
+			return fmt.Errorf("%w: %s is still on %s, the provider golden %s was built on, so its node removes the "+
+				"copy itself; for a host gone for good, decommission it", ErrWorkspaceRefused, node, now, id)
+		}
+
+		if _, err := q.ForgetGoldenCopy(ctx, ledgerdb.ForgetGoldenCopyParams{
+			GoldenID: id, Node: node, UpdatedAt: ts(a.now()), ForgottenBy: by, ForgottenReason: reason,
+		}); err != nil {
+			return fmt.Errorf("alloc: record golden %s's copy on %s gone: %w", id, node, err)
+		}
+
+		return nil
+	})
+}
+
 // FinishGoldenRemoval records a golden removed, once every node's copy is proved
 // removed and its store's family reclaimed (the caller's proof, reclaimed).
 func (a *Allocator) FinishGoldenRemoval(ctx context.Context, id string) error {
@@ -1244,6 +1335,8 @@ type GoldenHost struct {
 	Builds bool
 	// Fits is whether it is large enough for one of the tier's runners: no lease is placed on one that is not.
 	Fits bool
+	// Cold is whether it said it can start no runner from a snapshot (#2498): it restores no golden of the tier's.
+	Cold bool
 	// Copy is its copy of the golden, "" where it was never given one.
 	Copy workspace.CopyState
 	// Fingerprint is its fingerprint for the golden, "" where none is recorded under this registration.
@@ -1256,7 +1349,8 @@ type GoldenHoldersOff struct {
 	// Away is whether one may be placed again as the tier is configured: one restarting, offline, draining, or not
 	// yet saying it holds the tier's image.
 	Away bool
-	// Gone is whether one never will be: decommissioned, or of a name, site or provider the tier no longer takes.
+	// Gone is whether one never will be: decommissioned, of a name, site or provider the tier no longer takes, or
+	// saying it starts every runner cold (#2498).
 	Gone bool
 }
 
@@ -1307,6 +1401,7 @@ func (a *Allocator) GoldenHosts(ctx context.Context, t config.Tier, id string) (
 			for i := range nodes {
 				if nodes[i].Name == n.name {
 					host.Store, host.Builds = nodes[i].GoldenStore, nodes[i].BuildsGoldens == 1
+					host.Cold = nodes[i].ColdRunners == 1
 				}
 			}
 
@@ -1361,7 +1456,7 @@ func holdersOff(ctx context.Context, q state.ReadOps, t config.Tier, eligible []
 	for _, name := range holders {
 		i := slices.IndexFunc(expected, func(h ledgerdb.ListFleetHostsRow) bool { return h.Name == name })
 
-		if i >= 0 && (t.Node == "" || t.Node == name) && t.AllowsSite(expected[i].Site) &&
+		if i >= 0 && expected[i].ColdRunners == 0 && (t.Node == "" || t.Node == name) && t.AllowsSite(expected[i].Site) &&
 			t.AcceptsProvider(config.ProviderKind(expected[i].Provider)) {
 			off.Away = true
 		} else {
@@ -1394,7 +1489,7 @@ func (a *Allocator) RunnerGoldenHosts(ctx context.Context, g workspace.Golden) (
 		}
 
 		err := a.db.View(ctx, func(tx querier) error {
-			eligible, err := a.eligibleNodes(ctx, tx, t)
+			eligible, err := a.restoringNodes(ctx, tx, t)
 			for _, n := range eligible {
 				if n.holdsOne(t) {
 					out[n.name] = true
@@ -1422,6 +1517,8 @@ type WorkspaceNode struct {
 	// Browsers is whether it runs an application's browser sessions (#1022), which a
 	// host may without running workspaces: a session takes no checkout.
 	Browsers bool
+	// ColdRunners is whether it can start no runner from a snapshot (#2498).
+	ColdRunners bool
 }
 
 // WorkspaceNodes is every placeable host and its workspace capability.
@@ -1438,8 +1535,8 @@ func (a *Allocator) WorkspaceNodes(ctx context.Context) ([]WorkspaceNode, error)
 			r := &rows[i]
 			out = append(out, WorkspaceNode{
 				Name: r.Name, Provider: config.ProviderKind(r.Provider), Runs: r.RunsWorkspaces == 1,
-				Browsers: r.RunsBrowsers == 1,
-				Builds:   r.BuildsGoldens == 1, Store: r.GoldenStore, Wire: int(r.WireVersion),
+				Browsers: r.RunsBrowsers == 1, ColdRunners: r.ColdRunners == 1,
+				Builds: r.BuildsGoldens == 1, Store: r.GoldenStore, Wire: int(r.WireVersion),
 			})
 		}
 

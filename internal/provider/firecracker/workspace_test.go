@@ -2489,6 +2489,14 @@ func TestTheNamespacesIPv6IsTurnedOffWhereItExists(t *testing.T) {
 func newWorkspaceProvider(t *testing.T, network string, held map[string][]netip.Prefix) error {
 	t.Helper()
 
+	_, err := workspaceProvider(t, network, held)
+
+	return err
+}
+
+func workspaceProvider(t *testing.T, network string, held map[string][]netip.Prefix) (*Provider, error) {
+	t.Helper()
+
 	base := t.TempDir()
 	bin := filepath.Join(base, "firecracker-v1.16.1")
 
@@ -2501,13 +2509,35 @@ func newWorkspaceProvider(t *testing.T, network string, held map[string][]netip.
 		t.Fatal(err)
 	}
 
-	_, err := New(testDeployment, config.FirecrackerConfig{
+	return New(testDeployment, config.FirecrackerConfig{
 		BinaryPath: link, JailerPath: filepath.Join(base, "jailer"), KernelImage: filepath.Join(base, "vmlinux"),
 		ChrootBase: shortDir(t), Bridge: "br0", WorkspaceNetwork: network,
 	}, &fakeDisk{device: "/dev/rbd0"}, withHostAddrs(func() (map[string][]netip.Prefix, error) { return held, nil }),
 		withLinkAlias(func(string) (string, bool, error) { return workspacenet.LinkAlias(theInstance), true, nil }))
+}
 
-	return err
+// A NODE WITH NO WORKSPACE NETWORK SAYS IT RESTORES NO RUNNER (#2498), and one with a range says it may.
+func TestANodeWithNoWorkspaceNetworkRestoresNoRunner(t *testing.T) {
+	t.Parallel()
+
+	without, err := workspaceProvider(t, "", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if err := without.RunnerForkSupported(); !errors.Is(err, provider.ErrRunnerForkUnsupported) ||
+		!strings.Contains(err.Error(), "node.firecracker.workspace_network") {
+		t.Errorf("with no range: %v, want it refused, naming the setting", err)
+	}
+
+	with, err := workspaceProvider(t, "10.77.0.0/18", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if err := with.RunnerForkSupported(); err != nil {
+		t.Errorf("with a range: %v, want it supported", err)
+	}
 }
 
 // A NODE REFUSES TO START ON A RANGE OVERLAPPING THIS HOST, OR ON ONE CHANGED UNDER A

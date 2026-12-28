@@ -205,6 +205,16 @@ func NodeWorkspaceCapability(ctx context.Context, p provider.Provider, log *slog
 		return nil
 	}
 
+	// A HOST THAT STARTS EVERY RUNNER COLD SAYS SO (#2498), or a tier's runner golden is built and kept
+	// where none of its runners is restored from it.
+	if gate, ok := p.(provider.RunnerForkGate); ok {
+		if err := gate.RunnerForkSupported(); errors.Is(err, provider.ErrRunnerForkUnsupported) {
+			log.Info("this node starts every runner cold", "reason", err)
+
+			c.ColdRunners = true
+		}
+	}
+
 	// WHETHER IT REFUSES ITS OWN PUBLIC ADDRESS (#1437), said only by a node that learns one:
 	// one that learns none omits it, so its registration reaches an older plane as before. SAID
 	// WHATEVER OF THE THREE IT DOES (#1511): a host that runs sessions or builds goldens, and no

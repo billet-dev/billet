@@ -715,6 +715,9 @@ type QuotaMark struct {
 // proofs they take of every generation they remove. It answers the keys it left marked, and
 // writes only what changes, for at most quotaMarkBudget, answering ErrQuotaMarkBudget with
 // the marked keys its last hold reached once it stops there.
+//
+// WITH NO SCOPES IT CONCERNS THE KEYS OF take ALONE (#2712): it marks them by the same rules and
+// touches no other key, not even one whose removal is under way.
 func (c *Client) SetQuotaMarks(ctx context.Context, scopes []string, take []QuotaMark) ([]string, error) {
 	// ONE CLUSTER FOR EVERY STEP (#2369): what it reads and what it changes or removes are answered by the
 	// cluster it began on.
@@ -739,6 +742,12 @@ func (c *Client) SetQuotaMarks(ctx context.Context, scopes []string, take []Quot
 	}
 
 	inScope := func(key string) bool {
+		if len(scopes) == 0 {
+			_, ok := wanted[key]
+
+			return ok
+		}
+
 		return slices.ContainsFunc(scopes, func(scope string) bool { return scope != "" && strings.HasPrefix(key, scope) })
 	}
 
@@ -981,8 +990,8 @@ func (c *Client) applyQuotaMarks(ctx context.Context, now time.Time, pass *quota
 const quotaMarkBudget = time.Minute
 
 // ErrQuotaMarkBudget says SetQuotaMarks stopped at its budget, what it answers marked and
-// the next pass the rest.
-var ErrQuotaMarkBudget = errors.New("ceph: stopped setting quota marks at their budget; the next pass sets the rest")
+// a later pass the rest.
+var ErrQuotaMarkBudget = errors.New("ceph: stopped setting quota marks at their budget; a later pass sets the rest")
 
 // duBound bounds one `rbd du` of the whole cache pool, which reads every image's object map
 // and so takes longer the more the pool holds than the store's bound on one command.

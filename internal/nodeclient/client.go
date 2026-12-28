@@ -401,6 +401,13 @@ func newTarget(spec Target, several bool) (*target, error) {
 				"would have to be installed into a transport this package does not own")
 	}
 
+	if t.http != nil {
+		// A COPY, so the caller's own client goes on following what it did.
+		supplied := *t.http
+		supplied.CheckRedirect = noRedirect
+		t.http = &supplied
+	}
+
 	if t.http == nil {
 		// NO CLIENT-WIDE TIMEOUT, deliberately: a command poll is a long poll and
 		// a blanket Timeout would cut it every cycle. What replaces it is a
@@ -423,6 +430,7 @@ func newTarget(spec Target, several bool) (*target, error) {
 		}
 
 		t.http = &http.Client{
+			CheckRedirect: noRedirect,
 			Transport: &http.Transport{
 				DialContext:           dial,
 				TLSClientConfig:       spec.TLS,
@@ -435,6 +443,14 @@ func newTarget(spec Target, several bool) (*target, error) {
 
 	return t, nil
 }
+
+// errNotSaidDone is an answer that is not a refusal and does not say that a change was made.
+var errNotSaidDone = errors.New("the control plane did not say it was done")
+
+// noRedirect takes a redirect as the answer, which no control plane gives. Followed, it would send a
+// node's change, or the join token it enrolls with, to an address nobody configured, and take
+// that address's answer for the control plane's.
+func noRedirect(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
 
 // newDialer is the node's dialer: bounded, and probing its connections for a
 // controller that has gone silent.
@@ -718,7 +734,7 @@ func (c *Client) at() *target { return c.targets[c.current.Load()] }
 // production-built client sends without building its own.
 func ReplaceTransportForTest(c *Client, rt http.RoundTripper) {
 	for _, t := range c.targets {
-		t.http = &http.Client{Transport: rt, Timeout: t.http.Timeout}
+		t.http = &http.Client{Transport: rt, Timeout: t.http.Timeout, CheckRedirect: noRedirect}
 	}
 }
 
@@ -2302,20 +2318,7 @@ func (c *Client) EnsureRunnerRemoved(ctx context.Context, leaseID string) error 
 // that ran out of time with an empty 200; every one that has the route answers a withdrawal, and a
 // registration already gone, with 204.
 func (c *Client) withdrawRunner(ctx context.Context, leaseID string, req nodeapi.RemoveRunnerRequest) error {
-	ctx, cancel := context.WithTimeout(ctx, c.reqTimeout)
-	defer cancel()
-
-	status, err := c.doStatus(ctx, nil, http.MethodPost, c.leasePath(leaseID, "/runner/remove"), req, nil)
-	if err != nil {
-		return err
-	}
-
-	if status != http.StatusNoContent {
-		return fmt.Errorf("nodeclient: the control plane did not say the runner of lease %s was withdrawn "+
-			"(it answered %d)", leaseID, status)
-	}
-
-	return nil
+	return c.do(ctx, http.MethodPost, c.leasePath(leaseID, "/runner/remove"), req, nil)
 }
 
 // RecoverRunner asks the control plane to preserve a proven-busy legacy
@@ -2335,6 +2338,30 @@ func (c *Client) RecoverRunner(ctx context.Context, leaseID, _ string, _ int64,
 	default:
 		return "", fmt.Errorf("nodeclient: the control plane returned unknown runner recovery state %q",
 			res.State)
+	}
+}
+
+// RunnerEnded asks the control plane whether the runner in a machine this node adopted is over.
+// Anything but a plain "over" with its cause, an answer with no body among them, cannot tell.
+func (c *Client) RunnerEnded(ctx context.Context, leaseID string) (node.RunnerEnd, error) {
+	if c.WireVersion() < nodeapi.VersionRunnerEnded {
+		return node.RunnerEndUnknown, nil
+	}
+
+	var res nodeapi.RunnerEndedResponse
+	if err := c.do(ctx, http.MethodGet, c.leasePath(leaseID, "/runner/ended"), nil, &res); err != nil {
+		return node.RunnerEndUnknown, err
+	}
+
+	if res.State != nodeapi.RunnerEndedOver {
+		return node.RunnerEndUnknown, nil
+	}
+
+	switch end := node.RunnerEnd(res.Cause); end {
+	case node.RunnerEndCompleted, node.RunnerEndRemoved:
+		return end, nil
+	default:
+		return node.RunnerEndUnknown, nil
 	}
 }
 
@@ -2481,15 +2508,21 @@ func (c *Client) doStatus(ctx context.Context, at *target, method, path string, 
 		return resp.StatusCode, c.decodeErr(resp, sentUnder)
 	}
 
-	if into != nil {
-		bound := int64(answerBound)
-		if b, ok := ctx.Value(answerBoundKey{}).(int64); ok && b > bound {
-			bound = b
-		}
+	// DONE IS 204 ALONE, where the answer's body is not read. Every control plane from the oldest
+	// supported answers that, and one before #2688 that ran out of time wrote nothing, which
+	// net/http sends as an empty 200: the change may never have been made.
+	if into == nil {
+		return resp.StatusCode, fmt.Errorf("nodeclient: %s %s: %w: it answered %s", method, path,
+			errNotSaidDone, resp.Status)
+	}
 
-		if err := json.NewDecoder(io.LimitReader(resp.Body, bound)).Decode(into); err != nil {
-			return resp.StatusCode, fmt.Errorf("nodeclient: decode %s: %w", path, err)
-		}
+	bound := int64(answerBound)
+	if b, ok := ctx.Value(answerBoundKey{}).(int64); ok && b > bound {
+		bound = b
+	}
+
+	if err := json.NewDecoder(io.LimitReader(resp.Body, bound)).Decode(into); err != nil {
+		return resp.StatusCode, fmt.Errorf("nodeclient: decode %s: %w", path, err)
 	}
 
 	return resp.StatusCode, nil
