@@ -77,8 +77,8 @@ func TestServingRunnersLeaveOutOnlyARetiringMemberWithNoJob(t *testing.T) {
 // WHAT SERVES A SCALE SET AFTER A RUNS_ON SWAP (#2376). Read by tier linux on set 7 under owner acme: a
 // lease of the tier recorded to another set serves none of it (Elsewhere, left out of Serving, never
 // twice beside a retiring member's subtraction); another tier's lease recorded to set 7 under its
-// owner is Borrowed, apart from Serving; a lease whose set is not recorded is its own tier's; and a
-// reader naming no set counts its tier's every runner as its own and borrows none.
+// owner is Borrowed, apart from Serving; a lease whose set is not recorded is its own tier's, unless
+// its owner is recorded and is another's (#2666); and a reader naming no set counts its tier's every runner as its own and borrows none.
 func TestServingRunnersCountTheSetAfterARunsOnSwap(t *testing.T) {
 	t.Parallel()
 
@@ -94,6 +94,14 @@ func TestServingRunnersCountTheSetAfterARunsOnSwap(t *testing.T) {
 		"its own, not recorded":                               {tier: "linux", read: onSet, serving: 1},
 		"its own, on its set":                                 {tier: "linux", set: 7, owner: "acme", read: onSet, serving: 1},
 		"its own, of a set it left":                           {tier: "linux", set: 8, owner: "acme", read: onSet, elsewhere: 1},
+		"its own, of this number on the target it left":       {tier: "linux", set: 7, owner: "else", read: onSet, elsewhere: 1},
+		"its own, on the target it left, set not recorded":    {tier: "linux", owner: "else", read: onSet, elsewhere: 1},
+		"its own, on the target it left, retiring":            {tier: "linux", set: 7, owner: "else", retire: true, read: onSet},
+		"its own, its target spelled otherwise":               {tier: "linux", set: 7, owner: "Acme", read: onSet, serving: 1},
+		"a reader's target spelled otherwise":                 {tier: "linux", set: 7, owner: "acme", read: KeptSet{Target: "Acme", ScaleSetID: 7}, serving: 1},
+		"a reader naming its target but no set":               {tier: "linux", set: 7, owner: "else", read: KeptSet{Target: "acme"}, serving: 1},
+		"its own, on its set, its target not recorded":        {tier: "linux", set: 7, read: onSet, serving: 1},
+		"a reader naming no owner, its own on this set":       {tier: "linux", set: 7, owner: "else", read: KeptSet{ScaleSetID: 7}, serving: 1},
 		"its own, of a set it left, retiring":                 {tier: "linux", set: 8, owner: "acme", retire: true, read: onSet},
 		"another tier's, on this set":                         {tier: "other", set: 7, owner: "acme", read: onSet, borrowed: 1},
 		"another tier's, on this set, any owner":              {tier: "other", set: 7, read: onSet, borrowed: 1},

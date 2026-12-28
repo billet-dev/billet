@@ -189,10 +189,14 @@ func (l *Listener) launchReporting(ctx context.Context, lease *alloc.Lease, job 
 	// end of a launch dates a waiter's progress, so a waiter launching slot after
 	// slot keeps its line, and one launch longer than WaiterAllowance does not.
 	l.order.launchBegins(l.tier)
+	l.gap.launchBegan(lease.ID)
 	err := l.runner.Launch(ctx, lease, job)
 	l.order.launchEnds(l.tier)
 
-	return l.launchSettled(ctx, lease, job, err)
+	started, err := l.launchSettled(ctx, lease, job, err)
+	l.gap.launchOver(l.tier, lease.ID, started)
+
+	return started, err
 }
 
 // launchSettled is what follows a launch's call: err is what it returned, or

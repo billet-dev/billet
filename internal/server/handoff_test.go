@@ -5,10 +5,12 @@ import (
 	"errors"
 	"os"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/billet-dev/billet/internal/alloc"
@@ -18,8 +20,8 @@ import (
 )
 
 // handedOver is the teardown's line for a handoff, written once it has done the
-// destroys it owed and left the session and the capacity alone.
-const handedOver = "handed over: closed no message session"
+// destroys it owed, closed the session and left the capacity alone.
+const handedOver = "handed over: handed back no capacity"
 
 // handoffFixture is a listener with one running job that never completes and
 // one destroy it owes, over a ledger a test can seal.
@@ -151,13 +153,34 @@ func (f *handoffFixture) owe(id int64) {
 // A STOP WHILE THE DEPLOYMENT ADMITS WORK IS A RESTART, AND IT DOES NOT WAIT FOR
 // THE JOBS (#365). The job below never completes, so a drain would never end; the
 // handoff returns at once, leaves the job running for the next control plane to
-// re-adopt, still performs the destroy it owes, and does not close the message
-// session, because closing it is what lets GitHub lower the advertisement and
-// orphan the jobs it re-offers meanwhile (#368).
+// re-adopt, still performs the destroy it owes, and closes the message session, which
+// GitHub would otherwise hold against the next control plane for 60 to 92 seconds. A
+// session that will not close ends the handoff as a crash would, and changes nothing else.
 func TestAStopWhileAdmittingHandsOverWithoutWaiting(t *testing.T) {
 	t.Parallel()
 
+	t.Run("its session closes", func(t *testing.T) {
+		t.Parallel()
+		handsOverWithoutWaiting(t, nil, "session="+handoffSessionClosed)
+	})
+	t.Run("its session will not close", func(t *testing.T) {
+		t.Parallel()
+		handsOverWithoutWaiting(t, errors.New("GitHub answered 503"), strconv.Quote(handoffSessionLeft))
+	})
+}
+
+func handsOverWithoutWaiting(t *testing.T, closeErr error, wantSession string) {
+	t.Helper()
+
 	f := newHandoffFixture(t, WithRestartHandoff())
+
+	// WHAT THE CLOSE FOUND ALREADY DONE: a destroy owed is finished before it.
+	var toreFirst atomic.Bool
+	f.session.onClose = func(context.Context) error {
+		toreFirst.Store(f.tore(22))
+
+		return closeErr
+	}
 
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
@@ -205,9 +228,14 @@ func TestAStopWhileAdmittingHandsOverWithoutWaiting(t *testing.T) {
 	if !f.log.saw(handedOver) {
 		t.Errorf("the handoff never reached its teardown:\n%s", f.log.String())
 	}
-	if n := f.session.closes(); n != 0 {
-		t.Errorf("the handoff closed its message session %d time(s); it must stay open for the "+
-			"successor", n)
+	if n := f.session.closes(); n != 1 {
+		t.Errorf("the handoff closed its message session %d time(s), want 1", n)
+	}
+	if !f.log.saw(wantSession) || (closeErr != nil && !f.log.saw(closeErr.Error())) {
+		t.Errorf("the handoff did not say %s, and why:\n%s", wantSession, f.log.String())
+	}
+	if !toreFirst.Load() {
+		t.Error("the session was closed before the destroy the handoff owed")
 	}
 	if f.tore(11) {
 		t.Errorf("the handoff destroyed the job still running:\n%s", f.log.String())
@@ -225,8 +253,193 @@ func TestAStopWhileAdmittingHandsOverWithoutWaiting(t *testing.T) {
 		}
 		if got.Phase == alloc.PhaseDone || got.Phase == alloc.PhaseFailed {
 			t.Errorf("the handoff released held escrow %s (%s); it is reclaimed when its "+
-				"renewal stops, not handed back under a session left open", h.ID, got.Phase)
+				"renewal stops, not handed back", h.ID, got.Phase)
 		}
+	}
+}
+
+// A CLOSE THAT HANGS IS WAITED FOR ONLY AS LONG AS A HANDOFF MAY, even one that ignores
+// its context, as a close waiting on the vendored client's mutex does; and only for the
+// close grace where that is shorter.
+func TestAHangingCloseHoldsAHandoffOnlyForItsBound(t *testing.T) {
+	t.Parallel()
+
+	for name, c := range map[string]struct {
+		opts []Option
+		want time.Duration
+	}{
+		"the handoff's bound":   {want: 10 * time.Second},
+		"a shorter close grace": {opts: []Option{WithFinishGraces(time.Second, time.Minute)}, want: time.Second},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			synctest.Test(t, func(t *testing.T) {
+				let := make(chan struct{})
+				began := time.Now()
+				session := &fakeSession{onClose: func(ctx context.Context) error {
+					// THE REQUEST ITSELF IS BOUNDED TOO, not only the wait for it.
+					if at, bounded := ctx.Deadline(); !bounded || !at.Equal(began.Add(c.want)) {
+						t.Errorf("the close was given until %v (%v), want %v", at, bounded, began.Add(c.want))
+					}
+					<-let
+
+					return nil
+				}}
+				l := NewListener(nil, "tier", session, c.opts...)
+
+				said := l.closeForHandoff(t.Context())
+
+				if took := time.Since(began); said != handoffSessionLeft || took != c.want {
+					t.Errorf("a close that hangs: %q after %s, want %q after %s", said, took, handoffSessionLeft, c.want)
+				}
+
+				close(let)
+			})
+		})
+	}
+}
+
+// A SESSION A RECOVERY CLOSED IS NOT CLOSED AGAIN, one it is closing is waited for, and one
+// that never opened needs nothing.
+func TestAHandoffClosesASessionOnce(t *testing.T) {
+	t.Parallel()
+
+	synctest.Test(t, func(t *testing.T) {
+		if said := NewListener(nil, "tier", nil).closeForHandoff(t.Context()); said != handoffSessionNone {
+			t.Errorf("a listener with no session said %q, want %q", said, handoffSessionNone)
+		}
+
+		session := &fakeSession{onClose: func(context.Context) error {
+			time.Sleep(time.Second)
+
+			return nil
+		}}
+		l := NewListener(nil, "tier", session)
+		l.startClose(t.Context(), func() {})
+
+		began := time.Now()
+		if said := l.closeForHandoff(t.Context()); said != handoffSessionClosed || time.Since(began) != time.Second {
+			t.Errorf("a close under way: %q after %s, want %q after 1s", said, time.Since(began), handoffSessionClosed)
+		}
+		if said := l.closeForHandoff(t.Context()); said != handoffSessionNone {
+			t.Errorf("a session already closed said %q, want %q", said, handoffSessionNone)
+		}
+		if n := session.closes(); n != 1 {
+			t.Errorf("the session was closed %d times, want once", n)
+		}
+	})
+}
+
+// A SESSION BEING OPENED AS THE STOP CAME IS CLOSED TOO, or it is the one the next control
+// plane waits out; and one whose open failed or never answers is said to be left, since
+// GitHub may have made it.
+func TestAHandoffClosesASessionStillBeingOpened(t *testing.T) {
+	t.Parallel()
+
+	refused := errors.New("the open was cut short")
+
+	for name, c := range map[string]struct {
+		answers bool
+		err     error
+		// oldHeld leaves the old session unclosed, as a recovery whose close failed does,
+		// and oldErr is what closing it answers.
+		oldHeld bool
+		oldErr  error
+		want    string
+		closes  int
+		took    time.Duration
+	}{
+		"opened":         {answers: true, want: handoffSessionClosed, closes: 1, took: time.Second},
+		"failed":         {answers: true, err: refused, want: handoffSessionLeft, took: time.Second},
+		"never answered": {want: handoffSessionLeft, took: handoffCloseGrace},
+		"failed over a session still held": {answers: true, err: refused, oldHeld: true,
+			want: handoffSessionLeft, took: time.Second},
+		"never answered over a session still held": {oldHeld: true, want: handoffSessionLeft, took: handoffCloseGrace},
+		"opened over a session that would not close": {answers: true, oldHeld: true, oldErr: refused,
+			want: handoffSessionClosed, closes: 1, took: time.Second},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			synctest.Test(t, func(t *testing.T) {
+				old, opened := &fakeSession{onClose: func(context.Context) error { return c.oldErr }}, &fakeSession{}
+				oldCloses := 0
+				if c.oldHeld {
+					oldCloses = 1
+				}
+				opening := make(chan openedSession, 1)
+				l := NewListener(nil, "tier", old)
+				l.sessionClosed, l.opening = !c.oldHeld, opening
+
+				if c.answers {
+					time.AfterFunc(time.Second, func() { opening <- openedSession{session: opened, err: c.err} })
+				}
+
+				began := time.Now()
+				said := l.closeForHandoff(t.Context())
+
+				if took := time.Since(began); said != c.want || took != c.took {
+					t.Errorf("the handoff said %q after %s, want %q after %s", said, took, c.want, c.took)
+				}
+				if old.closes() != oldCloses || opened.closes() != c.closes {
+					t.Errorf("closed the old session %d time(s) and the new one %d, want %d and %d",
+						old.closes(), opened.closes(), oldCloses, c.closes)
+				}
+			})
+		})
+	}
+}
+
+// A CONTROLLER REPLACED WHILE ITS HANDOFF FINISHED WHAT IT OWED closes nothing either.
+func TestAHandoffFencedBeforeItsCloseLeavesItsSession(t *testing.T) {
+	t.Parallel()
+
+	session := &fakeSession{}
+	log := &drainLog{}
+	l := NewListener(nil, "tier", session, log.option(), WithLeadershipLostCheck(func() bool { return true }))
+
+	if said := l.closeForHandoff(t.Context()); said != handoffSessionLeft || session.closes() != 0 ||
+		!log.saw("replaced as controller") {
+		t.Errorf("a fenced handoff said %q and closed %d session(s), want %q and 0", said, session.closes(),
+			handoffSessionLeft)
+	}
+}
+
+// A CONTROLLER REPLACED AFTER IT CHOSE TO HAND OVER ACTS ON NOTHING: the session it would
+// close may be its successor's by then, and so may the destroy it owes.
+func TestAHandoffFencedBeforeItsTeardownClosesNothing(t *testing.T) {
+	t.Parallel()
+
+	var fenced atomic.Pointer[drainLog]
+
+	f := newHandoffFixture(t, WithRestartHandoff(), WithLeadershipLostCheck(func() bool {
+		log := fenced.Load()
+
+		return log != nil && log.saw("handing over to the next control plane")
+	}))
+	fenced.Store(f.log)
+
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+
+	deadline, endDeadline := context.WithTimeout(t.Context(), 30*time.Second)
+	defer endDeadline()
+
+	run := f.start(ctx, t, cancel)
+
+	waitUntil(deadline, t, "the job to be running", func() bool { return f.l.Running() == 1 })
+	f.owe(22)
+
+	cancel()
+	awaitRun(deadline, t, run)
+
+	if !f.log.saw("handing over to the next control plane") {
+		t.Fatalf("the stop never chose to hand over:\n%s", f.log.String())
+	}
+	if n := f.session.closes(); n != 0 || f.tore(22) || f.tore(11) || f.log.saw(handedOver) {
+		t.Errorf("a replaced controller closed %d session(s), destroyed 22=%v 11=%v:\n%s",
+			n, f.tore(22), f.tore(11), f.log.String())
 	}
 }
 
