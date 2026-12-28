@@ -94,10 +94,7 @@ func (p *observationPlane) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	p.bodies <- body
-	w.Header().Set("Content-Type", "application/json")
-	if _, err := w.Write([]byte("{}")); err != nil {
-		return
-	}
+	w.WriteHeader(http.StatusNoContent)
 }
 
 // THE NPM CACHE'S OUTCOME GOES ONLY TO A PLANE THAT KNOWS IT

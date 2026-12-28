@@ -34,6 +34,7 @@ Each invariant below is one line here and stated in full, with the incident or m
 - **Placement reads do not hold the shared plane mutex.**
 - **A stream is a connection a node dials back on a command's single-use token, and neither end of the wire reads it (ADR-032).**
 - **From wire 57 a node dials one relay channel after it registers, and the plane opens every stream on it; the node reaches only what it holds, and refuses by a closed code (#511).**
+- **A change is done only on 204, and a node follows no redirect (#2688).**
 
 ### Listeners, enrollment and renewal: [references/listeners-and-enrollment.md](references/listeners-and-enrollment.md)
 

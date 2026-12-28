@@ -16,11 +16,14 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"net/http"
 	"net/url"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	gh "github.com/actions/scaleset"
+	"github.com/hashicorp/go-retryablehttp"
 
 	"github.com/billet-dev/billet/internal/dispatch"
 	billetgithub "github.com/billet-dev/billet/internal/github"
@@ -149,13 +152,14 @@ func New(cfg Config, log *slog.Logger) (*Client, error) {
 		return nil, fmt.Errorf("scaleset: build client: both an App key and a token source were given")
 	case cfg.Tokens != nil:
 		failures = &tokenFailures{}
-		httpClient.RequestLogHook = sourceInstallationToken(cfg.Tokens, failures, log)
+		httpClient.RequestLogHook = datePolls(sourceInstallationToken(cfg.Tokens, failures, log))
 		c, err = gh.NewClientWithPersonalAccessToken(gh.NewClientWithPersonalAccessTokenConfig{
 			GitHubConfigURL:     cfg.configURL(),
 			PersonalAccessToken: tokenPlaceholder,
 			SystemInfo:          systemInfo(),
 		}, gh.WithRetryableHTTPClint(httpClient), gh.WithLogger(quiet))
 	default:
+		httpClient.RequestLogHook = datePolls(nil)
 		c, err = gh.NewClientWithGitHubApp(gh.ClientWithGitHubAppConfig{
 			GitHubConfigURL: cfg.configURL(),
 			GitHubAppAuth: gh.GitHubAppAuth{
@@ -209,6 +213,59 @@ func (c *Client) Target() billetgithub.Target { return c.target }
 type session struct {
 	gh     *gh.MessageSessionClient
 	tokens *tokenFailures
+	// held is when the poll GitHub may be holding was sent, nil where none is known.
+	held pollHeld
+}
+
+// A planned stop dates its session's close by it, and without it would take every stop for a long gap.
+var _ server.PollHolder = (*session)(nil)
+
+// PollHeldSince is when the last poll was sent, zero where the client has retried it since.
+func (s *session) PollHeldSince() time.Time {
+	if at := s.held.Load(); at != nil {
+		return *at
+	}
+
+	return time.Time{}
+}
+
+// pollHeld is carried by a poll's context to datePolls, which every request made for it passes: the
+// poll itself, the one GET among them, and what renews the client's credentials.
+type pollHeld struct{ atomic.Pointer[time.Time] }
+
+type pollHeldKey struct{}
+
+// datePolls dates a poll's request, unless it is already cancelled and so never sent, and undates it
+// at the first retry, which says that the one before failed; then it calls next. retryablehttp calls
+// it before each attempt, once the wait between them is over, so an answer that refuses a request
+// undates it sooner (undatePoll). NOT IN CheckRetry, which the vendored client replaces when it
+// renews its credentials.
+func datePolls(next retryablehttp.RequestLogHook) retryablehttp.RequestLogHook {
+	return func(log retryablehttp.Logger, req *http.Request, attempt int) {
+		if held, ok := req.Context().Value(pollHeldKey{}).(*pollHeld); ok && req.Method == http.MethodGet {
+			if now := time.Now(); attempt == 0 && req.Context().Err() == nil {
+				held.Store(&now)
+			} else {
+				held.Store(nil)
+			}
+		}
+
+		if next != nil {
+			next(log, req, attempt)
+		}
+	}
+}
+
+// undatePoll is that GitHub refused a poll's request, so it holds none while the client waits to retry,
+// for as long as a Retry-After says.
+func undatePoll(resp *http.Response) {
+	if resp == nil || resp.Request == nil || resp.StatusCode < http.StatusBadRequest {
+		return
+	}
+
+	if held, ok := resp.Request.Context().Value(pollHeldKey{}).(*pollHeld); ok {
+		held.Store(nil)
+	}
 }
 
 // Session opens a message session for one scale set and adapts it to the
@@ -368,7 +425,7 @@ func (s *session) Statistics() *server.Statistics {
 // conversion is safe on every platform billet targets and is done in one place
 // rather than leaking the vendor's width into the scheduler's types.
 func (s *session) GetMessage(ctx context.Context, lastMessageID int64, maxCapacity int) (*server.Message, error) {
-	msg, err := s.gh.GetMessage(ctx, int(lastMessageID), maxCapacity)
+	msg, err := s.gh.GetMessage(context.WithValue(ctx, pollHeldKey{}, &s.held), int(lastMessageID), maxCapacity)
 	if err != nil {
 		// A SESSION CAN LOSE ITS URL MID-LIFE: the vendored client replaces it with
 		// whatever a refresh returns. Named, the poll recovery's log says why.

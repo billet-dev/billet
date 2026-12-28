@@ -596,6 +596,11 @@ func describeArch(a config.Arch) string {
 // every launch fail outright, before the fallback could help. A fixed-width
 // digest removes the question rather than bounding it.
 //
+// IT DOES NOT MAKE A LEASE SAFE TO LAUNCH TWICE (#2691). Asked again, a launch can settle on
+// another shape than the first did, under another token, and start a second machine. What
+// holds one machine to a lease is that a launch a node took is never handed out again
+// (nodeplane's takeLocked), so nothing may retry a launch on the strength of this token.
+//
 // The lease stays legible in the clear, because the token is what an operator has
 // to work with when they find a stray instance in CloudTrail.
 func clientTokenFor(name, instanceType string) string {

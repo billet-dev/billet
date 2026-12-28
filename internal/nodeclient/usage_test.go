@@ -89,9 +89,7 @@ func (p *usageRecordingPlane) ServeHTTP(w http.ResponseWriter, r *http.Request) 
 	p.mu.Lock()
 	p.got, p.raw = &req, string(body)
 	p.mu.Unlock()
-	if _, err := w.Write([]byte("{}")); err != nil {
-		return
-	}
+	w.WriteHeader(http.StatusNoContent)
 }
 
 // A PLANE TOO OLD FOR A PROCESS'S USAGE IS TOLD LESS, NEVER SOMETHING ELSE:

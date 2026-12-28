@@ -3,6 +3,7 @@ package node
 import (
 	"context"
 	"errors"
+	"fmt"
 	"log/slog"
 	"testing"
 	"time"
@@ -583,5 +584,78 @@ func TestAReplacementIsKnownOnlyByItself(t *testing.T) {
 				t.Errorf("afterwards the lease = %v, with %d left; want both gone", err, len(p.live))
 			}
 		})
+	}
+}
+
+// A RECLAIM NOTICE ENDS THE MACHINE IT NAMES AND NO OTHER (#2688): the teardown looks its compute up by
+// name, so one delivered late could find another machine of that name with its own job running. Both
+// for a job this process runs and for one it holds.
+func TestAReclaimNoticeEndsOnlyTheMachineItNames(t *testing.T) {
+	t.Parallel()
+
+	for _, held := range []bool{false, true} {
+		for _, replaced := range []bool{false, true} {
+			t.Run(fmt.Sprintf("held %t, replaced %t", held, replaced), func(t *testing.T) {
+				t.Parallel()
+
+				p := &fakeProvider{kind: config.ProviderDocker}
+				a, host := newAllocatorWithHost(t)
+				r := New(a, host, &fakeJIT{setID: 7}, p, nil)
+				lease := assignedLease(t, a)
+
+				if err := r.Launch(t.Context(), lease, dockerSpec(), Job{RequestID: 11, Event: "push"}); err != nil {
+					t.Fatalf("Launch: %v", err)
+				}
+
+				if held {
+					if err := r.AssumeCustody(t.Context(), lease, 11); err != nil {
+						t.Fatalf("AssumeCustody: %v", err)
+					}
+
+					// THE PASS THAT LEARNS WHICH INSTANCE IT HOLDS.
+					if err := r.Tend(t.Context()); err != nil {
+						t.Fatalf("Tend: %v", err)
+					}
+				}
+
+				name := provider.InstanceName(lease.ID)
+				named := p.live[name].ID
+
+				if replaced {
+					other := *p.live[name]
+					other.ID = "another-machine"
+					p.live[name] = &other
+				}
+
+				if err := r.handleInterruption(t.Context(), &provider.InterruptionNotice{
+					InstanceID: named, Action: "terminate",
+				}); err != nil {
+					t.Fatalf("handleInterruption: %v", err)
+				}
+
+				if got, want := len(p.destroyAttempts), 1; replaced && got != 0 {
+					t.Errorf("destroyed %v; the notice named %s", p.destroyAttempts, named)
+				} else if !replaced && (got != want || p.destroyAttempts[0] != named) {
+					t.Errorf("destroyed %v, want %s alone", p.destroyAttempts, named)
+				}
+
+				if !replaced {
+					return
+				}
+
+				// KEPT, AND STILL CHARGED, at the passes after it too.
+				if err := r.Tend(t.Context()); err != nil {
+					t.Fatalf("Tend: %v", err)
+				}
+
+				if len(p.destroyAttempts) != 0 {
+					t.Errorf("a later pass destroyed %v", p.destroyAttempts)
+				}
+
+				if _, err := a.Lease(t.Context(), lease.ID); err != nil {
+					t.Errorf("the lease of the machine kept is gone: %v", err)
+				}
+			})
+		}
 	}
 }
