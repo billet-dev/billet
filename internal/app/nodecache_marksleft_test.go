@@ -31,6 +31,14 @@ type backlogStore struct {
 	superseded, fails error
 	// took is how long a pressure sweep lasts, and slow how long the marking waits for the lock before it begins.
 	took, slow time.Duration
+	// indexing is how long the index takes to read.
+	indexing time.Duration
+}
+
+func (s *backlogStore) KeyGenerations(ctx context.Context) (ceph.GenerationReport, error) {
+	time.Sleep(s.indexing)
+
+	return s.quotaHolder.KeyGenerations(ctx)
 }
 
 var roomInPool = ceph.PressureReport{Read: true, Fill: 0.5, Target: 0.75, Threshold: 0.75, CeilingRead: true, Ceiling: 0.9}
@@ -372,6 +380,86 @@ func TestSlowRepositoriesDoNotStarveTheRest(t *testing.T) {
 	})
 }
 
+// timedPlane answers for each repository after its own time, or its asker's end.
+type timedPlane struct {
+	*closedPlane
+	takes map[string]time.Duration
+}
+
+func (p timedPlane) ClosedPullRequests(ctx context.Context, owner, repository string,
+) (nodeapi.ClosedPullRequestsResponse, error) {
+	select {
+	case <-ctx.Done():
+		return nodeapi.ClosedPullRequestsResponse{}, ctx.Err()
+	case <-time.After(p.takes[repository]):
+		return p.closedPlane.ClosedPullRequests(ctx, owner, repository)
+	}
+}
+
+// A REPOSITORY WHOSE QUESTION THE OTHERS' TIME CUT SHORT IS ASKED FIRST IN THE NEXT SWEEP (#2712), or
+// the same order would cut it short every time.
+func TestAQuestionCutShortGoesFirstTheNextTime(t *testing.T) {
+	t.Parallel()
+
+	synctest.Test(t, func(t *testing.T) {
+		store, plane := newBacklog(time.Now(), 3, 9)
+		// QUICK, BUT NEVER WHOLE, so it is asked in every sweep.
+		plane.answers["acme/quick"] = nodeapi.ClosedPullRequestsResponse{AsOf: time.Now()}
+
+		var retiring []string
+		for _, name := range []string{"slow1", "slow2", "quick"} {
+			store.report.Keys = append(store.report.Keys, ceph.KeyGenerations{Key: refKeyOf("acme/"+name, "e"),
+				Current: "billet-cache/cache-g-60-x", LastUsed: time.Now().Add(-3 * time.Hour)})
+			retiring = append(retiring, quotaNamespace+".scoped/untrusted/acme/"+name+"/")
+		}
+
+		retiring = append(retiring, quotaNamespace+".scoped/untrusted/acme/api/")
+		asker := timedPlane{plane, map[string]time.Duration{
+			"slow1": time.Hour, "slow2": time.Hour, "quick": 10 * time.Second, "api": 25 * time.Second}}
+
+		for range 2 {
+			retiring = sweepPass(t.Context(), store, quotaNamespace, asker, retiring, slog.New(slog.DiscardHandler))
+		}
+
+		if store.standing() != 3 || len(retiring) != 3 {
+			t.Errorf("%d of 3 marked and %v left after two sweeps, want all and the three others", store.standing(), retiring)
+		}
+	})
+}
+
+// A SLOW INDEX TAKES NOTHING FROM THE TIME TO ASK IN (#2712).
+func TestASlowIndexLeavesTheQuestionsTheirTime(t *testing.T) {
+	t.Parallel()
+
+	synctest.Test(t, func(t *testing.T) {
+		store, plane := newBacklog(time.Now(), 3, 9)
+		store.indexing = goOnAsking + 5*time.Second
+
+		left := sweepOf(t, store, plane, []string{quotaNamespace + ".scoped/untrusted/acme/api/"})
+		if store.standing() != 3 || len(left) > 0 {
+			t.Errorf("%d of 3 marked and %v left behind a slow index, want all", store.standing(), left)
+		}
+	})
+}
+
+// A REPOSITORY IS ASKED ABOUT ONCE A SWEEP (#2712), its trusted and untrusted caches marked alike.
+func TestASweepAsksOfARepositoryOnce(t *testing.T) {
+	t.Parallel()
+
+	store, plane := newBacklog(time.Now(), 2, 9)
+	for _, k := range slices.Clone(store.report.Keys) {
+		k.Key = strings.Replace(k.Key, "/untrusted/", "/trusted/", 1)
+		store.report.Keys = append(store.report.Keys, k)
+	}
+
+	left := sweepOf(t, store, plane, []string{
+		quotaNamespace + ".scoped/untrusted/acme/api/", quotaNamespace + ".scoped/trusted/acme/api/"})
+	if store.standing() != 4 || len(left) > 0 || len(plane.asked) != 1 {
+		t.Errorf("%d of 4 marked, %v left and the plane asked %v, want all with one question",
+			store.standing(), left, plane.asked)
+	}
+}
+
 // AN INDEX RECORD NOBODY COULD READ MAY BE A KEY OF THE BACKLOG (#2712), which is not finished then.
 func TestAnUnreadableRecordKeepsTheBacklog(t *testing.T) {
 	t.Parallel()
@@ -384,7 +472,15 @@ func TestAnUnreadableRecordKeepsTheBacklog(t *testing.T) {
 		t.Fatalf("left is %v with %d of 3 marked, want the readable marked and the backlog kept", left, store.standing())
 	}
 
-	store.report.Unreadable = 0
+	// NOR WHEN EVERY RECORD OF IT IS UNREADABLE, so that no key names it.
+	readable := store.report.Keys
+	store.report.Keys = nil
+
+	if left = sweepOf(t, store, plane, left); len(left) == 0 {
+		t.Fatal("a repository none of whose records could be read was forgotten")
+	}
+
+	store.report.Keys, store.report.Unreadable = readable, 0
 	if left = sweepOf(t, store, plane, left); len(left) > 0 {
 		t.Errorf("left is %v once every record was read, want none", left)
 	}

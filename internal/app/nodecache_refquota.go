@@ -175,6 +175,31 @@ const (
 	goOnAskTimeout = 30 * time.Second
 )
 
+// closedAnswer is what the plane said of a repository's closed pull requests.
+type closedAnswer struct {
+	answer nodeapi.ClosedPullRequestsResponse
+	err    error
+}
+
+// askedOnce asks the plane about a repository once a sweep, whatever scopes its tiers' trust gives it.
+type askedOnce struct {
+	closedPullsAsker
+	answers map[string]closedAnswer
+}
+
+func (o *askedOnce) ClosedPullRequests(ctx context.Context, owner, repository string,
+) (nodeapi.ClosedPullRequestsResponse, error) {
+	name := owner + "/" + repository
+
+	a, asked := o.answers[name]
+	if !asked {
+		a.answer, a.err = o.closedPullsAsker.ClosedPullRequests(ctx, owner, repository)
+		o.answers[name] = a
+	}
+
+	return a.answer, a.err
+}
+
 // goOnRetiring marks the caches of the closed pull requests of the scopes retiring, and answers
 // the scopes it did not finish, in the order the next sweep is to ask: every one where it stopped
 // or failed or the index holds a record it could not read, one it did not reach, one whose list
@@ -194,20 +219,21 @@ func goOnRetiring(ctx context.Context, storage any, namespace string, now time.T
 		return nil
 	}
 
-	asking, done := context.WithTimeout(ctx, goOnAsking)
-	defer done()
-
-	// A PLANE THAT CANNOT SAY YET leaves everything to the next sweep.
-	if !planeAnswersClosed(asking, closed) {
-		return retiring
-	}
-
 	report, err := holder.KeyGenerations(ctx)
 	if err != nil {
 		if ctx.Err() == nil {
 			log.Warn("could not go on retiring closed pull requests' caches; will retry", "error", err)
 		}
 
+		return retiring
+	}
+
+	// THE INDEX IS READ FIRST, so a slow one takes nothing from the time to ask in.
+	asking, done := context.WithTimeout(ctx, goOnAsking)
+	defer done()
+
+	// A PLANE THAT CANNOT SAY YET leaves everything to the next sweep.
+	if !planeAnswersClosed(asking, closed) {
 		return retiring
 	}
 
@@ -223,8 +249,12 @@ func goOnRetiring(ctx context.Context, storage any, namespace string, now time.T
 		told, waiting, untold []string
 	)
 
+	once := &askedOnce{closedPullsAsker: closed, answers: map[string]closedAnswer{}}
+	over := func() bool { return deadline.Passed(asking, time.Now()) != nil }
+
 	for _, scope := range retiring {
-		if asking.Err() != nil {
+		// NO READABLE KEY OF IT where a record was unreadable: that record may be its.
+		if len(keys[scope]) == 0 && report.Unreadable > 0 {
 			waiting = append(waiting, scope)
 
 			continue
@@ -232,8 +262,12 @@ func goOnRetiring(ctx context.Context, storage any, namespace string, now time.T
 
 		question, cancel := context.WithTimeout(asking, goOnAskTimeout)
 
-		for _, r := range retireClosedPulls(question, closed, namespace, keys[scope], now) {
+		for _, r := range retireClosedPulls(question, once, namespace, keys[scope], now) {
 			switch {
+			// NOT REACHED, or cut short by the others' time, it had not its own, and is asked first
+			// the next time.
+			case r.couldNotTell != nil && over():
+				waiting = append(waiting, scope)
 			case r.couldNotTell != nil:
 				untold = append(untold, scope)
 			case !r.whole:
