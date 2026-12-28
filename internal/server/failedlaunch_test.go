@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -1505,6 +1506,89 @@ func TestACompletionOfAFailedLaunchIsRecordedAsWhatBecameOfItsJob(t *testing.T) 
 			f.settle(t)
 			f.settled(t)
 			f.outcomes(t, want)
+		})
+	}
+}
+
+// custodyFirst answers a destroy by request with custody.
+type custodyFirst struct {
+	*failingLaunch
+	asked int
+}
+
+func (r *custodyFirst) Destroy(context.Context, int64) error {
+	r.asked++
+
+	return dispatch.ErrCustody
+}
+
+// A NODE THAT SAYS IT HOLDS THE MACHINE takes back that nothing runs, so a question that
+// outlives the answer ends the machine through the node that has it.
+func TestAQuestionThatOutlivesCustodyAsksTheHolder(t *testing.T) {
+	t.Parallel()
+
+	f := newFailedLaunch(t, true, (*failedLaunch).unread)
+	if !f.l.isProvedGone(f.lease.ID) {
+		t.Fatal("the failed launch's machine is not taken for gone, so nothing below takes that back")
+	}
+
+	failing, ok := f.l.runner.(*failingLaunch)
+	if !ok {
+		t.Fatalf("the runner is a %T", f.l.runner)
+	}
+	r := &custodyFirst{failingLaunch: failing}
+	f.l.runner = r
+	f.readable(t)
+
+	// AN ATTEMPT ALREADY ON ITS WAY, which knows the request alone.
+	f.l.complete(t.Context(), dispatch.Job{RequestID: failedLaunchRequest})
+
+	if r.asked != 1 {
+		t.Fatalf("%d destroys were asked by the request, want the attempt's own", r.asked)
+	}
+	if f.l.isProvedGone(f.lease.ID) {
+		t.Fatal("a machine its node says it holds is still taken for gone")
+	}
+
+	f.settle(t)
+
+	if len(f.bound) == 0 || r.asked != 1 {
+		t.Errorf("asked %v of the holder and %d by request, want the holder alone", f.bound, r.asked)
+	}
+	f.settled(t)
+}
+
+// A FAILED LAUNCH IS NOT PARKED OVER A NEWER LEASE OF ITS REQUEST, whose completion the
+// parked question would take for its own.
+func TestAFailedLaunchIsNotParkedOverTheRequestsNewerLease(t *testing.T) {
+	t.Parallel()
+
+	for _, newer := range []bool{true, false} {
+		t.Run(fmt.Sprintf("newer=%t", newer), func(t *testing.T) {
+			t.Parallel()
+
+			f := newFailedLaunch(t, true, (*failedLaunch).unread)
+
+			older := *f.lease
+			if newer {
+				older.ID = strings.Repeat("0", 32)
+			}
+
+			f.l.mu.Lock()
+			delete(f.l.cleanup, failedLaunchRequest)
+			f.l.mu.Unlock()
+
+			f.l.parkFailedLaunch(dispatch.Job{RequestID: failedLaunchRequest}, &older)
+
+			f.l.mu.Lock()
+			defer f.l.mu.Unlock()
+
+			if _, parked := f.l.cleanup[failedLaunchRequest]; parked == newer {
+				t.Fatalf("parked %t with a newer lease %t", parked, newer)
+			}
+			if held := f.l.running[failedLaunchRequest]; held == nil || held.ID != f.lease.ID {
+				t.Fatalf("the request runs under %+v, want the lease it had", held)
+			}
 		})
 	}
 }

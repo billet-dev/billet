@@ -697,6 +697,19 @@ func TestAForceUnderWayIsNoSilence(t *testing.T) {
 		if f.said(saidBack) != 1 {
 			t.Fatalf("the ledger answered and the silence is still open:\n%s", f.log)
 		}
+
+		// THE SAME FOR A LEASE RENEWED A MOMENT AGO, whose refusal is as much of an answer.
+		answer(context.DeadlineExceeded)
+
+		f.l.mu.Lock()
+		f.l.confirmed[f.lease.ID] = time.Now()
+		f.l.mu.Unlock()
+
+		answer(alloc.ErrForceRelease)
+
+		if f.said(saidSilent) != 2 || f.said(saidBack) != 2 {
+			t.Fatalf("a refusal of a lately renewed lease left the silence open:\n%s", f.log)
+		}
 	})
 }
 
