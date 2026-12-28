@@ -274,6 +274,94 @@ func TestARunningLeaseThatIsOverIsLetGoWithoutADestroy(t *testing.T) {
 	})
 }
 
+// `billet drain` STILL WAITS FOR A JOB WHOSE LEASE WAS LOST, for one host and for the
+// deployment: the ledger counts the quarantined lease, and once a lease is over it takes
+// the host's own word that it runs nothing.
+func TestADrainedHostNeverHidesAJobWhoseLeaseWasLost(t *testing.T) {
+	t.Parallel()
+
+	synctest.Test(t, func(t *testing.T) {
+		f := newLostLease(t)
+		host := f.lease.TargetNode
+
+		if err := f.a.CordonNode(t.Context(), host, "tester"); err != nil {
+			t.Fatalf("cordon the host: %v", err)
+		}
+
+		drain := func() alloc.NodeDrain {
+			t.Helper()
+
+			got, err := f.a.NodeDrainState(t.Context(), host)
+			if err != nil || !got.Cordoned {
+				t.Fatalf("the host's drain = %+v, %v, want it cordoned", got, err)
+			}
+
+			return got
+		}
+
+		// saysEmpty is the host answering that it runs nothing for the whole proof span.
+		saysEmpty := func() {
+			t.Helper()
+
+			for range 2 {
+				fence, found, err := f.a.NodeFenceOf(t.Context(), host)
+				if err != nil || !found {
+					t.Fatalf("the host's fence: %v, found %v", err, found)
+				}
+
+				if err := f.a.RecordCordonClearance(t.Context(), alloc.CordonClearanceObservation{Node: host,
+					CordonedAt: drain().CordonedAt, Fence: fence, Empty: true, AskedAt: time.Now()}); err != nil {
+					t.Fatalf("record the host's answer: %v", err)
+				}
+
+				time.Sleep(alloc.CordonProofSpan)
+			}
+		}
+
+		time.Sleep(2 * lostLeaseTTL)
+
+		if _, err := f.a.Reap(t.Context()); err != nil {
+			t.Fatalf("reap: %v", err)
+		}
+
+		f.pass(t, t.Context())
+
+		if f.held() {
+			t.Fatal("the listener still holds the lease, so nothing below is about a lost one")
+		}
+
+		saysEmpty()
+
+		if got := drain(); got.Leases != 1 || got.Drained() {
+			t.Fatalf("the host's drain with a lost lease's job = %+v, want it waited for", got)
+		}
+
+		quiet, err := f.a.Quiescence(t.Context())
+		if err != nil || len(quiet.Outstanding) != 1 || quiet.Outstanding[0].ID != f.lease.ID {
+			t.Fatalf("the deployment's drain waits for %+v, %v, want the lost lease", quiet.Outstanding, err)
+		}
+
+		lost, err := f.a.Lease(t.Context(), f.lease.ID)
+		if err != nil {
+			t.Fatalf("read the lost lease: %v", err)
+		}
+
+		if err := f.a.Release(t.Context(), lost.ID, lost.Epoch, alloc.PhaseFailed); err != nil {
+			t.Fatalf("end the lease: %v", err)
+		}
+
+		if got := drain(); got.Leases != 0 || got.Drained() {
+			t.Fatalf("the host's drain once the lease is over = %+v, want the host still asked", got)
+		}
+
+		saysEmpty()
+
+		if got := drain(); !got.Drained() {
+			t.Fatalf("the host's drain after its own word = %+v, want it drained", got)
+		}
+	})
+}
+
 // A FAILED LAUNCH'S LEASE IS NOT A RUNNING JOB'S. Its node said nothing runs, and a ledger
 // that stopped answering kept its release from landing: renewed for good, it would hold its
 // room for a machine that is not there.
