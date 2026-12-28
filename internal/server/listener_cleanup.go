@@ -351,7 +351,10 @@ func (l *Listener) settledRelease(ctx context.Context, entry *pendingCleanup) {
 	}
 	if !l.forgetCompletion(ctx, job) {
 		l.parkRetirement(job)
+
+		return
 	}
+	l.deleteCompletionCleanup(job)
 }
 
 // seal stops the cleanup loop from starting any further destroys.

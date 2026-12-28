@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strings"
 	"time"
 
 	"github.com/billet-dev/billet/internal/alloc"
@@ -505,6 +506,16 @@ func (l *Listener) keepBusyLaunch(ctx context.Context, member alloc.PoolRunner) 
 		// NOT COUNTED TWICE: a lease lost here can have been taken for adopted compute.
 		delete(l.adopted, lease.ID)
 		l.mu.Unlock()
+	} else if err == nil {
+		// ITS NODE RENEWS IT, or its host's proof is waited for: renewed here too, a dead node's lease
+		// would never expire.
+		l.mu.Lock()
+		if held := l.running[member.LaunchRequestID]; held != nil && held.ID == lease.ID {
+			delete(l.running, member.LaunchRequestID)
+			delete(l.runningJobs, member.LaunchRequestID)
+			delete(l.confirmed, lease.ID)
+		}
+		l.mu.Unlock()
 	}
 
 	l.log.Warn("a launch reported as failed has a runner that is running a job; keeping it until that job ends",
@@ -540,10 +551,16 @@ func (l *Listener) parkFailedLaunch(job dispatch.Job, lease *alloc.Lease) {
 	}
 
 	entry, pending := l.cleanup[job.RequestID]
-	if !pending {
+	switch {
+	case !pending:
 		entry = &pendingCleanup{job: job}
-		l.cleanup[job.RequestID] = entry
+	case entry.retireOnly || entry.releaseOnly:
+		// AN ENTRY OF ITS OWN: an attempt still inside the old one deletes that one as it ends, and
+		// would take the question with it.
+		own := *entry
+		entry = &own
 	}
+	l.cleanup[job.RequestID] = entry
 	// ONE MADE FOR A LEASE THAT WAS LOST names no job, and what it knew came before this answer.
 	if entry.job.Result == "" && entry.job.JobID == "" {
 		entry.job = job
@@ -639,8 +656,8 @@ func (l *Listener) completesFailedLaunch(ctx context.Context, job dispatch.Job) 
 	l.mu.Unlock()
 
 	member, lease, err := l.failedLaunchRecord(ctx, parked.ID)
-	if err == nil && member != nil && lease != nil && job.RunnerName == "" &&
-		failedLaunchOutcome(*member) == alloc.PhaseFailed {
+	if err == nil && member != nil && lease != nil && job.RunnerName == "" && job.RunnerID == 0 &&
+		strings.EqualFold(job.Result, resultCanceled) && failedLaunchOutcome(*member) == alloc.PhaseFailed {
 		// NO JOB WAS EVER GIVEN TO IT: the job it was bought for was cancelled. It is retired as a
 		// question's answer is, since its node has said nothing runs and would not know it.
 		if _, err = l.settleFailedLaunch(ctx, parked); err == nil {
