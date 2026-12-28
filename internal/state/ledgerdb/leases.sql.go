@@ -1453,7 +1453,7 @@ type RecordLeaseRunnerEndParams struct {
 	LeaseID  string
 }
 
-// Record the proof that a lease's own runner is over (migration 188). WRITTEN ONCE, the first
+// Record the proof that a lease's own runner is over (migration 189). WRITTEN ONCE, the first
 // proof standing, and unfenced as MarkLeaseDeregistered is: it is a fact about GitHub, whoever
 // holds the lease. A lease that is gone gets no row.
 func (q *Queries) RecordLeaseRunnerEnd(ctx context.Context, arg RecordLeaseRunnerEndParams) error {

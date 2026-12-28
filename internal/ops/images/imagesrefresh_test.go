@@ -11,6 +11,7 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/billet-dev/billet/internal/cli"
@@ -321,6 +322,254 @@ var (
 	older        = ceph.Generation{Name: "g20260825120000", Built: channelBuilt.Add(-7 * 24 * time.Hour)}
 	newer        = ceph.Generation{Name: "g20260902120000", Built: channelBuilt.Add(32 * time.Hour)}
 )
+
+// A CHANNEL THAT CANNOT BE SERVED IS ASKED AGAIN MINUTES LATER, since the next run is a day away; one
+// that answered is not, nor is one a person asked about.
+func TestARefreshAsksAgainForAChannelThatCouldNotBeServed(t *testing.T) {
+	down := fmt.Errorf("%w: 503", imagesource.ErrUnavailable)
+
+	for name, tc := range map[string]struct {
+		answers []error // one per ask, the last for every one after it
+		args    []string
+		stop    time.Duration // when the refresh is told to stop, never when zero
+		asked   int
+		took    time.Duration
+		pulled  bool
+		wantErr error
+	}{
+		"served at once":           {answers: []error{nil}, asked: 1, pulled: true},
+		"served the second time":   {answers: []error{down, nil}, asked: 2, took: 5 * time.Minute, pulled: true},
+		"served the third time":    {answers: []error{down, down, nil}, asked: 3, took: 20 * time.Minute, pulled: true},
+		"never served":             {answers: []error{down}, asked: 3, took: 20 * time.Minute, wantErr: down},
+		"answered with no release": {answers: []error{imagesource.ErrNotFound}, asked: 1, wantErr: imagesource.ErrNotFound},
+		"then no release":          {answers: []error{down, imagesource.ErrNotFound}, asked: 2, took: 5 * time.Minute, wantErr: imagesource.ErrNotFound},
+		"a dry run":                {answers: []error{down}, args: []string{"--dry-run"}, asked: 1, wantErr: down},
+		"stopped while it waits":   {answers: []error{down}, stop: time.Minute, asked: 1, took: time.Minute, wantErr: down},
+	} {
+		t.Run(name, func(t *testing.T) {
+			run := stageRefresh(t, fakeRefreshStore{newest: older, found: true}, channelBuilt)
+			cfgPath := firecrackerRefreshConfig(t, "")
+
+			asked := 0
+			fetchImageManifest = func(context.Context, cli.Env, *config.Config) (*imagesource.Manifest, error) {
+				asked++
+
+				if err := tc.answers[min(asked, len(tc.answers))-1]; err != nil {
+					return nil, err
+				}
+
+				return run.manifest, nil
+			}
+
+			synctest.Test(t, func(t *testing.T) {
+				ctx := t.Context()
+				if tc.stop > 0 {
+					var cancel context.CancelFunc
+					ctx, cancel = context.WithTimeout(ctx, tc.stop)
+					defer cancel()
+				}
+
+				began := time.Now()
+				err := cmdImagesRefresh(ctx, processEnv(), append([]string{"--config", cfgPath}, tc.args...))
+
+				if !errors.Is(err, tc.wantErr) {
+					t.Errorf("the refresh answered %v, want %v", err, tc.wantErr)
+				}
+				if took := time.Since(began); asked != tc.asked || took != tc.took {
+					t.Errorf("it asked %d times over %s, want %d over %s", asked, took, tc.asked, tc.took)
+				}
+			})
+
+			if (len(run.pulled) > 0) != tc.pulled {
+				t.Errorf("it pulled %v, want a pull: %v", run.pulled, tc.pulled)
+			}
+		})
+	}
+}
+
+// scripted answers each request with the status its path's last element is given, 503 when it has none.
+type scripted struct {
+	statuses map[string]int
+	asked    int
+}
+
+func (s *scripted) RoundTrip(req *http.Request) (*http.Response, error) {
+	s.asked++
+
+	code, ok := s.statuses[filepath.Base(req.URL.Path)]
+	if !ok {
+		code = http.StatusServiceUnavailable
+	}
+
+	return &http.Response{StatusCode: code, Status: strconv.Itoa(code), Body: http.NoBody, Request: req}, nil
+}
+
+// THE REAL LOOKUP'S FAILURE REACHES THE WAIT as what it was, from the channel and from a manifest: a lookup
+// that lost it on the way would end a refresh at its first try.
+func TestARefreshWaitsOnWhatTheRealLookupSays(t *testing.T) {
+	const mirror = "images:\n  source: https://mirror.test/images\n  signing_identity: https://example.test/publish\n" +
+		"  signing_issuer: https://issuer.example.test\n"
+
+	// A MACHINE WHOSE MANIFEST HAS A NAME OF ITS OWN, so a mirror has one to fall back from.
+	standOn(t, "aarch64")
+	own, _ := imagesource.ManifestNamesFor("aarch64")
+
+	for name, tc := range map[string]struct {
+		images   string
+		statuses map[string]int
+		asked    int
+		waited   bool
+	}{
+		"a channel that answers 503":  {asked: 9, waited: true},
+		"a channel that answers 429":  {statuses: map[string]int{"current.json": 429}, asked: 9, waited: true},
+		"a channel that is not there": {statuses: map[string]int{"current.json": 404}, asked: 1},
+		"a mirror's manifest at 503":  {images: mirror, asked: 9, waited: true},
+		"a mirror with none of its own, and then a 503": {images: mirror, statuses: map[string]int{own: 404},
+			asked: 12, waited: true},
+		"a mirror with neither": {images: mirror,
+			statuses: map[string]int{own: 404, imagesource.ManifestName: 404}, asked: 2},
+	} {
+		t.Run(name, func(t *testing.T) {
+			lookup := fetchImageManifest
+			stageRefresh(t, fakeRefreshStore{newest: older, found: true}, channelBuilt)
+			fetchImageManifest = lookup
+
+			source := &scripted{statuses: tc.statuses}
+			was := imageHTTP
+			imageHTTP = &http.Client{Transport: source}
+			t.Cleanup(func() { imageHTTP = was })
+
+			cfgPath := firecrackerRefreshConfig(t, tc.images)
+
+			synctest.Test(t, func(t *testing.T) {
+				began := time.Now()
+				if err := cmdImagesRefresh(t.Context(), processEnv(), []string{"--config", cfgPath}); err == nil {
+					t.Error("the refresh passed over a source that served nothing")
+				} else if errors.Is(err, imagesource.ErrUnavailable) != tc.waited {
+					t.Errorf("the refresh answered %v; a source that could not serve it: want %v", err, tc.waited)
+				}
+
+				if waited := time.Since(began) >= 20*time.Minute; source.asked != tc.asked || waited != tc.waited {
+					t.Errorf("it asked %d times and waited %v, want %d and %v", source.asked, waited, tc.asked, tc.waited)
+				}
+			})
+		})
+	}
+}
+
+// A REFRESH'S LAST LINE NAMES THE IMAGE THAT FAILED AND WHY, though the next one's pull went well after it:
+// it is what a failed unit's journal ends with.
+func TestARefreshEndsByNamingTheImageThatFailed(t *testing.T) {
+	const failed, fine = "ubuntu-2404-x64", "ubuntu-2604-x64"
+
+	notSigned := errors.New("the guest-image channel is not authentic")
+
+	for _, backend := range []string{"firecracker", "docker"} {
+		t.Run(backend, func(t *testing.T) {
+			var pulled []string
+
+			pull := func(_ context.Context, _ cli.Env, _, image string) error {
+				if pulled = append(pulled, image); image == failed {
+					return notSigned
+				}
+
+				return nil
+			}
+
+			var cfgPath string
+
+			if backend == "docker" {
+				d := newDockerPull(t, "")
+				m := refreshManifest(channelBuilt)
+				leavingOut(m)
+				useDockerRefresh(t, m)
+				refreshDockerPull = pull
+				cfgPath = d.fixture.cfgPath
+			} else {
+				stageRefresh(t, fakeRefreshStore{newest: older, found: true}, channelBuilt)
+				refreshPull = pull
+				cfgPath = firecrackerRefreshConfig(t, "")
+			}
+
+			addSecondTier(t, cfgPath, failed, fine)
+
+			var out strings.Builder
+
+			env := processEnv()
+			env.Stdout, env.Stderr = &out, &out
+
+			tree := func(*cli.Lifecycle) []cli.Command { return []cli.Command{{Name: "images", Run: Run}} }
+			if code := cli.Main([]string{"images", "refresh", "--config", cfgPath, "--keep", "0"}, env, tree,
+				func(int) {}); code != 1 {
+				t.Errorf("the refresh ended %d, want 1", code)
+			}
+
+			if !slices.Equal(pulled, []string{failed, fine}) {
+				t.Fatalf("it pulled %v, want the one that fails and then the other\n%s", pulled, out.String())
+			}
+
+			lines := strings.Split(strings.TrimSpace(out.String()), "\n")
+			if last := lines[len(lines)-1]; !strings.Contains(last, "refresh "+failed+":") ||
+				!strings.Contains(last, notSigned.Error()) {
+				t.Errorf("its last line is %q, want the image that failed and why", last)
+			}
+		})
+	}
+}
+
+// addSecondTier writes the config's one tier again under another label, booting another image.
+func addSecondTier(t *testing.T, cfgPath, image, other string) {
+	t.Helper()
+
+	body, err := os.ReadFile(cfgPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	before, tier, ok := strings.Cut(string(body), "\ntiers:\n")
+
+	// THE TIER ENDS AT THE NEXT BLOCK, or with the file.
+	after := ""
+	if i := strings.Index(tier, "\nimages:"); i >= 0 {
+		tier, after = tier[:i+1], tier[i+1:]
+	}
+
+	if !ok || strings.Count(tier, "- label: ") != 1 || !strings.Contains(tier, image+"@verified") {
+		t.Fatalf("the config does not hold one tier of %s:\n%s", image, body)
+	}
+
+	second := strings.Replace(tier, "- label: ", "- label: second-", 1)
+	second = strings.Replace(second, image+"@verified", other+"@verified", 1)
+
+	if err := os.WriteFile(cfgPath, []byte(before+"\ntiers:\n"+tier+second+after), 0o600); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// endedUnseen is a context that has ended and whose end a select did not choose.
+type endedUnseen struct{ context.Context }
+
+func (endedUnseen) Done() <-chan struct{} { return nil }
+func (endedUnseen) Err() error            { return context.Canceled }
+
+// A REFRESH STOPPED AS ITS WAIT ENDS says what failed, and does not ask again under an ended context.
+func TestARefreshStoppedAsItsWaitEndsKeepsWhatFailed(t *testing.T) {
+	stageRefresh(t, fakeRefreshStore{}, channelBuilt)
+
+	asked := 0
+	fetchImageManifest = func(context.Context, cli.Env, *config.Config) (*imagesource.Manifest, error) {
+		asked++
+
+		return nil, imagesource.ErrUnavailable
+	}
+
+	synctest.Test(t, func(t *testing.T) {
+		_, err := awaitImageManifest(endedUnseen{t.Context()}, processEnv(), nil, false)
+		if !errors.Is(err, imagesource.ErrUnavailable) || asked != 1 {
+			t.Errorf("it asked %d times and answered %v, want once and what failed", asked, err)
+		}
+	})
+}
 
 // A GENERATION OLDER THAN THE CHANNEL'S BUILD IS REFRESHED, THEN REAPED. A
 // generation is named for the moment it was imported, which is after the build

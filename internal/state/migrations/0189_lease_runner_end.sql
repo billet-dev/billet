@@ -1,4 +1,4 @@
--- migration 188: lease_runner_end
+-- migration 189: lease_runner_end
 --
 -- PROOF THAT A LEASE'S OWN RUNNER IS OVER (#2665), so that a node process which adopted the machine from one that
 -- crashed can be told to end it. cause is 'completed' when GitHub's completion named this lease's runner, and

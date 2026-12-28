@@ -43,7 +43,7 @@ func execStreamer(ctx context.Context, bin string, args []string, in io.Reader, 
 
 	if exitErr, ok := errors.AsType[*exec.ExitError](err); ok && exitErr.ExitCode() >= 0 {
 		if msg := stderr.String(); msg != "" {
-			return fmt.Errorf("%w: %s", err, lastLine(msg))
+			return fmt.Errorf("%w: %s%s", err, lastLine(msg), refusedLogin(exitErr.ExitCode(), msg, cmd.Args))
 		}
 
 		return err

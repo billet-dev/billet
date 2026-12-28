@@ -484,7 +484,22 @@ type Listener struct {
 	// its own teardown on the same goroutine (destroyAll reads it only when not
 	// forcing, which is that teardown's call).
 	restartHandoff bool
-	handingOff     bool
+	// stopAsked says whether the whole control plane was asked to stop, or is nil for a listener
+	// that stops only when asked.
+	stopAsked func() bool
+	// registries finds the registry of another target this control plane serves, or nil.
+	registries func(target string) RunnerRegistry
+	// outOfReach is since when a retiring member's node could not be asked, by lease; zero once that
+	// was said. Under mu.
+	outOfReach map[string]time.Time
+	// gone is the leases of retiring members whose machine is proved gone, until their rows are
+	// forgotten. Under mu.
+	gone       map[string]bool
+	handingOff bool
+	// gap is this tier's target's recovery from a time without sessions, and gapClosed what a
+	// handoff's proved close is told to (sessiongap.go); nil recovers nothing.
+	gap       *gapRecovery
+	gapClosed func(ClosedSession)
 
 	// leadershipLost answers whether this process has stopped being this
 	// deployment's controller. Nil outside the control plane; see
@@ -804,18 +819,25 @@ func (l *Listener) Run(ctx context.Context) error {
 		// work should end, and ending it fails builds GitHub will not requeue.
 		destroyed := l.destroyAll(stopCtx, false, nil)
 
-		// A HANDOFF STOPS HERE: the session stays open and nothing is released, as
-		// WithRestartHandoff says. Closing the session is what would let GitHub
-		// lower the advertisement and orphan what it re-offers meanwhile, and the
-		// escrow behind that advertisement is reclaimed once it stops being
-		// renewed, exactly as after a crash.
+		// A HANDOFF STOPS HERE: its session is closed, so the next control plane opens its
+		// own at once, and nothing is released, as WithRestartHandoff says. The escrow is
+		// reclaimed once it stops being renewed, exactly as after a crash.
 		if l.handingOff {
+			closing := time.Now()
+			session := handoffSessionLeft
+
+			// ONLY A STOP SOMEBODY ASKED FOR closes it: another tier's failure stops this one too.
+			if l.stopAsked == nil || l.stopAsked() {
+				session = l.closeForHandoff(overall)
+				l.noteClosed(session, closing)
+			}
+
 			l.mu.Lock()
 			held, promised := len(l.held), len(l.acquiring)
 			l.mu.Unlock()
 
-			l.log.Info("handed over: closed no message session and handed back no capacity, "+
-				"for the next control plane to take over", "tier", l.tier, "running", l.Running(),
+			l.log.Info("handed over: handed back no capacity, for the next control plane to take over",
+				"tier", l.tier, "session", session, "running", l.Running(),
 				"held", held, "promised", promised)
 
 			return
@@ -899,6 +921,8 @@ func (l *Listener) Run(ctx context.Context) error {
 		}
 	}
 
+	l.noteOpened()
+
 	if err := l.refreshAdoptedCapacity(ctx); err != nil {
 		l.noteStop(ctx)
 
@@ -968,8 +992,8 @@ func (l *Listener) Run(ctx context.Context) error {
 			if l.handsOff(ctx) {
 				l.handingOff = true
 				l.log.Info("handing over to the next control plane: the jobs running here keep "+
-					"running and are re-adopted, and no message session is closed, so what "+
-					"GitHub assigns meanwhile is redelivered to the next session",
+					"running and are re-adopted, and what GitHub assigns meanwhile waits for "+
+					"the next session",
 					"tier", l.tier, "running", l.Running())
 
 				return ctx.Err()
@@ -1266,6 +1290,10 @@ func (l *Listener) Run(ctx context.Context) error {
 
 					return stopping(ctx, err)
 				}
+			}
+			// NO POOL PASS RUNS WITHOUT A COUNT, and none need ever come.
+			if l.observed == nil && !l.messageHeld() {
+				l.retireGivenBack(pollCtx)
 			}
 			// THE ADVERTISEMENT IS NOT A FLOOR UNDER THE ESCROW ANY MORE. It is a
 			// steady ceiling that nothing backs (steadyAdvertisement), so keeping

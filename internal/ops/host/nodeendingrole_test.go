@@ -159,7 +159,7 @@ func TestEveryDrainingStopTheRoleProvesIsJudgedByItsEnding(t *testing.T) {
 			before:    "billet_transaction_node_before",
 			noProcess: "'MainPID=0' in billet_transaction_node_before.stdout_lines",
 			drain: "{{ not billet_node_should_run or (billet_candidate_config_compare.rc | default(2)) != 0 or " +
-				"billet_node_drain_owed_dir | default('') | length > 0 }}",
+				"billet_guest_images_may_boot or billet_node_drain_owed_dir | default('') | length > 0 }}",
 		},
 		{
 			file:   "services.yml",
@@ -247,7 +247,7 @@ func TestTheTransactionsCheckRequiresTheDrainItsRequestAskedFor(t *testing.T) {
 
 	tasks := readRoleTaskMaps(t, "services.yml")
 	request := tasks[taskNamed(t, "services.yml", tasks,
-		"Make the transaction's node stop a drain when the node will not run again or its config changes")]
+		"Make the transaction's node stop a drain when the node will not run again, its config changes or a guest may boot")]
 	check := tasks[taskNamed(t, "services.yml", tasks, "Prove the transaction's node stop by the node's own ending")]
 
 	if got, want := normalized(varText(check, "billet_ending_drain")), "{{ "+normalized(whenText(request))+" }}"; got != want {
@@ -573,12 +573,12 @@ func TestAnOwedDrainIsRecordedFirstAndForgottenOnlyOnceProved(t *testing.T) {
 	txRecord := taskNamed(t, file, tasks, "Record the drain the billet node owes before the transaction's stop")
 	txStop := taskNamed(t, file, tasks, "Gracefully stop the billet node before changing its guest contract")
 	request := tasks[taskNamed(t, file, tasks,
-		"Make the transaction's node stop a drain when the node will not run again or its config changes")]
+		"Make the transaction's node stop a drain when the node will not run again, its config changes or a guest may boot")]
 
 	if txRecord >= txStop || normalized(whenText(tasks[txRecord])) != normalized(strings.Join([]string{
 		"billet_service_state_before_upgrade.results[1].rc != 4",
 		"billet_previous_config.get('node') is mapping",
-		"not billet_node_should_run or (billet_candidate_config_compare.rc | default(2)) != 0",
+		"not billet_node_should_run or (billet_candidate_config_compare.rc | default(2)) != 0 or billet_guest_images_may_boot",
 	}, "\n")) || !strings.HasSuffix(normalized(whenText(request)), " or billet_node_drain_owed_dir | default('') | length > 0") {
 		t.Errorf("the transaction records its owed drain at %d (stop %d) when %q", txRecord, txStop,
 			whenText(tasks[txRecord]))

@@ -86,3 +86,44 @@ func TestAPollDoesNotWakeOnTheSignalOfACommandAlreadyTaken(t *testing.T) {
 		}
 	})
 }
+
+// A STOPPING WIRE ANSWERS A WAITING POLL AT ONCE, and one that arrives after, with no
+// command and no error; asking twice is harmless.
+func TestAStoppingWireAnswersItsPollsAtOnce(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		p := testPlane(t, WithPollTimeout(time.Minute))
+		register(t, p, "n1", config.ProviderDocker)
+
+		began := time.Now()
+		answered := make(chan struct{})
+
+		go func() {
+			defer close(answered)
+
+			if cmd, took, err := p.Poll(t.Context(), "n1", ""); took || err != nil {
+				t.Errorf("the waiting poll = %+v, %v, %v, want no command", cmd, took, err)
+			}
+		}()
+
+		// DURABLY BLOCKED before the stop, or nothing was waiting for it to end.
+		synctest.Wait()
+
+		select {
+		case <-answered:
+			t.Fatal("the poll answered before the wire was stopping")
+		default:
+		}
+
+		p.EndPolls()
+		p.EndPolls()
+		<-answered
+
+		if cmd, took, err := p.Poll(t.Context(), "n1", ""); took || err != nil {
+			t.Errorf("a poll after = %+v, %v, %v, want no command", cmd, took, err)
+		}
+
+		if took := time.Since(began); took != 0 {
+			t.Errorf("the polls were answered after %s, want at once", took)
+		}
+	})
+}

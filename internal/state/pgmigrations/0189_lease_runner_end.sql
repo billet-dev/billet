@@ -1,4 +1,4 @@
--- migration 188: lease_runner_end (PostgreSQL)
+-- migration 189: lease_runner_end (PostgreSQL)
 --
 -- The SQLite migration's twin; its prose says what the columns are for.
 --
