@@ -504,13 +504,17 @@ func TestACastThatMayBeRunningHoldsItsPagesFirstFrame(t *testing.T) {
 	for name, tc := range map[string]struct {
 		fail              error
 		stopped, readAway bool
-		// noTurn is how many more starts never get their turn to be written.
+		// noTurn is how many more starts never get their turn to be written, and then what the next one,
+		// sent after one never answered, meets.
 		noTurn int
+		then   error
 		held   bool
 	}{
 		"its start is not answered":           {fail: context.DeadlineExceeded, held: true},
 		"its first frame came while not cast": {fail: context.DeadlineExceeded, readAway: true},
 		"its next start got no turn":          {fail: context.DeadlineExceeded, noTurn: 1, held: true},
+		"its next start is refused":           {fail: context.DeadlineExceeded, then: errCDPRefused, held: true},
+		"its next start is not written":       {fail: context.DeadlineExceeded, then: errCDPClosed, held: true},
 		"its start is refused":                {fail: errCDPRefused},
 		"its start is not written":            {fail: errCDPClosed},
 		"it was stopped":                      {stopped: true},
@@ -542,12 +546,24 @@ func TestACastThatMayBeRunningHoldsItsPagesFirstFrame(t *testing.T) {
 
 				f.mu.Lock()
 				f.fail, f.unwritten = nil, map[string]int{"Page.startScreencast": tc.noTurn}
+				if tc.then != nil {
+					f.fail = map[string]error{"Page.startScreencast": tc.then}
+				}
 				f.mu.Unlock()
 
-				// ONE THAT COMMITS ONLY AFTER THE START WITH NO TURN, which says nothing of the one before.
-				if tc.noTurn > 0 {
+				// COMMITTED ONLY AFTER A START THAT DID NOT BEGIN, which says nothing of the one before.
+				casts := 2
+				if tc.noTurn > 0 || tc.then != nil {
 					time.Sleep(castRetry + castRetry/2)
 					h.navigated("S1", "F1", "L2", false)
+				}
+
+				if tc.then != nil {
+					casts = 3
+
+					f.mu.Lock()
+					f.fail = nil
+					f.mu.Unlock()
 				}
 
 				if tc.stopped {
@@ -558,8 +574,8 @@ func TestACastThatMayBeRunningHoldsItsPagesFirstFrame(t *testing.T) {
 
 				synctest.Wait()
 
-				if got := f.of("Page.startScreencast"); len(got) != 2 {
-					t.Fatalf("the page was cast %d times, want twice", len(got))
+				if got := f.of("Page.startScreencast"); len(got) != casts {
+					t.Fatalf("the page was cast %d times, want %d", len(got), casts)
 				}
 
 				frame := func(text string) {
@@ -636,35 +652,140 @@ func TestAFrameAfterACapHasItsOwnNumber(t *testing.T) {
 	}
 }
 
-// A FRAME IS SHOWN ONLY ONCE ITS PAGE WAS BROUGHT FORWARD: a page chosen and given up before that may be
-// running still, and a frame of it shown would be under a number that its next showing keeps.
+// WHAT WAS PUT DOWN ON A HELD FRAME RELEASED AT ITS CAP IS LET GO as the next frame is read, since its
+// viewer forgets it with the picture, and a press on it is no longer waited for.
+func TestAFrameAfterACapEndsWhatWasPutDownBefore(t *testing.T) {
+	t.Parallel()
+
+	synctest.Test(t, func(t *testing.T) {
+		h, f, v := leftHub(t)
+
+		go h.watchLeft(t.Context())
+
+		h.navigated("S1", "F1", "L1", false)
+
+		held := h.frameDocOf("S1")
+		h.onFrame(t.Context(), "S1", frameParams(t, []byte("maybe the old page"), 1), held)
+		time.Sleep(firstFrameCap)
+		synctest.Wait()
+
+		finger(t, h, v, "T1", "touchStart", aFinger)
+		h.notePress(inputTarget{"T1", held.doc}, func(p *presses) { p.send(time.Now()) })
+		synctest.Wait()
+
+		if got := f.took(); !slices.Equal(got, []string{"S1 touchStart"}) {
+			t.Fatalf("on the held frame the page was sent %q", got)
+		}
+
+		h.frameDocOf("S1")
+		synctest.Wait()
+
+		h.mu.Lock()
+		waiting := len(h.presses.sent)
+		h.mu.Unlock()
+
+		if got := f.took(); !slices.Equal(got, []string{"S1 touchCancel"}) || waiting != 0 {
+			t.Errorf("as the next frame was read the page was sent %q, and %d presses are waited for", got, waiting)
+		}
+	})
+}
+
+// A CAP REACHED WITHIN THE MARGIN OF A PAINT ends no hold: the frame before's may still be the one shown.
+func TestACapWithinAPaintsMarginEndsNoHold(t *testing.T) {
+	t.Parallel()
+
+	synctest.Test(t, func(t *testing.T) {
+		h, ctx, _, _ := heldPage(t)
+		h.navigated("S1", "F1", "L1", false)
+
+		held := h.frameDocOf("S1")
+		h.onFrame(ctx, "S1", frameParams(t, []byte("maybe the old page"), 1), held)
+		time.Sleep(firstFrameCap - time.Millisecond)
+		h.painted("S1", "F1", "L1")
+		time.Sleep(3 * time.Millisecond)
+		synctest.Wait()
+
+		if next := h.frameDocOf("S1"); next.doc == held.doc {
+			t.Error("the frame after a cap within its document's paint margin kept the held one's number")
+		}
+	})
+}
+
+// A FRAME IS SHOWN, AND A FIELD READ, ONLY ONCE THEIR PAGE WAS BROUGHT FORWARD, though Chrome be casting it
+// still: a page chosen and given up before that would show a frame under a number its next showing keeps.
 func TestAPageNotYetInFrontShowsNothing(t *testing.T) {
 	t.Parallel()
 
 	synctest.Test(t, func(t *testing.T) {
 		h, f, v := leftHub(t)
-		h.addPageAt(0, "S0", "T0", "https://b.example/", "")
+
+		// ITS STOP NEVER ANSWERED as the view goes to the next.
+		f.fakeCaller.mu.Lock()
+		f.fail = map[string]error{"Page.stopScreencast": context.DeadlineExceeded}
+		f.fakeCaller.mu.Unlock()
+		h.addPage("S2", "T2", "https://b.example/", "")
 		synctest.Wait()
 
-		asked, stamped := false, frameStamp{}
+		asked, running, stamped, read := false, false, frameStamp{}, 0
 
 		f.fakeCaller.mu.Lock()
 		f.fakeCaller.before = func(method string) {
-			if method == "Page.bringToFront" && !asked {
-				asked, stamped = true, h.frameDocOf("S0")
+			if method != "Page.bringToFront" || asked {
+				return
 			}
+
+			asked, stamped = true, h.frameDocOf("S1")
+			was := len(f.of("Page.getFrameTree"))
+			h.pollFocus(t.Context())
+			read = len(f.of("Page.getFrameTree")) - was
+
+			h.mu.Lock()
+			defer h.mu.Unlock()
+
+			i := slices.IndexFunc(h.pages, func(p livePage) bool { return p.session == "S1" })
+			running = h.casting == "S1" && h.pages[i].running
 		}
 		f.fakeCaller.mu.Unlock()
 
-		h.choose(v, "T0")
+		h.choose(v, "T1")
 		synctest.Wait()
 
-		if !asked || stamped.doc != noDoc {
-			t.Errorf("asked %v, a frame of a page not yet in front was stamped %+v", asked, stamped)
+		if !asked || !running || stamped.doc != noDoc || read != 0 {
+			t.Errorf("asked %v, running %v: a page not yet in front had its frame stamped %+v and was read %d times",
+				asked, running, stamped, read)
 		}
 
-		if got := h.frameDocOf("S0"); got.doc == noDoc {
+		if got := h.frameDocOf("S1"); got.doc == noDoc {
 			t.Error("a frame of the page in front was stamped as nothing's")
+		}
+	})
+}
+
+// A PAGE GONE AS ITS CAST GETS ITS TURN IS NOT CAST.
+func TestAPageGoneIsNotCast(t *testing.T) {
+	t.Parallel()
+
+	synctest.Test(t, func(t *testing.T) {
+		f := &fakeCaller{}
+		h, _ := startedHub(t, f)
+
+		f.mu.Lock()
+		f.before = func(method string) {
+			if method == "Page.startScreencast" {
+				h.removePage("S1", "T1")
+			}
+		}
+		f.mu.Unlock()
+
+		h.addPage("S1", "T1", "", "")
+		_, _ = h.join(true)
+		synctest.Wait()
+
+		h.mu.Lock()
+		defer h.mu.Unlock()
+
+		if got := f.of("Page.startScreencast"); len(got) != 0 || h.casting != "" {
+			t.Errorf("a page gone was cast: %v, and the cast is %q", got, h.casting)
 		}
 	})
 }

@@ -575,13 +575,16 @@ func (h *hub) run(ctx context.Context) {
 // PAGE WANTED: one chosen since is not kept waiting behind a page brought in front of it, nor is a page
 // shown that its viewer has left. It answers errCDPNotSent for one wanted no more.
 func (h *hub) cast(ctx context.Context, session string) error {
+	wantedLocked := func() bool {
+		p, ok := h.currentLocked()
+
+		return ok && len(h.viewers) > 0 && p.session == session
+	}
 	wanted := func() bool {
 		h.mu.Lock()
 		defer h.mu.Unlock()
 
-		p, ok := h.currentLocked()
-
-		return ok && len(h.viewers) > 0 && p.session == session
+		return wantedLocked()
 	}
 
 	// LEFT ONLY ONCE THAT IS WRITTEN, and in the same turn, so no input is written between the two.
@@ -602,11 +605,14 @@ func (h *hub) cast(ctx context.Context, session string) error {
 	// refused it.
 	before := false
 	start := &commit{still: func() bool {
-		if !wanted() {
+		h.mu.Lock()
+		defer h.mu.Unlock()
+
+		if !wantedLocked() {
 			return false
 		}
 
-		before = h.runs(session, true)
+		before = h.runsLocked(session, true)
 
 		return true
 	}, done: func(whole bool) {
@@ -624,11 +630,16 @@ func (h *hub) cast(ctx context.Context, session string) error {
 	return err
 }
 
-// runs notes whether Chrome may be casting session's page, and answers what was noted before.
-func (h *hub) runs(session string, running bool) bool {
+// runs is runsLocked, taking the lock.
+func (h *hub) runs(session string, running bool) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 
+	h.runsLocked(session, running)
+}
+
+// runsLocked notes whether Chrome may be casting session's page, and answers what was noted before.
+func (h *hub) runsLocked(session string, running bool) bool {
 	before := false
 	if i := slices.IndexFunc(h.pages, func(p livePage) bool { return p.session == session }); i >= 0 {
 		before, h.pages[i].running = h.pages[i].running, running
@@ -938,6 +949,10 @@ func (h *hub) frameDocOf(session string) frameStamp {
 		h.docs++
 		h.pages[i].doc = h.docs
 		h.pages[i].hold, h.pages[i].shown = holdNone, false
+
+		// WHAT WAS SENT ON THE HELD ONE, released at its cap, is over: its viewer forgets it with the frame.
+		h.presses.sent = nil
+		h.pokeLeft()
 	case holdNone:
 	}
 
@@ -962,15 +977,15 @@ func (h *hub) painted(session, frame, loader string) {
 
 	if h.pages[i].hold == holdSecond {
 		doc := h.pages[i].doc
-		time.AfterFunc(firstPaintMargin, func() { h.releaseHeld(session, doc) })
+		time.AfterFunc(firstPaintMargin, func() { h.releaseHeld(session, doc, false) })
 	}
 }
 
 // releaseHeld has a held frame of session's document doc take input, if it is still held: no
 // second frame came by its document's first paint and its margin, so it is the new document's, or
-// by firstFrameCap. ONE RELEASED BEFORE THAT PAINT MAY STILL SHOW THE DOCUMENT BEFORE, so the next
-// frame has a document of its own all the same.
-func (h *hub) releaseHeld(session string, doc uint64) {
+// capped, by firstFrameCap. ONE RELEASED BEFORE THAT MARGIN MAY STILL SHOW THE DOCUMENT BEFORE, so the
+// next frame has a document of its own all the same.
+func (h *hub) releaseHeld(session string, doc uint64, capped bool) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 
@@ -981,7 +996,7 @@ func (h *hub) releaseHeld(session string, doc uint64) {
 
 	h.pages[i].shown = true
 
-	if h.pages[i].painted {
+	if !capped {
 		h.pages[i].hold = holdNone
 	}
 }
@@ -1071,10 +1086,10 @@ func (h *hub) onFrame(ctx context.Context, session string, params json.RawMessag
 		// RELEASED BY ITS DOCUMENT'S FIRST PAINT (#2191): now, if it was read before this frame, or
 		// when it is; and at the cap whatever.
 		if page.painted {
-			time.AfterFunc(firstPaintMargin, func() { h.releaseHeld(session, read.doc) })
+			time.AfterFunc(firstPaintMargin, func() { h.releaseHeld(session, read.doc, false) })
 		}
 
-		time.AfterFunc(firstFrameCap, func() { h.releaseHeld(session, read.doc) })
+		time.AfterFunc(firstFrameCap, func() { h.releaseHeld(session, read.doc, true) })
 	} else {
 		h.pages[i].shown = true
 	}
@@ -1100,7 +1115,8 @@ func (h *hub) notePress(ev inputTarget, note func(*presses)) {
 func (h *hub) pollFocus(ctx context.Context) {
 	h.mu.Lock()
 	session, world, cast := h.casting, h.world, h.casts
-	watched := len(h.viewers) > 0 && !h.closed
+	// ONCE IT IS IN FRONT: a page brought forward may move its focus, and says nothing of it here.
+	watched := len(h.viewers) > 0 && !h.closed && session == h.lastCast
 	page, _ := h.castingLocked()
 	h.mu.Unlock()
 

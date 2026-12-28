@@ -1568,9 +1568,7 @@ func TestAFocusReportCountsTheHoldersSettledTouches(t *testing.T) {
 
 		h := newHub(f, quiet())
 		h.addPage("S1", "T1", "", "")
-		h.mu.Lock()
-		h.castLocked("S1")
-		h.mu.Unlock()
+		casts(h, "S1")
 
 		told := func(v *viewer) (Focus, bool) {
 			t.Helper()
@@ -1821,6 +1819,7 @@ func TestATouchSettlesFromItsAnswer(t *testing.T) {
 		h.pages[0].shown = true
 		on := inputTarget{h.pages[0].target, h.pages[0].doc}
 		h.mu.Unlock()
+		h.leftFor("S1")
 
 		send := func(kind string) {
 			h.dispatch(t.Context(), v, on, "Input.dispatchTouchEvent", map[string]any{"type": kind})
