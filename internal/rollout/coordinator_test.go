@@ -533,6 +533,50 @@ func TestAPartlyAdvancedHostResumesRatherThanReplaying(t *testing.T) {
 	}
 }
 
+// ONE THAT WENT BACK MEANWHILE IS ROLLED BACK, whichever step the walk was left at, and one
+// that has not registered since it was told, or does not say its release, is still at work.
+func TestAPartlyAdvancedHostThatWentBackIsRolledBack(t *testing.T) {
+	t.Parallel()
+
+	walk := []Phase{PhaseDraining, PhaseReadyToInstall, PhaseInstalling, PhaseVerifying}
+	for i, reached := range walk {
+		t.Run(string(reached), func(t *testing.T) {
+			t.Parallel()
+
+			s, fleet, _, c, r := coordinated(t, "epyc-1")
+
+			tick(t, c) // controller
+			tick(t, c) // tell the node
+
+			for _, phase := range walk[1 : i+1] {
+				if err := s.Advance(t.Context(), AdvanceRequest{RolloutID: r.ID, Node: "epyc-1", To: phase}); err != nil {
+					t.Fatalf("Advance to %s: %v", phase, err)
+				}
+			}
+
+			tick(t, c)
+
+			if got := phaseOf(t, s, r); got != reached {
+				t.Fatalf("a host that has not come back since it was told is %s, want %s still", got, reached)
+			}
+
+			fleet.set("epyc-1", "", 14, true)
+			tick(t, c)
+
+			if got := phaseOf(t, s, r); got != reached {
+				t.Fatalf("a host that came back without saying its release is %s, want %s still", got, reached)
+			}
+
+			fleet.set("epyc-1", "v0.3.26", 14, true)
+			tick(t, c)
+
+			if got := phaseOf(t, s, r); got != PhaseRolledBack {
+				t.Errorf("a host back on its old release is %s, want rolled_back", got)
+			}
+		})
+	}
+}
+
 // A ROLLOUT WHOSE LAST HOST WAS RESOLVED BY A PERSON STILL CLOSES.
 //
 // Completion used to be attempted only when a host had just converged, so an

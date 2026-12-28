@@ -7,8 +7,11 @@ import (
 	"log/slog"
 	"maps"
 	"slices"
+	"strings"
 	"sync"
 	"time"
+
+	"golang.org/x/sync/errgroup"
 
 	"github.com/billet-dev/billet/internal/alloc"
 	"github.com/billet-dev/billet/internal/config"
@@ -80,6 +83,18 @@ type Server struct {
 	// how long its series is (#519); zero is config.DefaultJobSeriesRetention.
 	detailRetention time.Duration
 	seriesRetention time.Duration
+	// historyPolicy is how long a job's whole record is kept (#2519); zero keeps every
+	// one. historyHold and historyAnnounced are the retention loop's alone, with
+	// historyCodeBuildHeld: the holds it last logged, and whether it said what it is about to delete.
+	historyPolicy        config.JobHistoryPolicy
+	historyHold          alloc.JobHistoryHold
+	historyCodeBuildHeld string
+	historyAnnounced     bool
+	// historyRunsTrimmed is whether a pass has deleted every old run's records since a job
+	// was last deleted; false in a new process, whatever the one before it left.
+	historyRunsTrimmed bool
+	// betweenHistoryBatches is pauseHistory; a test counts it.
+	betweenHistoryBatches func(context.Context) bool
 	// testRetention and testBound are how long a job's test results are kept and how
 	// many bytes of them in all; zero is config's default for each.
 	testRetention time.Duration
@@ -111,6 +126,14 @@ type Server struct {
 	listenerClock func() time.Time
 	// restartHandoff makes an unsealed stop a handoff; see WithRestartHandoff.
 	restartHandoff bool
+	// stopAsked is whether Run's caller asked it to stop, set before any tier runs.
+	stopAsked func() bool
+	// gapStore keeps when a planned stop closed its sessions; see WithSessionGapRecovery. gaps is
+	// each tier's target's recovery, set before any listener runs, and closed what this stop closed.
+	gapStore SessionGapStore
+	gaps     map[string]*gapRecovery
+	closedMu sync.Mutex
+	closed   []ClosedSession
 
 	// leadershipLost reports that this process has stopped being this
 	// deployment's controller, so no listener may act on what it holds. Nil
@@ -436,6 +459,10 @@ func OptionsFromConfig(cfg *config.Config) ([]ControlPlaneOption, error) {
 	if err != nil {
 		return nil, err
 	}
+	history, err := cfg.Server.JobHistory()
+	if err != nil {
+		return nil, err
+	}
 	testRetention, err := cfg.Server.TestResultsRetentionDuration()
 	if err != nil {
 		return nil, err
@@ -450,6 +477,7 @@ func OptionsFromConfig(cfg *config.Config) ([]ControlPlaneOption, error) {
 		WithAdmissionOrder(cfg.Server.Order()),
 		WithJobDetailRetention(retention),
 		WithJobSeriesRetention(seriesRetention),
+		WithJobHistoryRetention(history),
 		WithTestResultsRetention(testRetention, int64(testBound)),
 	}, nil
 }
@@ -481,7 +509,7 @@ func New(
 
 	s := &Server{
 		alloc: a, prov: prov, tiers: tiers, log: log, owner: owner,
-		reapEvery: defaultReapInterval, handoffs: newHandoffs(),
+		reapEvery: defaultReapInterval, handoffs: newHandoffs(), betweenHistoryBatches: pauseHistory,
 	}
 
 	for _, opt := range opts {
@@ -580,6 +608,9 @@ func (s *Server) Run(ctx context.Context) error {
 		return s.runWithoutJobs(ctx, group)
 	}
 
+	// READ BEFORE THIS START RECORDS ITS OWN.
+	served := s.servedTargets(ctx)
+
 	sets, targets, err := s.reconcile(ctx)
 	if err != nil {
 		// A STOP DURING STARTUP IS A STOP, asked of the same rule as the listeners'
@@ -666,6 +697,11 @@ func (s *Server) Run(ctx context.Context) error {
 		return nil
 	})
 
+	s.startGapRecoveries(targets, served, group.Background)
+
+	// THE CALLER'S CONTEXT, not the group's, which a tier's failure cancels too.
+	s.stopAsked = func() bool { return ctx.Err() != nil }
+
 	for i := range s.tiers {
 		t := &s.tiers[i]
 
@@ -680,7 +716,10 @@ func (s *Server) Run(ctx context.Context) error {
 	// live is never a stop: every tier returning a cancellation while nobody
 	// asked this process to stop is a failure, and reporting it as a clean stop
 	// would leave the service manager nothing to restart.
-	if errs := group.Wait(); !allStopped(ctx, errs) {
+	errs := group.Wait()
+	s.saveClosedSessions()
+
+	if !allStopped(ctx, errs) {
 		return errors.Join(errs...)
 	}
 
@@ -813,65 +852,37 @@ func (s *Server) reconcile(ctx context.Context) (map[string]*ScaleSet, map[strin
 		return nil, nil, err
 	}
 
+	// EACH TARGET'S TIERS IN ORDER, AND THE TARGETS BESIDE EACH OTHER: no tier takes a job
+	// until every set is ready, and one target's calls run one at a time whatever is asked,
+	// behind the vendored client's mutex.
+	byTarget := make(map[string][]*config.Tier, len(declared))
 	for i := range s.tiers {
-		t := &s.tiers[i]
-		prov := targets[t.Label].Provisioner
+		path := targets[s.tiers[i].Label].Config.Path()
+		byTarget[path] = append(byTarget[path], &s.tiers[i])
+	}
 
-		if t.Trust == config.WorkloadTrusted {
-			validator, ok := prov.(trustedRunnerGroupValidator)
-			if !ok {
-				return nil, nil, fmt.Errorf("server: tier %s is trusted, but its provisioner cannot verify runner-group policy", t.Label)
-			}
-			if err := validator.ValidateTrustedRunnerGroup(ctx, t.RunnerGroup, t.Workflows); err != nil {
-				return nil, nil, fmt.Errorf("server: refuse trusted tier %s: %w", t.Label, err)
-			}
-		}
+	var mu sync.Mutex
 
-		set, err := prov.EnsureScaleSet(ctx, t.ScaleSetName(), t.RunnerGroup, []string{t.ScaleSetName()})
-		if err != nil {
-			return nil, nil, fmt.Errorf("server: reconcile scale set for tier %s: %w", t.Label, err)
-		}
+	reconciling, reconcileCtx := errgroup.WithContext(ctx)
+	for _, tiers := range byTarget {
+		reconciling.Go(func() error {
+			for _, t := range tiers {
+				set, err := s.reconcileTier(reconcileCtx, t, targets[t.Label])
+				if err != nil {
+					return err
+				}
 
-		if set == nil {
-			return nil, nil, fmt.Errorf("server: no scale set for tier %s and no error explaining why", t.Label)
-		}
-
-		// AN UNTRUSTED POOL A CONTAINER MAY SERVE is asked about at startup, for
-		// the group the scale set is in, and REPORTED, not refused: the refusal is
-		// the plane's, before every registration (ADR-034). A config that carried
-		// such a tier before this check existed started, and every docker node
-		// refused its jobs; an automatic upgrade must not turn that into a control
-		// plane that does not start.
-		if config.SharesHostKernel(*t) {
-			validator, ok := prov.(privatePoolValidator)
-
-			var err error
-			if !ok {
-				err = errors.New("its provisioner cannot verify that GitHub keeps public repositories out")
-			} else {
-				err = validator.ValidatePrivatePool(ctx, t.RunnerGroup, set.ID)
+				mu.Lock()
+				sets[t.Label] = set
+				mu.Unlock()
 			}
 
-			if err != nil {
-				s.log.Error("an untrusted docker tier's pool is not proved private, so no container will be "+
-					"started for it until it is", "tier", t.Label, "error", err)
-			}
-		}
+			return nil
+		})
+	}
 
-		sets[t.Label] = set
-
-		if s.completionStore != nil && len(s.targets) > 0 {
-			rec := state.ScaleSetRecord{
-				Target: targets[t.Label].Config.Path(), RunnerGroup: set.Group, Label: t.ScaleSetName(), ID: set.ID,
-			}
-			if err := s.completionStore.RecordScaleSet(ctx, rec); err != nil {
-				return nil, nil, fmt.Errorf("server: record scale set for tier %s: %w", t.Label, err)
-			}
-		}
-
-		s.log.Info("scale set ready", "tier", t.Label, "runs_on", t.ScaleSetName(),
-			"scale_set", set.ID, "group", set.Group,
-			"target", targets[t.Label].Config.Path())
+	if err := reconciling.Wait(); err != nil {
+		return nil, nil, err
 	}
 
 	// Reaped ONCE before anything is escrowed, and then on a timer.
@@ -891,6 +902,68 @@ func (s *Server) reconcile(ctx context.Context) (map[string]*ScaleSet, map[strin
 	}
 
 	return sets, targets, nil
+}
+
+// reconcileTier makes one tier's scale set exist and records it, refusing a trusted tier
+// whose runner group GitHub does not restrict as the tier says.
+func (s *Server) reconcileTier(ctx context.Context, t *config.Tier, target Target) (*ScaleSet, error) {
+	prov := target.Provisioner
+
+	if t.Trust == config.WorkloadTrusted {
+		validator, ok := prov.(trustedRunnerGroupValidator)
+		if !ok {
+			return nil, fmt.Errorf("server: tier %s is trusted, but its provisioner cannot verify runner-group policy", t.Label)
+		}
+		if err := validator.ValidateTrustedRunnerGroup(ctx, t.RunnerGroup, t.Workflows); err != nil {
+			return nil, fmt.Errorf("server: refuse trusted tier %s: %w", t.Label, err)
+		}
+	}
+
+	set, err := prov.EnsureScaleSet(ctx, t.ScaleSetName(), t.RunnerGroup, []string{t.ScaleSetName()})
+	if err != nil {
+		return nil, fmt.Errorf("server: reconcile scale set for tier %s: %w", t.Label, err)
+	}
+
+	if set == nil {
+		return nil, fmt.Errorf("server: no scale set for tier %s and no error explaining why", t.Label)
+	}
+
+	// AN UNTRUSTED POOL A CONTAINER MAY SERVE is asked about at startup, for
+	// the group the scale set is in, and REPORTED, not refused: the refusal is
+	// the plane's, before every registration (ADR-034). A config that carried
+	// such a tier before this check existed started, and every docker node
+	// refused its jobs; an automatic upgrade must not turn that into a control
+	// plane that does not start.
+	if config.SharesHostKernel(*t) {
+		validator, ok := prov.(privatePoolValidator)
+
+		var err error
+		if !ok {
+			err = errors.New("its provisioner cannot verify that GitHub keeps public repositories out")
+		} else {
+			err = validator.ValidatePrivatePool(ctx, t.RunnerGroup, set.ID)
+		}
+
+		if err != nil {
+			s.log.Error("an untrusted docker tier's pool is not proved private, so no container will be "+
+				"started for it until it is", "tier", t.Label, "error", err)
+		}
+	}
+
+	if s.completionStore != nil && len(s.targets) > 0 {
+		rec := state.ScaleSetRecord{
+			Target: target.Config.Path(), RunnerGroup: set.Group, Label: t.ScaleSetName(), ID: set.ID,
+		}
+		if err := s.completionStore.RecordScaleSet(ctx, rec); err != nil {
+			return nil, fmt.Errorf("server: record scale set for tier %s: %w", t.Label, err)
+		}
+	}
+
+	s.log.Info("scale set ready", "tier", t.Label, "runs_on", t.ScaleSetName(),
+		"scale_set", set.ID, "group", set.Group,
+		"target", target.Config.Path())
+
+	return set, nil
 }
 
 // sessionRetry is how long to wait between attempts at a session another one is
@@ -992,7 +1065,30 @@ func (s *Server) runTier(ctx context.Context, t *config.Tier, set *ScaleSet, pro
 		opts = append(opts, WithScaleSetID(set.ID))
 	}
 
+	if gap := s.gaps[t.Label]; gap != nil {
+		opts = append(opts, withSessionGapWatch(gap, s.noteClosedSession))
+	}
+
+	if len(s.targets) > 0 {
+		opts = append(opts, withRegistries(s.registryAt))
+	}
+
+	if s.stopAsked != nil {
+		opts = append(opts, withStopAsked(s.stopAsked))
+	}
+
 	return NewListener(s.alloc, t.Label, nil, opts...).Run(ctx)
+}
+
+// registryAt is the registry of the target at path, or nil when this control plane serves no such.
+func (s *Server) registryAt(path string) RunnerRegistry {
+	for i := range s.targets {
+		if strings.EqualFold(s.targets[i].Config.Path(), path) && s.targets[i].Provisioner != nil {
+			return s.targets[i].Provisioner
+		}
+	}
+
+	return nil
 }
 
 // openSession takes this tier's message session, waiting out one an abandoned
