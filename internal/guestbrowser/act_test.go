@@ -4,6 +4,8 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
+	"io"
 	"os"
 	"slices"
 	"strings"
@@ -284,12 +286,17 @@ func TestAChallengeWaitsForItsReloadsWrite(t *testing.T) {
 
 			var early atomic.Bool
 
-			answered := make(chan signInCall, 1)
+			type decided struct {
+				call signInCall
+				ok   bool
+			}
+
+			answered := make(chan decided, 1)
 
 			f.duringWrite("Page.reload", func() {
 				go func() {
-					call, _ := h.challenged("J1", challenge("r2", "T1", "https://a.example"))
-					answered <- call
+					call, ok := h.challenged("J1", challenge("r2", "T1", "https://a.example"))
+					answered <- decided{call, ok}
 				}()
 
 				if over {
@@ -306,17 +313,34 @@ func TestAChallengeWaitsForItsReloadsWrite(t *testing.T) {
 
 			h.answerDialog(t.Context(), v, signInAnswer(1, true, "u", "hunter2"))
 
-			call := <-answered
+			got := <-answered
 			if early.Load() {
 				t.Error("the challenge was decided while its reload was being written")
 			}
 
-			if given := strings.Contains(string(mustJSON(call.params)), "hunter2"); given == over {
-				t.Errorf("the challenge was given what was typed: %v, its viewer over: %v", given, over)
+			if !got.ok || h.deliver(t.Context(), got.call) != nil {
+				t.Fatal("the challenge was not answered")
 			}
 
-			if over && h.kept() != nil {
+			want := map[bool]string{true: "CancelAuth", false: "hunter2"}[over]
+			if last := f.last(); !strings.Contains(last, `"requestId":"r2"`) || !strings.Contains(last, want) {
+				t.Errorf("the challenge was answered %q, want %s", last, want)
+			}
+
+			if !over {
+				return
+			}
+
+			if h.kept() != nil {
 				t.Error("what a viewer who may act no more typed was kept")
+			}
+
+			h.leave(v)
+			h.frameCommitted("S1", "T1", true, signInPageAt, "L402")
+
+			next, _ := h.join(true)
+			if told := toldDialogTo(t, next); !strings.Contains(told, `"type":"signin"`) {
+				t.Errorf("the next to hold the input was told %q", told)
 			}
 		})
 	}
@@ -373,6 +397,170 @@ func TestAViewersActHasItsOwnBound(t *testing.T) {
 	if err := c.CallIf(ctx, w, "", "Input.insertText", nil, nil); !errors.Is(err, errCDPClosed) {
 		t.Errorf("a call after it = %v, want errCDPClosed", err)
 	}
+}
+
+// boundPipe keeps the bound a write is given, and cuts it short.
+type boundPipe struct{ by time.Time }
+
+func (p *boundPipe) Write([]byte) (int, error)           { return 3, os.ErrDeadlineExceeded }
+func (p *boundPipe) SetWriteDeadline(by time.Time) error { p.by = by; return nil }
+func (p *boundPipe) Close() error                        { return nil }
+
+// THE BOUND IS A QUARTER OF A SECOND FOR AN ACT, or its call's own where that is nearer, and the engine's own
+// commands keep theirs.
+func TestAnActsWriteIsGivenItsBound(t *testing.T) {
+	t.Parallel()
+
+	for name, c := range map[string]struct {
+		w          *commit
+		call, want time.Duration
+	}{
+		"an act's":                  {&commit{by: &act{}}, 10 * time.Second, 250 * time.Millisecond},
+		"an act's, its call nearer": {&commit{by: &act{}}, 100 * time.Millisecond, 100 * time.Millisecond},
+		"the engine's":              {while(func() bool { return true }), 5 * time.Second, 5 * time.Second},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			synctest.Test(t, func(t *testing.T) {
+				outR, outW := io.Pipe()
+				defer outW.Close()
+
+				p := &boundPipe{}
+				conn := newCDP(outR, p)
+
+				ctx, cancel := context.WithTimeout(t.Context(), c.call)
+				defer cancel()
+
+				began := time.Now()
+
+				if err := conn.CallIf(ctx, c.w, "", "Input.insertText", nil, nil); !errors.Is(err, errCDPClosed) {
+					t.Fatalf("CallIf = %v, want errCDPClosed", err)
+				}
+
+				if got := p.by.Sub(began); got != c.want {
+					t.Errorf("the write was given %v, want %v", got, c.want)
+				}
+			})
+		})
+	}
+}
+
+// A LEAVE IS NOT HELD FOR A REPLY: once its command is written, a change of holder waits for nothing.
+func TestALeaveIsLetGoBeforeTheReply(t *testing.T) {
+	t.Parallel()
+
+	f := newFakeChrome(t)
+
+	var a act
+
+	called := make(chan error, 1)
+
+	go func() {
+		called <- f.conn.CallIf(t.Context(), &commit{by: &a}, "S1", "Input.insertText", nil, nil)
+	}()
+
+	id := jsonNum(f.next(t)["id"])
+	settled := make(chan struct{})
+
+	go func() {
+		defer close(settled)
+
+		a.stop()
+		a.settle()
+	}()
+
+	select {
+	case <-settled:
+	case <-time.After(10 * time.Second):
+		t.Error("the leave was held while the reply was waited for")
+	}
+
+	f.write(t, `{"id":`+id+`,"result":{}}`)
+
+	if err := <-called; err != nil {
+		t.Errorf("CallIf = %v", err)
+	}
+}
+
+// THE NEXT HOLDER HAS THE INPUT AT ONCE, AND THEIR FIRST EVENT ITS TURN: a takeover waits for no reply, and
+// what the last holder left down is ended, once, before anything of the next one's is written.
+func TestTheNextHoldersFirstEventFollowsTheLastOnes(t *testing.T) {
+	t.Parallel()
+
+	synctest.Test(t, func(t *testing.T) {
+		reply := make(chan struct{})
+		f := &fakeCaller{reply: map[string]chan struct{}{mouseEvent: reply}}
+		h, ctx := startedHub(t, f)
+		h.addPage("S1", "T1", "", "")
+
+		first, _ := h.join(true)
+		synctest.Wait()
+		show(t, ctx, h, "S1")
+
+		sent := func() []string {
+			f.mu.Lock()
+			defer f.mu.Unlock()
+
+			var input []string
+
+			for _, c := range f.calls {
+				if p, ok := c.params.(map[string]any); ok && strings.HasPrefix(c.method, "Input.") {
+					input = append(input, fmt.Sprintf("%v%v", p["type"], p["text"]))
+				}
+			}
+
+			return input
+		}
+
+		go h.dispatch(ctx, first, inputTarget{"T1", castDoc(h)}, mouseEvent,
+			map[string]any{"type": "mousePressed", "button": "left", "clickCount": 1, "x": 1, "y": 1})
+		synctest.Wait()
+
+		next, _ := h.join(true)
+		if next == nil {
+			t.Fatal("the takeover was refused")
+		}
+
+		go h.dispatch(ctx, next, inputTarget{"T1", castDoc(h)}, "Input.insertText", map[string]any{"text": "two"})
+		synctest.Wait()
+
+		if got := sent(); !slices.Equal(got, []string{"mousePressed<nil>"}) {
+			t.Fatalf("before the last event's reply the page was sent %q", got)
+		}
+
+		close(reply)
+		synctest.Wait()
+
+		if got, want := sent(), []string{"mousePressed<nil>", "mouseReleased<nil>", "<nil>two"}; !slices.Equal(got, want) {
+			t.Errorf("the page was sent %q, want %q", got, want)
+		}
+	})
+}
+
+// WHAT WAS TYPED IS NOT KEPT PAST ANOTHER DOCUMENT'S COMMIT, one read as the reload was being written among
+// them: that document's own challenge is not its reload's.
+func TestAnotherDocumentAsAReloadIsWrittenTakesNoAnswer(t *testing.T) {
+	t.Parallel()
+
+	synctest.Test(t, func(t *testing.T) {
+		h, f, v := signInHub(t)
+		signInAsked(t, h, v, false)
+		f.duringWrite("Page.reload", func() {
+			h.frameCommitted("S1", "T1", true, "https://a.example/other", "L9")
+		})
+
+		h.answerDialog(t.Context(), v, signInAnswer(1, true, "u", "hunter2"))
+
+		if len(f.of("Page.reload")) != 1 || h.kept() != nil {
+			t.Fatalf("%d reloads were written, and what was typed was kept: %v", len(f.of("Page.reload")), h.kept() != nil)
+		}
+
+		call, ok := h.challenged("J1", challenge("r2", "T1", "https://a.example"))
+		if !ok || strings.Contains(said(recordedCall{call.session, call.method, call.params}), "hunter2") {
+			t.Error("another document's challenge was given what was typed")
+		}
+	})
 }
 
 // NOTHING IS WRITTEN UNDER A LEAVE THAT ENDED, nor its own check asked; and it is not left held.
@@ -435,6 +623,23 @@ func TestNothingIsKeptForAReloadNotWritten(t *testing.T) {
 
 		close(reply)
 		<-answered
+	})
+}
+
+// NOR FOR ONE WHO MAY ACT NO MORE as the write ends, though the reload was theirs and is written.
+func TestNothingIsKeptForAViewerOverAsItsReloadIsWritten(t *testing.T) {
+	t.Parallel()
+
+	synctest.Test(t, func(t *testing.T) {
+		h, f, v := signInHub(t)
+		signInAsked(t, h, v, false)
+		f.duringWrite("Page.reload", v.end)
+
+		h.answerDialog(t.Context(), v, signInAnswer(1, true, "u", "hunter2"))
+
+		if len(f.of("Page.reload")) != 1 || h.kept() != nil {
+			t.Errorf("%d reloads were written, and what was typed was kept: %v", len(f.of("Page.reload")), h.kept() != nil)
+		}
 	})
 }
 

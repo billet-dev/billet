@@ -57,8 +57,9 @@ type signIns struct {
 	replying map[string]int
 	asks     []*signIn
 	given    *credential
-	// reloading is the leave of the viewer whose answer's reload is being written, or nil.
-	reloading *act
+	// reloading is the reload of an answer's that is being written, or nil: also once another document
+	// came meanwhile, whose challenges are none of it.
+	reloading *reload
 	// tried is the request that was last given an answer: challenged again, the answer was refused.
 	tried string
 }
@@ -100,6 +101,9 @@ type credential struct {
 	until time.Time
 	spent bool
 }
+
+// reload is one reload a person's answer is typed for, and written is closed once its write has ended.
+type reload struct{ written chan struct{} }
 
 // String keeps a credential out of anything that renders one.
 func (credential) String() string { return "[redacted]" }
@@ -391,6 +395,8 @@ func (h *hub) forgetSignInsLocked(v *viewer) {
 
 // forget drops what s keeps of what a person typed, from whatever still points to it too.
 func (s *signIns) forget() {
+	s.reloading = nil
+
 	if g := s.given; g != nil {
 		g.user, g.password, s.given = "", "", nil
 	}
@@ -479,10 +485,10 @@ func (h *hub) challenged(session string, params json.RawMessage) (signInCall, bo
 	// A RELOAD BEING WRITTEN IS DECIDED FIRST: this may be its challenge, read before its write was said
 	// to have ended.
 	if s := h.signInsOfLocked(session); s != nil && s.reloading != nil {
-		by := s.reloading
+		written := s.reloading.written
 
 		h.mu.Unlock()
-		by.settle()
+		<-written
 		h.mu.Lock()
 	}
 	defer h.mu.Unlock()
@@ -609,7 +615,7 @@ func (h *hub) frameCommitted(session, frame string, main bool, address, loader s
 	}
 
 	if main {
-		s.given = nil
+		s.given, s.reloading = nil, nil
 	}
 
 	h.dropAsksLocked(s, func(a *signIn) bool {
@@ -733,6 +739,9 @@ func (h *hub) reloadSignedIn(ctx context.Context, session string, s *signIns, as
 
 	// GIVEN ONCE THE RELOAD IS WRITTEN, not before: a challenge read until then is another request's.
 	written := false
+
+	var now *reload
+
 	still := func() bool {
 		h.mu.Lock()
 		defer h.mu.Unlock()
@@ -744,7 +753,8 @@ func (h *hub) reloadSignedIn(ctx context.Context, session string, s *signIns, as
 			return false
 		}
 
-		s.reloading = &given.by.act
+		now = &reload{written: make(chan struct{})}
+		s.reloading = now
 
 		return true
 	}
@@ -752,10 +762,16 @@ func (h *hub) reloadSignedIn(ctx context.Context, session string, s *signIns, as
 		h.mu.Lock()
 		defer h.mu.Unlock()
 
-		s.reloading = nil
+		pending := s.reloading == now
+		if pending {
+			s.reloading = nil
+		}
 
-		// NOT KEPT FOR ONE WHO MAY ACT NO MORE, though the reload it was typed for was theirs.
-		if written = whole; !whole || !h.holdsLocked(given.by) {
+		close(now.written)
+
+		// NOT KEPT PAST ANOTHER DOCUMENT'S COMMIT, nor for one who may act no more, though the reload it
+		// was typed for was theirs.
+		if written = whole; !whole || !pending || !h.holdsLocked(given.by) {
 			return
 		}
 
