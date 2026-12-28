@@ -363,7 +363,11 @@ func TestACallWaitingBehindACutWriteIsNotWritten(t *testing.T) {
 
 	go func() { first <- c.Call(ctx, "", "Browser.getVersion", nil, nil) }()
 
-	<-in.begun
+	select {
+	case <-in.begun:
+	case <-ctx.Done():
+		t.Fatal("the first call never wrote")
+	}
 
 	var asked atomic.Bool
 
@@ -404,6 +408,52 @@ func TestACallWaitingBehindACutWriteIsNotWritten(t *testing.T) {
 
 	if asked.Load() {
 		t.Error("the call behind it was asked whether it still held, as if it would be written")
+	}
+}
+
+// A CONNECTION CUT SHORT IS CLOSED BEFORE THE TURN IS GIVEN UP: held from being marked closed, the
+// call keeps its turn.
+func TestACutWriteKeepsItsTurnUntilTheConnectionIsClosed(t *testing.T) {
+	t.Parallel()
+
+	outR, outW := io.Pipe()
+	t.Cleanup(func() { _ = outW.Close() })
+
+	in := &cutPipe{begun: make(chan struct{}), let: make(chan struct{})}
+	c := newCDP(outR, in)
+	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
+
+	defer cancel()
+
+	done := make(chan error, 1)
+
+	go func() { done <- c.Call(ctx, "", "Browser.getVersion", nil, nil) }()
+
+	select {
+	case <-in.begun:
+	case <-ctx.Done():
+		t.Fatal("the call never wrote")
+	}
+
+	c.mu.Lock()
+	close(in.let)
+
+	gaveUp := false
+
+	for began := time.Now(); !gaveUp && time.Since(began) < 200*time.Millisecond; runtime.Gosched() {
+		if gaveUp = c.wmu.TryLock(); gaveUp {
+			c.wmu.Unlock()
+		}
+	}
+
+	c.mu.Unlock()
+
+	if err := <-done; !errors.Is(err, errCDPClosed) {
+		t.Errorf("the call cut short = %v, want errCDPClosed", err)
+	}
+
+	if gaveUp {
+		t.Error("the turn was given up with the connection not yet closed")
 	}
 }
 

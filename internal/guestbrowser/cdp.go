@@ -23,7 +23,7 @@ const (
 	cdpWriteBound = 10 * time.Second
 )
 
-// errCDPClosed is a call on a connection whose Chrome has gone.
+// errCDPClosed is a call on a connection whose Chrome has gone, or whose pipe takes no bounded write.
 var errCDPClosed = errors.New("guestbrowser: the browser's CDP connection has closed")
 
 // errCDPResult is a result that did not decode. It says nothing of the result, which a
@@ -271,7 +271,7 @@ func (c *cdpConn) Call(ctx context.Context, session, method string, params, resu
 }
 
 // CallIf is Call, written only if still, when it is not nil, says so in the writer's
-// turn; one not written is errCDPNotSent.
+// turn; one it said no to is errCDPNotSent.
 func (c *cdpConn) CallIf(ctx context.Context, still func() bool, session, method string, params, result any) error {
 	c.mu.Lock()
 	if c.closed {
