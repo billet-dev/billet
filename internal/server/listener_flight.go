@@ -233,7 +233,7 @@ func (l *Listener) parkCompletion(ctx context.Context, job dispatch.Job) bool {
 	defer l.mu.Unlock()
 
 	if entry, ok := l.cleanup[job.RequestID]; ok {
-		// A heartbeat can create the obligation before GitHub's completion arrives,
+		// An earlier delivery can have left the obligation before GitHub's completion arrives,
 		// and its retry must take the same result-dependent path this one would.
 		if job.Result != "" {
 			entry.job = job
