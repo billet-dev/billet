@@ -1510,6 +1510,48 @@ func TestACompletionOfAFailedLaunchIsRecordedAsWhatBecameOfItsJob(t *testing.T) 
 	}
 }
 
+// A CANCELLED JOB THAT NAMES ITS RUNNER RAN ON IT, by either name, so its completion ends the
+// machine through the node that holds it, though no start was recorded.
+func TestACancelledJobThatNamesTheFailedLaunchsRunnerRanOnIt(t *testing.T) {
+	t.Parallel()
+
+	for name, byID := range map[string]bool{"by its id": true, "by its name": false} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			f := newFailedLaunch(t, true, (*failedLaunch).unread)
+			f.readable(t)
+			f.l.backgroundLaunches = true
+
+			job := dispatch.Job{RequestID: failedLaunchRequest, RunID: 101, JobID: "job-11", Result: "Canceled",
+				CompletionID: 5}
+			if byID {
+				job.RunnerID = 91
+			} else {
+				job.RunnerName = f.runner.name
+			}
+			if cancelledUnstarted(job) {
+				t.Fatal("a job that names its runner is taken for one no runner took")
+			}
+
+			if _, err := f.l.recordCompletion(t.Context(), job); err != nil {
+				t.Fatalf("recordCompletion: %v", err)
+			}
+			if !f.l.parkCompletion(t.Context(), job) {
+				t.Fatal("the completion was not parked, so this proves nothing")
+			}
+			f.settle(t)
+
+			want := holderAsk(failedLaunchRequest, f.lease.ID, f.node, f.lease.Epoch, alloc.PhaseDone, "Canceled")
+			if len(f.bound) == 0 || f.bound[0] != want || len(f.runner.destroyed) != 0 {
+				t.Errorf("asked %v of the holder and %v by request alone, want %q", f.bound, f.runner.destroyed, want)
+			}
+			f.settled(t)
+			f.outcomes(t, alloc.PhaseDone)
+		})
+	}
+}
+
 // custodyFirst answers a destroy by request with custody.
 type custodyFirst struct {
 	*failingLaunch
