@@ -132,3 +132,40 @@ func TestTestResultsRetentionAndBoundAreCheckedOnLoad(t *testing.T) {
 		}
 	}
 }
+
+// A JOB'S WHOLE RECORD IS KEPT FOR EVER UNLESS THE FILE SAYS OTHERWISE (#2519). A
+// retention is at least 60 days, comes with a word on whether usage is exported, and that
+// word with no retention is refused rather than ignored.
+func TestJobHistoryRetentionIsOffUnlessSetWhole(t *testing.T) {
+	t.Parallel()
+
+	for _, tc := range []struct {
+		lines string
+		want  JobHistoryPolicy
+	}{
+		{"", JobHistoryPolicy{}},
+		{"job_history_retention: 1440h\n  job_history_exported: false", JobHistoryPolicy{Retention: 60 * 24 * time.Hour}},
+		{"job_history_retention: 2160h\n  job_history_exported: true",
+			JobHistoryPolicy{Retention: 90 * 24 * time.Hour, Exported: true}},
+	} {
+		cfg, err := Load(writeConfig(t, withServerKey(tc.lines)))
+		if err != nil {
+			t.Fatalf("Load with %q: %v", tc.lines, err)
+		}
+		if got, err := cfg.Server.JobHistory(); err != nil || got != tc.want {
+			t.Errorf("%q reads as %+v (%v), want %+v", tc.lines, got, err, tc.want)
+		}
+	}
+
+	for _, tc := range []struct{ lines, says string }{
+		{"job_history_retention: 2160h", "server.job_history_exported"},
+		{"job_history_exported: false", "server.job_history_retention"},
+		{"job_history_retention: 1439h\n  job_history_exported: false", "60 days"},
+		{"job_history_retention: 0s\n  job_history_exported: false", "60 days"},
+		{"job_history_retention: 90d\n  job_history_exported: false", "not a duration"},
+	} {
+		if _, err := Load(writeConfig(t, withServerKey(tc.lines))); err == nil || !strings.Contains(err.Error(), tc.says) {
+			t.Errorf("%q loaded with %v, want refused naming %q", tc.lines, err, tc.says)
+		}
+	}
+}

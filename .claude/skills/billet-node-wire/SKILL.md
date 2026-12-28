@@ -44,6 +44,7 @@ Each invariant below is one line here and stated in full, with the incident or m
 - **A loopback wire has no certificates.**
 - **A node that names several controllers gives up the one it polls only on silence, and registers again from it.**
 - **Behind a router a loopback wire serves mutual TLS (#558).**
+- **A stopping wire answers its waiting polls at once (#2598).**
 
 Measured facts for this area, dated: [references/measured-facts.md](references/measured-facts.md).
 

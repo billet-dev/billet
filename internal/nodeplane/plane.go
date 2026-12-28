@@ -211,6 +211,9 @@ type Plane struct {
 	// onRegistered, if set, is told each registered node whose registrations under way have all
 	// settled (#2279), so a pass it wakes finds its target; it must return at once.
 	onRegistered func(node string)
+	// pollsEnded closes once the wire is stopping (EndPolls).
+	pollsEnded chan struct{}
+	endPolls   sync.Once
 	// homes is the deployment's credential homes backend (WithHomes), "" for none.
 	homes string
 	// requireOwnAddress holds a workspace's start, a browser session's and a golden build's to a
@@ -786,6 +789,7 @@ func New(log *slog.Logger, deployment string, leaseTTL time.Duration, opts ...Op
 		now:            time.Now,
 		ttl:            leaseTTL,
 		poll:           defaultPollTimeout,
+		pollsEnded:     make(chan struct{}),
 		nodes:          map[string]*node{},
 		deployment:     deployment,
 		commandTimeout: defaultCommandTimeout,
@@ -3504,6 +3508,8 @@ func (p *Plane) Poll(ctx context.Context, nodeName, incarnation string, holding 
 			return nodeapi.Command{}, false, ctx.Err()
 		case <-timer.C:
 			return nodeapi.Command{}, false, nil
+		case <-p.pollsEnded:
+			return nodeapi.Command{}, false, nil
 		case <-wait:
 		}
 
@@ -3517,6 +3523,13 @@ func (p *Plane) Poll(ctx context.Context, nodeName, incarnation string, holding 
 		// without waiting leaves it behind, and this poll would otherwise answer
 		// empty at once instead of waiting out its window (#188).
 	}
+}
+
+// EndPolls answers every waiting poll with no command, now and from now on, because the
+// wire is stopping: a node's idle poll waits out its whole window otherwise, and holds the
+// stop until its bound cuts it.
+func (p *Plane) EndPolls() {
+	p.endPolls.Do(func() { close(p.pollsEnded) })
 }
 
 // takeAfterWake takes the node's next command once a poll has been woken,

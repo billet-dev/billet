@@ -154,7 +154,7 @@ esac
 	writeFile(t, unitState, "ActiveState=active\nSubState=running\nResult=success\nMainPID=5\nJob=\n"+
 		"InvocationID=inv-1\n", 0o644)
 
-	if err := h.StopNode(t.Context()); err != nil {
+	if err := h.StopNode(t.Context(), false); err != nil {
 		t.Logf("the node's stop: %v", err)
 	}
 
