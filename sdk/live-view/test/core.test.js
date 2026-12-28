@@ -34,6 +34,9 @@ import {
   sessionFromPath,
   textFrames,
   toPage,
+  toScreen,
+  slideFor,
+  replacesField,
   touchFrame,
   validToken,
   viewSocketURL,
@@ -572,4 +575,43 @@ test("an input in a text area's role is a plain text field whose Enter types a n
   assert.equal(enterTypesNewLine("textarea"), true);
   assert.equal(enterTypesNewLine("input"), false);
   assert.equal(enterTypesNewLine(undefined), false);
+});
+
+test("a rectangle of the page is placed on the screen, only the part of it in the picture", () => {
+  const meta = { width: 400, height: 800 };
+  const rect = { left: 10, top: 20, width: 200, height: 400 };
+  assert.deepEqual(toScreen(meta, rect, [100, 200, 100, 40]), { left: 60, top: 120, width: 50, height: 20 });
+  assert.deepEqual(toScreen(meta, rect, [-100, 780, 200, 100]), { left: 10, top: 410, width: 50, height: 10 });
+  for (const box of [null, [], [1, 2, 3], [0, 0, 31, 40], [0, 0, 100, 19], [500, 0, 100, 40], [0, 0, -100, 40], ["0", 0, 100, 40]]) {
+    assert.equal(toScreen(meta, rect, box), null, JSON.stringify(box));
+  }
+  assert.equal(toScreen(null, rect, [100, 200, 100, 40]), null);
+  assert.equal(toScreen(meta, { ...rect, width: 0 }, [100, 200, 100, 40]), null);
+});
+
+test("the picture slides by the least that shows what is typed into, and covers what it can", () => {
+  const seen = { top: 0, bottom: 500 };
+  const picture = { top: 0, bottom: 800 };
+  const slide = (top, bottom) => slideFor(picture, { top, bottom }, seen);
+  assert.equal(slide(100, 140), 0, "seen already");
+  assert.equal(slide(600, 640), -156);
+  assert.equal(slide(780, 800), -300, "never past the picture's end");
+  assert.equal(slide(450, 1000), -300);
+  assert.equal(slide(200, 700), -184, "its top first");
+  // A PICTURE SHORTER THAN WHAT IS SEEN is not moved out of it.
+  assert.equal(slideFor({ top: 100, bottom: 300 }, { top: 250, bottom: 290 }, seen), 0);
+});
+
+test("a field is made anew only for one the platform fills or with no keyboard up, under the tap, with nothing being composed", () => {
+  const password = mirrorFor({ tag: "input", type: "password" });
+  const plain = mirrorFor({ tag: "input", type: "text" });
+  const yes = { provisional: true, focused: true, composing: false, inside: true, keys: true };
+  assert.equal(replacesField(yes, password), true);
+  for (const no of [{ provisional: false }, { focused: false }, { composing: true }, { inside: false }]) {
+    assert.equal(replacesField({ ...yes, ...no }, password), false, JSON.stringify(no));
+    assert.equal(replacesField({ ...yes, keys: false, ...no }, plain), false, JSON.stringify(no));
+  }
+  assert.equal(replacesField(yes, plain), false);
+  assert.equal(replacesField({ ...yes, keys: false }, plain), true);
+  assert.equal(replacesField({ ...yes, keys: false }, null), false);
 });

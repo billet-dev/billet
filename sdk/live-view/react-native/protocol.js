@@ -83,7 +83,7 @@ export function parseEvent(data) {
     case "connected":
       return { type };
     case "input":
-      return { type, held: d.held === true };
+      return d.waits === true ? { type, held: d.held === true, waits: true } : { type, held: d.held === true };
     case "session":
       return { type, recordsHosts: d.records_hosts === true };
     case "ended":
@@ -98,7 +98,7 @@ export function parseEvent(data) {
 
 // EFFECTS are every effect step may ask for; the component handles each (#1348, held to it
 // by rnview.test.js).
-export const EFFECTS = Object.freeze(["tell", "inject", "over", "armReady", "armConnect", "clearConnect"]);
+export const EFFECTS = Object.freeze(["tell", "inject", "focus", "over", "armReady", "armConnect", "clearConnect"]);
 
 // READY_WAIT is how long the page has to say it is ready before the view ends as
 // unavailable and its token is dropped, and then how long it has from the hand-off to say
@@ -112,6 +112,7 @@ export const READY_WAIT = 20000;
 // component must do for it, in order:
 //   tell(event)         the application's onEvent
 //   inject(script)      the hand-off, into the WebView
+//   focus               the WebView made the one the device types into
 //   over                the WebView goes
 //   armReady(ms)        the ready deadline, ms from now
 //   armConnect(ms)      the connect deadline, ms from now, replacing any armed
@@ -265,6 +266,11 @@ function onMessage(next, input, now, viewerUrl, effects, endHere, fail) {
     }
     next.stage = "ended";
     effects.push({ type: "clearConnect" });
+  } else if (ev.type === "input" && ev.held && ev.waits && next.stage === "open") {
+    // THE PERSON MAY USE THE PAGE NOW. iOS raises no keyboard for the first tap in a WebView that is not
+    // yet the first responder (measured on iOS 27.2, 2026-12-24); this makes it so and raises none.
+    // Only for a viewer that says it waits for a touch: an earlier one takes a keyboard's next key at once.
+    effects.push({ type: "focus" });
   }
-  effects.push({ type: "tell", event: ev });
+  effects.push({ type: "tell", event: ev.type === "input" ? { type: "input", held: ev.held } : ev });
 }

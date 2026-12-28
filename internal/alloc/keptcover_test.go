@@ -13,7 +13,7 @@ import (
 // covers none of them and counts in none of the three sums, and one another tier holds since a swap
 // covers them (its start is recorded under its own tier and its completion handed to it, #2376); one
 // whose set is not recorded is counted as its own tier's set's, as every lease was
-// before, and so is every lease of the tier when the reader names no set. A lease with no
+// before, unless its owner is recorded and is another's (#2666), and so is every lease of the tier when the reader names no set. A lease with no
 // pool record still counts as a runner, never as claimed.
 func TestAKeptAssignmentIsCoveredOnlyByItsOwnScaleSetsRunners(t *testing.T) {
 	t.Parallel()
@@ -31,9 +31,10 @@ func TestAKeptAssignmentIsCoveredOnlyByItsOwnScaleSetsRunners(t *testing.T) {
 		"another set":                                                {set: 8, owner: "acme", read: smallSet},
 		"its set's id under another owner":                           {set: 7, owner: "other", read: smallSet},
 		"a set not recorded":                                         {owner: "acme", read: smallSet, want: KeptCover{Active: 1, Claimed: 1, Busy: 1}},
-		"a set not recorded, another owner":                          {owner: "other", read: smallSet, want: KeptCover{Active: 1, Claimed: 1, Busy: 1}},
+		"a set not recorded, another owner":                          {owner: "other", read: smallSet},
 		"its set, an owner not recorded":                             {set: 7, read: smallSet, want: KeptCover{Active: 1, Claimed: 1, Busy: 1}},
 		"a reader naming no set":                                     {set: 8, owner: "acme", read: KeptSet{}, want: KeptCover{Active: 1, Claimed: 1, Busy: 1}},
+		"a reader naming its target but no set":                      {set: 7, owner: "other", read: KeptSet{Target: "acme"}, want: KeptCover{Active: 1, Claimed: 1, Busy: 1}},
 		"no pool record, a set not recorded":                         {noPool: true, read: smallSet, want: KeptCover{Active: 1}},
 		"no pool record, another set":                                {set: 8, noPool: true, read: smallSet},
 		"a reader's owner spelled otherwise":                         {set: 7, owner: "acme", read: KeptSet{Target: "Acme", ScaleSetID: 7}, want: KeptCover{Active: 1, Claimed: 1, Busy: 1}},

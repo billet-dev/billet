@@ -197,6 +197,7 @@ func (l *Listener) reconcilePool(ctx context.Context, desired int) error {
 	// be counted as none under a date after it (observedAt).
 	l.mu.Lock()
 	l.waitingFor, l.demandKnown, l.demandAt = max(desired-active, 0), demandCounted, l.observedAt
+	l.borrowedFor, l.countedAt = borrowed, l.statisticsAt
 	l.demandReleases = releases
 	l.mu.Unlock()
 
@@ -461,6 +462,7 @@ func (l *Listener) recountDemand(ctx context.Context, desired int) {
 	active, releases := counted.Serving, counted.Releases
 
 	l.waitingFor, l.demandKnown, l.demandReleases = max(desired-active, 0), true, releases
+	l.borrowedFor = counted.Borrowed
 }
 
 // poolLaunchBatch is how many pool members one pass starts at once on a tier
@@ -741,6 +743,11 @@ func (l *Listener) assignPoolSlot(ctx context.Context) (*alloc.Lease, dispatch.J
 // The retiring row is the crash-recovery journal: any failed phase is retried on
 // the next scale-set message before another idle member is selected.
 func (l *Listener) retirePoolMember(ctx context.Context, member alloc.PoolRunner) {
+	l.retireMember(ctx, member, alloc.PhaseDone)
+}
+
+// retireMember is retirePoolMember with the outcome its lease closes with.
+func (l *Listener) retireMember(ctx context.Context, member alloc.PoolRunner, outcome alloc.Phase) {
 	if l.retirementHeld(ctx, member) {
 		return
 	}
@@ -758,6 +765,15 @@ func (l *Listener) retirePoolMember(ctx context.Context, member alloc.PoolRunner
 	}
 	if errors.Is(err, alloc.ErrLeaseNotFound) {
 		lease = nil
+	}
+	if lease != nil && member.GitHubTarget == "" {
+		if member, err = l.fillMemberTarget(ctx, member); err != nil {
+			l.log.Error("could not tell which GitHub target a retiring pool member is registered on; its "+
+				"retirement is retried", "tier", l.tier, "runner", member.RunnerName, "lease", member.LeaseID,
+				"error", err)
+
+			return
+		}
 	}
 	// ONLY THE TARGET IT IS REGISTERED ON can say it runs no job; another answers that it has no such
 	// runner, which would be taken for its withdrawal. One whose lease is
@@ -838,7 +854,7 @@ func (l *Listener) retirePoolMember(ctx context.Context, member alloc.PoolRunner
 
 	if lease != nil {
 		l.provedGone(member.LeaseID)
-		if err := l.releaseAbsent(ctx, member.LaunchRequestID, lease, alloc.PhaseDone, ""); !releaseSettled(err) {
+		if err := l.releaseAbsent(ctx, member.LaunchRequestID, lease, outcome, ""); !releaseSettled(err) {
 			l.log.Error("could not release a retired pool member; its capacity stays held", "tier", l.tier,
 				"runner", member.RunnerName, "lease", lease.ID, "error", err)
 			return
@@ -851,6 +867,21 @@ func (l *Listener) retirePoolMember(ctx context.Context, member alloc.PoolRunner
 	}
 	l.dropPoolMember(member)
 	l.forgetRetired(member.LeaseID)
+}
+
+// fillMemberTarget records on a member's row the target its lease has and it lacks, as a recovery
+// that could not finish leaves it, so that its withdrawal asks there and never this tier's own
+// target, which would answer that there is no such runner.
+func (l *Listener) fillMemberTarget(ctx context.Context, member alloc.PoolRunner) (alloc.PoolRunner, error) {
+	reg, err := l.alloc.LeaseRegistration(ctx, member.LeaseID)
+	if err != nil || reg.Owner == "" {
+		return member, err
+	}
+
+	member.GitHubTarget = reg.Owner
+
+	return member, l.alloc.RegisterPoolRunner(ctx, alloc.PoolRunner{LeaseID: member.LeaseID, Tier: member.Tier,
+		LaunchRequestID: member.LaunchRequestID, RunnerName: member.RunnerName, GitHubTarget: reg.Owner})
 }
 
 // forgetRetired drops what is kept of a lease between the tries of its member's retirement.

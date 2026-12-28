@@ -3009,7 +3009,7 @@ func (h *handler) jitConfig(w http.ResponseWriter, r *http.Request) {
 
 	// THE SET IS DURABLE BEFORE ITS RUNNER EXISTS, as the owner is, and it is the id just proved
 	// the tier's: a runner of the tier's former set covers none of its new set's kept assignments
-	// (#1198). A set GitHub gave no id records nothing, which counts as the tier's.
+	// (#1198). A set GitHub gave no id records nothing, which counts as the tier's on this owner.
 	if setID > 0 {
 		if err := pool.RecordLeaseScaleSet(r.Context(), leaseID, epoch, int64(setID)); err != nil {
 			writeStoreErr(w, err)
