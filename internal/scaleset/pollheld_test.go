@@ -35,11 +35,12 @@ func TestACancelledPollIsDatedUnlessItWasRetried(t *testing.T) {
 		first int
 		dated bool
 	}{
-		"held, with an App key":              {config: appKey, dated: true},
-		"held, with a token source":          {config: source, dated: true},
-		"retried, with an App key":           {config: appKey, first: http.StatusBadGateway},
-		"retried, with a token source":       {config: source, first: http.StatusBadGateway},
-		"sent again under a refreshed token": {config: appKey, first: http.StatusUnauthorized, dated: true},
+		"held, with an App key":        {config: appKey, dated: true},
+		"held, with a token source":    {config: source, dated: true},
+		"retried, with an App key":     {config: appKey, first: http.StatusBadGateway},
+		"retried, with a token source": {config: source, first: http.StatusBadGateway},
+		// The vendored client has the shared one retry this too, once it has renewed its credentials.
+		"refused, then retried": {config: appKey, first: http.StatusUnauthorized},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
