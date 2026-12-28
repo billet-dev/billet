@@ -490,25 +490,28 @@ func TestTheNodeCacheRunsEvictPassAndItsStopWaitsForTheSweep(t *testing.T) {
 	sweeps := 0
 	ast.Inspect(start, func(n ast.Node) bool {
 		assign, ok := n.(*ast.AssignStmt)
-		if !ok || len(assign.Lhs) != 1 || len(assign.Rhs) != 1 || !isIdent(assign.Lhs[0], "left") {
+		if !ok || len(assign.Lhs) != 1 || len(assign.Rhs) != 1 || !isIdent(assign.Lhs[0], "retiring") {
 			return true
 		}
 		call, ok := assign.Rhs[0].(*ast.CallExpr)
 		if ok && isIdent(call.Fun, "sweepPass") && len(call.Args) == 6 &&
 			isIdent(call.Args[0], "evictCtx") && isIdent(call.Args[1], "storage") &&
-			isIdent(call.Args[3], "closedAsker") && isIdent(call.Args[4], "left") {
+			isIdent(call.Args[3], "closedAsker") && isIdent(call.Args[4], "retiring") {
 			sweeps++
 		}
-		if ok && namesSelector(call.Fun, "left", "afterFullPass") && len(call.Args) == 1 {
-			if pass, ok := call.Args[0].(*ast.CallExpr); ok && isIdent(pass.Fun, "evictPass") {
-				kept++
+		if ok && len(call.Args) == 1 && isIdent(call.Args[0], "retiring") {
+			selector, ok := call.Fun.(*ast.SelectorExpr)
+			if ok && selector.Sel.Name == "left" {
+				if pass, ok := selector.X.(*ast.CallExpr); ok && isIdent(pass.Fun, "evictPass") {
+					kept++
+				}
 			}
 		}
 
 		return true
 	})
 	if sweeps != 1 {
-		t.Errorf("startNodeCache calls left = sweepPass(evictCtx, storage, _, closedAsker, left, _) %d times, want once",
+		t.Errorf("startNodeCache calls retiring = sweepPass(evictCtx, storage, _, closedAsker, retiring, _) %d times, want once",
 			sweeps)
 	}
 	if kept != 1 {

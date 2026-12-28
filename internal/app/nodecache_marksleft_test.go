@@ -29,8 +29,8 @@ type backlogStore struct {
 	pressureErr error
 	// superseded is what the superseded sweep answers, and fails fails the marking.
 	superseded, fails error
-	// slow is how long the marking waits for the lock before it begins.
-	slow time.Duration
+	// took is how long a pressure sweep lasts, and slow how long the marking waits for the lock before it begins.
+	took, slow time.Duration
 }
 
 var roomInPool = ceph.PressureReport{Read: true, Fill: 0.5, Target: 0.75, Threshold: 0.75, CeilingRead: true, Ceiling: 0.9}
@@ -109,6 +109,7 @@ func (s *backlogStore) EvictSuperseded(context.Context) error {
 
 func (s *backlogStore) EvictUnderPressure(context.Context) (ceph.PressureReport, error) {
 	s.steps = append(s.steps, "pressure")
+	time.Sleep(s.took)
 
 	if len(s.pressure) == 0 {
 		return roomInPool, s.pressureErr
@@ -143,14 +144,14 @@ func newBacklog(now time.Time, n, budget int) (*backlogStore, *closedPlane) {
 	return store, &closedPlane{answers: map[string]nodeapi.ClosedPullRequestsResponse{"acme/api": answer}}
 }
 
-func fullPassOf(t *testing.T, store *backlogStore, plane *closedPlane, left marksLeft) marksLeft {
+func fullPassOf(t *testing.T, store *backlogStore, plane *closedPlane, left []string) []string {
 	t.Helper()
 
-	return left.afterFullPass(evictPass(t.Context(), store, func(context.Context) error { return nil },
-		make(chan struct{}, 1), quotaNamespace, plane, slog.New(slog.DiscardHandler)))
+	return evictPass(t.Context(), store, func(context.Context) error { return nil },
+		make(chan struct{}, 1), quotaNamespace, plane, slog.New(slog.DiscardHandler)).left(left)
 }
 
-func sweepOf(t *testing.T, store *backlogStore, plane *closedPlane, left marksLeft) marksLeft {
+func sweepOf(t *testing.T, store *backlogStore, plane *closedPlane, left []string) []string {
 	t.Helper()
 
 	return sweepPass(t.Context(), store, quotaNamespace, plane, left, slog.New(slog.DiscardHandler))
@@ -166,14 +167,14 @@ func TestABacklogOfMarksIsFinishedByTheSweeps(t *testing.T) {
 		store, plane := newBacklog(time.Now(), 7, 2)
 		log := slog.New(slog.DiscardHandler)
 
-		var left marksLeft
+		var left []string
 
 		done := make(chan struct{})
 		go func() {
 			defer close(done)
 			runEviction(ctx, func() {
-				left = left.afterFullPass(evictPass(ctx, store, func(context.Context) error { return nil },
-					make(chan struct{}, 1), quotaNamespace, plane, log))
+				left = evictPass(ctx, store, func(context.Context) error { return nil },
+					make(chan struct{}, 1), quotaNamespace, plane, log).left(left)
 			}, func() {
 				left = sweepPass(ctx, store, quotaNamespace, plane, left, log)
 			})
@@ -229,6 +230,8 @@ func TestASweepMarksOnlyWithRoomInThePool(t *testing.T) {
 		"a fill nobody read after a short one": {pressure: []ceph.PressureReport{took, {Target: 0.75, Threshold: 0.75}},
 			pressureErr: errors.New("no monitors")},
 		"pressure's lock in doubt": {pressure: []ceph.PressureReport{doubtful}},
+		"room, with pressure's lock in doubt": {pressure: []ceph.PressureReport{{Read: true, Fill: 0.5, Threshold: 0.75,
+			LockInDoubt: true}}},
 		"the superseded sweep's lock in doubt": {
 			superseded: fmt.Errorf("ceph: eviction stopped, %w", ceph.ErrCacheLockMayBeHeld)},
 	} {
@@ -236,7 +239,7 @@ func TestASweepMarksOnlyWithRoomInThePool(t *testing.T) {
 			t.Parallel()
 
 			store, plane := newBacklog(time.Now(), 5, 2)
-			left := fullPassOf(t, store, plane, marksLeft{})
+			left := fullPassOf(t, store, plane, nil)
 
 			store.pressure, store.pressureErr, store.superseded = tc.pressure, tc.pressureErr, tc.superseded
 			before := len(store.steps)
@@ -247,7 +250,7 @@ func TestASweepMarksOnlyWithRoomInThePool(t *testing.T) {
 				t.Errorf("the sweep did %v, want marking last %v", steps, tc.marks)
 			}
 
-			if !left.due {
+			if len(left) == 0 {
 				t.Error("the sweep forgot the marks left")
 			}
 		})
@@ -261,12 +264,12 @@ func TestASweepsMarkingEndsWhenTheNextSweepIsDue(t *testing.T) {
 
 	synctest.Test(t, func(t *testing.T) {
 		store, plane := newBacklog(time.Now(), 5, 2)
-		left := fullPassOf(t, store, plane, marksLeft{})
+		left := fullPassOf(t, store, plane, nil)
 
-		store.slow = 3 * supersededSweepEvery
+		store.took, store.slow = 4*time.Minute, 3*supersededSweepEvery
 		began := time.Now()
 
-		if left = sweepOf(t, store, plane, left); !left.due {
+		if left = sweepOf(t, store, plane, left); len(left) == 0 {
 			t.Error("a marking that was stopped forgot the backlog")
 		}
 
@@ -282,23 +285,23 @@ func TestABacklogOutlivesAnAnswerThatCouldNotBeTold(t *testing.T) {
 	t.Parallel()
 
 	store, plane := newBacklog(time.Now(), 5, 2)
-	left := fullPassOf(t, store, plane, marksLeft{})
+	left := fullPassOf(t, store, plane, nil)
 
 	plane.errs = map[string]error{"acme/api": errors.New("GitHub throttled this deployment's App")}
 
 	left = sweepOf(t, store, plane, left)
-	if !left.due || store.standing() != 2 {
-		t.Fatalf("after an answer that could not be told, due is %v with %d marked, want the backlog left at 2",
-			left.due, store.standing())
+	if len(left) == 0 || store.standing() != 2 {
+		t.Fatalf("after an answer that could not be told, a backlog left is %v with %d marked, want the backlog left at 2",
+			len(left) > 0, store.standing())
 	}
 
-	if refused := fullPassOf(t, store, plane, left); refused.due {
+	if refused := fullPassOf(t, store, plane, left); len(refused) > 0 {
 		t.Error("a repository still refused at the next full pass keeps the sweeps marking")
 	}
 
 	// A NODE NOT YET REGISTERED ASKS NOTHING, which says nothing of the backlog either.
 	plane.errs, plane.version = nil, nodeapi.VersionClosedPullRequests-1
-	if left = sweepOf(t, store, plane, left); !left.due {
+	if left = sweepOf(t, store, plane, left); len(left) == 0 {
 		t.Error("a sweep that asked the plane nothing forgot the backlog")
 	}
 
@@ -306,8 +309,8 @@ func TestABacklogOutlivesAnAnswerThatCouldNotBeTold(t *testing.T) {
 	left = sweepOf(t, store, plane, left)
 	left = sweepOf(t, store, plane, left)
 
-	if left.due || store.standing() != 5 {
-		t.Errorf("due is %v with %d of 5 marked, want the backlog finished", left.due, store.standing())
+	if len(left) > 0 || store.standing() != 5 {
+		t.Errorf("a backlog left is %v with %d of 5 marked, want the backlog finished", len(left) > 0, store.standing())
 	}
 }
 
@@ -317,27 +320,27 @@ func TestAFailedMarkingKeepsWhatWasLeft(t *testing.T) {
 	t.Parallel()
 
 	store, plane := newBacklog(time.Now(), 5, 2)
-	left := fullPassOf(t, store, plane, marksLeft{})
+	left := fullPassOf(t, store, plane, nil)
 
 	store.fails = errors.Join(ceph.ErrQuotaMarkBudget, errors.New("release the cache lock: refused"))
 
-	if left = sweepOf(t, store, plane, left); !left.due {
+	if left = sweepOf(t, store, plane, left); len(left) == 0 {
 		t.Error("a sweep whose marking failed forgot the backlog")
 	}
 
-	if left = fullPassOf(t, store, plane, left); !left.due {
+	if left = fullPassOf(t, store, plane, left); len(left) == 0 {
 		t.Error("a full pass whose marking failed forgot the backlog")
 	}
 
-	if fresh := fullPassOf(t, store, plane, marksLeft{}); fresh.due {
+	if fresh := fullPassOf(t, store, plane, nil); len(fresh) > 0 {
 		t.Error("a full pass that failed with nothing left before it has the sweeps mark")
 	}
 }
 
-// WHAT A SWEEP CANNOT JUDGE KEEPS ITS MARK (#2712), under a quota too: a repository's list unread,
-// or cut short past a pull request it named before, undoes nothing of the backlog and leaves it
-// unfinished.
-func TestASweepThatCannotJudgeUndoesNothing(t *testing.T) {
+// A SWEEP ONLY ADDS MARKS (#2712), under a quota too: what it cannot judge, GitHub's list unread or
+// cut short or the node not registered, keeps its mark and leaves the backlog unfinished; and it takes
+// nothing for a quota, though the caches going would put the repository past it if counted.
+func TestASweepOnlyAddsMarks(t *testing.T) {
 	t.Parallel()
 
 	for name, answer := range map[string]func(*closedPlane){
@@ -345,64 +348,116 @@ func TestASweepThatCannotJudgeUndoesNothing(t *testing.T) {
 		"cut short": func(p *closedPlane) {
 			p.answers = map[string]nodeapi.ClosedPullRequestsResponse{"acme/api": {AsOf: time.Now(), Numbers: []int64{5}}}
 		},
+		"not registered": func(p *closedPlane) { p.version = nodeapi.VersionClosedPullRequests - 1 },
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 
-			store, plane := newBacklog(time.Now(), 5, 2)
-			store.quotas = map[string]int64{quotaNamespace + ".scoped/untrusted/acme/api/": 50 << 30}
+			now := time.Now()
+			store, plane := newBacklog(now, 5, 2)
 			whole := plane.answers
 
-			left := fullPassOf(t, store, plane, marksLeft{})
-			first := []string{prKeyOf(1), prKeyOf(2)}
+			// AN OPEN PULL REQUEST'S CACHE, the oldest, and each cache 8 GiB of a quota of 10.
+			open := prKeyOf(99)
+			store.report.Keys = append(store.report.Keys, ceph.KeyGenerations{
+				Key: open, Current: "billet-cache/cache-g-99-x", LastUsed: now.Add(-9 * time.Hour)})
+			store.quotas = map[string]int64{quotaNamespace + ".scoped/untrusted/acme/api/": 10 << 30}
+			store.count.Bytes = map[string]int64{}
+			for _, k := range store.report.Keys {
+				store.count.Bytes[k.Key] = 8 << 30
+			}
+
+			left := fullPassOf(t, store, plane, nil)
 
 			answer(plane)
 
 			left = sweepOf(t, store, plane, left)
-			for _, key := range first {
-				if !store.marked[key] {
-					t.Errorf("the sweep withdrew the mark of %s, which it could not judge", key)
-				}
+			if !store.marked[prKeyOf(1)] || !store.marked[prKeyOf(2)] {
+				t.Errorf("the sweep withdrew a mark it could not judge: %v", store.marked)
 			}
 
-			if !left.due {
+			if len(left) == 0 {
 				t.Fatal("the sweep forgot the backlog it could not judge")
 			}
 
-			plane.answers, plane.errs = whole, nil
+			plane.answers, plane.errs, plane.version = whole, nil, 0
 			left = sweepOf(t, store, plane, left)
 			left = sweepOf(t, store, plane, left)
 
-			if left.due || store.standing() != 5 {
-				t.Errorf("due is %v with %d of 5 marked, want the backlog finished", left.due, store.standing())
+			if len(left) > 0 || store.standing() != 5 {
+				t.Errorf("a backlog left is %v with %d marked, want the 5 closed", len(left) > 0, store.standing())
+			}
+
+			if store.marked[open] {
+				t.Error("a sweep took an open pull request's cache")
 			}
 		})
 	}
 }
 
-// A QUOTA'S BACKLOG OUTLIVES A COUNT THAT FAILED (#2712), which judges no quota.
-func TestAQuotasBacklogOutlivesAFailedCount(t *testing.T) {
+// ANOTHER NODE'S MARKS STAND (#2712), in the same repository and in others: two nodes going on
+// with one pool, each knowing only its own backlog, end with every closed pull request's cache marked.
+func TestTwoNodesGoingOnUndoNothingOfEachOthers(t *testing.T) {
 	t.Parallel()
 
-	store, _ := newBacklog(time.Now(), 5, 2)
-	store.quotas = map[string]int64{quotaNamespace + ".scoped/untrusted/acme/api/": 1 << 30}
-	store.count.Bytes = map[string]int64{}
-	for _, k := range store.report.Keys {
-		store.count.Bytes[k.Key] = 1 << 30
+	store, plane := newBacklog(time.Now(), 6, 2)
+	other := refKeyOf("acme/web", "e")
+	store.report.Keys = append(store.report.Keys, ceph.KeyGenerations{
+		Key: other, Current: "billet-cache/cache-g-50-x", LastUsed: time.Now().Add(-3 * time.Hour)})
+	store.marked[other] = true
+
+	// ONE OF THE SAME REPOSITORY TOO, of no pull request, though nothing marks such a key today.
+	branch := quotaNamespace + ".scoped/untrusted/acme/api/any/sticky/npm"
+	store.report.Keys = append(store.report.Keys, ceph.KeyGenerations{
+		Key: branch, Current: "billet-cache/cache-g-51-x", LastUsed: time.Now().Add(-3 * time.Hour)})
+	store.marked[branch] = true
+	store.quotas = map[string]int64{quotaNamespace + ".scoped/untrusted/acme/web/": 50 << 30}
+
+	api := []string{quotaNamespace + ".scoped/untrusted/acme/api/"}
+	refused := &closedPlane{errs: map[string]error{"acme/api": errors.New("refused")}}
+
+	first := sweepOf(t, store, plane, api)
+	second := sweepOf(t, store, refused, api)
+	first = sweepOf(t, store, plane, first)
+	second = sweepOf(t, store, refused, second)
+	first = sweepOf(t, store, plane, first)
+
+	if len(first) > 0 || len(second) == 0 || store.standing() != 8 {
+		t.Errorf("%d marked, the first node left %v and the second %v; want all 6 and the two others kept",
+			store.standing(), first, second)
 	}
 
-	left := fullPassOf(t, store, &closedPlane{}, marksLeft{})
-	if !left.due || store.standing() != 2 {
-		t.Fatalf("due is %v with %d marked after the full pass, want 2 of the 4 past the quota", left.due, store.standing())
+	// NOBODY IS ASKED ABOUT A REPOSITORY THAT IS NOT PART OF THE BACKLOG.
+	if slices.Contains(plane.asked, "acme/web") {
+		t.Errorf("the plane was asked about %v", plane.asked)
 	}
+}
 
-	store.countErr = errors.New("rbd du did not answer")
-	if left = sweepOf(t, store, &closedPlane{}, left); !left.due || store.standing() != 2 {
-		t.Fatalf("due is %v with %d marked after a count that failed, want the 2 kept and the rest due", left.due, store.standing())
-	}
+// A SWEEP CUT OFF WHILE IT ASKS KEEPS EVERY REPOSITORY IT NEVER REACHED (#2712).
+func TestASweepCutOffWhileAskingKeepsTheRest(t *testing.T) {
+	t.Parallel()
 
-	store.countErr = nil
-	if left = sweepOf(t, store, &closedPlane{}, left); left.due || store.standing() != 4 {
-		t.Errorf("due is %v with %d marked, want the 4 past the quota", left.due, store.standing())
+	store, _ := newBacklog(time.Now(), 2, 2)
+	web := refKeyOf("acme/web", "e")
+	store.report.Keys = append(store.report.Keys, ceph.KeyGenerations{
+		Key: web, Current: "billet-cache/cache-g-50-x", LastUsed: time.Now().Add(-3 * time.Hour)})
+	retiring := []string{quotaNamespace + ".scoped/untrusted/acme/api/", quotaNamespace + ".scoped/untrusted/acme/web/"}
+
+	ctx, cancel := context.WithCancel(t.Context())
+	left := goOnRetiring(ctx, store, quotaNamespace, time.Now(), cutOffPlane{cancel}, retiring, slog.New(slog.DiscardHandler))
+
+	if !slices.Equal(left, retiring) {
+		t.Errorf("a sweep cut off at its first question leaves %v, want both repositories", left)
 	}
+}
+
+// cutOffPlane is a plane whose first question outlives the sweep.
+type cutOffPlane struct{ cancel context.CancelFunc }
+
+func (cutOffPlane) WireVersion() int { return nodeapi.VersionClosedPullRequests }
+
+func (p cutOffPlane) ClosedPullRequests(ctx context.Context, _, _ string) (nodeapi.ClosedPullRequestsResponse, error) {
+	p.cancel()
+
+	return nodeapi.ClosedPullRequestsResponse{}, ctx.Err()
 }

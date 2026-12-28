@@ -379,11 +379,11 @@ func startNodeCache(
 		}
 
 		// THE EVICTION LOOP'S ALONE, which runs one pass or sweep at a time.
-		var left marksLeft
+		var retiring []string
 
 		evict := func() {
-			left = left.afterFullPass(evictPass(evictCtx, storage, service.ReapGitMirrors, sweeping,
-				service.Namespace(), closedAsker, slog.Default()))
+			retiring = evictPass(evictCtx, storage, service.ReapGitMirrors, sweeping,
+				service.Namespace(), closedAsker, slog.Default()).left(retiring)
 		}
 
 		// BEFORE THE FIRST PASS, which can run for a publication's whole window after a
@@ -394,7 +394,7 @@ func startNodeCache(
 		renewActive()
 
 		go runEviction(evictCtx, evict, func() {
-			left = sweepPass(evictCtx, storage, service.Namespace(), closedAsker, left, slog.Default())
+			retiring = sweepPass(evictCtx, storage, service.Namespace(), closedAsker, retiring, slog.Default())
 		})
 
 		for {
@@ -595,7 +595,7 @@ type pressureEvictor interface {
 // use, and would take a current cache idle for days before a superseded one idle for hours.
 //
 // It reports whether the pool has room, as last read, with the cache lock not in doubt: only then
-// may other background work follow it. A fill nobody read is not room.
+// may other background work follow it. A fill nobody read, or a store with none to read, is not room.
 func sweepSuperseded(ctx context.Context, storage cacheEvictor, log *slog.Logger) bool {
 	inDoubt := false
 
@@ -612,7 +612,7 @@ func sweepSuperseded(ctx context.Context, storage cacheEvictor, log *slog.Logger
 
 	pressed, ok := storage.(pressureEvictor)
 	if !ok || ctx.Err() != nil {
-		return !inDoubt && ctx.Err() == nil
+		return false
 	}
 
 	// PASS AFTER PASS WHILE THE POOL IS PAST ITS THRESHOLD (#2591): one pass a tick is the same
@@ -627,7 +627,7 @@ func sweepSuperseded(ctx context.Context, storage cacheEvictor, log *slog.Logger
 		report := evictPressed(ctx, pressed, log, first)
 		switch {
 		case ctx.Err() != nil || report.LockInDoubt || !report.Pressed():
-			return ctx.Err() == nil && report.Read && !report.Pressed() && !inDoubt
+			return ctx.Err() == nil && report.Read && !report.Pressed() && !report.LockInDoubt && !inDoubt
 		case report.Deferred != nil:
 			deferred++
 			if deferred > pressureDeferrals {
