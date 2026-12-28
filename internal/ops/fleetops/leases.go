@@ -88,7 +88,7 @@ func PrintHeld(env cli.Env, held []alloc.HeldLease) {
 // beside the phase, so an operator can tell a slow holder from an absent one.
 func printHeldTo(out io.Writer, held []alloc.HeldLease) {
 	w := tabwriter.NewWriter(out, 0, 0, 3, ' ', 0)
-	fmt.Fprintln(w, "LEASE\tTIER\tNODE\tSTATE\tVCPU\tMEMORY\tHELD FOR\tHOLDER\tFORCE")
+	fmt.Fprintln(w, "LEASE\tTIER\tNODE\tSTATE\tVCPU\tMEMORY\tHELD FOR\tHOLDER\tFORCE\tJOB WAITING")
 
 	for i := range held {
 		h := &held[i]
@@ -96,11 +96,21 @@ func printHeldTo(out io.Writer, held []alloc.HeldLease) {
 		if h.ForceRequested {
 			force = "requested"
 		}
-		fmt.Fprintf(w, "%s\t%s\t%s\t%s\t%d\t%s\t%s\t%s\t%s\n", h.ID, h.Tier, h.Node,
-			h.State, h.VCPU, h.Memory, heldFor(h.Since), describeHolder(h.Holder), force)
+		fmt.Fprintf(w, "%s\t%s\t%s\t%s\t%d\t%s\t%s\t%s\t%s\t%s\n", h.ID, h.Tier, h.Node,
+			h.State, h.VCPU, h.Memory, heldFor(h.Since), describeHolder(h.Holder), force,
+			jobWaiting(h.JobWaiting))
 	}
 
 	_ = w.Flush()
+}
+
+// jobWaiting says an assigned job starts only once this lease is over.
+func jobWaiting(waits bool) string {
+	if waits {
+		return "yes"
+	}
+
+	return ""
 }
 
 // describeHolder renders who holds a lease and whether they can still be reached.
@@ -298,11 +308,12 @@ func LeasesQuarantined(ctx context.Context, env cli.Env, args []string) error {
 
 	w := tabwriter.NewWriter(env.Stdout, 0, 0, 3, ' ', 0)
 
-	fmt.Fprintln(w, "LEASE\tTIER\tNODE\tVCPU\tMEMORY\tSINCE")
+	fmt.Fprintln(w, "LEASE\tTIER\tNODE\tVCPU\tMEMORY\tSINCE\tJOB WAITING")
 
 	for i := range held {
 		q := &held[i]
-		fmt.Fprintf(w, "%s\t%s\t%s\t%d\t%s\t%s\n", q.ID, q.Tier, q.Node, q.VCPU, q.Memory, q.Since)
+		fmt.Fprintf(w, "%s\t%s\t%s\t%d\t%s\t%s\t%s\n", q.ID, q.Tier, q.Node, q.VCPU, q.Memory, q.Since,
+			jobWaiting(q.JobWaiting))
 	}
 
 	_ = w.Flush()

@@ -20,7 +20,12 @@
 SELECT l.id, l.tier, COALESCE(l.node, l.target_node, '') AS node, l.phase, l.vcpu,
        l.memory, l.held_at, l.force_release, l.holder_incarnation,
        n.incarnation AS node_incarnation, n.live AS node_live,
-       n.last_seen_at AS node_seen_at
+       n.last_seen_at AS node_seen_at,
+       -- A job this lease was started for that no runner has taken: nothing else is started for
+       -- it while the lease is open (Assign, #2717).
+       CAST(CASE WHEN EXISTS (SELECT 1 FROM kept_assignments k
+                               WHERE k.request_id = l.request_id AND k.ended_at = '')
+                 THEN 1 ELSE 0 END AS BIGINT) AS job_waiting
   FROM leases l
   LEFT JOIN nodes n ON n.name = COALESCE(l.node, l.target_node)
  WHERE l.phase IN (@custody, @teardown, @quarantine)
@@ -57,8 +62,12 @@ SELECT l.id, l.tier, COALESCE(l.node, l.target_node, '') AS node, l.phase, l.vcp
 -- first.
 --
 -- WHAT AN OPERATOR LOOKS AT WHEN CAPACITY IS MISSING: a quarantined lease is the
--- one thing that shrinks a fleet without anything having failed.
-SELECT id, tier, COALESCE(node, target_node, '') AS node, vcpu, memory, heartbeat_at
+-- one thing that shrinks a fleet without anything having failed. job_waiting is
+-- ListHeldLeases'.
+SELECT id, tier, COALESCE(node, target_node, '') AS node, vcpu, memory, heartbeat_at,
+       CAST(CASE WHEN EXISTS (SELECT 1 FROM kept_assignments k
+                               WHERE k.request_id = leases.request_id AND k.ended_at = '')
+                 THEN 1 ELSE 0 END AS BIGINT) AS job_waiting
   FROM leases WHERE phase = @phase AND phase NOT IN ('done','failed') ORDER BY heartbeat_at;
 
 -- name: ListQuarantinedLeaseIDsOn :many

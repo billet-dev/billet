@@ -21,6 +21,8 @@ type QuarantinedLease struct {
 	VCPU   int
 	Memory config.ByteSize
 	Since  string
+	// JobWaiting is HeldLease's.
+	JobWaiting bool
 }
 
 // HeldLease is capacity retained while compute has not been confirmed gone.
@@ -37,6 +39,9 @@ type HeldLease struct {
 	// Holder is the node process that took the obligation, beside what the
 	// deployment knows about that host now.
 	Holder Holder
+	// JobWaiting says the job this lease was started for is assigned and no runner has
+	// taken it: no other machine is started for it while this lease is open.
+	JobWaiting bool
 }
 
 // Holder names the node process a lease was given to, and whether it is still
@@ -109,6 +114,7 @@ func (a *Allocator) Held(ctx context.Context) ([]HeldLease, error) {
 					NodeLive:        row.NodeLive.Valid && row.NodeLive.Int64 == 1,
 					NodeSeenAt:      row.NodeSeenAt.String,
 				},
+				JobWaiting: row.JobWaiting == 1,
 			})
 		}
 
@@ -361,6 +367,8 @@ func (a *Allocator) Quarantined(ctx context.Context) ([]QuarantinedLease, error)
 				VCPU:   int(row.Vcpu),
 				Memory: config.ByteSize(row.Memory),
 				Since:  row.HeartbeatAt,
+
+				JobWaiting: row.JobWaiting == 1,
 			})
 		}
 

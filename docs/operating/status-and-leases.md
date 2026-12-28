@@ -76,6 +76,8 @@ Such an assignment is kept, not given back: on GitHub.com nothing gives one back
 
 A job's completion is kept until its lease ends. A node that answers "I am holding this compute" may be replaced before its teardown is recorded, so the control plane asks whichever process holds the lease next, and stops asking once a node has said it holds the lease and the ledger says teardown.
 
+billet starts no second machine for a job while a lease it started for that job is still open, because the first machine may still run it. If GitHub hands the job over again meanwhile, the control plane logs both leases, and the job starts once the first lease is over. `JOB WAITING` in `billet leases held` and `billet leases quarantined` marks a lease whose own job is assigned and hasn't been taken by a runner yet. Once you know that lease's compute is gone, releasing it lets the job start.
+
 Quarantine resolves itself in the ordinary case: the host destroys the compute and says so, or reports what it is actually running on its next sweep and the quarantined lease is absent from that report. `billet leases release --force` records your assertion instead. Quarantine is resolved immediately, whether or not its host is back; a live custody holder receives the request through its next heartbeat, drops its local obligation and releases the lease itself, without ending the machine. Force, because nothing has confirmed anything: if you are wrong, that slot is sold twice. So [first check that the machine that ran the job has ended](troubleshooting.md#before-you-force-a-release).
 
 ### A finished job still held

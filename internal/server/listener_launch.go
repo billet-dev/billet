@@ -136,7 +136,29 @@ func (l *Listener) assignResolved(ctx context.Context, entry resolvedJob) (*allo
 		lease = l.held[0]
 	}
 
-	if err := l.alloc.Assign(ctx, lease.ID, lease.Epoch, job.RunID, job.RequestID); err != nil {
+	err = l.alloc.Assign(ctx, lease.ID, lease.Epoch, job.RunID, job.RequestID)
+	if held, ok := errors.AsType[*alloc.RequestHeldError](err); ok {
+		// THE JOB'S FIRST MACHINE MAY STILL RUN IT, and a second one could be ended in its
+		// place (#2717). NOT LOST: a direct assignment is kept until GitHub says it began or
+		// ended, and once the first lease is over GitHub's count is above this tier's
+		// runners, so a reconciliation buys the job one, in this process or the next. If
+		// the first machine takes the job after all, nothing further is bought for it. The
+		// lease bought here goes back to the escrow, for another job or to be let go.
+		for _, key := range promiseKeys {
+			l.held = append(l.held, l.acquiring[key].lease)
+			delete(l.acquiring, key)
+		}
+		l.sortHeld()
+
+		l.log.Warn("not starting a second machine for an assigned job: a lease already started for it is "+
+			"still open, and its machine may be running the job; the job starts once that lease is over "+
+			"(billet leases held shows what holds one)",
+			"tier", l.tier, "request", job.RequestID, "job", job.JobID, "lease", lease.ID,
+			"open_lease", held.LeaseID, "open_lease_state", held.Phase, "node", held.Node)
+
+		return nil, false, nil
+	}
+	if err != nil {
 		return nil, false, fmt.Errorf("server: assign lease %s: %w", lease.ID, err)
 	}
 

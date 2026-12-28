@@ -85,7 +85,12 @@ const listHeldLeases = `-- name: ListHeldLeases :many
 SELECT l.id, l.tier, COALESCE(l.node, l.target_node, '') AS node, l.phase, l.vcpu,
        l.memory, l.held_at, l.force_release, l.holder_incarnation,
        n.incarnation AS node_incarnation, n.live AS node_live,
-       n.last_seen_at AS node_seen_at
+       n.last_seen_at AS node_seen_at,
+       -- A job this lease was started for that no runner has taken: nothing else is started for
+       -- it while the lease is open (Assign, #2717).
+       CAST(CASE WHEN EXISTS (SELECT 1 FROM kept_assignments k
+                               WHERE k.request_id = l.request_id AND k.ended_at = '')
+                 THEN 1 ELSE 0 END AS BIGINT) AS job_waiting
   FROM leases l
   LEFT JOIN nodes n ON n.name = COALESCE(l.node, l.target_node)
  WHERE l.phase IN ($1, $2, $3)
@@ -112,6 +117,7 @@ type ListHeldLeasesRow struct {
 	NodeIncarnation   sql.NullString
 	NodeLive          sql.NullInt64
 	NodeSeenAt        sql.NullString
+	JobWaiting        int64
 }
 
 // Quarantine and custody: capacity held because compute could not be confirmed
@@ -153,6 +159,7 @@ func (q *Queries) ListHeldLeases(ctx context.Context, arg ListHeldLeasesParams) 
 			&i.NodeIncarnation,
 			&i.NodeLive,
 			&i.NodeSeenAt,
+			&i.JobWaiting,
 		); err != nil {
 			return nil, err
 		}
@@ -317,7 +324,10 @@ func (q *Queries) ListQuarantinedLeaseIDsOn(ctx context.Context, arg ListQuarant
 }
 
 const listQuarantinedLeases = `-- name: ListQuarantinedLeases :many
-SELECT id, tier, COALESCE(node, target_node, '') AS node, vcpu, memory, heartbeat_at
+SELECT id, tier, COALESCE(node, target_node, '') AS node, vcpu, memory, heartbeat_at,
+       CAST(CASE WHEN EXISTS (SELECT 1 FROM kept_assignments k
+                               WHERE k.request_id = leases.request_id AND k.ended_at = '')
+                 THEN 1 ELSE 0 END AS BIGINT) AS job_waiting
   FROM leases WHERE phase = $1 AND phase NOT IN ('done','failed') ORDER BY heartbeat_at
 `
 
@@ -328,13 +338,15 @@ type ListQuarantinedLeasesRow struct {
 	Vcpu        int64
 	Memory      int64
 	HeartbeatAt string
+	JobWaiting  int64
 }
 
 // The leases holding capacity for compute nobody has accounted for, oldest
 // first.
 //
 // WHAT AN OPERATOR LOOKS AT WHEN CAPACITY IS MISSING: a quarantined lease is the
-// one thing that shrinks a fleet without anything having failed.
+// one thing that shrinks a fleet without anything having failed. job_waiting is
+// ListHeldLeases'.
 func (q *Queries) ListQuarantinedLeases(ctx context.Context, phase string) ([]ListQuarantinedLeasesRow, error) {
 	rows, err := q.db.QueryContext(ctx, listQuarantinedLeases, phase)
 	if err != nil {
@@ -351,6 +363,7 @@ func (q *Queries) ListQuarantinedLeases(ctx context.Context, phase string) ([]Li
 			&i.Vcpu,
 			&i.Memory,
 			&i.HeartbeatAt,
+			&i.JobWaiting,
 		); err != nil {
 			return nil, err
 		}

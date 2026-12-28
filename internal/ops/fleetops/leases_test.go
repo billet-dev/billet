@@ -34,7 +34,7 @@ func TestHeldLeasesNameTheirHolderAndWhetherItWasReplaced(t *testing.T) {
 		{
 			ID: "cccc", Tier: "billet-2vcpu", Node: "old-host", State: alloc.PhaseQuarantine,
 			VCPU: 2, Memory: 8 * config.GiB,
-			Holder: alloc.Holder{},
+			Holder: alloc.Holder{}, JobWaiting: true,
 		},
 	}
 
@@ -45,12 +45,21 @@ func TestHeldLeasesNameTheirHolderAndWhetherItWasReplaced(t *testing.T) {
 
 	for _, want := range []string{
 		"HOLDER",
+		"JOB WAITING",
 		"process 333333333333, REPLACED by 555555555555",
 		"unknown",
 		"A holder marked REPLACED",
 	} {
 		if !strings.Contains(out, want) {
 			t.Errorf("the held table does not say %q:\n%s", want, out)
+		}
+	}
+
+	// ONLY THE LEASE A JOB WAITS FOR SAYS SO.
+	for _, line := range strings.Split(out, "\n") {
+		waits := strings.HasSuffix(strings.TrimSpace(line), "yes")
+		if id, _, _ := strings.Cut(line, " "); waits != (id == "cccc") {
+			t.Errorf("the job waiting on a lease is misreported: %s", line)
 		}
 	}
 

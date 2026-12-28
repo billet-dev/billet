@@ -6,6 +6,7 @@ The capacity allocator: escrow, leases and their state machine, placement, floor
 - The headroom check and the insert are one transaction; moving the check outside it once produced 28 grants against a ceiling of 4 (`TestConcurrentReservationsNeverOvercommit`).
 - `validTransitions` is the lease state machine, and a terminal phase has no successor.
 - Every lease write presents its epoch, and a stale one is refused with `ErrFenced`.
+- A request has at most one open lease: `Assign` refuses one another open lease has with `ErrRequestHeld` (#2717), since completions, destroys and forces go by the request.
 - A workspace's VMMs are `workspace_computes`, never leases: every capacity sum and host-holdings count reads both (`TestEveryCapacitySumCountsWorkspaceComputes`), and a workspace compute leaves its charge only on a proof (`MarkComputeGone`); see `billet-capacity`'s workspaces reference.
 - This package's SQL lives in `internal/state/queries`, and its production files reach no network, run no subprocess and import no upper layer (`ledgerwriters`, which exempts tests).
 
