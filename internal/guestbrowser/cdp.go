@@ -311,7 +311,8 @@ func (c *cdpConn) CallIf(ctx context.Context, still func() bool, session, method
 	// sent nothing leaves the connection as it was: only half a message ends it.
 	c.wmu.Lock()
 
-	if err := ctx.Err(); err != nil {
+	// ASKED IN THE TURN, not only before it: the write this one waited for may have been cut short.
+	if err := c.turn(ctx); err != nil {
 		c.wmu.Unlock()
 		c.forget(id)
 
@@ -325,30 +326,23 @@ func (c *cdpConn) CallIf(ctx context.Context, still func() bool, session, method
 		return errCDPNotSent
 	}
 
-	if d, ok := c.w.(interface{ SetWriteDeadline(t time.Time) error }); ok {
-		deadline, set := ctx.Deadline()
-		if !set {
-			deadline = time.Now().Add(cdpWriteBound)
-		}
+	n, err := c.w.Write(append(body, 0))
+	cut := err != nil && n > 0
 
-		_ = d.SetWriteDeadline(deadline) //nolint:errcheck // a pipe that takes none is bounded by Chrome alone
+	// CLOSED BEFORE THE TURN IS GIVEN UP, so whoever waits for it adds nothing to half a message;
+	// and before the reader says so, which it does only once it sees its pipe end.
+	if cut {
+		c.mu.Lock()
+		c.closed = true
+		c.mu.Unlock()
 	}
 
-	n, err := c.w.Write(append(body, 0))
 	c.wmu.Unlock()
 
 	if err != nil {
 		c.forget(id)
 
-		// CLOSED NOW, BEFORE THE ANSWER SAYS SO: the reader marks a connection closed
-		// once it sees its pipe end, which on a busy host came after this call had
-		// answered, and a call in between found it open and wrote into a closed pipe
-		// (main's CI on four cores, 2026-12-08).
-		if n > 0 {
-			c.mu.Lock()
-			c.closed = true
-			c.mu.Unlock()
-
+		if cut {
 			_ = c.Close()
 		}
 
@@ -389,6 +383,35 @@ func (c *cdpConn) CallIf(ctx context.Context, still func() bool, session, method
 			return ctx.Err()
 		}
 	}
+}
+
+// turn says whether a call may write now, in its turn: its context lasts, the connection is open, and
+// its write has a bound. A pipe with no deadlines, as a test's, is bounded by its reader alone.
+func (c *cdpConn) turn(ctx context.Context) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+
+	c.mu.Lock()
+	closed := c.closed
+	c.mu.Unlock()
+
+	if closed {
+		return errCDPClosed
+	}
+
+	if d, ok := c.w.(interface{ SetWriteDeadline(t time.Time) error }); ok {
+		deadline, set := ctx.Deadline()
+		if !set {
+			deadline = time.Now().Add(cdpWriteBound)
+		}
+
+		if d.SetWriteDeadline(deadline) != nil {
+			return errCDPClosed
+		}
+	}
+
+	return nil
 }
 
 func (c *cdpConn) forget(id int64) {
