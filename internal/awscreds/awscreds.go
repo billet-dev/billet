@@ -437,6 +437,19 @@ func (i *IMDS) redacted() string {
 // rather than making the first job of the day look like a slow launch.
 const imdsTimeout = 2 * time.Second
 
+// imdsTransport asks the metadata service with NO PROXY, whatever the environment names
+// (#2618): the address is link-local, so a proxy's answer is another machine's, and this
+// instance's credentials would pass through it. AWS's own SDKs do follow the environment
+// here (aws-sdk-go-v2 and botocore, read 2026-12-25).
+var imdsTransport = directTransport()
+
+func directTransport() *http.Transport {
+	t := httptransport.Shared().Clone()
+	t.Proxy = nil
+
+	return t
+}
+
 // InstanceIdentity reads this instance's identity document and its base64 RSA-SHA256
 // signature over IMDSv2, which a pool host sends with its enrollment so the control
 // plane can verify, under AWS's certificate, which instance is asking (ADR-030).
@@ -450,7 +463,7 @@ func InstanceIdentity(ctx context.Context, endpoint string) ([]byte, string, err
 		endpoint = defaultIMDSEndpoint
 	}
 
-	client := &http.Client{Transport: httptransport.Shared(), Timeout: imdsTimeout}
+	client := &http.Client{Transport: imdsTransport, Timeout: imdsTimeout}
 
 	token, err := imdsToken(ctx, client, endpoint)
 	if err != nil {
@@ -526,7 +539,7 @@ func (i *IMDS) fetch(ctx context.Context) (awssig.Credentials, time.Time, error)
 
 	client := i.HTTP
 	if client == nil {
-		client = &http.Client{Transport: httptransport.Shared(), Timeout: imdsTimeout}
+		client = &http.Client{Transport: imdsTransport, Timeout: imdsTimeout}
 	}
 
 	token, err := imdsToken(ctx, client, endpoint)
@@ -774,7 +787,7 @@ func InstancePublicIPv4(ctx context.Context, endpoint string) (netip.Addr, bool,
 		endpoint = defaultIMDSEndpoint
 	}
 
-	client := &http.Client{Transport: httptransport.Shared(), Timeout: imdsTimeout}
+	client := &http.Client{Transport: imdsTransport, Timeout: imdsTimeout}
 
 	token, err := imdsToken(ctx, client, endpoint)
 	if err != nil {

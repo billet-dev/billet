@@ -111,13 +111,14 @@ apt_install() {
 retry 5 20 apt_install
 
 # The instance metadata service, retried: one refused or slow answer would otherwise end
-# the boot before the join. What curl says goes to a log, as every fetch's does.
+# the boot before the join. What curl says goes to a log, as every fetch's does. Never
+# through a proxy, whose answer would be another machine's.
 imds_token() {
-	curl -fsS --retry 10 --retry-all-errors --retry-delay 2 --connect-timeout 2 --max-time 10 \
+	curl -fsS --noproxy '*' --retry 10 --retry-all-errors --retry-delay 2 --connect-timeout 2 --max-time 10 \
 		-X PUT -H 'X-aws-ec2-metadata-token-ttl-seconds: 300' http://169.254.169.254/latest/api/token
 } 2>>"$work/fetch.log"
 imds() {
-	curl -fsS --retry 10 --retry-all-errors --retry-delay 2 --connect-timeout 2 --max-time 10 \
+	curl -fsS --noproxy '*' --retry 10 --retry-all-errors --retry-delay 2 --connect-timeout 2 --max-time 10 \
 		-H "X-aws-ec2-metadata-token: $1" "http://169.254.169.254/latest/meta-data/$2"
 } 2>>"$work/fetch.log"
 
