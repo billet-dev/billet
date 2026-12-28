@@ -48,7 +48,9 @@ func (a *Allocator) FleetHosts(ctx context.Context) ([]FleetHost, error) {
 		}
 
 		out = make([]FleetHost, 0, len(rows))
-		for _, row := range rows {
+		for i := range rows {
+			row := &rows[i]
+
 			provider := config.ProviderKind(row.Provider)
 			if !provider.Valid() {
 				return fmt.Errorf("alloc: registered node %q has unknown provider %q", row.Name, row.Provider)

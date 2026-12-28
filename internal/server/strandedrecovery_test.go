@@ -885,12 +885,11 @@ func TestAWithheldCancelStaysWithheld(t *testing.T) {
 
 	r := newRecoveryStack(t, true)
 	r.strandLate("missed", 42, strandedRecoveryWindow-2*time.Minute)
-	r.exec(`CREATE TRIGGER settle_fails BEFORE UPDATE OF settled_at ON stranded_recoveries
-		BEGIN SELECT RAISE(ABORT, 'injected'); END`)
+	allow := r.refuseUpdatesOf("settled_at")
 	r.github.onRead = func() { r.sweep.began = r.sweep.began.Add(-5 * time.Minute) }
 	r.pass()
 
-	r.exec(`DROP TRIGGER settle_fails`)
+	allow()
 	r.github.onRead = nil
 	r.now = r.now.Add(10 * time.Minute)
 	r.pass()
@@ -926,11 +925,10 @@ func TestARefusalTheLedgerCouldNotCountIsCountedFirst(t *testing.T) {
 	r := newRecoveryStack(t, true)
 	r.github.cancelErr = ErrRerunRefused
 	r.strand("missed", 42, 20*time.Minute)
-	r.exec(`CREATE TRIGGER refuse_fails BEFORE UPDATE OF refused ON stranded_recoveries
-		BEGIN SELECT RAISE(ABORT, 'injected'); END`)
+	allow := r.refuseUpdatesOf("refused")
 	r.pass()
 
-	r.exec(`DROP TRIGGER refuse_fails`)
+	allow()
 	r.github.cancelErr = nil
 	r.now = r.now.Add(rerunRefused + time.Minute)
 	r.github.set(42, QueuedAttempt{Completed: true, Cancelled: true, Attempt: 1})
@@ -952,6 +950,38 @@ func (r *recoveryStack) exec(statement string) {
 		return err
 	}); err != nil {
 		r.t.Fatalf("%s: %v", statement, err)
+	}
+}
+
+// refuseUpdatesOf makes the ledger refuse every update of one column of the recoveries,
+// until what it returns is called, which fails the test if none was refused meanwhile.
+func (r *recoveryStack) refuseUpdatesOf(column string) func() {
+	r.t.Helper()
+
+	refusals := &strings.Builder{}
+	r.s.log = slog.New(slog.NewTextHandler(refusals, nil))
+
+	drop := `DROP TRIGGER refuse_update`
+	if onPostgres() {
+		r.exec(`CREATE FUNCTION refuse_update() RETURNS trigger LANGUAGE plpgsql AS
+			$$ BEGIN RAISE EXCEPTION 'injected'; END $$`)
+		r.exec(`CREATE TRIGGER refuse_update BEFORE UPDATE OF ` + column + ` ON stranded_recoveries
+			FOR EACH ROW EXECUTE FUNCTION refuse_update()`)
+
+		drop += ` ON stranded_recoveries`
+	} else {
+		r.exec(`CREATE TRIGGER refuse_update BEFORE UPDATE OF ` + column + ` ON stranded_recoveries
+			BEGIN SELECT RAISE(ABORT, 'injected'); END`)
+	}
+
+	return func() {
+		r.t.Helper()
+
+		if !strings.Contains(refusals.String(), "injected") {
+			r.t.Fatalf("the ledger refused no write of %s", column)
+		}
+
+		r.exec(drop)
 	}
 }
 

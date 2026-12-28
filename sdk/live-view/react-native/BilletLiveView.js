@@ -57,6 +57,11 @@ export default function BilletLiveView({ viewerUrl, token, onEvent, style }) {
         case "inject":
           webview.current.injectJavaScript(e.script);
           break;
+        case "focus":
+          if (webview.current && typeof webview.current.requestFocus === "function") {
+            webview.current.requestFocus();
+          }
+          break;
         case "over":
           setOver(true);
           break;

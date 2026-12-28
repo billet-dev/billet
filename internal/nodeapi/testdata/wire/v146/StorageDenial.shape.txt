@@ -1,0 +1,2 @@
+StorageDenial.deny string
+StorageDenial.storage string

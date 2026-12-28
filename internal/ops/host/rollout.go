@@ -391,8 +391,13 @@ func cmdRolloutStatus(ctx context.Context, env cli.Env, args []string) error {
 			return err
 		}
 
-		if err := reportLastRollout(ctx, env, store); err != nil {
+		last, err := reportLastRollout(ctx, env, store)
+		if err != nil {
 			return err
+		}
+
+		if last != nil {
+			printWatch(ctx, env, store, last)
 		}
 
 		return printKeptClaims(ctx, env, store, nil)
@@ -419,6 +424,7 @@ func cmdRolloutStatus(ctx context.Context, env cli.Env, args []string) error {
 	}
 
 	printRolloutNodes(env, nodes)
+	printWatch(ctx, env, store, current)
 
 	return printKeptClaims(ctx, env, store, movingHosts(nodes))
 }
@@ -654,6 +660,114 @@ func printRolloutNodes(env cli.Env, nodes []rollout.Node) {
 	fmt.Fprintln(env.Stdout)
 }
 
+// printWatch says what the release watch makes of the rollout just printed (#2611). It never
+// fails the command: the report is of what already happened, and holds nothing.
+func printWatch(ctx context.Context, env cli.Env, store *rollout.Store, r *rollout.Rollout) {
+	ctx, cancel := context.WithTimeout(ctx, watchPrintWithin)
+	defer cancel()
+
+	watcher := store.NewWatcher()
+	steps, err := everyWatchStep(func(decided func(host string) bool) ([]rollout.WatchStep, error) {
+		return watcher.Watch(ctx, r, decided)
+	})
+
+	printWatchSteps(env, steps)
+
+	if err != nil {
+		fmt.Fprintf(env.Stdout, "\nrelease watch: not all of it could be read: %v\n", err)
+	}
+}
+
+// watchPrintWithin bounds the watch's part of a report.
+const watchPrintWithin = 10 * time.Second
+
+// everyWatchStep looks until each step was judged or was once the one that could not be
+// read, so one of them hides no other. The error is the last look's.
+func everyWatchStep(look func(decided func(host string) bool) ([]rollout.WatchStep, error)) ([]rollout.WatchStep, error) {
+	var known []rollout.WatchStep
+
+	judged := map[string]rollout.WatchStep{}
+
+	for looks := 1; ; looks++ {
+		steps, err := look(func(host string) bool {
+			_, ok := judged[host]
+
+			return ok
+		})
+
+		for i := range steps {
+			if was, ok := judged[steps[i].Host]; ok {
+				steps[i] = was
+			} else if steps[i].Verdict != rollout.WatchUnknown {
+				judged[steps[i].Host] = steps[i]
+			}
+		}
+
+		// A LOOK THAT READ NO STEP AT ALL takes back none that an earlier one did.
+		if len(steps) > 0 {
+			known = steps
+		}
+
+		if err == nil || looks > len(steps) {
+			return known, err
+		}
+	}
+}
+
+func printWatchSteps(env cli.Env, steps []rollout.WatchStep) {
+	if len(steps) == 0 {
+		return
+	}
+
+	fmt.Fprintf(env.Stdout, "\nHow jobs went after each step, by the rule that will one day hold a bad release. It "+
+		"only reports; nothing is held.\n")
+
+	w := tabwriter.NewWriter(env.Stdout, 0, 0, 3, ' ', 0)
+	fmt.Fprintln(w, "STEP\tCOUNTED FROM\tJOBS\tNOT LAUNCHED\tLOST\tUSUAL\tVERDICT")
+
+	for i := range steps {
+		s := &steps[i]
+
+		name, from, usual := s.Host, "-", "-"
+		if name == "" {
+			name = "control plane"
+		}
+		if !s.From.IsZero() {
+			from = s.From.Format(time.RFC3339)
+		}
+		if s.UsualDays > 0 {
+			usual = fmt.Sprintf("%.1f%%", s.Usual*100)
+		}
+
+		fmt.Fprintf(w, "%s\t%s\t%d\t%d\t%d\t%s\t%s\n", name, from, s.Jobs, s.LaunchFailed, s.Lost, usual,
+			describeWatch(s))
+	}
+
+	_ = w.Flush()
+}
+
+// describeWatch is a verdict in words.
+func describeWatch(s *rollout.WatchStep) string {
+	switch s.Verdict {
+	case rollout.WatchGoesOn:
+		return "would go on"
+	case rollout.WatchTooFew:
+		return "would go on: too few jobs to compare"
+	case rollout.WatchHolds:
+		return "would hold"
+	case rollout.WatchWaiting:
+		return fmt.Sprintf("would still wait: %d jobs are enough", s.Need)
+	case rollout.WatchUnknown:
+		if !s.From.IsZero() {
+			return "could not be read"
+		}
+
+		return "cannot tell when it moved"
+	}
+
+	return string(s.Verdict)
+}
+
 // describeProof says what a rollout accepted as evidence for one host.
 //
 // READ BESIDE THE PHASE, NEVER INSTEAD OF IT. A committed host with no digest is
@@ -672,10 +786,10 @@ func describeProof(n *rollout.Node) string {
 	}
 }
 
-func reportLastRollout(ctx context.Context, env cli.Env, store *rollout.Store) error {
+func reportLastRollout(ctx context.Context, env cli.Env, store *rollout.Store) (*rollout.Rollout, error) {
 	history, err := store.History(ctx, 1)
 	if err != nil {
-		return err
+		return nil, err
 	}
 
 	if len(history) == 0 {
@@ -683,7 +797,7 @@ func reportLastRollout(ctx context.Context, env cli.Env, store *rollout.Store) e
 		fmt.Fprintf(env.Stdout, "\n`billet rollout start` resolves the stable channel to one immutable\n")
 		fmt.Fprintf(env.Stdout, "release and records it as the fleet's target.\n")
 
-		return nil
+		return nil, nil //nolint:nilnil // No rollout has run, which was just said.
 	}
 
 	last := history[0]
@@ -694,7 +808,7 @@ func reportLastRollout(ctx context.Context, env cli.Env, store *rollout.Store) e
 		fmt.Fprintf(env.Stdout, "  %s\n", last.TerminalReason)
 	}
 
-	return nil
+	return &last, nil
 }
 
 // printRollout reports a rollout in one line, for `billet status`.

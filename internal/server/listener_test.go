@@ -21,7 +21,6 @@ import (
 	"github.com/billet-dev/billet/internal/dispatch"
 	"github.com/billet-dev/billet/internal/provider"
 	"github.com/billet-dev/billet/internal/state"
-	"github.com/billet-dev/billet/internal/state/ledgertest"
 )
 
 // cancelWhen cancels a running listener once cond holds, rather than after a
@@ -2158,20 +2157,6 @@ func tier(label string) config.Tier {
 	}
 }
 
-// openState opens a throwaway control-plane database for one test.
-func openState(t *testing.T) *state.DB {
-	t.Helper()
-
-	db, err := state.Open(t.Context(), ledgertest.Dir(t))
-	if err != nil {
-		t.Fatalf("state.Open: %v", err)
-	}
-
-	t.Cleanup(func() { _ = db.Close() })
-
-	return db
-}
-
 // failingCompletionStore rejects a configurable suffix of completion writes.
 type failingCompletionStore struct {
 	completionStore
@@ -2739,7 +2724,7 @@ func TestARedeliveredCompletionDoesNotConsumeASecondLease(t *testing.T) {
 	var leases int
 
 	if err := db.Reader().QueryRowContext(t.Context(),
-		`SELECT COUNT(*) FROM job_history WHERE request_id = ?`, 11).Scan(&leases); err != nil {
+		`SELECT COUNT(*) FROM job_history WHERE request_id = $1`, 11).Scan(&leases); err != nil {
 		t.Fatalf("count job_history rows: %v", err)
 	}
 

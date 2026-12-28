@@ -3922,6 +3922,11 @@ if [ -n "$guest_git" ]; then
 		printf '%s\n' "[credential \"$git_origin\"]"
 		printf '\t%s\n' "helper = $JOB_BILLET cache git-credential"
 		printf '\t%s\n' "useHttpPath = true"
+		# NO PROXY FOR THE NODE'S OWN ADDRESS (#2686), whatever the job names for the
+		# rest: over plain HTTP one would read the credentials the helper gives. Only a
+		# proxy the job sets on a remote by its name (remote.<name>.proxy) still wins.
+		printf '%s\n' "[http \"$git_origin\"]"
+		printf '\t%s\n' "proxy ="
 	} >>"$GITCONFIG_FILE"
 fi
 # BILLET_GUEST_CACHES_END

@@ -12,8 +12,6 @@ import (
 	"github.com/billet-dev/billet/internal/alloc"
 	"github.com/billet-dev/billet/internal/config"
 	"github.com/billet-dev/billet/internal/dispatch"
-	"github.com/billet-dev/billet/internal/state"
-	"github.com/billet-dev/billet/internal/state/ledgertest"
 )
 
 // runRecordReader is a provisioner whose target answers GitHub's record of a run, and keeps every
@@ -416,11 +414,7 @@ func TestAPausedInstallationHoldsNoOthersBacklog(t *testing.T) {
 	t.Parallel()
 
 	tiers := []config.Tier{tier("billet-4vcpu-a"), tier("billet-4vcpu-b")}
-	db, err := state.Open(t.Context(), ledgertest.Dir(t))
-	if err != nil {
-		t.Fatalf("state.Open: %v", err)
-	}
-	t.Cleanup(func() { _ = db.Close() })
+	db := openState(t)
 	a, err := alloc.New(db, alloc.Limits{MaxVCPU: 16, MaxMemory: 64 * config.GiB}, tiers)
 	if err != nil {
 		t.Fatalf("alloc.New: %v", err)
@@ -586,11 +580,7 @@ func TestATargetRefusedItsCredentialWaitsBehindItsInstallationsOthers(t *testing
 	t.Parallel()
 
 	tiers := []config.Tier{tier("billet-4vcpu-a"), tier("billet-4vcpu-b")}
-	db, err := state.Open(t.Context(), ledgertest.Dir(t))
-	if err != nil {
-		t.Fatalf("state.Open: %v", err)
-	}
-	t.Cleanup(func() { _ = db.Close() })
+	db := openState(t)
 	a, err := alloc.New(db, alloc.Limits{MaxVCPU: 16, MaxMemory: 64 * config.GiB}, tiers)
 	if err != nil {
 		t.Fatalf("alloc.New: %v", err)

@@ -172,7 +172,8 @@ type KeptCover struct {
 
 // KeptCover reads what a tier's runners cover of its scale set's kept assignments: a runner
 // the node plane registered to another set, or under another owner, covers none of them
-// (#1198), and one whose set is not recorded is counted as this set's.
+// (#1198), and one whose set is not recorded is counted as this set's, unless its owner is
+// recorded and is another's (#2666).
 func (a *Allocator) KeptCover(ctx context.Context, tier string, set KeptSet) (KeptCover, error) {
 	var row ledgerdb.CountKeptCoverRow
 

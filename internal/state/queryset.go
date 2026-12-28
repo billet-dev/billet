@@ -151,7 +151,9 @@ type ReadOps interface {
 	ListRevokedCerts(ctx context.Context) ([]ledgerdb.RevokedCert, error)
 	ListRolloutHistory(ctx context.Context, maxRows int64) ([]ledgerdb.Rollout, error)
 	ReadNewestRolloutForTarget(ctx context.Context, targetDigest string) (ledgerdb.Rollout, error)
+	ListRolloutNodeSteps(ctx context.Context, rolloutID string) ([]ledgerdb.ListRolloutNodeStepsRow, error)
 	ListRolloutNodePhases(ctx context.Context, rolloutID string) ([]ledgerdb.ListRolloutNodePhasesRow, error)
+	ListJobOutcomesByMinute(ctx context.Context, arg ledgerdb.ListJobOutcomesByMinuteParams) ([]ledgerdb.ListJobOutcomesByMinuteRow, error)
 	ListRolloutNodes(ctx context.Context, rolloutID string) ([]ledgerdb.ListRolloutNodesRow, error)
 	ListRunningLeasesWithReplacedHolder(ctx context.Context, arg ledgerdb.ListRunningLeasesWithReplacedHolderParams) ([]ledgerdb.ListRunningLeasesWithReplacedHolderRow, error)
 	ListScaleSets(ctx context.Context, org string) ([]ledgerdb.ListScaleSetsRow, error)
@@ -217,6 +219,14 @@ type ReadOps interface {
 	ListOpenLeasesForHold(ctx context.Context, maxRows int64) ([]ledgerdb.ListOpenLeasesForHoldRow, error)
 	ListRetirableJobDetail(ctx context.Context, arg ledgerdb.ListRetirableJobDetailParams) ([]string, error)
 	ListRetirableJobSeries(ctx context.Context, arg ledgerdb.ListRetirableJobSeriesParams) ([]string, error)
+	CountTrimmableJobs(ctx context.Context,
+		arg ledgerdb.CountTrimmableJobsParams) (ledgerdb.CountTrimmableJobsRow, error)
+	CountAgedJobs(ctx context.Context, arg ledgerdb.CountAgedJobsParams) (ledgerdb.CountAgedJobsRow, error)
+	ListTrimmableJobs(ctx context.Context, arg ledgerdb.ListTrimmableJobsParams) ([]string, error)
+	ReadTrimmableBatch(ctx context.Context,
+		arg ledgerdb.ReadTrimmableBatchParams) ([]ledgerdb.ReadTrimmableBatchRow, error)
+	ReadJobHistoryTrim(ctx context.Context) (ledgerdb.ReadJobHistoryTrimRow, error)
+	ReadUsageConfirmed(ctx context.Context) (ledgerdb.ReadUsageConfirmedRow, error)
 	ListJobsAwaitingQueueTime(ctx context.Context,
 		arg ledgerdb.ListJobsAwaitingQueueTimeParams) ([]ledgerdb.ListJobsAwaitingQueueTimeRow, error)
 	ListJobsOfRun(ctx context.Context, arg ledgerdb.ListJobsOfRunParams) ([]string, error)
@@ -304,6 +314,7 @@ type ReadOps interface {
 	ReadNodeIncarnation(ctx context.Context, name string) (string, error)
 	ReadNodeLiveness(ctx context.Context, name string) (int64, error)
 	ReadNodeProvider(ctx context.Context, name string) (string, error)
+	ReadNodeColdRunners(ctx context.Context, name string) (int64, error)
 	ReadNodeRegistration(ctx context.Context, name string) (ledgerdb.ReadNodeRegistrationRow, error)
 	ReadNodeSize(ctx context.Context, name string) (ledgerdb.ReadNodeSizeRow, error)
 	ReadPoolRunnerByLease(ctx context.Context, leaseID string) (ledgerdb.PoolRunner, error)
@@ -835,6 +846,25 @@ type WriteOps interface {
 	DeleteEndedLeaseHolds(ctx context.Context, before string) (int64, error)
 	MarkJobDetailRetired(ctx context.Context, arg ledgerdb.MarkJobDetailRetiredParams) (int64, error)
 	MarkJobSeriesRetired(ctx context.Context, arg ledgerdb.MarkJobSeriesRetiredParams) (int64, error)
+	TrimJobUsage(ctx context.Context, packed string) error
+	TrimJobSeries(ctx context.Context, packed string) error
+	TrimJobRunWindows(ctx context.Context, packed string) error
+	TrimJobDestinations(ctx context.Context, packed string) error
+	TrimJobDestinationOpenings(ctx context.Context, packed string) error
+	TrimJobGuestReports(ctx context.Context, packed string) error
+	TrimJobGuestMemory(ctx context.Context, packed string) error
+	TrimJobEgress(ctx context.Context, packed string) error
+	TrimJobTestResults(ctx context.Context, packed string) error
+	TrimJobHistory(ctx context.Context, packed string) (int64, error)
+	TrimLeases(ctx context.Context, packed string) (int64, error)
+	TrimJobIdentities(ctx context.Context, arg ledgerdb.TrimJobIdentitiesParams) (int64, error)
+	TrimPoolSlotIdentities(ctx context.Context, arg ledgerdb.TrimPoolSlotIdentitiesParams) (int64, error)
+	TrimStrandedRecoveries(ctx context.Context, arg ledgerdb.TrimStrandedRecoveriesParams) (int64, error)
+	TrimJobReruns(ctx context.Context, arg ledgerdb.TrimJobRerunsParams) (int64, error)
+	TrimRunPullRequests(ctx context.Context, arg ledgerdb.TrimRunPullRequestsParams) error
+	TrimRunPullRequestReads(ctx context.Context, arg ledgerdb.TrimRunPullRequestReadsParams) (int64, error)
+	RecordJobHistoryTrim(ctx context.Context, arg ledgerdb.RecordJobHistoryTrimParams) error
+	RecordUsageConfirmed(ctx context.Context, arg ledgerdb.RecordUsageConfirmedParams) error
 	DeleteRetiredJobSeries(ctx context.Context, stamp string) (int64, error)
 	DeleteRetiredJobRunWindows(ctx context.Context, stamp string) (int64, error)
 	DeleteRetiredJobDestinations(ctx context.Context, stamp string) (int64, error)
@@ -988,6 +1018,7 @@ type WriteOps interface {
 	SetWorkspaceState(ctx context.Context, arg ledgerdb.SetWorkspaceStateParams) (int64, error)
 	SetWorkspaceViewState(ctx context.Context, arg ledgerdb.SetWorkspaceViewStateParams) (int64, error)
 	UpsertGoldenCopy(ctx context.Context, arg ledgerdb.UpsertGoldenCopyParams) error
+	ForgetGoldenCopy(ctx context.Context, arg ledgerdb.ForgetGoldenCopyParams) (int64, error)
 	UpsertNodeFingerprint(ctx context.Context, arg ledgerdb.UpsertNodeFingerprintParams) error
 	DeleteNodeFingerprintsFor(ctx context.Context, image string) error
 

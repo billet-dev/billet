@@ -232,8 +232,10 @@ The machine-readable catalog is `retained-drift.json`. Each row binds the comple
 | tasks/services.yml / Inspect billet service state before the upgrade transaction | parity:binary transaction only; retirement-binary-refusal.yml rejects it before ordinary work |
 | tasks/services.yml / Inspect billet service enablement before the upgrade transaction | parity:binary transaction only; retirement-binary-refusal.yml rejects it before ordinary work |
 | tasks/services.yml / Prove every configured guest image is compatible with the candidate binary | parity:binary transaction only; retirement-binary-refusal.yml rejects it before ordinary work |
+| tasks/services.yml / Ask which guest images the candidate needs, booting none while the host serves | parity:binary transaction only; retirement-binary-refusal.yml rejects it before ordinary work |
 | tasks/services.yml / Download the compatible guest needed while the host still serves | parity:binary transaction only; retirement-binary-refusal.yml rejects it before ordinary work |
 | tasks/services.yml / Persist the host-upgrade recovery manifest before live mutation | parity:binary transaction only; retirement-binary-refusal.yml rejects it before ordinary work |
+| tasks/services.yml / Record that this converge stopped the billet node to change guest networking | parity:binary transaction only; retirement-binary-refusal.yml rejects it before ordinary work |
 | tasks/services.yml / Durably commit host-upgrade recovery inputs before publishing the pointer | parity:binary transaction only; retirement-binary-refusal.yml rejects it before ordinary work |
 | tasks/services.yml / Stage this transaction's atomic host-upgrade claim | parity:binary transaction only; retirement-binary-refusal.yml rejects it before ordinary work |
 | tasks/services.yml / Durably stage the atomic host-upgrade claim | parity:binary transaction only; retirement-binary-refusal.yml rejects it before ordinary work |

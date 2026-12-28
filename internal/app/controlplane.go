@@ -805,7 +805,8 @@ func (c *Controller) Schedule(
 	serverOpts = append(serverOpts, server.WithHurry(opts.Hurry), server.WithLeadershipLost(cp.db.LeadershipLost),
 		server.WithCompletionLedger(cp.db), server.WithTargets(cp.targets...),
 		server.WithStopHandoff(), server.WithHeartbeatOverrun(c.heartbeatOverrun),
-		server.WithListenerTimings(cp.listenerTimings))
+		server.WithListenerTimings(cp.listenerTimings),
+		server.WithSessionGapRecovery(sessionsClosed{dir: cp.cfg.Server.IdentityDir, uptime: hostUptime}))
 
 	if opts.ForegroundLaunches {
 		serverOpts = append(serverOpts, server.WithForegroundLaunches())
@@ -1028,6 +1029,13 @@ func (c *Controller) Schedule(
 		server.WithStagedCredentialSweeper(
 			NewControllerCredentialSweep(cp.allocator, cp.db, awscreds.Default(), slog.Default())),
 	)
+
+	// AND WHAT WATCHES THE RELEASE IT INSTALLED (#2611), which holds nothing yet. A plane
+	// that runs no job has none to judge by.
+	if !cp.dev && cp.cfg.Server.RunsJobs() {
+		c.loops.Background("release watch", newReleaseWatch(cp.allocator, wire.nodes.Launches, rollout.New(cp.db),
+			cp.cfg.Tiers, cp.cfg.Server.AdmissionOrder, version.Version(), slog.Default()).run)
+	}
 
 	// A DEVELOPER'S PLANE RUNS NO JOB (#1031), and NOR DOES ONE CONFIGURED TO RUN NONE (#2198): with
 	// no tier it runs no listener, and all else a plane runs.
