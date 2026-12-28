@@ -52,6 +52,9 @@ const (
 	// siteAddr is the test site's fixed address, so a restored profile's origins are
 	// the ones it was saved with.
 	siteAddr = "127.0.0.1:18090"
+	// siteUser and sitePassword are the test site's one sign-in.
+	siteUser     = "alice@example.com"
+	sitePassword = "hunter2-password"
 )
 
 // realEngine is an engine on the real Chrome, with the barrier's proof in place, and its
@@ -274,6 +277,13 @@ func startSite(t *testing.T) *site {
 	})
 	mux.HandleFunc("/login", func(w http.ResponseWriter, r *http.Request) {
 		if r.Method == http.MethodPost {
+			// ONLY WITH WHAT WAS TYPED: a form sent empty offers no password to save, and is no sign-in.
+			if r.FormValue("username") != siteUser || r.FormValue("password") != sitePassword {
+				http.Error(w, "not the sign-in typed", http.StatusForbidden)
+
+				return
+			}
+
 			http.SetCookie(w, &http.Cookie{Name: "persist", Value: "ok", Path: "/", MaxAge: 86400, HttpOnly: true})
 			http.SetCookie(w, &http.Cookie{Name: "session", Value: "ok", Path: "/", HttpOnly: true})
 			http.Redirect(w, r, "/", http.StatusSeeOther)
@@ -966,8 +976,8 @@ func (r *realEngine) signIn(t *testing.T) {
 	t.Helper()
 
 	session := r.page(t, "http://"+siteAddr+"/login")
-	r.typeInto(t, session, "#u", "alice@example.com")
-	r.typeInto(t, session, "#p", "hunter2-password")
+	r.typeInto(t, session, "#u", siteUser)
+	r.typeInto(t, session, "#p", sitePassword)
 	r.submit(t, session, "http://"+siteAddr+"/")
 
 	var body string
@@ -1001,14 +1011,21 @@ func (r *realEngine) signIn(t *testing.T) {
 	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
 	defer cancel()
 
-	for {
-		err := evaluate(ctx, r.running(t).cdp, session, "document.body.innerText", &body)
-		if err == nil && body == "saved" {
-			break
-		}
+	var (
+		answer string
+		failed error
+	)
 
-		if ctx.Err() != nil {
-			t.Fatalf("the address form left %q, not its answer: %v", body, err)
+	for answer != "saved" {
+		var read string
+
+		switch err := evaluate(ctx, r.running(t).cdp, session, "document.body.innerText", &read); {
+		case err == nil:
+			answer = read
+		case errors.Is(err, errCDPClosed) || ctx.Err() != nil:
+			t.Fatalf("the address form left %q, not its answer: %v, after %v", answer, err, failed)
+		default:
+			failed = err
 		}
 
 		time.Sleep(100 * time.Millisecond)
