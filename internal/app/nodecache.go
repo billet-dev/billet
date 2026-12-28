@@ -377,9 +377,13 @@ func startNodeCache(
 					"error", err)
 			}
 		}
+
+		// THE EVICTION LOOP'S ALONE, which runs one pass or sweep at a time.
+		var retiring []string
+
 		evict := func() {
-			evictPass(evictCtx, storage, service.ReapGitMirrors, sweeping, service.Namespace(), closedAsker,
-				slog.Default())
+			retiring = evictPass(evictCtx, storage, service.ReapGitMirrors, sweeping,
+				service.Namespace(), closedAsker, slog.Default()).left(retiring)
 		}
 
 		// BEFORE THE FIRST PASS, which can run for a publication's whole window after a
@@ -390,7 +394,7 @@ func startNodeCache(
 		renewActive()
 
 		go runEviction(evictCtx, evict, func() {
-			sweepSuperseded(evictCtx, storage, slog.Default())
+			retiring = sweepPass(evictCtx, storage, service.Namespace(), closedAsker, retiring, slog.Default())
 		})
 
 		for {
@@ -589,16 +593,26 @@ type pressureEvictor interface {
 // Ceph's nearfull (2026-11-12): what the pool can hold is the bound, read every
 // ten minutes, and what nothing reads any more is taken first: pressure alone goes by last
 // use, and would take a current cache idle for days before a superseded one idle for hours.
-func sweepSuperseded(ctx context.Context, storage cacheEvictor, log *slog.Logger) {
+//
+// It reports whether the pool has room, as last read, with the cache lock not in doubt: only then
+// may other background work follow it. A fill nobody read, or a store with none to read, is not room.
+func sweepSuperseded(ctx context.Context, storage cacheEvictor, log *slog.Logger) bool {
+	inDoubt := false
+
 	if sweeper, ok := storage.(supersededEvictor); ok {
-		if err := sweeper.EvictSuperseded(ctx); err != nil && ctx.Err() == nil {
+		err := sweeper.EvictSuperseded(ctx)
+		if err != nil && ctx.Err() == nil {
 			log.Warn("could not sweep superseded cache generations; will retry", "error", err)
 		}
+
+		// A SWEEP THAT STOPPED AT ITS BUDGET ANSWERS AN ERROR TOO, as one does at every tick of a
+		// backlog, and leaves the lock free.
+		inDoubt = errors.Is(err, ceph.ErrCacheLockMayBeHeld)
 	}
 
 	pressed, ok := storage.(pressureEvictor)
 	if !ok || ctx.Err() != nil {
-		return
+		return false
 	}
 
 	// PASS AFTER PASS WHILE THE POOL IS PAST ITS THRESHOLD (#2591): one pass a tick is the same
@@ -613,28 +627,28 @@ func sweepSuperseded(ctx context.Context, storage cacheEvictor, log *slog.Logger
 		report := evictPressed(ctx, pressed, log, first)
 		switch {
 		case ctx.Err() != nil || report.LockInDoubt || !report.Pressed():
-			return
+			return ctx.Err() == nil && report.Read && !report.Pressed() && !report.LockInDoubt && !inDoubt
 		case report.Deferred != nil:
 			deferred++
 			if deferred > pressureDeferrals {
-				return
+				return false
 			}
 			wait := time.NewTimer(pressureDeferralWait)
 			select {
 			case <-ctx.Done():
 				wait.Stop()
 
-				return
+				return false
 			case <-wait.C:
 			}
 		case report.Evicted == 0:
-			return
+			return false
 		}
 		if time.Since(began) >= supersededSweepEvery {
 			log.Warn("the site's cache pool was past its fill threshold at its last reading and the next sweep "+
 				"is due, so eviction goes on after it", "after", time.Since(began).Round(time.Second))
 
-			return
+			return false
 		}
 	}
 }
@@ -734,9 +748,11 @@ type kernelMappingSweeper interface {
 // THE MAPPINGS FIRST, because eviction keeps every volume this host maps: a
 // leaked mapping released here lets the same pass reclaim its volume once the
 // volume is old enough.
+//
+// It answers how its marking of repositories' pull requests' caches ended.
 func evictPass(ctx context.Context, storage cacheEvictor, reapGitMirrors func(context.Context) error,
 	sweeping chan struct{}, namespace string, closed closedPullsAsker, log *slog.Logger,
-) {
+) refQuotaOutcome {
 	if sweeper, ok := storage.(kernelMappingSweeper); ok {
 		sweeping <- struct{}{}
 		report, err := sweeper.SweepKernelMappings(ctx)
@@ -773,15 +789,17 @@ func evictPass(ctx context.Context, storage cacheEvictor, reapGitMirrors func(co
 	// NOTHING MORE ONCE A STOP HAS CANCELLED THE PASS: eviction's own generation-map
 	// sweep unmaps outside the slot the stop waits on.
 	if ctx.Err() != nil {
-		return
+		return refQuotaOutcome{failed: true}
 	}
 
-	evictStore(ctx, storage, namespace, closed, log)
+	marking := evictStore(ctx, storage, namespace, closed, log)
 
 	// THE HOST'S OWN MIRRORS, whatever the store answered.
 	if err := reapGitMirrors(ctx); err != nil && ctx.Err() == nil {
 		log.Warn("could not reap unused git mirrors; will retry", "error", err)
 	}
+
+	return marking
 }
 
 // evictStore holds the store's repositories to their quotas and evicts what has expired, all on one cluster from
@@ -789,23 +807,15 @@ func evictPass(ctx context.Context, storage cacheEvictor, reapGitMirrors func(co
 // cluster holds, and the eviction removes it there alone. A store that cannot be bound is left for the next pass.
 func evictStore(ctx context.Context, storage cacheEvictor, namespace string, closed closedPullsAsker,
 	log *slog.Logger,
-) {
-	if binder, ok := storage.(storeBinder); ok {
-		pinned, _, err := binder.PinStore(ctx, "")
-		if err != nil {
-			if ctx.Err() == nil {
-				log.Warn("could not bind the cache's eviction to this node's store; will retry", "error", err)
-			}
-
-			return
-		}
-
-		ctx = pinned
+) refQuotaOutcome {
+	ctx, ok := bindStore(ctx, storage, log)
+	if !ok {
+		return refQuotaOutcome{failed: true}
 	}
 
 	// A REPOSITORY'S PULL REQUESTS' CACHES PAST ITS QUOTA ARE MARKED FIRST (#1720), so the
 	// full pass that follows removes them by the proofs it takes of everything it removes.
-	holdRefQuotas(ctx, storage, namespace, time.Now(), closed, log)
+	marking := holdRefQuotas(ctx, storage, namespace, time.Now(), closed, log)
 
 	// AND ON EBS-S3 THEIR GO CACHES, counted exactly, dropped by this pass itself (#1748).
 	holdObjectRefQuotas(ctx, storage, namespace, time.Now(), log)
@@ -813,6 +823,28 @@ func evictStore(ctx context.Context, storage cacheEvictor, namespace string, clo
 	if err := storage.Evict(ctx, cacheEvictionAge); err != nil && ctx.Err() == nil {
 		log.Warn("could not evict expired cache generations; will retry", "error", err)
 	}
+
+	return marking
+}
+
+// bindStore binds ctx to the one cluster the store answers from, where the store binds, and says
+// whether it could.
+func bindStore(ctx context.Context, storage cacheEvictor, log *slog.Logger) (context.Context, bool) {
+	binder, ok := storage.(storeBinder)
+	if !ok {
+		return ctx, true
+	}
+
+	pinned, _, err := binder.PinStore(ctx, "")
+	if err != nil {
+		if ctx.Err() == nil {
+			log.Warn("could not bind the cache's eviction to this node's store; will retry", "error", err)
+		}
+
+		return ctx, false
+	}
+
+	return pinned, true
 }
 
 // mappingNames are the images of the mappings a report puts in state.

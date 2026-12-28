@@ -1968,11 +1968,17 @@ const halfRemovedBudget = 10 * time.Minute
 // openableRecheck is how long finishHalfRemoved waits before asking `rbd info`
 // again about a cache image it found openable. Each ask is an rbd process, and on
 // the reference deployment on 2026-10-12 a pass asked about each of 1,395 live
-// generations every ninety seconds. An image whose removal is cut short after an
-// openable sighting becomes eligible for its first unopenable sighting this much
-// later, then waits for the pass that reaches it, then for the second sighting
-// halfRemovedRecheck after the first.
-const openableRecheck = halfRemovedRecheck
+// generations every ninety seconds; every fifteen minutes, a pool of 5,000 still
+// cost 9,960 of them in twenty-five (#2709, a throwaway cluster, 2026-12-28).
+//
+// HOURS, SINCE ALMOST NOTHING CUTS A REMOVAL SHORT ANY MORE: cache images are moved
+// to the trash, which finishes its own. An image whose removal is cut short after an
+// openable sighting keeps its space for up to this much longer, then waits for the
+// pass that reaches it, then for the second sighting halfRemovedRecheck after the
+// first. Meanwhile its bytes count toward the pool's fill, so in a pool near its
+// threshold the pressure sweep may take a cache early for them. One not openable when
+// it was last asked about never waits this long.
+const openableRecheck = 6 * time.Hour
 
 // trashHeldRecheck is how long PurgeTrash leaves a trash entry a copy-on-write
 // child held before asking again when this client has removed no cache image
@@ -2814,7 +2820,7 @@ func (c *Client) Evict(ctx context.Context, olderThan time.Duration) error {
 	// otherwise keep a key's fence record, and under a budget of its own; never
 	// after a release that may have left the lock held, which every writer waits on.
 	var fences error
-	if !errors.Is(evicted, errCacheLockMayBeHeld) {
+	if !errors.Is(evicted, ErrCacheLockMayBeHeld) {
 		_, fences = c.CollectFences(ctx)
 	}
 
@@ -2957,7 +2963,7 @@ func (c *Client) EvictUnderPressure(ctx context.Context) (PressureReport, error)
 	c.prunePressureLineage()
 
 	report.Evicted, err = c.evictInRounds(ctx, pressureIdle, pressureSweepBudget, evictPressure, pressureSweepLimit)
-	report.LockInDoubt = errors.Is(err, errCacheLockMayBeHeld)
+	report.LockInDoubt = errors.Is(err, ErrCacheLockMayBeHeld)
 	c.deferPressureTried()
 
 	return report, err
@@ -3196,7 +3202,7 @@ rounds:
 			// so nothing more of the pass runs; the lock's stale age recovers it.
 			if release != nil {
 				stopped = errors.Join(r.stop, fmt.Errorf("ceph: eviction stopped, %w: %w",
-					errCacheLockMayBeHeld, release))
+					ErrCacheLockMayBeHeld, release))
 
 				break rounds
 			}
@@ -3242,9 +3248,9 @@ rounds:
 	return removed, errors.Join(stopped, failures.err())
 }
 
-// errCacheLockMayBeHeld means a release of the cache lock failed, so the lock may
+// ErrCacheLockMayBeHeld means a release of the cache lock failed, so the lock may
 // still be held and nothing more of the pass takes it.
-var errCacheLockMayBeHeld = errors.New("the cache lock may still be held")
+var ErrCacheLockMayBeHeld = errors.New("the cache lock may still be held")
 
 // evictionRound is what one hold of the cache lock did of a round of eviction.
 type evictionRound struct {

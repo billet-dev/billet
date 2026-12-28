@@ -548,6 +548,7 @@ func (l *Listener) exchange(ctx context.Context, advertised int, reconcile bool)
 
 	var (
 		answer  exchanged
+		ended   time.Time
 		polling sync.WaitGroup
 	)
 
@@ -558,7 +559,7 @@ func (l *Listener) exchange(ctx context.Context, advertised int, reconcile bool)
 		defer close(answered)
 
 		answer.msg, answer.err = l.timedPoll(ctx, session, lastMessageID, advertised)
-		answer.at = l.clock()
+		answer.at, ended = l.clock(), time.Now()
 
 		if l.afterPollDated != nil {
 			l.afterPollDated()
@@ -571,6 +572,7 @@ func (l *Listener) exchange(ctx context.Context, advertised int, reconcile bool)
 		select {
 		case <-answered:
 			polling.Wait()
+			l.notePolled(session, ended, answer.err)
 			answer.beside = beside
 			if l.beforeAnswerTaken != nil {
 				l.beforeAnswerTaken()

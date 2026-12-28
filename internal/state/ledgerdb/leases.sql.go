@@ -1311,6 +1311,30 @@ func (q *Queries) ReadLeaseRegistration(ctx context.Context, id string) (ReadLea
 	return i, err
 }
 
+const readLeaseRunnerEnd = `-- name: ReadLeaseRunnerEnd :one
+SELECT CAST(COALESCE(e.cause, '') AS TEXT) AS cause,
+       CAST(COALESCE(e.runner_id, 0) AS BIGINT) AS runner_id,
+       CAST(COALESCE(e.ended_at, '') AS TEXT) AS ended_at
+  FROM leases AS l
+  LEFT JOIN lease_runner_ends AS e ON e.lease_id = l.id
+ WHERE l.id = $1
+`
+
+type ReadLeaseRunnerEndRow struct {
+	Cause    string
+	RunnerID int64
+	EndedAt  string
+}
+
+// The proof that a lease's own runner is over, empty when none was recorded, and no row for a
+// lease the ledger does not hold.
+func (q *Queries) ReadLeaseRunnerEnd(ctx context.Context, leaseID string) (ReadLeaseRunnerEndRow, error) {
+	row := q.db.QueryRowContext(ctx, readLeaseRunnerEnd, leaseID)
+	var i ReadLeaseRunnerEndRow
+	err := row.Scan(&i.Cause, &i.RunnerID, &i.EndedAt)
+	return i, err
+}
+
 const readLeaseScaleSet = `-- name: ReadLeaseScaleSet :one
 SELECT scale_set_id FROM leases WHERE id = $1
 `
@@ -1415,6 +1439,34 @@ func (q *Queries) RecordLeaseProvedHolder(ctx context.Context, arg RecordLeasePr
 		return 0, err
 	}
 	return result.RowsAffected()
+}
+
+const recordLeaseRunnerEnd = `-- name: RecordLeaseRunnerEnd :exec
+INSERT INTO lease_runner_ends (lease_id, cause, runner_id, ended_at)
+SELECT l.id, CAST($1 AS TEXT), CAST($2 AS BIGINT), CAST($3 AS TEXT)
+  FROM leases AS l
+ WHERE l.id = $4
+    ON CONFLICT (lease_id) DO NOTHING
+`
+
+type RecordLeaseRunnerEndParams struct {
+	Cause    string
+	RunnerID int64
+	EndedAt  string
+	LeaseID  string
+}
+
+// Record the proof that a lease's own runner is over (migration 190). WRITTEN ONCE, the first
+// proof standing, and unfenced as MarkLeaseDeregistered is: it is a fact about GitHub, whoever
+// holds the lease. A lease that is gone gets no row.
+func (q *Queries) RecordLeaseRunnerEnd(ctx context.Context, arg RecordLeaseRunnerEndParams) error {
+	_, err := q.db.ExecContext(ctx, recordLeaseRunnerEnd,
+		arg.Cause,
+		arg.RunnerID,
+		arg.EndedAt,
+		arg.LeaseID,
+	)
+	return err
 }
 
 const recordLeaseScaleSet = `-- name: RecordLeaseScaleSet :exec

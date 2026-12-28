@@ -704,32 +704,36 @@ func (c *Client) JITConfig(ctx context.Context, scaleSetID int, runnerName, work
 
 // RemoveRunner removes the exact ephemeral registration before compute teardown.
 // Name is the restart-safe fallback when the numeric id was not yet observed.
-func (c *Client) RemoveRunner(ctx context.Context, runnerID int64, runnerName string) error {
+//
+// IT ANSWERS THE ID GITHUB ACCEPTED THE DELETE OF, and zero when GitHub listed no such runner and
+// so was asked to delete nothing. Both leave no registration behind; only the first is GitHub's
+// word that this runner had no job.
+func (c *Client) RemoveRunner(ctx context.Context, runnerID int64, runnerName string) (int64, error) {
 	if runnerName != "" {
 		runner, err := c.gh.GetRunnerByName(ctx, runnerName)
 		if err != nil {
-			return fmt.Errorf("scaleset: find runner %q before removal: %w", runnerName, c.tokens.named(err))
+			return 0, fmt.Errorf("scaleset: find runner %q before removal: %w", runnerName, c.tokens.named(err))
 		}
 		if runner == nil {
-			return nil
+			return 0, nil
 		}
 		if runnerID != 0 && runnerID != int64(runner.ID) {
-			return fmt.Errorf("scaleset: runner %q now has id %d, not the expected %d; refusing to remove a replacement registration",
+			return 0, fmt.Errorf("scaleset: runner %q now has id %d, not the expected %d; refusing to remove a replacement registration",
 				runnerName, runner.ID, runnerID)
 		}
 		runnerID = int64(runner.ID)
 	}
 	if runnerID == 0 {
-		return errors.New("scaleset: runner removal needs an id or name")
+		return 0, errors.New("scaleset: runner removal needs an id or name")
 	}
 	if err := c.gh.RemoveRunner(ctx, runnerID); err != nil {
 		if errors.Is(err, gh.JobStillRunningError) {
-			return fmt.Errorf("scaleset: remove runner %q (%d): %w: %w", runnerName, runnerID,
+			return 0, fmt.Errorf("scaleset: remove runner %q (%d): %w: %w", runnerName, runnerID,
 				server.ErrRunnerBusy, err)
 		}
-		return fmt.Errorf("scaleset: remove runner %q (%d): %w", runnerName, runnerID, err)
+		return 0, fmt.Errorf("scaleset: remove runner %q (%d): %w", runnerName, runnerID, err)
 	}
-	return nil
+	return runnerID, nil
 }
 
 // RunnerGroup is what the Actions service answered for a group name.

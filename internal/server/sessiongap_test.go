@@ -201,22 +201,22 @@ func (w *gapWorld) InspectRunner(_ context.Context, name string, id int64) (Runn
 
 func (*gapWorld) WithdrawRunner(context.Context, int64) error { return nil }
 
-func (w *gapWorld) RemoveRunner(_ context.Context, _ int64, name string) error {
+func (w *gapWorld) RemoveRunner(_ context.Context, id int64, name string) (int64, error) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
 
 	if w.busy {
 		w.refused++
 
-		return fmt.Errorf("remove %s: %w", name, ErrRunnerBusy)
+		return 0, fmt.Errorf("remove %s: %w", name, ErrRunnerBusy)
 	}
 	if w.unwithdrawn > 0 {
 		w.unwithdrawn--
 
-		return errors.New("HTTP 502")
+		return 0, errors.New("HTTP 502")
 	}
 
-	return nil
+	return id, nil
 }
 
 // Write keeps the server's log.
@@ -1450,7 +1450,8 @@ func TestWhatACloseSaysIsOwed(t *testing.T) {
 			var closed []ClosedSession
 			l := &Listener{tier: "a", gap: r, recoverCause: c.away,
 				gapClosed: func(s ClosedSession) { closed = append(closed, s) }}
-			l.noteClosed(handoffSessionClosed, time.Now())
+			l.polled.until = time.Now()
+			l.noteClosed(handoffSessionClosed)
 
 			if len(closed) != 1 || closed[0].Owed != c.want {
 				t.Errorf("the close said %+v, want one with owed %v", closed, c.want)
@@ -2324,6 +2325,7 @@ func TestTheRecoverysBounds(t *testing.T) {
 		"how long a session is waited for":           {gapOpenPatience, 3 * time.Minute},
 		"how long it gives way":                      {gapGivesWay, 10 * time.Minute},
 		"how long a tier has to answer":              {gapAnswerPatience, 90 * time.Second},
+		"how long GitHub may hold a poll":            {gapPollHeld, 55 * time.Second},
 	} {
 		if c[0] != c[1] {
 			t.Errorf("%s is %s, want %s", name, c[0], c[1])
@@ -2614,7 +2616,8 @@ func TestAStopWhoseCloseFailedHandsOnItsRunners(t *testing.T) {
 
 		l := NewListener(nil, "a", nil)
 		withSessionGapWatch(r, func(c ClosedSession) { got = append(got, c) })(l)
-		l.noteClosed(outcome, time.Now())
+		l.polled.until = time.Now()
+		l.noteClosed(outcome)
 
 		if len(got) != 1 || !slices.Equal(got[0].GivenBack, []string{"ours"}) || got[0].ClosedAt.IsZero() == dated {
 			t.Errorf("a session %s leaves %+v, want its runner named, and dated: %v", outcome, got, dated)
@@ -2622,7 +2625,7 @@ func TestAStopWhoseCloseFailedHandsOnItsRunners(t *testing.T) {
 
 		got = nil
 		l.leadershipLost = func() bool { return true }
-		l.noteClosed(outcome, time.Now())
+		l.noteClosed(outcome)
 		if len(got) != 0 {
 			t.Errorf("a replaced controller left %+v, want nothing", got)
 		}

@@ -46,7 +46,21 @@ type JITSource interface {
 	// while idle before quarantined compute is adopted.
 	RecoverRunner(ctx context.Context, leaseID, tier string, requestID int64,
 		runnerName string) (RunnerRecovery, error)
+	// RunnerEnded says what proved that the runner in an adopted machine is over, and
+	// RunnerEndUnknown for everything else.
+	RunnerEnded(ctx context.Context, leaseID string) (RunnerEnd, error)
 }
+
+// RunnerEnd is what proved a runner over. The zero value is no proof, which keeps its machine.
+type RunnerEnd string
+
+const (
+	RunnerEndUnknown RunnerEnd = ""
+	// RunnerEndCompleted is a completion of GitHub's that named the runner.
+	RunnerEndCompleted RunnerEnd = "completed"
+	// RunnerEndRemoved is a removal of the runner that GitHub accepted.
+	RunnerEndRemoved RunnerEnd = "removed"
+)
 
 // RunnerRecovery is the safe disposition of a quarantined runner registration.
 type RunnerRecovery string
@@ -233,6 +247,10 @@ type Runner struct {
 	// backend calls between reads. Separate from mu, which guards the map itself
 	// for the brief moments it is read or written.
 	tending sync.Mutex
+
+	// overAsksBy is when the present Tend stops asking whether adopted machines' runners are over,
+	// guarded by tending. Zero, as outside one, asks nothing.
+	overAsksBy time.Time
 	// lifecycle serializes a normal completion with an external interruption for
 	// the same instance. Whichever records the outcome first owns it.
 	lifecycle sync.Mutex
@@ -983,6 +1001,12 @@ func (r *Runner) removeRegistration(
 // removal for a superseded process whose lease the ledger has ended, which is
 // what keeps a drain from retrying this forever.
 func (r *Runner) ensureRegistrationRemoved(ctx context.Context, c *custody) error {
+	return r.ensureRegistrationRemovedBy(ctx, c, time.Now().Add(strayCleanupTimeout))
+}
+
+// ensureRegistrationRemovedBy is ensureRegistrationRemoved with the time a durable removal is given
+// up at. It outlives its caller's cancellation, never that time.
+func (r *Runner) ensureRegistrationRemovedBy(ctx context.Context, c *custody, by time.Time) error {
 	if c.registrationRemoved {
 		return nil
 	}
@@ -991,7 +1015,7 @@ func (r *Runner) ensureRegistrationRemoved(ctx context.Context, c *custody) erro
 			return err
 		}
 	} else {
-		cleanupCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), strayCleanupTimeout)
+		cleanupCtx, cancel := context.WithDeadline(context.WithoutCancel(ctx), by)
 		defer cancel()
 		if err := r.jit.EnsureRunnerRemoved(cleanupCtx, c.leaseID); err != nil {
 			return err
@@ -1460,6 +1484,8 @@ func (r *Runner) handleInterruption(ctx context.Context, notice *provider.Interr
 			discard:   true,
 			observed:  true,
 			since:     r.now(),
+			// THE NOTICE NAMED ONE MACHINE, and the teardown looks its compute up by name.
+			endInstance: notice.InstanceID,
 			// The interruption's own reason was just written above.
 			failureReason:   reason,
 			failureRecorded: true,
@@ -1492,6 +1518,7 @@ func (r *Runner) handleInterruption(ctx context.Context, notice *provider.Interr
 			return fmt.Errorf("node: record interruption of held lease %s: %w", entry.leaseID, err)
 		}
 		entry.discard = true
+		entry.endInstance = notice.InstanceID
 		entry.outcome = alloc.PhaseFailed
 		entry.failureReason, entry.failureRecorded = reason, true
 		if entry.phase != "" {

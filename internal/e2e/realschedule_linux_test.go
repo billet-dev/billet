@@ -15,7 +15,6 @@ import (
 	"net/http"
 	"net/url"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"regexp"
 	"strconv"
@@ -699,14 +698,8 @@ func realScheduledRun(t *testing.T, env realWorkspaceHost, rehearse, slots bool)
 			}
 
 			if all {
-				homeCtx, cancelHome := settleContext(t)
-				out, err := exec.CommandContext(homeCtx, "ceph", "--conf", homes.cfg.ConfPath, "--keyring",
-					homes.adminKeyring, "fs", "subvolume", "rm", homes.cfg.FS, provisioner.Name(homeOwner),
-					"--group_name", homes.cfg.Group, "--force").CombinedOutput()
-				cancelHome()
-
-				if err != nil {
-					t.Errorf("cleanup: remove the home: %v: %s", err, bytes.TrimSpace(out))
+				if err := removeRealHome(t, homes, provisioner.Name(homeOwner)); err != nil {
+					t.Errorf("cleanup: %v", err)
 				}
 			} else {
 				t.Errorf("cleanup: the home %s is left: a VMM of its owner is not proved gone, or its key not revoked",

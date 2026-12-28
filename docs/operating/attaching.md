@@ -11,7 +11,7 @@ billet jobs attach <lease>
 billet jobs attach --run <run id> --job <name>
 ```
 
-The job's log names its lease. `debug.hold_on_failure` keeps a failed job's VM for up to an hour to look at; `billet status` lists what is held, and `billet jobs release <lease>` ends a hold.
+The job's log names its lease. `debug.hold_on_failure` keeps a failed job's VM for up to an hour to look at; `billet status` lists what is held, and `billet jobs release <lease>` ends a hold. A failed job's VM can be missed in one rare case: the control plane stops just before it opens the hold, stays down for more than ten minutes, and the node process that launched the VM ends as well. The node may then end that VM, whose job is over, before the control plane opens the hold.
 
 ## As the user who triggered the job
 

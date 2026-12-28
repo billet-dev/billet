@@ -1391,6 +1391,7 @@ func TestADatabaseWrittenByAnEarlierBilletUpgrades(t *testing.T) {
 			`DROP INDEX job_history_started_idx`,
 			`ALTER TABLE job_history DROP COLUMN github_queued_at`,
 			`ALTER TABLE job_history DROP COLUMN github_started_at`,
+			`DROP TABLE lease_runner_ends`,
 			`DROP TABLE usage_confirmed`,
 			`DROP TABLE job_history_trims`,
 			`DROP TABLE idle_missed`,

@@ -2034,6 +2034,22 @@ func TestRunningPhasesAreReachableOnlyThroughLaunching(t *testing.T) {
 	}
 }
 
+// ONE MACHINE A LEASE (#2691): a launch is begun once, from the phase its node was given it in, so
+// no later phase leads back to it.
+func TestALaunchIsBegunOnlyFromAssigned(t *testing.T) {
+	var from []Phase
+
+	for phase, allowed := range validTransitions {
+		if slices.Contains(allowed, PhaseLaunching) {
+			from = append(from, phase)
+		}
+	}
+
+	if !slices.Equal(from, []Phase{PhaseAssigned}) {
+		t.Errorf("launching is reached from %v, want assigned alone", from)
+	}
+}
+
 // Each running phase must reject an unbound lease independently. A single test
 // covering only the launching edge would leave online and busy unguarded, which
 // is the route a legacy row or a deleted node opens.

@@ -40,7 +40,9 @@ type Session interface {
 // A failed removal leaves compute and capacity held so GitHub cannot race a new
 // assignment onto a guest Billet is tearing down.
 type RunnerRegistry interface {
-	RemoveRunner(ctx context.Context, runnerID int64, runnerName string) error
+	// RemoveRunner answers the id GitHub accepted the DELETE of, and zero when it had no such
+	// runner to delete.
+	RemoveRunner(ctx context.Context, runnerID int64, runnerName string) (int64, error)
 }
 
 // ErrRunnerBusy is a RemoveRunner GitHub refused because the runner is running
@@ -251,8 +253,10 @@ type Listener struct {
 
 	// timings is where this listener reports its loop's times. lastAnswered is when
 	// its last poll was answered, on the loop's goroutine alone.
-	timings            *ListenerTimings
-	lastAnswered       time.Time
+	timings      *ListenerTimings
+	lastAnswered time.Time
+	// polled dates a planned stop's close (#2713), on the loop's goroutine alone too.
+	polled             polledAt
 	beforeEscrowRefill func()
 
 	// Guards the escrow below: renewal and the poll loop touch held and running
@@ -827,13 +831,12 @@ func (l *Listener) Run(ctx context.Context) error {
 		// own at once, and nothing is released, as WithRestartHandoff says. The escrow is
 		// reclaimed once it stops being renewed, exactly as after a crash.
 		if l.handingOff {
-			closing := time.Now()
 			session := handoffSessionLeft
 
 			// ONLY A STOP SOMEBODY ASKED FOR closes it: another tier's failure stops this one too.
 			if l.stopAsked == nil || l.stopAsked() {
 				session = l.closeForHandoff(overall)
-				l.noteClosed(session, closing)
+				l.noteClosed(session)
 			}
 
 			l.mu.Lock()

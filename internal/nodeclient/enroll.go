@@ -111,7 +111,8 @@ func FetchCA(ctx context.Context, base, wantFingerprint string) ([]byte, string,
 	}
 
 	client := &http.Client{
-		Timeout: 30 * time.Second,
+		CheckRedirect: noRedirect,
+		Timeout:       30 * time.Second,
 		Transport: &http.Transport{
 			//nolint:gosec // The fingerprint below is the verification; see the doc comment.
 			TLSClientConfig: &tls.Config{InsecureSkipVerify: true, MinVersion: tls.VersionTLS13},
@@ -223,7 +224,8 @@ func ConfirmAuthority(ctx context.Context, base string, caPEM []byte, fingerprin
 	}
 
 	client := &http.Client{
-		Timeout: 30 * time.Second,
+		CheckRedirect: noRedirect,
+		Timeout:       30 * time.Second,
 		Transport: &http.Transport{
 			TLSClientConfig: &tls.Config{RootCAs: pool, MinVersion: tls.VersionTLS13},
 		},
@@ -327,7 +329,8 @@ func EnrollWithIdentity(
 	// authority this is, so every later exchange is an ordinary TLS connection
 	// pinned to it.
 	client := &http.Client{
-		Timeout: 30 * time.Second,
+		CheckRedirect: noRedirect,
+		Timeout:       30 * time.Second,
 		Transport: &http.Transport{
 			TLSClientConfig: &tls.Config{RootCAs: pool, MinVersion: tls.VersionTLS13},
 		},

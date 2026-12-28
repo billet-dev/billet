@@ -108,6 +108,17 @@ type custody struct {
 	// claim that absence was continuous.
 	absentSince time.Time
 
+	// overAskedAt is when the control plane last answered, or failed to, whether this machine's
+	// runner is over, and overInstance the instance it was last said to be over about, empty when the last
+	// answer was anything else. Neither outlives the process, so the two answers that end a machine
+	// are always one process's.
+	overAskedAt  time.Time
+	overInstance string
+	// endInstance is the instance those two answers, or a provider's notice that it will reclaim it,
+	// condemned. The decision is about that machine alone, so one of the same name under another id is
+	// not ended on it.
+	endInstance string
+
 	// asked is true once a teardown has been requested and not confirmed, so the
 	// log line saying so is written once rather than on every tick.
 	//
@@ -559,6 +570,8 @@ func (r *Runner) Tend(ctx context.Context) error {
 
 	var failures []error
 
+	r.overAsksBy = time.Now().Add(runnerAskWait)
+
 	for _, c := range r.custodySnapshot() {
 		if err := r.tendOne(ctx, c); err != nil {
 			failures = append(failures, err)
@@ -675,6 +688,7 @@ func (r *Runner) tendOne(ctx context.Context, c *custody) error {
 			// The lease is gone. Its capacity is already back in the budget, so the
 			// instance is now an orphan whatever it was before.
 			c.discard = true
+			c.endInstance = ""
 		} else {
 			epochCurrent = true
 		}
@@ -806,6 +820,24 @@ func (r *Runner) tendOne(ctx context.Context, c *custody) error {
 	c.absentSince = time.Time{}
 	c.observed = true
 
+	// THE DECISION WAS ABOUT ANOTHER MACHINE. This one is kept and charged, and only two answers of its
+	// own end it. The phase stays a teardown: the ledger may already say so, and takes nothing back.
+	if c.endInstance != "" && inst.ID != c.endInstance {
+		r.log.Warn("the machine this teardown was decided about has been replaced by another of its name; "+
+			"keeping that one until it is decided about itself",
+			"name", c.name, "lease", c.leaseID, "ended", c.endInstance, "instance", inst.ID)
+
+		c.discard, c.registrationRemoved, c.asked = false, false, false
+		c.endInstance, c.overInstance = "", ""
+
+		// NOTHING KNOWN OF THE OTHER IS TRUE OF THIS ONE: a late notice naming that instance must not end
+		// it, and a proof that instance stopped would let a failed destroy of this one read as done.
+		c.instance = inst.ID
+		c.unconfirmed.Store(true)
+
+		return nil
+	}
+
 	// A TERMINAL RECORD IS CAUSAL PROOF. Remote providers can retain an explicit
 	// historical row after execution and billing end even though their absence is
 	// eventually consistent. This is stronger than !Running: a stopped instance
@@ -828,8 +860,34 @@ func (r *Runner) tendOne(ctx context.Context, c *custody) error {
 	// An adopted instance that is still running is left alone. This is the case
 	// destructive recovery got wrong: the runner inside is talking to GitHub on
 	// its own and the job may well succeed.
+	//
+	// UNLESS ITS RUNNER IS PROVED OVER. A completion's destroy is bound to the process that took the
+	// launch, and when that one crashed nothing else ends a guest that does not end itself (#2665).
 	if !c.discard && inst.Running {
-		return nil
+		end := r.runnerOver(ctx, c, inst)
+		if end == RunnerEndUnknown {
+			return nil
+		}
+
+		// WITHDRAWN BEFORE ANYTHING IS DECIDED. GitHub refuses to remove a runner at work, and a refusal,
+		// or no answer, contradicts the two that brought it here: they are asked for again. IN WHAT IS LEFT
+		// OF THE PASS'S TIME TO ASK, since the other teardowns wait behind this too.
+		if err := r.ensureRegistrationRemovedBy(ctx, c, r.overAsksBy); err != nil {
+			c.overInstance = ""
+
+			return fmt.Errorf("node: remove runner said to be over for lease %s; keeping its machine: %w",
+				c.leaseID, err)
+		}
+
+		r.log.Warn("ending a machine whose runner is over: nothing else will end it, and the control "+
+			"plane said so twice",
+			"name", c.name, "lease", c.leaseID, "instance", inst.ID, "why", string(end))
+
+		c.discard = true
+		c.endInstance = inst.ID
+		if c.phase != "" {
+			c.phase = alloc.PhaseTeardown
+		}
 	}
 	if err := r.ensureRegistrationRemoved(ctx, c); err != nil {
 		return fmt.Errorf("node: remove runner held for lease %s before teardown: %w",
@@ -882,6 +940,53 @@ func (r *Runner) tendOne(ctx context.Context, c *custody) error {
 	c.unconfirmed.Store(false)
 	r.cleanupCache(ctx, c.name)
 	return r.finishReleased(ctx, c, "stopped")
+}
+
+const (
+	// runnerAskEvery is how long after one answer about a runner the next is asked for, and so how
+	// far apart the two answers that end a machine are.
+	runnerAskEvery = time.Minute
+	// runnerAskWait bounds the asks of one whole pass, which every other teardown waits behind.
+	runnerAskWait = 20 * time.Second
+)
+
+// runnerOver asks whether an adopted, running machine's runner is over, and answers what proved it
+// once two answers in a row said so of this same instance. A failure, or any other answer, starts
+// the count again.
+func (r *Runner) runnerOver(ctx context.Context, c *custody, inst *provider.Instance) RunnerEnd {
+	if inst.ID == "" || !c.overAskedAt.IsZero() && r.now().Sub(c.overAskedAt) < runnerAskEvery {
+		return RunnerEndUnknown
+	}
+
+	// THE PASS HAS NO TIME LEFT TO ASK IN. It is asked on the next, and nothing is counted.
+	if !time.Now().Before(r.overAsksBy) {
+		return RunnerEndUnknown
+	}
+
+	ask, cancel := context.WithDeadline(ctx, r.overAsksBy)
+	defer cancel()
+
+	end, err := r.jit.RunnerEnded(ask, c.leaseID)
+	before := c.overInstance
+	c.overAskedAt, c.overInstance = r.now(), ""
+
+	if err != nil {
+		r.log.Debug("could not ask whether an adopted machine's runner is over; keeping it",
+			"name", c.name, "lease", c.leaseID, "error", err)
+
+		return RunnerEndUnknown
+	}
+
+	if end == RunnerEndUnknown {
+		return RunnerEndUnknown
+	}
+
+	c.overInstance = inst.ID
+	if before != inst.ID {
+		return RunnerEndUnknown
+	}
+
+	return end
 }
 
 // finishReleased finishes an entry whose compute is proved gone and says so once,
@@ -1169,6 +1274,7 @@ func (r *Runner) releaseRequestLocked(ctx context.Context, requestID int64) erro
 
 	for _, c := range held {
 		c.discard = true
+		c.endInstance = ""
 		if c.phase != "" {
 			c.phase = alloc.PhaseTeardown
 		}

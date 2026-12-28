@@ -259,6 +259,7 @@ func (l *Listener) retireOfflineMembers(ctx context.Context, runners []alloc.Poo
 	delete(w.inspectedAt, candidate.LeaseID)
 
 	candidate.RunnerID = state.ID
+	l.recordRemoved(ctx, candidate.LeaseID, state.ID)
 	w.withdrawn[candidate.LeaseID] = *candidate
 
 	l.retireWithdrawn(ctx, *candidate)
@@ -331,6 +332,7 @@ func (l *Listener) withdrawCancelledRunner(ctx, batch context.Context, member al
 	}
 
 	member.RunnerID = state.ID
+	l.recordRemoved(ctx, member.LeaseID, state.ID)
 	l.offline.withdrawn[member.LeaseID] = member
 
 	l.retireWithdrawn(ctx, member)
