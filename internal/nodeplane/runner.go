@@ -258,6 +258,9 @@ func (r *Runner) Launch(ctx context.Context, lease *alloc.Lease, job dispatch.Jo
 	}
 
 	res, err := r.plane.dispatch(ctx, n, pend)
+	// WHAT NEITHER ITS HOST NOR ITS TIME ENDED says nothing of the host.
+	pend.told(launchUntaken)
+
 	if err != nil {
 		return err
 	}
@@ -1019,6 +1022,10 @@ func (p *Plane) queueLocked(ctx context.Context, n *node, pend *pending) error {
 
 	n.queue = append(n.queue, pend)
 
+	if pend.cmd.Kind == nodeapi.CommandLaunch && pend.cmd.Tier != nil {
+		pend.answered = p.launchSent(pend.cmd.Tier.Label, n.name)
+	}
+
 	// Non-blocking, because the channel is a signal rather than a queue: a node
 	// already awake will drain everything, and one that is not will find the work
 	// on its next poll.
@@ -1044,6 +1051,8 @@ func (p *Plane) waitDispatched(
 	case <-ctx.Done():
 		return p.settle(n, pend, ctx.Err())
 	case <-timer.C:
+		pend.timedOut = true
+
 		return p.settle(n, pend,
 			fmt.Errorf("node %s did not answer within %s", n.name, p.commandTimeout))
 	}
@@ -1071,6 +1080,12 @@ func (p *Plane) settle(n *node, pend *pending, cause error) (nodeapi.CommandResu
 	case res := <-pend.done:
 		return res, nil
 	default:
+	}
+
+	// SAID BEFORE THE LOCK IS LET GO, so the host's late answer is the later word. One left
+	// untaken for its whole time is silence too: a host that has stopped takes no command.
+	if pend.timedOut {
+		pend.told(launchSilent)
 	}
 
 	return nodeapi.CommandResult{}, p.abandonLocked(n, pend, cause)

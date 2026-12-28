@@ -439,3 +439,50 @@ func TestAnAnswerTakenLateKeepsItsPollsDate(t *testing.T) {
 		t.Errorf("an answer taken an hour after its poll returned was dated %v, want %v", dated, returned)
 	}
 }
+
+// A DELIVERY WITH NO STATISTICS leaves a count that no empty answer after it dates: what it
+// says was counted before the work that was delivered.
+func TestADeliveryWithoutStatisticsLeavesItsCountUndated(t *testing.T) {
+	t.Parallel()
+
+	a, label, published, _ := workTier(t)
+
+	ctx, cancel := context.WithTimeout(t.Context(), 20*time.Second)
+	defer cancel()
+
+	var (
+		polls         atomic.Int32
+		before, after alloc.ListenerCapacity
+	)
+
+	session := &fakeSession{stats: &Statistics{}, onPoll: func(int) {
+		if polls.Add(1) >= 7 {
+			cancel()
+		}
+	}, onGet: func() (*Message, error) {
+		switch polls.Load() {
+		case 3:
+			before = published()
+
+			return &Message{MessageID: 1}, nil
+		case 6:
+			after = published()
+		}
+
+		return nil, ErrNoMessage
+	}}
+
+	l := NewListener(a, label, session, WithLogger(slog.New(slog.DiscardHandler)),
+		WithRunner(&fakeRunner{}), WithDrainGrace(notDrainingHere), stopsWithoutWaiting())
+	if err := l.Run(ctx); err != nil && !errors.Is(err, context.Canceled) {
+		t.Fatalf("Run: %v", err)
+	}
+
+	if before.Unstarted == nil || before.CountedAt == "" {
+		t.Errorf("before the delivery the count is %+v, want it dated", before)
+	}
+
+	if after.Unstarted == nil || after.CountedAt != "" || after.AnsweredAt <= before.AnsweredAt {
+		t.Errorf("after it the count is %+v, want one counted again, answered since and undated", after)
+	}
+}

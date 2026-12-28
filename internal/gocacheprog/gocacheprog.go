@@ -226,6 +226,18 @@ type helper struct {
 	logMu  sync.Mutex
 }
 
+// nodeTransport asks the node with NO PROXY, whatever the job's environment names (#2686):
+// a guest reaches its node directly, most often at an address of its own over plain HTTP,
+// where a proxy could not reach it and would read the job's cache token.
+var nodeTransport = directTransport()
+
+func directTransport() *http.Transport {
+	t := httptransport.Shared().Clone()
+	t.Proxy = nil
+
+	return t
+}
+
 func newHelper(cfg Config) (*helper, error) {
 	if cfg.Dir == "" {
 		return nil, errors.New("gocacheprog: no cache directory")
@@ -234,7 +246,7 @@ func newHelper(cfg Config) (*helper, error) {
 		return nil, fmt.Errorf("gocacheprog: prepare %s: %w", cfg.Dir, err)
 	}
 	if cfg.Client == nil {
-		cfg.Client = &http.Client{Transport: httptransport.Shared(), Timeout: 2 * time.Minute}
+		cfg.Client = &http.Client{Transport: nodeTransport, Timeout: 2 * time.Minute}
 	}
 	if cfg.Log == nil {
 		cfg.Log = io.Discard
