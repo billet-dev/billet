@@ -212,6 +212,10 @@ func (c *Client) collectFenceBatch(ctx context.Context) (int, bool, error) {
 		highest = max(highest, r.fence)
 	}
 
+	if lastWrites(ctx) {
+		return 0, true, nil
+	}
+
 	if highest > counter {
 		if err := c.metaSet(ctx, c.cacheIndex(), fenceCounterKey, strconv.FormatUint(highest, 10)); err != nil {
 			return 0, false, err
@@ -222,9 +226,9 @@ func (c *Client) collectFenceBatch(ctx context.Context) (int, bool, error) {
 
 	for _, r := range collectable {
 		// BEFORE EACH REMOVAL, so one slow command cannot carry a batch past what a
-		// waiting writer is willing to wait; and never before the first, or an index slow
+		// waiting writer is willing to wait; and that never before the first, or an index slow
 		// to read would have every batch collect nothing.
-		if removed > 0 && (c.upkeepHeldEnough(held) || lastWrites(ctx)) {
+		if removed > 0 && c.upkeepHeldEnough(held) || lastWrites(ctx) {
 			return removed, true, nil
 		}
 

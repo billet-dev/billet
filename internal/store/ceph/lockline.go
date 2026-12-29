@@ -112,6 +112,14 @@ func (l *lockLine) took(turn *lockTurn) {
 	l.wake()
 }
 
+// passed records that this process had the lock and gave it back unused.
+func (l *lockLine) passed() {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+
+	l.taken++
+}
+
 // takes is how many times this process has had the lock.
 func (l *lockLine) takes() uint64 {
 	l.mu.Lock()

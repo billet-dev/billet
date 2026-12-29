@@ -320,11 +320,6 @@ func (c *Client) takeLock(
 ) (*PublishLock, error) {
 	uncertain := false
 	lock, err := c.takeLockAttempt(ctx, image, cookie, now, staleAfter, &uncertain)
-	// ONE THAT ANSWERED ONLY AFTER ITS CALLER'S END IS GIVEN BACK (rbdWrite lets it finish): nobody
-	// waits for it any more, and work begun under it would run past the time it was given.
-	if ended := deadline.Passed(ctx, time.Now()); lock != nil && ended != nil {
-		lock, err = nil, lock.releaseCanceledAcquisition(ctx, ended, errAnsweredLate, &uncertain)
-	}
 	if lock == nil && uncertain {
 		c.abandon(image, cookie)
 
@@ -391,7 +386,23 @@ func uncertainAdd(err error) bool {
 	return err != nil && !exitedWith(err, 16) && !exitedWith(err, 2) && !errors.Is(err, ErrNotStarted)
 }
 
+// takeLockAttempt is one attempt at the lock, uncertain where Ceph may hold it though this answers
+// none.
+//
+// ONE THAT ANSWERED ONLY AFTER ITS CALLER'S END IS GIVEN BACK (rbdWrite lets it finish): nobody
+// waits for it any more, and work begun under it would run past the time it was given.
 func (c *Client) takeLockAttempt(
+	ctx context.Context, image, cookie string, now time.Time, staleAfter time.Duration, uncertain *bool,
+) (*PublishLock, error) {
+	lock, err := c.askForLock(ctx, image, cookie, now, staleAfter, uncertain)
+	if ended := deadline.Passed(ctx, time.Now()); lock != nil && ended != nil {
+		return nil, lock.releaseCanceledAcquisition(ctx, ended, errAnsweredLate, uncertain)
+	}
+
+	return lock, err
+}
+
+func (c *Client) askForLock(
 	ctx context.Context,
 	image, cookie string,
 	now time.Time,
@@ -664,14 +675,23 @@ func (c *Client) heldLockAfterAdd(
 // releaseCanceledAcquisition gives back an ambiguously acknowledged lock when
 // its caller can no longer accept custody of it.
 //
-// ONE IT PROVED GONE IS NOT UNCERTAIN ANY MORE; one it could not release still is.
+// ONE IT PROVED GONE IS NOT UNCERTAIN ANY MORE; one it could not release still is. Asked as often as
+// its holder would ask: once for the cache index, which a stop waits on, and as releaseGoldenLock
+// does for any other, whose stale bound is an hour or more.
 func (l *PublishLock) releaseCanceledAcquisition(
 	ctx context.Context, ended, addErr error, uncertain *bool,
 ) error {
-	releaseCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), l.client.wait)
-	defer cancel()
+	release := l.client.releaseGoldenLock
+	if l.image == l.client.cacheIndex() {
+		release = func(ctx context.Context, l *PublishLock) error {
+			ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), l.client.wait)
+			defer cancel()
 
-	released := l.Release(releaseCtx)
+			return l.Release(ctx)
+		}
+	}
+
+	released := release(ctx, l)
 	*uncertain = released != nil
 
 	return errors.Join(

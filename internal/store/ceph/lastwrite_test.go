@@ -114,6 +114,8 @@ func TestAWriteThatDoesNotAnswerEnds(t *testing.T) {
 		}
 
 		stop := make(chan struct{})
+		c = cacheClient(t, f)
+		c.run = takingTime(f, time.Hour, func(string) {})
 		WithStop(stop)(c)
 		time.AfterFunc(3*time.Second, func() { close(stop) })
 		ctx, cancel = context.WithTimeout(t.Context(), time.Second)
@@ -178,7 +180,7 @@ func TestAPassNearlyOverBeginsNoWrite(t *testing.T) {
 func TestASweepStoppedByItsTimeIsGoneOnWith(t *testing.T) {
 	t.Parallel()
 	synctest.Test(t, func(t *testing.T) {
-		_, clients, taken := siteOf(t, 1, 60, time.Second, time.Millisecond)
+		f, clients, taken := siteOf(t, 1, 60, time.Second, time.Millisecond)
 
 		ctx, end := context.WithTimeout(t.Context(), lastWriteMargin+10*time.Second)
 		defer end()
@@ -189,8 +191,49 @@ func TestASweepStoppedByItsTimeIsGoneOnWith(t *testing.T) {
 		if n := taken(0); n == 0 || n == 60 {
 			t.Errorf("the sweep removed %d of 60, want some", n)
 		}
-		if at := clients[0].evictionCursor(evictSuperseded); at == nil || *at == "" {
-			t.Error("the sweep kept no place to go on from")
+		last := ""
+		for _, call := range f.calls {
+			if i := slices.IndexFunc(call, func(arg string) bool { return strings.HasPrefix(arg, "billet-cache/cache-g-") }); i >= 0 && removesGeneration(call) {
+				last = strings.TrimPrefix(call[i], "billet-cache/")
+			}
+		}
+		if at := clients[0].evictionCursor(evictSuperseded); *at != last || last == "" {
+			t.Errorf("the next sweep goes on after %q, want the last one judged, %q", *at, last)
+		}
+	})
+	synctest.Test(t, func(t *testing.T) {
+		_, clients, _ := siteOf(t, 1, 5, 20*time.Second, time.Millisecond)
+
+		ctx, end := context.WithTimeout(t.Context(), lastWriteMargin+10*time.Second)
+		defer end()
+		err := clients[0].EvictSuperseded(ctx)
+		if !errors.Is(err, context.DeadlineExceeded) || *clients[0].evictionCursor(evictSuperseded) == "" {
+			t.Errorf("a sweep whose time ran out in a removal answered %v and goes on after %q",
+				err, *clients[0].evictionCursor(evictSuperseded))
+		}
+	})
+}
+
+// A GOLDEN'S LOCK ANSWERED TOO LATE IS GIVEN BACK AS ITS HOLDER WOULD, asked again where a release
+// failed: one left behind holds every other node up until its stale bound.
+func TestAGoldenLockAnsweredLateIsGivenBack(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		f := newCacheFake()
+		f.lockRemoveErrOn, f.lockRemoveErr = 1, errors.New("no answer")
+		c := cacheClient(t, f)
+		c.run = takingTime(f, 40*time.Millisecond, func(write string) { t.Errorf("it killed %q", write) })
+		c.lockImages.Store(c.cfg.CachePool+"/"+goldenShareLockName, struct{}{})
+
+		ctx, end := context.WithTimeout(t.Context(), 20*time.Millisecond)
+		defer end()
+		lock, err := c.takeShareLock(ctx)
+		if lock != nil || !errors.Is(err, context.DeadlineExceeded) || errors.Is(err, errLockUndecided) {
+			t.Errorf("takeShareLock = %v, %v, want its time's end", lock, err)
+		}
+		if f.lockAdds != 1 || f.lockRemoves != 2 || f.lockCookie != "" {
+			t.Errorf("%d requests and %d releases left the lock held by %q, want 1, 2 and nobody",
+				f.lockAdds, f.lockRemoves, f.lockCookie)
 		}
 	})
 }

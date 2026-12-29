@@ -373,6 +373,9 @@ func (c *Client) withCacheLockReleased(
 		if err == nil {
 			break
 		}
+		if errors.Is(err, errAnsweredLate) {
+			c.lockLine.passed()
+		}
 		// AS A FAILED RELEASE IS: whoever would go on beside a lock that may be held must know.
 		if errors.Is(err, errLockUndecided) {
 			err = fmt.Errorf("%w: %w", ErrCacheLockMayBeHeld, err)
@@ -3245,7 +3248,11 @@ rounds:
 			endTake()
 			if taken == nil {
 				holds++
-			} else {
+			}
+			// WHEREVER THE PASS ENDS, its own time in the middle of a removal included, the next begins
+			// after what this one last judged, never after a place in a hold's list, which begins again
+			// at generations it only passes over.
+			if taken != nil || r.stop != nil {
 				c.resumeEvictionAfter(mode, lap.last)
 			}
 			if pastGrace < 0 && r.counted {
@@ -3710,11 +3717,6 @@ func (c *Client) evictGenerations(
 			return nil
 		}
 
-		// WHEREVER THE BUDGET ENDS, the index's own records included; and after what the
-		// round last judged, never after a place in this hold's list, which begins again at
-		// generations it only passes over.
-		c.resumeEvictionAfter(mode, lap.last)
-
 		return budgetSpentError(fmt.Sprintf("ceph: the cache lock was held %s in all, over %d short hold(s), so %s "+
 			"wait for the next eviction pass", held.Round(time.Second), lap.holds, what))
 	}
@@ -4102,8 +4104,6 @@ func (c *Client) evictGenerations(
 			// over by the next pass, which reaches it again when its order comes round, so
 			// a judgement slow every time cannot hold back every generation behind it.
 			if err := overBudget(fmt.Sprintf("%d generation(s) after %s", len(order)-i-1, name)); err != nil {
-				c.resumeEvictionAfter(mode, name)
-
 				return done(err)
 			}
 
