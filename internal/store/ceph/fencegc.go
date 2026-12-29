@@ -107,7 +107,7 @@ func (c *Client) collectFences(ctx context.Context, budget time.Duration) (int, 
 	started := c.now()
 	removed := 0
 
-	for c.now().Sub(started) < budget {
+	for c.now().Sub(started) < budget && !lastWrites(ctx) {
 		var (
 			batch int
 			more  bool
@@ -224,7 +224,7 @@ func (c *Client) collectFenceBatch(ctx context.Context) (int, bool, error) {
 		// BEFORE EACH REMOVAL, so one slow command cannot carry a batch past what a
 		// waiting writer is willing to wait; and never before the first, or an index slow
 		// to read would have every batch collect nothing.
-		if removed > 0 && c.upkeepHeldEnough(held) {
+		if removed > 0 && (c.upkeepHeldEnough(held) || lastWrites(ctx)) {
 			return removed, true, nil
 		}
 

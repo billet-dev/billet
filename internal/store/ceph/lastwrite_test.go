@@ -3,6 +3,7 @@ package ceph
 import (
 	"context"
 	"errors"
+	"fmt"
 	"slices"
 	"strings"
 	"testing"
@@ -16,7 +17,7 @@ func takingTime(f *cacheFake, takes time.Duration, killed func(string)) runner {
 	return func(ctx context.Context, bin string, args []string) ([]byte, error) {
 		// rbd is never started for a caller done already.
 		if err := ctx.Err(); err != nil {
-			return nil, err
+			return nil, fmt.Errorf("%w: %w", ErrNotStarted, err)
 		}
 
 		select {
@@ -60,6 +61,9 @@ func TestNoWriteIsKilledWithItsCaller(t *testing.T) {
 
 					ctx, end := ends(t.Context(), after)
 					err := c.withCacheLock(upkeepFor(ctx, "a test"), time.Now(), func(time.Time) error {
+						if err := ctx.Err(); err != nil {
+							t.Errorf("stopped after %s, its work began after its end: %v", after, err)
+						}
 						if err := c.metaSet(ctx, c.cacheIndex(), "k", "v"); err != nil {
 							return err
 						}
@@ -67,6 +71,9 @@ func TestNoWriteIsKilledWithItsCaller(t *testing.T) {
 						return c.metaRemove(ctx, c.cacheIndex(), "k")
 					})
 					end()
+					if f.lockCookie != "" {
+						t.Errorf("stopped after %s, it left the lock held (%v)", after, err)
+					}
 					if err == nil {
 						finished++
 					} else {
@@ -81,8 +88,8 @@ func TestNoWriteIsKilledWithItsCaller(t *testing.T) {
 	}
 }
 
-// A STOP WAITS cancelledWriteGrace FOR A WRITE THAT DOES NOT ANSWER, and one whose caller's time ran
-// out has a write's own bound.
+// A STOP WAITS cancelledWriteGrace FOR A WRITE THAT DOES NOT ANSWER, also one whose caller's time had
+// run out before it, which has a write's own bound while nothing stops.
 func TestAWriteThatDoesNotAnswerEnds(t *testing.T) {
 	t.Parallel()
 	synctest.Test(t, func(t *testing.T) {
@@ -104,6 +111,17 @@ func TestAWriteThatDoesNotAnswerEnds(t *testing.T) {
 		err = c.metaSet(ctx, c.cacheIndex(), "k", "v")
 		if took := time.Since(began); !errors.Is(err, context.DeadlineExceeded) || took != c.wait {
 			t.Errorf("a write out of time ended after %s with %v, want %s", took, err, c.wait)
+		}
+
+		stop := make(chan struct{})
+		WithStop(stop)(c)
+		time.AfterFunc(3*time.Second, func() { close(stop) })
+		ctx, cancel = context.WithTimeout(t.Context(), time.Second)
+		defer cancel()
+		began = time.Now()
+		err = c.metaSet(ctx, c.cacheIndex(), "k", "v")
+		if took := time.Since(began); err == nil || took != 3*time.Second+cancelledWriteGrace {
+			t.Errorf("a write out of time ended after %s with %v, want %s past the stop", took, err, cancelledWriteGrace)
 		}
 	})
 }
@@ -145,10 +163,53 @@ func TestAPassNearlyOverBeginsNoWrite(t *testing.T) {
 				ctx, end := context.WithTimeout(t.Context(), tc.left)
 				defer end()
 				err := clients[0].EvictSuperseded(ctx)
+				if spent, stopped := errors.AsType[budgetSpentError](err); stopped == tc.want || stopped && spent == "" || ctx.Err() != nil {
+					t.Errorf("the sweep answered %v, stopped for its time: %t (%v)", err, stopped, ctx.Err())
+				}
 				if took := taken(0) > 0; took != tc.want {
 					t.Errorf("the sweep removed something: %t, want %t (%v, %d calls)", took, tc.want, err, len(f.calls))
 				}
 			})
 		})
+	}
+}
+
+// A SWEEP STOPPED BY ITS TIME IS GONE ON WITH where it stopped, and says so as one out of budget does.
+func TestASweepStoppedByItsTimeIsGoneOnWith(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		_, clients, taken := siteOf(t, 1, 60, time.Second, time.Millisecond)
+
+		ctx, end := context.WithTimeout(t.Context(), lastWriteMargin+10*time.Second)
+		defer end()
+		err := clients[0].EvictSuperseded(ctx)
+		if spent, stopped := errors.AsType[budgetSpentError](err); !stopped || spent == "" || ctx.Err() != nil {
+			t.Errorf("the sweep answered %v (%v), want one stopped with its time not up", err, ctx.Err())
+		}
+		if n := taken(0); n == 0 || n == 60 {
+			t.Errorf("the sweep removed %d of 60, want some", n)
+		}
+		if at := clients[0].evictionCursor(evictSuperseded); at == nil || *at == "" {
+			t.Error("the sweep kept no place to go on from")
+		}
+	})
+}
+
+// A LOCK REQUEST NEVER SENT IS NEVER IN DOUBT: nothing is asked of the store about it.
+func TestALockRequestNeverSentIsNotInDoubt(t *testing.T) {
+	t.Parallel()
+
+	f := newCacheFake()
+	c := cacheClient(t, f)
+	c.run = takingTime(f, 0, func(string) {})
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+
+	_, err := c.takeLock(ctx, c.cacheIndex(), "billet-import-host-1-aaaaaaaaaaaaaaaa-1", time.Now(), CacheLockStaleAfter)
+	if !errors.Is(err, ErrNotStarted) || !errors.Is(err, context.Canceled) || errors.Is(err, errLockUndecided) {
+		t.Errorf("takeLock = %v, want one never started", err)
+	}
+	if f.ranWith("lock", "ls") {
+		t.Error("it asked who holds a lock it never asked for")
 	}
 }

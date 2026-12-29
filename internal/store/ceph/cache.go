@@ -3705,7 +3705,8 @@ func (c *Client) evictGenerations(
 	started := c.now()
 	overBudget := func(what string) error {
 		held := lap.spent + c.now().Sub(started)
-		if held < lap.budget {
+		// SO DOES A PASS WHOSE OWN TIME IS NEARLY UP: a removal goes on past it once begun (rbdWrite).
+		if held < lap.budget && !lastWrites(ctx) {
 			return nil
 		}
 
@@ -4049,10 +4050,6 @@ func (c *Client) evictGenerations(
 		// WHY THE PASS STOPPED is never one of the failures the cap counts away.
 		if err := ctx.Err(); err != nil {
 			return done(err)
-		}
-
-		if lastWrites(ctx) {
-			return done(context.DeadlineExceeded)
 		}
 
 		if lap.tried[name] {

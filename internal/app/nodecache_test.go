@@ -798,3 +798,30 @@ func TestTheNodeRunsItsStoreGuardAndResendsAtRegistration(t *testing.T) {
 		}
 	}
 }
+
+// EVERY CEPH CLIENT A NODE RUNS ON HEARS ITS STOP, or a write that outlived its pass's time would
+// hold the stop up to the write's own bound (ceph.WithStop).
+func TestANodesCephClientsHearItsStop(t *testing.T) {
+	t.Parallel()
+
+	for _, build := range []struct {
+		file, function string
+		clients        int
+	}{{"nodecache.go", "nodeCacheStore", 1}, {"rootpool.go", "nodeProvider", 2}} {
+		told := 0
+		ast.Inspect(nodeFunc(t, build.file, build.function), func(inner ast.Node) bool {
+			call, ok := inner.(*ast.CallExpr)
+			if !ok || !namesSelector(call.Fun, "ceph", "WithStop") || len(call.Args) != 1 {
+				return true
+			}
+			if done, ok := call.Args[0].(*ast.CallExpr); ok && namesSelector(done.Fun, "ctx", "Done") {
+				told++
+			}
+
+			return true
+		})
+		if told != build.clients {
+			t.Errorf("%s tells %d ceph clients of the node's stop, want %d", build.function, told, build.clients)
+		}
+	}
+}

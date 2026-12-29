@@ -79,7 +79,7 @@ func nodeProvider(
 
 	if cfg.Node.Provider != config.ProviderFirecracker || cfg.Node.Firecracker == nil ||
 		cfg.Node.Firecracker.RootPool == nil {
-		prov, err := NewProvider(cfg, deployment)
+		prov, err := NewProvider(cfg, deployment, ceph.WithStop(ctx.Done()))
 		if err != nil {
 			return nil, err
 		}
@@ -105,7 +105,8 @@ func nodeProvider(
 			"images in the site's cluster")
 	}
 
-	store, err := ceph.New(*cfg.Node.Ceph, RootDiskStoreOptions(cfg, deployment)...)
+	store, err := ceph.New(*cfg.Node.Ceph,
+		append(RootDiskStoreOptions(cfg, deployment), ceph.WithStop(ctx.Done()))...)
 	if err != nil {
 		return nil, err
 	}

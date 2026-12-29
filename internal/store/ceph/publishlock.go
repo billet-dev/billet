@@ -12,6 +12,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/billet-dev/billet/internal/deadline"
 )
 
 // LockImageName is the dedicated image the publish lock is taken on.
@@ -68,6 +70,9 @@ var errLockContended = errors.New("ceph: advisory lock is contended")
 
 // errLockUndecided is an attempt that ended not knowing whether Ceph holds the lock under its cookie.
 var errLockUndecided = errors.New("ceph: the lock may have been taken and left held")
+
+// errAnsweredLate is a `lock add` that took the lock after its caller had stopped waiting for it.
+var errAnsweredLate = errors.New("ceph: the lock was taken only after its caller's time")
 
 // errLockNotHeld is a release that found its cookie no longer holding the lock.
 var errLockNotHeld = errors.New("the lock is no longer held by this cookie")
@@ -315,6 +320,11 @@ func (c *Client) takeLock(
 ) (*PublishLock, error) {
 	uncertain := false
 	lock, err := c.takeLockAttempt(ctx, image, cookie, now, staleAfter, &uncertain)
+	// ONE THAT ANSWERED ONLY AFTER ITS CALLER'S END IS GIVEN BACK (rbdWrite lets it finish): nobody
+	// waits for it any more, and work begun under it would run past the time it was given.
+	if ended := deadline.Passed(ctx, time.Now()); lock != nil && ended != nil {
+		lock, err = nil, lock.releaseCanceledAcquisition(ctx, ended, errAnsweredLate, &uncertain)
+	}
 	if lock == nil && uncertain {
 		c.abandon(image, cookie)
 
@@ -375,10 +385,10 @@ func (c *Client) removeAbandoned(ctx context.Context, image string, holder lockE
 }
 
 // uncertainAdd says a `lock add` failed without proving the lock was not taken:
-// exit 16 is another holder and exit 2 an absent image, and anything else may
-// have committed.
+// exit 16 is another holder and exit 2 an absent image, one that never started sent
+// nothing, and anything else may have committed.
 func uncertainAdd(err error) bool {
-	return err != nil && !exitedWith(err, 16) && !exitedWith(err, 2)
+	return err != nil && !exitedWith(err, 16) && !exitedWith(err, 2) && !errors.Is(err, ErrNotStarted)
 }
 
 func (c *Client) takeLockAttempt(
@@ -429,6 +439,10 @@ func (c *Client) takeLockAttempt(
 		return lock, nil
 	}
 
+	if errors.Is(addErr, ErrNotStarted) {
+		return nil, fmt.Errorf("ceph: could not take the advisory lock on %s: %w", image, addErr)
+	}
+
 	// SOMEBODY HOLDS IT. Whether that is a live build or a corpse is the only
 	// question left, and it is answered from the cookie rather than from anything
 	// about the process, because there is nothing here that can see the process.
@@ -446,8 +460,8 @@ func (c *Client) takeLockAttempt(
 
 	if found && holder.ID == cookie {
 		lock := &PublishLock{client: c, cookie: cookie, image: image, store: c.boundStore(ctx)}
-		if err := lock.releaseCanceledAcquisition(ctx, addErr, uncertain); err != nil {
-			return nil, err
+		if ended := deadline.Passed(ctx, time.Now()); ended != nil {
+			return nil, lock.releaseCanceledAcquisition(ctx, ended, addErr, uncertain)
 		}
 		lock.beat(ctx)
 
@@ -569,6 +583,10 @@ observing:
 
 	if addErr := c.rbdWrite(ctx, "lock", "add", image, cookie); addErr != nil {
 		*uncertain = uncertainAdd(addErr)
+		if errors.Is(addErr, ErrNotStarted) {
+			return nil, fmt.Errorf("ceph: %s was broken after %s but could not then be taken: %w",
+				image, age.Round(time.Second), addErr)
+		}
 		replacement, replacementAge, replacementAgeKnown, replacementFound, readErr :=
 			c.heldLockAfterAdd(ctx, image, now, addErr)
 		if readErr != nil {
@@ -583,8 +601,8 @@ observing:
 		ownsLock := replacementFound && replacement.ID == cookie
 		if ownsLock {
 			lock := &PublishLock{client: c, cookie: cookie, image: image, store: c.boundStore(ctx)}
-			if err := lock.releaseCanceledAcquisition(ctx, addErr, uncertain); err != nil {
-				return nil, err
+			if ended := deadline.Passed(ctx, time.Now()); ended != nil {
+				return nil, lock.releaseCanceledAcquisition(ctx, ended, addErr, uncertain)
 			}
 		}
 		if !ownsLock {
@@ -647,11 +665,9 @@ func (c *Client) heldLockAfterAdd(
 // its caller can no longer accept custody of it.
 //
 // ONE IT PROVED GONE IS NOT UNCERTAIN ANY MORE; one it could not release still is.
-func (l *PublishLock) releaseCanceledAcquisition(ctx context.Context, addErr error, uncertain *bool) error {
-	if ctx.Err() == nil {
-		return nil
-	}
-
+func (l *PublishLock) releaseCanceledAcquisition(
+	ctx context.Context, ended, addErr error, uncertain *bool,
+) error {
 	releaseCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), l.client.wait)
 	defer cancel()
 
@@ -661,7 +677,7 @@ func (l *PublishLock) releaseCanceledAcquisition(ctx context.Context, addErr err
 	return errors.Join(
 		fmt.Errorf("ceph: the advisory lock on %s may have been taken before the response failed: %w",
 			l.image, addErr),
-		fmt.Errorf("ceph: its caller can no longer accept custody: %w", ctx.Err()),
+		fmt.Errorf("ceph: its caller can no longer accept custody: %w", ended),
 		released,
 	)
 }

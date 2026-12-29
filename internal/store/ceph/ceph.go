@@ -30,6 +30,7 @@ import (
 	"time"
 
 	"github.com/billet-dev/billet/internal/config"
+	"github.com/billet-dev/billet/internal/deadline"
 	"github.com/billet-dev/billet/internal/store/blockfs"
 )
 
@@ -94,6 +95,8 @@ type Client struct {
 	ceph       string
 	run        runner
 	wait       time.Duration
+	// stop is closed once this process is stopping, nil for never (WithStop).
+	stop <-chan struct{}
 	// cacheLockRetry overrides the cache-index contention retry delay. Zero means
 	// the production delay; only a test sets it, for the reason withRunner exists.
 	cacheLockRetry time.Duration
@@ -403,6 +406,12 @@ func WithClaimOwner(owner string) Option {
 // (#1518), for a client with no map or claim owner to say it; an operator's command is one.
 func WithDeployment(deployment string) Option {
 	return func(c *Client) { c.deployment = strings.TrimSpace(deployment) }
+}
+
+// WithStop tells the client when its process is stopping, which a write that outlived its caller's
+// time would otherwise not hear of (rbdWrite).
+func WithStop(stop <-chan struct{}) Option {
+	return func(c *Client) { c.stop = stop }
 }
 
 // WithTimeout bounds one invocation.
@@ -1072,7 +1081,8 @@ func (c *Client) rbdOutputWithin(ctx context.Context, wait time.Duration, asJSON
 	return c.exec(ctx, c.bin, append(args, command...))
 }
 
-// cancelledWriteGrace is how long a write in flight goes on once its caller was cancelled, and
+// cancelledWriteGrace is how long a write in flight goes on once its caller was cancelled or, its
+// caller's time having run out, this process is stopping (WithStop), and
 // lastWriteMargin what a pass must have left of its time to begin another.
 //
 // A STOP WAITS NO LONGER THAN THIS FOR IT: a write takes some 40 ms, and one killed instead has
@@ -1084,7 +1094,8 @@ const (
 
 // rbdWrite is rbdCmd for a write to an image others write to at the same time, the cache index
 // above all: one already sent goes on to its own bound when its caller's time runs out, and for
-// cancelledWriteGrace when its caller is cancelled. One whose caller is done already never starts.
+// cancelledWriteGrace at most when its caller is cancelled or this process stops after that. One
+// whose caller is done already never starts.
 //
 // A KILLED WRITE HOLDS UP EVERYBODY'S NEXT ONES. rbd registers as a watcher of an image it opens to
 // write and a killed one never takes that back, so until Ceph forgets it 30 s later each command
@@ -1092,10 +1103,8 @@ const (
 // `lock rm` 4 to 5 s and an `image-meta set` up to 10 s (2026-12-29, Ceph 20.2.0). One pass whose
 // time ran out in a write so had a lock held for 10.5 s with a job waiting (#2736).
 func (c *Client) rbdWrite(ctx context.Context, command ...string) error {
-	if ctx.Err() != nil {
-		_, err := c.rbdCmd(ctx, false, command...)
-
-		return err
+	if err := deadline.Passed(ctx, time.Now()); err != nil {
+		return fmt.Errorf("%w: %w", ErrNotStarted, err)
 	}
 
 	writing, end := context.WithCancel(context.WithoutCancel(ctx))
@@ -1103,7 +1112,11 @@ func (c *Client) rbdWrite(ctx context.Context, command ...string) error {
 
 	stop := context.AfterFunc(ctx, func() {
 		if !errors.Is(ctx.Err(), context.Canceled) {
-			return
+			select {
+			case <-c.stop:
+			case <-writing.Done():
+				return
+			}
 		}
 
 		grace := time.NewTimer(cancelledWriteGrace)

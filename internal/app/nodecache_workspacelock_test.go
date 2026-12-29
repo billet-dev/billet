@@ -38,7 +38,7 @@ func TestEveryNodeCephClientPurgesUnderTheCheckoutsLock(t *testing.T) {
 
 	for file, want := range map[string]string{
 		"node.go":      "ceph.New(*cfg.Node.Ceph, append(RootDiskStoreOptions(cfg, deployment), storeOptions...)...)",
-		"rootpool.go":  "ceph.New(*cfg.Node.Ceph, RootDiskStoreOptions(cfg, deployment)...)",
+		"rootpool.go":  "append(RootDiskStoreOptions(cfg, deployment), ceph.WithStop(ctx.Done()))...)",
 		"nodecache.go": "options = append(options, WorkspaceVolumeLock(cfg)...)",
 	} {
 		raw, err := os.ReadFile(file)
