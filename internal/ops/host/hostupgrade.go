@@ -3015,6 +3015,44 @@ func (p *probeOutput) refusal(lastLine bool) string {
 	return strings.TrimRight(data[at:], "\n")
 }
 
+// The most of a sound candidate's output that is passed on: a probe reads its ledger ahead
+// once or twice, and one line of it is a few hundred bytes.
+const (
+	passedOnLines = 8
+	passedOnBytes = 1 << 10
+)
+
+// passOn writes how a sound candidate's reads of the ledger ended, and nothing else it said.
+//
+// CALLED ONCE ITS VERDICT IS IN AND ITS OUTPUT CLOSED, so it waits for nothing and decides
+// nothing, however much the candidate printed and whether or not its last line ended.
+func (p *probeOutput) passOn(w io.Writer, what string) {
+	passed, left := 0, 0
+
+	for line := range strings.Lines(p.String()) {
+		if !strings.Contains(line, state.ReadAheadLogged) {
+			continue
+		}
+
+		if passed == passedOnLines {
+			left++
+
+			continue
+		}
+		passed++
+
+		line = strings.TrimRight(line, "\r\n")
+		if len(line) > passedOnBytes {
+			line = strings.ToValidUTF8(line[:passedOnBytes], "") + " (cut)"
+		}
+		fmt.Fprintf(w, "  %s: %s\n", what, line)
+	}
+
+	if left > 0 {
+		fmt.Fprintf(w, "  %s: %d more such lines are not shown\n", what, left)
+	}
+}
+
 // sawReadyLine reports whether the readiness line was ever printed. Read after
 // the output has closed, it is the whole answer, whichever channel a select
 // happened to pick while the candidate was running.
@@ -3319,6 +3357,10 @@ func (h *ledgerHost) runCandidate(ctx context.Context, args ...string) error {
 
 		return err
 	}
+
+	// A FAILED CANDIDATE'S OUTPUT IS QUOTED WHOLE; of a sound one's, only this is worth
+	// keeping, since nothing else shows why a step was slow (#2514).
+	out.passOn(h.env.Stdout, what)
 
 	return nil
 }
