@@ -155,6 +155,21 @@ So 1.5 costs pictures: about half as many a second while the whole page moves, a
 - **More than 1.5 is worse at this window**: the picture is no larger, and the browser draws more to make it. For another window, keep the longer side of the page's own area, in CSS pixels, times the scale to about 1920.
 - **Sites see it**, as `devicePixelRatio`.
 
+## A phone's identity and frames of other sites, from Chrome 159 on
+
+A session can be given a phone's identity: `"device": "compact"`, with a `viewport`, `touch_points` and a `scale`. From Chrome 159 on, at any `scale` but 1, a frame of another site inside the page gets the wrong size: 300 CSS pixels wide at scale 2.625, it is 114 wide to the page in it. That page is drawn small, and a tap lands beside what it was on. Some sign-in and payment forms are in such frames, and may not be usable there at all.
+
+It is [a bug in Chrome](https://issuetracker.google.com/issues/590532657) ([#2757](https://github.com/billet-dev/billet/issues/2757)). Chrome 158 and older do not have it, 159 does (measured with 159.0.8154.112), Chromium's tracker reports it for 160 and 161 too, and no fix was released on 2026-12-29. A desktop's identity is not affected: tested at 1280x800 at scale 1 and 1.5, and at 500x960 at scale 2, by tap and by click in fields at the top and the bottom of such a frame.
+
+**Which Chrome a golden has:** `billet workspaces goldens show <golden>` names it in its `passkeys:` line, once a session has started from the golden, and a running session says it in the API as `guest_report.chrome`. A golden keeps its Chrome. One built again from an image whose Chrome is newer brings that one in, so building a golden again can bring the bug to a deployment that had 158.
+
+**Until Chrome is fixed, the scale is a choice between two harms:**
+
+- **Keep the phone's real scale** unless your sites need a form in another site's frame. It is what a site expects of a phone.
+- **Set `scale` to 1** if they do. Such frames are then right, and the live view's picture is the same size and as fast (measured 2026-12-29). But the page reads a `devicePixelRatio` of 1, which is very unusual for a phone, and a site that judges its visitors by such values may ask for more checks or refuse the sign-in.
+
+A context keeps the identity it was created with, so changing the scale means a new context and signing in there again.
+
 ## Passkeys in a session
 
 A session's browser refuses every passkey request, to sign in with one or to create one ([#2452](https://github.com/billet-dev/billet/issues/2452)). Chrome's own passkey dialog is not part of the page, so a live view cannot show it, and it takes the clicks and keys meant for the page. The site is told `NotAllowedError` at once, as when a person presses Cancel, and the person signs in another way it offers. No passkey is ever made: it would be lost with the browser. A site that offers only a passkey cannot be signed in to in a session.
