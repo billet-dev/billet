@@ -339,6 +339,10 @@ func (c *Client) withCacheLockReleased(
 	late := time.NewTimer(cacheLockSlow)
 	defer late.Stop()
 
+	if ctx.Value(lockAgainKey{}) != nil {
+		c.awaitFree(lockCtx, now, true, lockPatience)
+	}
+
 	for {
 		if err := c.lockLine.wait(lockCtx, turn, late.C, tell); err != nil {
 			return gaveUp(err), nil
@@ -376,6 +380,16 @@ func (c *Client) withCacheLockReleased(
 		contended, waited = err, elapsed()
 		if waited >= cacheLockSlow {
 			tell()
+		}
+
+		// BACKGROUND WORK ASKS AGAIN ONLY ONCE THE LOCK STAYED FREE, until it has waited
+		// lockPatience: from there it asks as a job does, or it would starve where jobs hardly
+		// leave the lock free and the pool fill, for the one short hold it gets.
+		if left := lockPatience - time.Since(turn.arrived); class == lockForUpkeep && left > 0 {
+			c.metHolder.Store(true)
+			c.awaitFree(lockCtx, attemptAt, false, left)
+
+			continue
 		}
 
 		delay := cacheLockRetryDelay
@@ -433,6 +447,14 @@ func (c *Client) withCacheLockReleased(
 const cacheLockSlow = 15 * time.Second
 
 type cacheLockOpKey struct{}
+
+// lockAgainKey marks background work that has just let the cache lock go and takes it again, which
+// leaves it free first (awaitFree).
+type lockAgainKey struct{}
+
+func lockAgain(ctx context.Context) context.Context {
+	return context.WithValue(ctx, lockAgainKey{}, true)
+}
 
 type cacheLockUse struct {
 	op    string
@@ -2793,7 +2815,7 @@ func (c *Client) retireCacheImage(ctx context.Context, handle string) error {
 // writer; it goes on while a round removes a generation (evictionRounds).
 //
 // THE LOCK BUDGET IS THE PASS'S, NOT EACH ROUND'S, and it is spent in holds of
-// evictionHoldLimit with the lock left free between them. Nothing queues a writer, so
+// upkeepYieldAfter with the lock left free between them. Nothing queues a writer, so
 // one whose retry is in flight when a hold ends can miss a gap; the holds together
 // last at most evictionLockBudget, and the next pass resumes where the budget stopped
 // this one. Why a pass stopped early, a lock
@@ -3129,15 +3151,6 @@ func (c *Client) evictInRounds(
 
 rounds:
 	for round := range evictionRounds {
-		// A WRITER WAITING ON THE LOCK USUALLY TAKES IT BETWEEN ROUNDS: a purge that
-		// finds nothing to delete would otherwise hand it straight back to eviction.
-		// The pass's budget, not this gap, is what bounds the writer's wait.
-		if round > 0 && !sleepFor(ctx, evictionRoundGap(c.cacheLockRetry)) {
-			stopped = ctx.Err()
-
-			break
-		}
-
 		if c.sweepOver(ctx) {
 			stopped = ctx.Err()
 
@@ -3196,6 +3209,11 @@ rounds:
 			if mode == evictSuperseded {
 				takeCtx, endTake = context.WithTimeout(ctx, left())
 			}
+			// FREE BEFORE EVERY HOLD BUT THE FIRST, a new round's too: a purge that finds nothing to
+			// delete would otherwise hand the lock straight back to eviction.
+			if holds > 0 {
+				takeCtx = lockAgain(takeCtx)
+			}
 			taken, release := c.withCacheLockReleased(takeCtx, time.Now(), func(now time.Time) error {
 				held = c.now()
 				r = c.evictGenerations(ctx, olderThan, now, &lap, mode, max(limit-removed, 0))
@@ -3242,11 +3260,6 @@ rounds:
 				break
 			}
 			if spent() {
-				break rounds
-			}
-			if !sleepFor(ctx, evictionRoundGap(c.cacheLockRetry)) {
-				stopped = ctx.Err()
-
 				break rounds
 			}
 		}
@@ -3339,21 +3352,17 @@ func (c *Client) resumeEvictionAfter(mode evictMode, name string) {
 	*cursor = name
 }
 
-// evictionHoldLimit is the longest eviction holds the cache lock before it lets every
-// waiter at it, finishing the removal in hand: a hold that had to wait lockPatience for its
-// turn, where any other ends at upkeepYieldAfter. NOT THE PASS'S BUDGET IN ONE HOLD: a job
-// gives its store a minute (cephStoreDeadline in internal/app), so a pass that held the
-// lock for its five sent every job starting meanwhile on without its cache and opened the
-// store's breaker (the reference deployment, December 2026). Reading the index and the
-// image list again at each hold took 0.3 s there, with 2,400 images and a 4 MB index.
-const evictionHoldLimit = 5 * time.Second
-
-// upkeepYieldAfter is how long background work holds the cache lock before it lets go:
-// long enough to be worth the reading of the index each hold begins with.
+// upkeepYieldAfter is how long background work holds the cache lock before it lets go, finishing
+// what it has in hand: long enough to be worth the reading of the index each hold begins with,
+// which took 0.3 s on the reference deployment with 2,400 images and a 4 MB index.
 //
-// WHETHER OR NOT A JOB IS SEEN TO WAIT, since one on another node cannot be: it is in no line
+// NOT A PASS'S BUDGET IN ONE HOLD: a job gives its store a minute (cephStoreDeadline in
+// internal/app), so a pass that held the lock for its five sent every job starting meanwhile on
+// without its cache and opened the store's breaker (the reference deployment, December 2026).
+//
+// AND WHETHER OR NOT A JOB IS SEEN TO WAIT, since one on another node cannot be: it is in no line
 // of this process, and waited 4 s and up to 10.6 s while a sweep that saw nobody held the lock
-// for evictionHoldLimit at a time (#2736).
+// for five seconds at a time (#2736).
 const upkeepYieldAfter = time.Second
 
 // candidateJudgeLimit is the longest a pass judges one candidate under the cache lock, all it
@@ -3363,9 +3372,7 @@ const candidateJudgeLimit = 10 * time.Second
 // upkeepHeldEnough reports whether background work that took the lock at started lets it
 // go now.
 func (c *Client) upkeepHeldEnough(started time.Time) bool {
-	held := c.now().Sub(started)
-
-	return held >= evictionHoldLimit || held >= upkeepYieldAfter && !c.lockLine.keeps()
+	return c.now().Sub(started) >= upkeepYieldAfter
 }
 
 // evictionRoundGap is how long eviction leaves the cache lock free between rounds:
@@ -3376,6 +3383,49 @@ func evictionRoundGap(retry time.Duration) time.Duration {
 	}
 
 	return 4 * retry
+}
+
+// awaitFree has background work look at the lock, and not ask for it, until it has seen it stay free
+// for evictionRoundGap, or patience is over. free says the lock was free as it began: the caller has
+// just let it go.
+//
+// THE GAP BELONGS TO THE JOBS, WHOEVER LEFT IT. Two nodes' sweeps that asked as soon as a job does
+// took each other's gaps in turn, and a job on a third node that asked about once a second found
+// the lock held for up to 39 s (measured 2026-12-29, #2736). AND A GAP A JOB USED IS NOT ONE: work
+// that asked a second after its own hold, however many jobs had the lock in it, went ahead of the
+// next of them.
+//
+// TWICE AS LONG ONCE IT MET ANOTHER HOLDER, where it was the last to have the lock: whoever waits
+// began counting later than the one that let it go, which would have it every time.
+func (c *Client) awaitFree(ctx context.Context, now time.Time, free bool, patience time.Duration) {
+	ctx, cancel := context.WithTimeout(ctx, patience)
+	defer cancel()
+
+	gap := evictionRoundGap(c.cacheLockRetry)
+	need := gap
+	if free && c.metHolder.Swap(false) {
+		need *= 2
+	}
+
+	since := time.Now()
+	for {
+		if !sleepFor(ctx, gap/4) {
+			return
+		}
+		// WHAT CANNOT BE READ IS ASKED FOR: the asking says what is wrong.
+		_, _, _, held, err := c.heldLock(ctx, c.cacheIndex(), now)
+		switch {
+		case err != nil:
+			return
+		case held:
+			free, need = false, gap
+			c.metHolder.Store(true)
+		case !free:
+			free, since = true, time.Now()
+		case time.Since(since) >= need:
+			return
+		}
+	}
 }
 
 // evictionRounds bounds how many times one eviction pass alternates removing
@@ -3604,7 +3654,7 @@ func (c *Client) prunePressureLineage() {
 }
 
 // evictGenerations is one hold of a round of a pass, under the cache lock, for at most
-// evictionHoldLimit and what the pass has left of its budget, whichever ends first (lap). evictSuperseded confines it to
+// upkeepYieldAfter and what the pass has left of its budget, whichever ends first (lap). evictSuperseded confines it to
 // the superseded generations, without the index bookkeeping; evictPressure takes
 // the generations a pointer names, and the lineage behind a pointer it removed,
 // that nothing holds and went unused for olderThan, least recently used first,
@@ -3639,10 +3689,7 @@ func (c *Client) evictGenerations(
 	// ONE THING DONE IN EVERY HOLD, whatever reading the index took, or a store slow to
 	// answer would have eviction yield for ever and remove nothing.
 	progressed := false
-	unseen := ctx.Value(besideNodeKey{}) != nil
-	holdSpent := func() bool {
-		return progressed && (c.upkeepHeldEnough(started) || unseen && c.now().Sub(started) >= upkeepYieldAfter)
-	}
+	holdSpent := func() bool { return progressed && c.upkeepHeldEnough(started) }
 
 	var failures []error
 
@@ -4146,7 +4193,7 @@ func (c *Client) evictGeneration(
 const evictionVolumeLimit = 1000
 
 // evictionLockBudget bounds how long one eviction pass holds the cache lock in all,
-// evictionHoldLimit at a time.
+// upkeepYieldAfter at a time.
 const evictionLockBudget = 5 * time.Minute
 
 // evictionFailuresReported bounds how many failures one eviction error names,

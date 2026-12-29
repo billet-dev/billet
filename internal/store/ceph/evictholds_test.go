@@ -17,6 +17,9 @@ import (
 	storecontract "github.com/billet-dev/billet/internal/store"
 )
 
+// longHold is far past any hold of background work.
+const longHold = 5 * time.Second
+
 // lockHolds times every hold of the cache lock run makes on clock, from the `lock add`
 // that took it to the `lock rm` that let it go.
 func lockHolds(run runner, clock func() time.Time) (runner, func() []time.Duration) {
@@ -179,7 +182,7 @@ func TestAnEvictionWhoseIndexIsSlowToReadStillRemoves(t *testing.T) {
 	clock := time.Now()
 	c := evictingClient(t, f, func(ctx context.Context, bin string, args []string) ([]byte, error) {
 		if slices.Contains(args, "image-meta") && slices.Contains(args, "list") {
-			clock = clock.Add(2 * evictionHoldLimit)
+			clock = clock.Add(2 * longHold)
 		}
 
 		return f.run(ctx, bin, args)
@@ -214,7 +217,7 @@ func TestAHoldGoesOnPastWhatItsRoundTried(t *testing.T) {
 	attempts := map[string]int{}
 	c := evictingClient(t, f, func(ctx context.Context, bin string, args []string) ([]byte, error) {
 		if removesGeneration(args) {
-			clock = clock.Add(evictionHoldLimit)
+			clock = clock.Add(longHold)
 			for _, handle := range handles {
 				if slices.Contains(args, handle) {
 					attempts[handle]++
@@ -472,7 +475,7 @@ func TestTwoQuotaPassesLeaveOnePlan(t *testing.T) {
 
 	f := newCacheFake()
 	idle := time.Now().UTC().Add(-2 * time.Hour)
-	c, _ := quotaClock(t, f, evictionHoldLimit, 0)
+	c, _ := quotaClock(t, f, longHold, 0)
 	quotaGeneration(t, f, c, a, idle, 1)
 	quotaGeneration(t, f, c, b, idle, 2)
 	if _, err := c.SetQuotaMarks(t.Context(), []string{"acme/api/"}, []QuotaMark{{Key: a, LastUsed: idle}}); err != nil {
@@ -516,7 +519,7 @@ func TestMarkingChargesTheLocksReleaseAndFinishesItsKey(t *testing.T) {
 
 	f := newCacheFake()
 	idle := time.Now().UTC().Add(-2 * time.Hour)
-	c, holds := quotaClock(t, f, evictionHoldLimit, evictionHoldLimit+2*time.Second)
+	c, holds := quotaClock(t, f, longHold, longHold+2*time.Second)
 	var take []QuotaMark
 	var keys []string
 	for i := range 6 {
@@ -572,12 +575,12 @@ func TestAQuotaPassWhoseWritesAreUndoneEnds(t *testing.T) {
 
 	f := newCacheFake()
 	idle := time.Now().UTC().Add(-2 * time.Hour)
-	c, holds := quotaClock(t, f, evictionHoldLimit, time.Second)
+	c, holds := quotaClock(t, f, longHold, time.Second)
 	quotaGeneration(t, f, c, key, idle, 1)
 	unmarked := f.metadata[c.cacheIndex()][generationKey(key, "g1")]
 
 	// THE HOLD WHOSE RELEASE SPENDS THE LAST OF IT, in which the context ends too.
-	want := int(2 * quotaMarkBudget / (evictionHoldLimit + time.Second))
+	want := int(2 * quotaMarkBudget / (longHold + time.Second))
 
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
@@ -650,7 +653,7 @@ func budgetSpentIn(t *testing.T, where string, holds int) {
 		case slices.Contains(args, "image-meta") && slices.Contains(args, "list") && taken == 2:
 			clock = clock.Add(evictionLockBudget)
 		case removesGeneration(args):
-			clock = clock.Add(evictionHoldLimit)
+			clock = clock.Add(longHold)
 		}
 
 		return out, err
@@ -705,7 +708,7 @@ func cancelledInARelease(t *testing.T, release time.Duration) {
 			cancel()
 			clock = clock.Add(release)
 		case removesGeneration(args):
-			clock = clock.Add(evictionHoldLimit)
+			clock = clock.Add(longHold)
 		}
 
 		return out, err
@@ -771,7 +774,7 @@ func TestMarkingWithASlowIndexReachesTheLastKey(t *testing.T) {
 	clock := time.Now()
 	c.run = func(ctx context.Context, bin string, args []string) ([]byte, error) {
 		if slices.Contains(args, "image-meta") && slices.Contains(args, "list") {
-			clock = clock.Add(evictionHoldLimit + time.Second)
+			clock = clock.Add(longHold + time.Second)
 		}
 
 		return f.run(ctx, bin, args)

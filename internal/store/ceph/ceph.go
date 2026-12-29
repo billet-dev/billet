@@ -158,6 +158,9 @@ type Client struct {
 	// evictedUnread says an eviction pass removed a generation since a pressure pass last waited
 	// for the fill to show it, so a fill read at once may still count it.
 	evictedUnread atomic.Bool
+	// metHolder says background work found another holder of the cache lock since it last left it free
+	// (awaitFree).
+	metHolder atomic.Bool
 	// cacheRemovals counts the cache images this client deleted without knowing which trash
 	// entry that freed.
 	cacheRemovals  atomic.Uint64

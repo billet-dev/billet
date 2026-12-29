@@ -41,9 +41,8 @@ type lockTurn struct {
 	op      string
 	class   lockClass
 	arrived time.Time
-	// held is when it took the lock, and patient whether it had waited lockPatience by then.
-	held    time.Time
-	patient bool
+	// held is when it took the lock.
+	held time.Time
 }
 
 // lockClass orders the line, the lowest first.
@@ -105,7 +104,6 @@ func (l *lockLine) took(turn *lockTurn) {
 	defer l.mu.Unlock()
 
 	turn.held = time.Now()
-	turn.patient = turn.held.Sub(turn.arrived) >= lockPatience
 	l.turns = slices.DeleteFunc(l.turns, func(t *lockTurn) bool { return t == turn })
 	l.holding = turn
 	l.wake()
@@ -186,19 +184,6 @@ func (l *lockLine) wait(ctx context.Context, turn *lockTurn, late <-chan time.Ti
 			slow()
 		}
 	}
-}
-
-// keeps reports whether upkeep that has the lock keeps it past upkeepYieldAfter: it had
-// itself waited lockPatience, or a busy day would leave eviction behind what jobs publish. Not
-// while a job's operation of this process has waited as long: where jobs alone nearly fill the
-// lock, whole holds would add up to a job's minute.
-func (l *lockLine) keeps() bool {
-	l.mu.Lock()
-	defer l.mu.Unlock()
-
-	return l.holding != nil && l.holding.patient && !slices.ContainsFunc(l.turns, func(t *lockTurn) bool {
-		return t.class != lockForUpkeep && time.Since(t.arrived) >= lockPatience
-	})
 }
 
 // doing is what this process is doing with the lock, "" where it does not have it.

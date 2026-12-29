@@ -89,10 +89,10 @@ func (c *Client) CollectFences(ctx context.Context) (int, error) {
 		return 0, pinErr
 	}
 
-	return c.collectFences(ctx, fenceCollectBudget, cacheLockRetryDelay)
+	return c.collectFences(ctx, fenceCollectBudget)
 }
 
-func (c *Client) collectFences(ctx context.Context, budget, retry time.Duration) (int, error) {
+func (c *Client) collectFences(ctx context.Context, budget time.Duration) (int, error) {
 	// ASKED WITHOUT THE LOCK FIRST, so a pass with nothing to collect never takes
 	// it; each batch reads the index again under it.
 	metadata, err := c.cacheIndexMetadata(ctx)
@@ -108,18 +108,14 @@ func (c *Client) collectFences(ctx context.Context, budget, retry time.Duration)
 	removed := 0
 
 	for c.now().Sub(started) < budget {
-		// THE LOCK LEFT FREE BEFORE EVERY BATCH, the first included, because the
-		// eviction round before it has only just released it.
-		if !sleepFor(ctx, evictionRoundGap(retry)) {
-			return removed, ctx.Err()
-		}
-
 		var (
 			batch int
 			more  bool
 		)
 
-		err := c.withCacheLock(upkeepFor(ctx, "collecting fence records"), c.now(), func(time.Time) error {
+		// THE LOCK LEFT FREE BEFORE EVERY BATCH, the first included, because the
+		// eviction round before it has only just released it.
+		err := c.withCacheLock(lockAgain(upkeepFor(ctx, "collecting fence records")), c.now(), func(time.Time) error {
 			var err error
 			batch, more, err = c.collectFenceBatch(ctx)
 

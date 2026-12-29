@@ -74,8 +74,7 @@ func TestTheLockLineOrdersItsTurns(t *testing.T) {
 	}
 }
 
-// ONE THAT GIVES UP LEAVES THE LINE, and upkeep keeps its hold only where it had itself waited
-// past the patience and no job has.
+// ONE THAT GIVES UP LEAVES THE LINE.
 func TestTheLockLineLetsGo(t *testing.T) {
 	t.Parallel()
 
@@ -96,13 +95,7 @@ func TestTheLockLineLetsGo(t *testing.T) {
 		if err := line.wait(ctx, gone, nil, nil); !errors.Is(err, context.Canceled) {
 			t.Fatalf("wait = %v, want the cancellation", err)
 		}
-		if line.keeps() {
-			t.Error("upkeep keeps its hold from a waiting clone")
-		}
 		line.leave(gone)
-		if line.keeps() {
-			t.Error("upkeep keeps its hold where nobody is seen to wait")
-		}
 		more := line.enter("more upkeep", lockForUpkeep)
 		line.leave(upkeep)
 		if ask, _ := line.mayAsk(more); !ask {
@@ -110,16 +103,6 @@ func TestTheLockLineLetsGo(t *testing.T) {
 		}
 		if err := line.wait(ctx, more, nil, nil); !errors.Is(err, context.Canceled) {
 			t.Errorf("wait = %v for one whose turn it is and whose time is up, want the cancellation", err)
-		}
-		time.Sleep(lockPatience)
-		line.took(more)
-		line.enter("clone", lockForClone)
-		if !line.keeps() {
-			t.Error("upkeep that waited past the patience does not keep its hold")
-		}
-		time.Sleep(lockPatience)
-		if line.keeps() {
-			t.Error("upkeep keeps its hold from a clone that has waited as long as it did")
 		}
 	})
 }
@@ -486,7 +469,8 @@ func TestOperationsWaitInTheirOwnClass(t *testing.T) {
 		t.Fatalf("Evict: %v", err)
 	}
 	f.metadata[c.cacheIndex()][fenceKey("gone")] = "1"
-	if n, err := c.collectFences(t.Context(), time.Minute, time.Millisecond); err != nil || n != 1 {
+	c.cacheLockRetry = time.Millisecond
+	if n, err := c.collectFences(t.Context(), time.Minute); err != nil || n != 1 {
 		t.Fatalf("collectFences = %d, %v", n, err)
 	}
 	for op, want := range map[string]lockClass{
@@ -722,7 +706,7 @@ func TestASweepSpendsItsBudgetWhileJobsWait(t *testing.T) {
 					t.Errorf("the sweep's line lacks %q:\n%s", want, out.String())
 				}
 				held := time.Duration(removed) * removal
-				if want := 3 * time.Minute; held < want-evictionHoldLimit || held > want+evictionHoldLimit {
+				if want := 3 * time.Minute; held < want-longHold || held > want+longHold {
 					t.Errorf("the sweep's removals took %s, want about %s", held, want)
 				}
 			})

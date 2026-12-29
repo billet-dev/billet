@@ -331,7 +331,7 @@ func TestARoundThatSpendsItsBudgetOnItsLastGenerationEndsThePass(t *testing.T) {
 	if f.images[generations[0]] || f.images[generations[1]] {
 		t.Fatal("the round kept a generation inside its budget, so it proves nothing here")
 	}
-	// A HOLD PER GENERATION, each past evictionHoldLimit, and no further round.
+	// A HOLD PER GENERATION, each past longHold, and no further round.
 	if f.lockAdds != 2 {
 		t.Errorf("eviction took the cache lock %d times, want the one round's two holds", f.lockAdds)
 	}

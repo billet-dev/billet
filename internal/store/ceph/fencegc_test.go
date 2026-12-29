@@ -31,7 +31,8 @@ func TestOnlyAFenceNothingElseNamesIsCollected(t *testing.T) {
 		fenceCounterKey:                   "9",
 	}
 
-	n, err := c.collectFences(t.Context(), time.Minute, time.Millisecond)
+	c.cacheLockRetry = time.Millisecond
+	n, err := c.collectFences(t.Context(), time.Minute)
 	if err != nil || n != 2 {
 		t.Fatalf("collectFences = %d, %v, want the two keys nothing names", n, err)
 	}
@@ -66,7 +67,8 @@ func TestACollectedKeysNextFenceIsNewer(t *testing.T) {
 	c := cacheClient(t, f)
 	f.metadata[c.cacheIndex()] = map[string]string{fenceKey("old-key"): "41"}
 
-	if n, err := c.collectFences(t.Context(), time.Minute, time.Millisecond); err != nil || n != 1 {
+	c.cacheLockRetry = time.Millisecond
+	if n, err := c.collectFences(t.Context(), time.Minute); err != nil || n != 1 {
 		t.Fatalf("collectFences = %d, %v", n, err)
 	}
 
@@ -106,7 +108,8 @@ func TestTheCounterCoversABatchBeforeItsFirstRemoval(t *testing.T) {
 		return nil
 	}
 
-	n, err := c.collectFences(t.Context(), time.Minute, time.Millisecond)
+	c.cacheLockRetry = time.Millisecond
+	n, err := c.collectFences(t.Context(), time.Minute)
 	if err == nil || n != 1 {
 		t.Fatalf("collectFences = %d, %v, want one record removed and the second removal reported", n, err)
 	}
@@ -161,7 +164,8 @@ func TestABatchStopsAtItsHoldOfTheLock(t *testing.T) {
 		return nil
 	}
 
-	n, err := c.collectFences(t.Context(), time.Hour, time.Millisecond)
+	c.cacheLockRetry = time.Millisecond
+	n, err := c.collectFences(t.Context(), time.Hour)
 	if err != nil || n != 5 {
 		t.Fatalf("collectFences = %d, %v, want all five", n, err)
 	}
@@ -186,7 +190,8 @@ func TestABacklogIsCollectedInBatches(t *testing.T) {
 		f.metadata[index][fenceKey(fmt.Sprintf("key-%d", i))] = strconv.Itoa(i + 1)
 	}
 
-	n, err := c.collectFences(t.Context(), time.Minute, time.Millisecond)
+	c.cacheLockRetry = time.Millisecond
+	n, err := c.collectFences(t.Context(), time.Minute)
 	if err != nil || n != backlog {
 		t.Fatalf("collectFences = %d, %v, want all %d", n, err, backlog)
 	}

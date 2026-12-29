@@ -761,8 +761,9 @@ func (c *Client) SetQuotaMarks(ctx context.Context, scopes []string, take []Quot
 	// from a key would let two hosts' passes, taking turns at the lock, leave marks of both
 	// plans, more than either chose.
 	for first := true; ; first = false {
-		if !first && !sleepFor(ctx, evictionRoundGap(c.cacheLockRetry)) {
-			return pass.marked, ctx.Err()
+		use := upkeepFor(ctx, "setting quota marks")
+		if !first {
+			use = lockAgain(use)
 		}
 
 		var (
@@ -770,7 +771,7 @@ func (c *Client) SetQuotaMarks(ctx context.Context, scopes []string, take []Quot
 			held time.Time
 		)
 
-		err := c.withCacheLock(upkeepFor(ctx, "setting quota marks"), c.now(), func(now time.Time) error {
+		err := c.withCacheLock(use, c.now(), func(now time.Time) error {
 			held = c.now()
 
 			var err error
