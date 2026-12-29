@@ -300,3 +300,60 @@ func TestAPassThatCouldNotWithdrawMarksNothing(t *testing.T) {
 		t.Errorf("it marked a key while another waited to be withdrawn, and answered %v", pass.marked)
 	}
 }
+
+// PRESSURE THAT CAN TAKE NOTHING MAKES ONE ROUND: every generation is tried once, over as many
+// passes as the budget needs, and the pass after them finds nothing left and is not cut short.
+func TestPressureThatCanTakeNothingMakesOneRound(t *testing.T) {
+	t.Parallel()
+
+	for name, held := range map[string]bool{"each removal fails": false, "a child reads each": true} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			f, c, handles := evictToFake(t, 16)
+			f.dfAnswer = func() string {
+				return `{"pools":[{"name":"billet-cache","stats":{"percent_used":0.9}}]}`
+			}
+			clock := time.Now()
+			tries := map[string]int{}
+			c.run = func(ctx context.Context, bin string, args []string) ([]byte, error) {
+				i := slices.IndexFunc(handles, func(h string) bool { return slices.Contains(args, h) })
+				if i >= 0 && (held && slices.Contains(args, "children") || !held && removesGeneration(args)) {
+					tries[handles[i]]++
+					clock = clock.Add(pressureSweepBudget / 4)
+					if held {
+						return []byte(`[{"pool":"billet-cache","image":"cache-v-1","id":"3f4f","trash":true}]`), nil
+					}
+
+					return nil, errors.New("signal: killed")
+				}
+
+				return f.run(ctx, bin, args)
+			}
+			c.clock, c.cacheLockRetry = func() time.Time { return clock }, time.Microsecond
+
+			passes := 0
+			for {
+				report, _ := c.EvictUnderPressure(t.Context())
+				passes++
+				if report.Evicted != 0 || !report.Pressed() {
+					t.Fatalf("pass %d = %+v, want the pool pressed and nothing taken", passes, report)
+				}
+				if !report.CutShort {
+					break
+				}
+				if passes > len(handles) {
+					t.Fatalf("pressure still goes round after %d passes", passes)
+				}
+			}
+			for _, handle := range handles {
+				if tries[handle] != 1 {
+					t.Errorf("%s was tried %d time(s) in %d passes, want once", handle, tries[handle], passes)
+				}
+			}
+			if passes < 4 {
+				t.Errorf("the round took %d pass(es), so no budget ended one", passes)
+			}
+		})
+	}
+}

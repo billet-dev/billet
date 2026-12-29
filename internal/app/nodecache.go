@@ -693,6 +693,8 @@ func evictPressed(
 		log.Warn("the site's cache pool is past its fill threshold, and what was evicted before is not deleted "+
 			"yet, so nothing more is evicted until it is", "fill", report.Fill, "threshold", report.Threshold,
 			"reason", report.Deferred)
+	case report.Evicted == 0 && report.CutShort:
+		// NOT THE END OF THE ROUND, which says what it found: what this pass was refused is in its error.
 	case report.Pressed() && report.Evicted == 0 && err == nil:
 		log.Warn("the site's cache pool is past its fill threshold, and no cache generation can be evicted "+
 			"now: each is in use, was used or refused within the hour, or is kept by a newer one", "fill", report.Fill,

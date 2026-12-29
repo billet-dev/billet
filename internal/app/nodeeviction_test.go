@@ -247,6 +247,8 @@ type pressureStore struct {
 	passes int
 	// defers is how many passes, the first ones, find earlier removals not deleted yet.
 	defers int
+	// cuts is how many passes, the first ones, their budget ended on ones they could not take.
+	cuts int
 }
 
 func (s *pressureStore) Evict(context.Context, time.Duration) error { return nil }
@@ -268,7 +270,11 @@ func (s *pressureStore) EvictUnderPressure(context.Context) (ceph.PressureReport
 	case len(s.evicts) > 0:
 		report.Evicted = s.evicts[min(s.passes-s.defers, len(s.evicts)-1)]
 	}
+	report.CutShort = report.CutShort || s.passes < s.cuts
 	s.passes++
+	if s.cuts > 0 && !report.CutShort {
+		return report, nil
+	}
 
 	return report, s.err
 }
@@ -363,6 +369,9 @@ func TestPressureGoesOnWhileThePoolIsPastItsThreshold(t *testing.T) {
 		"past a pass cut short that took nothing": {store: &pressureStore{report: ceph.PressureReport{Read: true,
 			Fill: 0.9, Threshold: 0.75, CutShort: true}, evicts: []int{0}, took: supersededSweepEvery / 4}, want: 4,
 			says: "at its last reading and the next sweep is due"},
+		// ONE FULL ROUND THAT TOOK NOTHING ENDS IT, and the log says so once.
+		"until a round found nothing to take": {store: &pressureStore{report: pressed, cuts: 3, evicts: []int{0},
+			err: errors.New("the cache lock was held 2m0s")}, want: 4, says: "no cache generation can be evicted"},
 		"until the next sweep is due": {store: &pressureStore{report: pressed, evicts: []int{9},
 			took: supersededSweepEvery / 4}, want: 4, says: "at its last reading and the next sweep is due"},
 		"not past a lock it may still hold": {store: &pressureStore{report: ceph.PressureReport{Read: true,
@@ -390,6 +399,12 @@ func TestPressureGoesOnWhileThePoolIsPastItsThreshold(t *testing.T) {
 				}
 				if !strings.Contains(logged.String(), tc.says) {
 					t.Errorf("it logged %q, want it to say %q", logged.String(), tc.says)
+				}
+				if n := strings.Count(logged.String(), "no cache generation can be evicted"); n > 1 {
+					t.Errorf("it said %d times that nothing can be evicted, want once", n)
+				}
+				if tc.store.cuts > 0 && strings.Contains(logged.String(), "are evicted ahead") {
+					t.Errorf("a round that took nothing says it evicts: %q", logged.String())
 				}
 				if n := strings.Count(logged.String(), "could not tell the fill"); n > 1 {
 					t.Errorf("the ceiling was said %d times in one sweep, want once", n)
