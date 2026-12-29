@@ -2900,7 +2900,8 @@ type PressureReport struct {
 	// Read says the fill was read; nothing unread is pressed.
 	Read bool
 	// Evicted is how many generations the sweep removed ahead of their retention, and CutShort
-	// whether its budget of the cache lock ended it with some it had not tried.
+	// whether its budget of the cache lock ended it on ones it could not take, which the next
+	// pass leaves out.
 	Evicted  int
 	CutShort bool
 	// Deferred says why a pressed sweep evicted nothing: what was removed before is not deleted
@@ -2966,7 +2967,8 @@ func (c *Client) EvictUnderPressure(ctx context.Context) (PressureReport, error)
 
 	report.Evicted, err = c.evictInRounds(ctx, pressureIdle, pressureSweepBudget, evictPressure, pressureSweepLimit)
 	report.LockInDoubt = errors.Is(err, ErrCacheLockMayBeHeld)
-	report.CutShort = errors.As(err, new(budgetSpentError))
+	// ONLY WHERE IT TRIED ONE, or the next pass would begin where this one did.
+	report.CutShort = errors.As(err, new(budgetSpentError)) && c.pressureTriedAny()
 	c.deferPressureTried()
 
 	return report, err
@@ -3151,9 +3153,8 @@ rounds:
 		lap := evictionLap{budget: budget, tried: map[string]bool{}}
 		roundRemoved := 0
 		roundBegan := c.now()
-		overtime := func() bool {
-			return mode == evictSuperseded && taking+c.now().Sub(roundBegan) >= supersededSweepLimit
-		}
+		left := func() time.Duration { return supersededSweepLimit - taking - c.now().Sub(roundBegan) }
+		overtime := func() bool { return mode == evictSuperseded && left() <= 0 }
 		spent := func() bool {
 			if remaining > 0 {
 				return false
@@ -3184,14 +3185,22 @@ rounds:
 
 			lap.spent = budget - remaining
 			lap.holds = holds + 1
-			taken, release := c.withCacheLockReleased(ctx, time.Now(), func(now time.Time) error {
+			// THE WAIT FOR THE LOCK ENDS WITH THE SWEEP'S TIME TOO; what is done once it is had does not.
+			takeCtx, endTake := ctx, func() {}
+			if mode == evictSuperseded {
+				takeCtx, endTake = context.WithTimeout(ctx, left())
+			}
+			taken, release := c.withCacheLockReleased(takeCtx, time.Now(), func(now time.Time) error {
 				held = c.now()
 				r = c.evictGenerations(ctx, olderThan, now, &lap, mode, max(limit-removed, 0))
 
 				return nil
 			})
+			endTake()
 			if taken == nil {
 				holds++
+			} else {
+				c.resumeEvictionAfter(mode, lap.last)
 			}
 			if pastGrace < 0 && r.counted {
 				pastGrace = r.pastGrace
@@ -3493,6 +3502,14 @@ func (c *Client) notePressureTried(handle string, gone bool) {
 	}
 
 	c.pressureTried[handle] = true
+}
+
+// pressureTriedAny reports whether the pass in hand tried a generation it did not remove.
+func (c *Client) pressureTriedAny() bool {
+	c.evictMu.Lock()
+	defer c.evictMu.Unlock()
+
+	return len(c.pressureTried) > 0
 }
 
 // deferPressureTried leaves what the sweep that just ended tried and did not

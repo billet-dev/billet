@@ -862,11 +862,15 @@ func (c *Client) applyQuotaMarks(ctx context.Context, now time.Time, pass *quota
 		}
 	}
 
-	wrote := false
+	wrote, unwithdrawn := false, false
 
 	write := func(r *record, mark bool) error {
 		if r.record.Expired == mark {
 			return nil
+		}
+
+		if mark && unwithdrawn {
+			return ErrQuotaMarkBudget
 		}
 
 		// THE BUDGET ENDS A PASS BETWEEN KEYS, so it leaves no key half marked; a hold ends
@@ -924,6 +928,7 @@ func (c *Client) applyQuotaMarks(ctx context.Context, now time.Time, pass *quota
 
 	// WITHDRAWN BEFORE ANYTHING IS MARKED: a pass its budget ends must leave no mark standing on a
 	// key back within its quota, which the full pass after it would remove for good.
+	// So one that could not withdraw makes no mark either (unwithdrawn).
 	for _, withdrawing := range []bool{true, false} {
 		for _, key := range keys {
 			pointer, hasPointer := pointers[key]
@@ -980,7 +985,7 @@ func (c *Client) applyQuotaMarks(ctx context.Context, now time.Time, pass *quota
 
 			for _, r := range order {
 				if err := write(r, mark); errors.Is(err, ErrQuotaMarkBudget) {
-					stopped, mark = err, false
+					stopped, mark, unwithdrawn = err, false, unwithdrawn || withdrawing
 
 					break
 				} else if err != nil {

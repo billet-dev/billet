@@ -5,7 +5,9 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 )
 
@@ -64,8 +66,14 @@ func TestAPressurePassSaysItsBudgetEndedIt(t *testing.T) {
 
 	for name, tc := range map[string]struct {
 		refusal time.Duration
+		tries   int
 		want    bool
-	}{"its budget spent": {refusal: pressureSweepBudget / 4, want: true}, "everything tried": {refusal: time.Second}} {
+	}{
+		"its budget spent": {refusal: pressureSweepBudget / 4, tries: 4, want: true},
+		// MORE FAILURES THAN ONE ERROR NAMES, and the budget is still told from them.
+		"its budget spent on many": {refusal: pressureSweepBudget / 12, tries: 12, want: true},
+		"everything tried":         {refusal: time.Second, tries: 16},
+	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 
@@ -74,10 +82,13 @@ func TestAPressurePassSaysItsBudgetEndedIt(t *testing.T) {
 				return `{"pools":[{"name":"billet-cache","stats":{"percent_used":0.9}}]}`
 			}
 			clock := time.Now()
-			tried := 0
+			tried, first := 0, ""
 			c.run = func(ctx context.Context, bin string, args []string) ([]byte, error) {
 				if removesGeneration(args) {
 					tried++
+					if i := slices.IndexFunc(handles, func(h string) bool { return slices.Contains(args, h) }); first == "" && i >= 0 {
+						first = handles[i]
+					}
 					clock = clock.Add(tc.refusal)
 
 					return nil, errors.New("signal: killed")
@@ -91,8 +102,17 @@ func TestAPressurePassSaysItsBudgetEndedIt(t *testing.T) {
 			if report.Evicted != 0 || report.CutShort != tc.want {
 				t.Errorf("EvictUnderPressure = %+v, want nothing taken and cut short %v", report, tc.want)
 			}
-			if (tried == len(handles)) == tc.want {
-				t.Errorf("it tried %d of %d", tried, len(handles))
+			if tried != tc.tries {
+				t.Errorf("it tried %d of %d, want %d", tried, len(handles), tc.tries)
+			}
+			if !tc.want {
+				return
+			}
+
+			// THE NEXT PASS BEGINS AFTER THEM.
+			first = ""
+			if _, err := c.EvictUnderPressure(t.Context()); err == nil || first != handles[tc.tries] {
+				t.Errorf("the next pass began at %q (%v), want %q", first, err, handles[tc.tries])
 			}
 		})
 	}
@@ -163,5 +183,97 @@ func TestASpentHoldDoesNotListTheImages(t *testing.T) {
 	}
 	if listed != 0 {
 		t.Errorf("the hold listed the images %d time(s) after it was spent", listed)
+	}
+}
+
+// A PRESSURE PASS THAT TRIED NOTHING IS NOT CUT SHORT, though its budget ended it: the next would
+// begin where it did, at the same pointer whose removal fails.
+func TestAPressurePassThatTriedNothingIsNotCutShort(t *testing.T) {
+	t.Parallel()
+
+	f, c, _ := evictToFake(t, 4)
+	f.dfAnswer = func() string { return `{"pools":[{"name":"billet-cache","stats":{"percent_used":0.9}}]}` }
+	clock := time.Now()
+	failed := 0
+	c.run = func(ctx context.Context, bin string, args []string) ([]byte, error) {
+		if slices.Contains(args, "image-meta") && slices.Contains(args, "remove") &&
+			slices.Contains(args, pointerKey("acme/api/gone")) {
+			failed++
+			clock = clock.Add(pressureSweepBudget)
+
+			return nil, errors.New("signal: killed")
+		}
+
+		return f.run(ctx, bin, args)
+	}
+	c.clock, c.cacheLockRetry = func() time.Time { return clock }, time.Microsecond
+	old := clock.Add(-30 * 24 * time.Hour)
+	setIndexRecord(t, f, c, pointerKey("acme/api/gone"), cachePointer{Key: "acme/api/gone", Generation: "g",
+		Handle: expiredGeneration(old, 'f'), UsedAt: old, RetentionHours: 1})
+
+	report, err := c.EvictUnderPressure(t.Context())
+	if failed != 1 || err == nil || report.Evicted != 0 || report.CutShort {
+		t.Errorf("EvictUnderPressure = %+v, %v after %d failed pointer removals, want it ended and not cut short",
+			report, err, failed)
+	}
+}
+
+// A SWEEP STOPS WAITING FOR THE LOCK WHEN ITS TIME IS UP, however long another node keeps it.
+func TestASupersededSweepStopsWaitingByTheClock(t *testing.T) {
+	t.Parallel()
+
+	synctest.Test(t, func(t *testing.T) {
+		now := time.Now().UTC()
+		f := newCacheFake()
+		run := slowStore(f, 0, 0)
+		c, elsewhere := evictingClient(t, f, run), evictingClient(t, f, run)
+		f.addVolume(expiredGeneration(now, 'a'))
+
+		var all sync.WaitGroup
+		all.Go(func() {
+			if err := elsewhere.withCacheLock(cloningFor(t.Context(), "elsewhere"), time.Now(), func(time.Time) error {
+				time.Sleep(supersededSweepLimit + time.Minute)
+
+				return nil
+			}); err != nil {
+				t.Errorf("elsewhere: %v", err)
+			}
+		})
+		time.Sleep(time.Second)
+
+		began := time.Now()
+		if err := c.EvictSuperseded(t.Context()); !errors.Is(err, context.DeadlineExceeded) {
+			t.Errorf("EvictSuperseded = %v, want its wait's end said", err)
+		}
+		if took := time.Since(began); took < supersededSweepLimit || took > supersededSweepLimit+5*time.Second {
+			t.Errorf("the sweep waited %s, want %s", took, supersededSweepLimit)
+		}
+		all.Wait()
+	})
+}
+
+// NOTHING IS MARKED BY A PASS THAT COULD NOT WITHDRAW, not even the key an earlier hold left half
+// marked, which has a budget of its own to finish in.
+func TestAPassThatCouldNotWithdrawMarksNothing(t *testing.T) {
+	t.Parallel()
+
+	const back, half = "acme/api/sticky-ref/z/npm", "acme/api/sticky-ref/a/npm"
+
+	f := newCacheFake()
+	idle := time.Now().UTC().Add(-2 * time.Hour)
+	c, _ := quotaClock(t, f, time.Second, 0)
+	quotaGeneration(t, f, c, back, idle, 1)
+	if _, err := c.SetQuotaMarks(t.Context(), []string{"acme/api/"}, []QuotaMark{{Key: back, LastUsed: idle}}); err != nil {
+		t.Fatal(err)
+	}
+	quotaGeneration(t, f, c, half, idle, 2)
+
+	pass := quotaMarkPass{wanted: map[string]time.Time{half: idle}, inScope: func(string) bool { return true },
+		spent: quotaMarkBudget, writing: half}
+	if err := c.applyQuotaMarks(t.Context(), c.clock(), &pass); !errors.Is(err, ErrQuotaMarkBudget) {
+		t.Errorf("applyQuotaMarks = %v, want its budget spent", err)
+	}
+	if quotaMarked(t, f, c, pointerKey(half)) || quotaMarked(t, f, c, generationKey(half, "g2")) {
+		t.Error("it marked a key while another waited to be withdrawn")
 	}
 }
