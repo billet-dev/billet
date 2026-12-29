@@ -1100,7 +1100,7 @@ const (
 // A KILLED WRITE HOLDS UP EVERYBODY'S NEXT ONES. rbd registers as a watcher of an image it opens to
 // write and a killed one never takes that back, so until Ceph forgets it 30 s later each command
 // that announces a change waits 5 s for its answer: a `lock add` took 5.1 s in place of 0.1 s, a
-// `lock rm` 4 to 5 s and an `image-meta set` up to 10 s (2026-12-29, Ceph 20.2.0). One pass whose
+// `lock rm` 4 to 5 s and an `image-meta set` up to 10 s (2026-12-29, Ceph 20.2.3). One pass whose
 // time ran out in a write so had a lock held for 10.5 s with a job waiting (#2736).
 func (c *Client) rbdWrite(ctx context.Context, command ...string) error {
 	if err := deadline.Passed(ctx, time.Now()); err != nil {
