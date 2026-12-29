@@ -152,6 +152,7 @@ func newActionsFixture(t *testing.T) actionsFixture {
 	put("internal/large.go", []byte("package internal\n"), 0o644)
 	put("actions/actions_test.go", []byte("package actions\n"), 0o644)
 	fixtureGit(t, repo, "add", "-A")
+	commit(t, repo, "before the release")
 	commit(t, repo, "Release "+actionsRelease)
 	fixtureGit(t, repo, "tag", "-a", actionsRelease, "-m", actionsRelease)
 	fixtureGit(t, repo, "tag", "-a", "v0", "-m", "v0 -> "+actionsRelease)
@@ -467,6 +468,8 @@ func TestTheActionsTagNeverMovesToAWithdrawnRelease(t *testing.T) {
 				fixtureGit(t, f.repo, "push", "--quiet", "--force", "origin", before+":refs/tags/v0")
 			}
 
+			f.repo = checkedOut(t, f.repo, f.remote)
+
 			body, err := os.ReadFile("publish-actions-tag.sh")
 			if err != nil {
 				t.Fatalf("read the script: %v", err)
@@ -504,7 +507,33 @@ func TestTheActionsTagNeverMovesToAWithdrawnRelease(t *testing.T) {
 			if got := f.at(t, "actions/v0"); got != want {
 				t.Errorf("actions/v0 names %s, want %s", got, want)
 			}
+
+			fetchedNoHistory(t, f.repo, f.release)
 		})
+	}
+}
+
+// checkedOut is main as a workflow's checkout leaves it, a clone of its last commit alone,
+// with the release behind that commit, as it is once main has moved on.
+func checkedOut(t *testing.T, repo, remote string) string {
+	t.Helper()
+
+	commit(t, repo, "main moved on")
+	fixtureGit(t, repo, "push", "--quiet", "origin", "HEAD:refs/heads/main")
+
+	clone := t.TempDir()
+	fixtureGit(t, clone, "clone", "--quiet", "--depth=1", "--no-tags", "--branch=main", "file://"+remote, ".")
+
+	return clone
+}
+
+// fetchedNoHistory holds a step to the release's own commit: all of billet's history took a
+// job past its time on 2026-12-28.
+func fetchedNoHistory(t *testing.T, clone, release string) {
+	t.Helper()
+
+	if got := strings.TrimSpace(gitOutput(t, clone, "rev-list", "--count", release)); got != "1" {
+		t.Errorf("the step fetched %s commits of the release's history, want its own alone", got)
 	}
 }
 

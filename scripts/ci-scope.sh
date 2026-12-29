@@ -219,9 +219,8 @@ classify() {
 		known=0
 		select_families terraform
 		;;
-	# The runner-usage sampler runs in gate-binaries and every host-lifecycle group, and
-	# each of those installs ansible.posix through its installer.
-	scripts/ci-usage.sh | scripts/install-ansible-posix.sh)
+	# The runner-usage sampler runs in gate-binaries and every host-lifecycle group.
+	scripts/ci-usage.sh)
 		known=0
 		select_families host_lifecycle
 		;;

@@ -275,13 +275,12 @@ jobs:
     name: Advance the moving major tag
     needs: [cut, release]
     runs-on: ubuntu-latest
-    timeout-minutes: 5
+    timeout-minutes: 10
     permissions:
       contents: write
     steps:
+      # NO HISTORY: neither this nor the fetch below needs more than a commit.
       - uses: actions/checkout@v6
-        with:
-          fetch-depth: 0
 
       - name: Install cosign
         uses: sigstore/cosign-installer@v3
@@ -315,7 +314,7 @@ jobs:
           # than from a branch tip. The minor branch can have moved since the cut —
           # a second hotfix, a merge — and pointing the major at its tip would make
           # @v0 name code no release ever built.
-          git fetch origin "refs/tags/${TAG}:refs/tags/${TAG}"
+          git fetch --depth=1 --no-tags origin "refs/tags/${TAG}:refs/tags/${TAG}"
           target=$(git rev-list -n 1 "${TAG}")
 
           # ANNOTATED AND FORCED. -f on both the tag and the push: this ref exists
@@ -340,13 +339,12 @@ jobs:
     name: Publish the actions' own tag
     needs: [cut, release, advance-major]
     runs-on: ubuntu-latest
-    timeout-minutes: 5
+    timeout-minutes: 10
     permissions:
       contents: write
     steps:
+      # NO HISTORY: neither this nor the fetch below needs more than a commit.
       - uses: actions/checkout@v6
-        with:
-          fetch-depth: 0
 
       # Without it the channel cannot be proved: the next step publishes the exact tag,
       # leaves the moving one and fails.
@@ -361,7 +359,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          git fetch --force origin "refs/tags/${RELEASE_TAG}:refs/tags/${RELEASE_TAG}"
+          git fetch --depth=1 --no-tags --force origin "refs/tags/${RELEASE_TAG}:refs/tags/${RELEASE_TAG}"
           # Read here, each time this runs: the release can have been withdrawn since
           # the major reached it. The exact tag is published whatever this answers.
           STABLE_RELEASE=$(scripts/mark-latest-release.sh) || STABLE_RELEASE=

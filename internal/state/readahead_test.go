@@ -2,14 +2,18 @@ package state
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"go/ast"
 	"go/parser"
 	"go/token"
 	"go/types"
+	"log"
+	"log/slog"
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"syscall"
 	"testing"
 	"testing/synctest"
@@ -100,6 +104,112 @@ func TestAReadAheadNeedsRoomForTheLedgerAndTheMargin(t *testing.T) {
 				t.Errorf("read %d bytes and ended %q, want %d and %q", bytes, end, tc.bytes, tc.end)
 			}
 		})
+	}
+}
+
+// ONE LINE A READ, with the memory the read itself was last told and never a later answer,
+// since a host close to the limit gives a different one each time it is asked (#2514).
+//
+//nolint:paralleltest // sets the process's own logger
+func TestEachReadAheadLogsHowItEnded(t *testing.T) {
+	db := openWithPages(t)
+	size, ahead := ledgerPages(t, db)
+
+	const (
+		chunk   = readAheadChunk * 4096
+		unknown = -1
+		rest    = 20 * time.Millisecond
+	)
+
+	// THE LOG PACKAGE'S OWN OUTPUT TOO: SetDefault points it at the new handler, and does not
+	// point it back for the handler Go starts with.
+	previous, output, flags := slog.Default(), log.Writer(), log.Flags()
+	t.Cleanup(func() {
+		slog.SetDefault(previous)
+		log.SetOutput(output)
+		log.SetFlags(flags)
+	})
+
+	type line struct {
+		Msg       string        `json:"msg"`
+		End       string        `json:"end"`
+		Read      int64         `json:"read_bytes"`
+		Ledger    int64         `json:"ledger_bytes"`
+		Needed    int64         `json:"needed_bytes"`
+		Available any           `json:"available_bytes"`
+		Took      time.Duration `json:"took"`
+		Beside    bool          `json:"beside_control_plane"`
+	}
+
+	enough, short := size+128<<20, size+128<<20-1
+
+	for name, tc := range map[string]struct {
+		// told is each answer in turn, the last repeated. Where the read ends on an earlier
+		// one, the last is what a second question would be told.
+		told   []int64
+		ended  bool
+		cancel bool
+		beside bool
+		end    string
+		read   int64
+		said   any
+	}{
+		"whole":                   {told: []int64{enough}, end: "whole", read: size, said: float64(enough)},
+		"no room":                 {told: []int64{short, enough}, end: "no-room", said: float64(short)},
+		"no room on the way":      {told: []int64{enough, short, enough}, end: "no-room", read: chunk, said: float64(short)},
+		"memory cannot be read":   {told: []int64{unknown, enough}, end: "no-room", said: "could not tell"},
+		"nor any more on the way": {told: []int64{enough, unknown, enough}, end: "no-room", read: chunk, said: "could not tell"},
+		"ended before it asked":   {told: []int64{enough}, ended: true, end: "unread", said: "could not tell"},
+		"ended on the way":        {told: []int64{enough}, cancel: true, beside: true, end: "canceled", read: chunk, said: float64(enough)},
+		"beside a control plane":  {told: []int64{enough}, beside: true, end: "whole", read: size, said: float64(enough)},
+	} {
+		var logged strings.Builder
+		slog.SetDefault(slog.New(slog.NewJSONHandler(&logged, nil)))
+
+		ctx, cancel := context.WithCancel(t.Context())
+		if tc.ended {
+			cancel()
+		}
+
+		asked := 0
+		read := ahead
+		read.beside = tc.beside
+		read.rest = func(context.Context, time.Duration) {
+			time.Sleep(rest)
+			if tc.cancel {
+				cancel()
+			}
+		}
+		read.available = func() (int64, bool) {
+			free := tc.told[min(asked, len(tc.told)-1)]
+			asked++
+			if free == unknown {
+				// AN ANSWER THAT WOULD BE ROOM ENOUGH, so only its being unknown stops the read.
+				return enough, false
+			}
+
+			return free, true
+		}
+
+		end := read.run(ctx, db.r, size)
+		cancel()
+
+		var got line
+		if err := json.Unmarshal([]byte(logged.String()), &got); err != nil {
+			t.Errorf("%s: logged %q, want one line: %v", name, logged.String(), err)
+
+			continue
+		}
+
+		if tc.beside && got.Took < rest {
+			t.Errorf("%s: logged that it took %s, and it rested %s", name, got.Took, rest)
+		}
+
+		want := line{Msg: "read the ledger ahead of a check or a copy", End: tc.end, Read: tc.read,
+			Ledger: size, Needed: enough, Available: tc.said, Took: got.Took, Beside: tc.beside}
+		if got != want || string(end) != tc.end {
+			t.Errorf("%s: ended %q and logged %+v, want %+v", name, end, got, want)
+		}
 	}
 }
 

@@ -418,6 +418,7 @@ func (s *signIns) forget() {
 func (h *hub) sessionDetached(session string) {
 	h.mu.Lock()
 	h.detached[session] = struct{}{}
+	h.pageWentLocked(session)
 	h.mu.Unlock()
 
 	h.signInSessionGone(session)

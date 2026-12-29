@@ -1343,6 +1343,7 @@ func TestReconcileHandsARunningOpenGuestBackToTheResolver(t *testing.T) {
 		t.Fatalf("the file of an open guest still running was not kept: %v", err)
 	}
 
+	deviceGone(h)
 	h.Reconcile(t.Context(), map[string]bool{})
 
 	if _, err := h.readFile(guestKey); !errors.Is(err, os.ErrNotExist) {
@@ -1413,6 +1414,7 @@ func TestReconcileRemovesOnlyWhatIsGoneAndHasAFile(t *testing.T) {
 
 	f.denyHeld = true
 
+	deviceGone(h)
 	h.Reconcile(t.Context(), map[string]bool{})
 
 	script := scriptWith(t, f, "delete chain bridge billet_egress job_"+guestKey)
@@ -1500,6 +1502,7 @@ func TestAFileWithNoRulesIsJudgedByWhatIsRunning(t *testing.T) {
 			}
 		}
 
+		deviceGone(h)
 		h.Reconcile(t.Context(), map[string]bool{})
 
 		if _, err := h.readFile(guestKey); !errors.Is(err, os.ErrNotExist) {
@@ -1512,6 +1515,7 @@ func TestAFileWithNoRulesIsJudgedByWhatIsRunning(t *testing.T) {
 
 		f, h := start(t, listed(t, "example.com"))
 
+		deviceGone(h)
 		h.Reconcile(t.Context(), map[string]bool{})
 
 		if _, err := h.readFile(guestKey); !errors.Is(err, os.ErrNotExist) {
@@ -2279,6 +2283,7 @@ func TestRemovingAGuestWithNoMarkForgetsNothing(t *testing.T) {
 	h := aHost(t, f)
 	keepFile(t, h, aGuest(), Observe())
 	h.Prepare(t.Context())
+	deviceGone(h)
 	h.Reconcile(t.Context(), map[string]bool{})
 
 	scriptWith(t, f, "delete chain bridge billet_egress job_"+guestKey)
@@ -2519,6 +2524,7 @@ func TestAGuestThatHasGoneLeavesNoOrphanedRules(t *testing.T) {
 	h := aHost(t, f)
 	keepFile(t, h, aGuest(), listed(t, "example.com"))
 	h.Prepare(t.Context())
+	deviceGone(h)
 	h.Reconcile(t.Context(), map[string]bool{})
 
 	script := scriptWith(t, f, "delete chain ip billet_egress_nat dns_"+guestKey)
@@ -2559,6 +2565,7 @@ func TestLeftoversComeOffAsTheirFileSaysTheyWere(t *testing.T) {
 	}
 
 	h.Prepare(t.Context())
+	deviceGone(h)
 	h.Reconcile(t.Context(), map[string]bool{})
 
 	if _, err := os.Stat(path); err != nil {
@@ -2579,6 +2586,7 @@ func TestLeftoversComeOffAsTheirFileSaysTheyWere(t *testing.T) {
 		t.Fatal(err)
 	}
 
+	deviceGone(h)
 	h.Reconcile(t.Context(), map[string]bool{})
 
 	scriptWith(t, f, "delete set bridge billet_egress allow_"+guestKey)
@@ -2620,6 +2628,9 @@ func TestAnOlderInventoryDoesNotBringBackAGuestProvedGone(t *testing.T) {
 	f.mu.Lock()
 	f.refuse = nil
 	f.mu.Unlock()
+
+	// ITS DEVICE WENT WITH IT: a removal tried again looks for it first.
+	deviceGone(h)
 
 	before := len(f.allScripts())
 

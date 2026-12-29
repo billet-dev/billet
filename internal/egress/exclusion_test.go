@@ -769,6 +769,7 @@ func TestARecoveredOpenGuestKeepsItsClaimThroughAFailedRemoval(t *testing.T) {
 		refusing.Store(false)
 	}
 
+	deviceGone(h)
 	h.Reconcile(t.Context(), map[string]bool{})
 
 	if _, err := h.readFile(guestKey); !errors.Is(err, os.ErrNotExist) {

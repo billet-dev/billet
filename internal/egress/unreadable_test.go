@@ -108,6 +108,18 @@ func TestAGoneGuestWhoseRecordCannotBeReadHasItsRulesTakenOff(t *testing.T) {
 
 			before := len(f.allScripts())
 
+			// ITS DEVICE THERE, NOTHING GOES, whatever its record. With no record its rules stay for that, and with
+			// one they go once its device has.
+			h.ReconcileNamed(t.Context(), map[string]bool{}, nil)
+
+			if s := strings.Join(f.allScripts()[before:], "\n"); strings.Contains(s, "delete chain") {
+				t.Fatalf("its rules were taken off while a device held its interface:\n%s", s)
+			}
+
+			if c.record {
+				deviceGone(h)
+			}
+
 			h.ReconcileNamed(t.Context(), map[string]bool{}, nil)
 
 			removed := slices.ContainsFunc(f.allScripts()[before:], func(s string) bool {
@@ -195,6 +207,7 @@ func TestARunningGuestWithNoRulesAndAnUnreadableRecordIsClosedWhereItsInventoryN
 			}
 
 			// GONE: its rules and its record come off.
+			deviceGone(h)
 			h.ReconcileNamed(t.Context(), map[string]bool{}, map[string]Running{})
 
 			if got := h.Booked(); len(got) != 0 {
@@ -324,6 +337,7 @@ func TestARunningGuestWithNoRulesAndAnUnreadableRecordIsClosedWhereItsInventoryN
 		}
 
 		// GONE, ITS MARK IS FREE AGAIN.
+		deviceGone(h)
 		h.ReconcileNamed(t.Context(), map[string]bool{}, nil)
 
 		if _, held := h.slots[reserved]; held {

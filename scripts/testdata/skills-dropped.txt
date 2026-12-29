@@ -250,3 +250,4 @@ bd18efdbacc5 A verification is recorded only for the snapshot it probed (#2497);
 3228a1988d11 A planned stop closes its session (#2598), so only a killed or fenced controller's successor waits one out; the restated lead says so.
 9a4f0e371ef9 CI now runs internal/server on PostgreSQL beside internal/alloc (#2677); the restated sentence names both.
 a35f9ed139bc CI now runs internal/server on PostgreSQL beside internal/alloc (#2677); the restated sentence names both.
+840cf4f35d3f ansible.posix is no longer installed at a version of its own file but built from the commit tests/collections.pins names (#2646); the reference says so in its place

@@ -751,7 +751,8 @@ func renderHybridRunbook(in hybridInputs, p initconfig.HybridParams, trusted, ca
 		b.WriteString("The controller launched with NO key pair, so a fresh image carries no operator key. Push one for sixty seconds with EC2 Instance Connect before each converge, over the route you chose (docs/deploying/reaching-hosts.md); or generate again with `--key-name` for ordinary SSH:\n\n")
 		fmt.Fprintf(&b, "```bash\naws ec2-instance-connect send-ssh-public-key --region %s \\\n  --instance-id \"$(terraform -chdir=%s output -raw control_plane_instance_id)\" \\\n  --instance-os-user ubuntu --ssh-public-key file://~/.ssh/id_ed25519.pub\n```\n\n", cli.ShellArg(p.Region), tf)
 	}
-	fmt.Fprintf(&b, "```bash\nansible-galaxy collection install -r requirements.yml\nBILLET_GITHUB_PRIVATE_KEY_PATH=<the key github-app create wrote> \\\n  ansible-playbook -i inventory.yml site.yml -l %s\n```\n\n", cli.ShellArg(p.ControllerName))
+	fmt.Fprintf(&b, "```bash\nansible-galaxy collection install --offline --force -p ./collections -r requirements.yml &&\nBILLET_GITHUB_PRIVATE_KEY_PATH='/path/to/the/key/github-app/create/wrote.pem' \\\n  ansible-playbook -i inventory.yml site.yml -l %s\n```\n\n", cli.ShellArg(p.ControllerName))
+	b.WriteString("Both collections come from their own repositories, never from Ansible Galaxy, and go into `./collections`, where `ansible-playbook` looks first. The `&&` keeps a failed install from converging with an older copy.\n\n")
 	b.WriteString("The role demands the key because the config names it, and `billet_server_prepare_only` does not gate that refusal. Prepare-only mounts and proves the ledger volume, installs the binary and the units, and HOLDS both services, so nothing can mint a deployment identity yet.\n\n")
 
 	b.WriteString("## 5. Issue both certificates on the controller\n\n")

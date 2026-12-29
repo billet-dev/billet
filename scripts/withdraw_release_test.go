@@ -39,6 +39,7 @@ func newWithdrawal(t *testing.T) withdrawal {
 	f := withdrawal{repo: newRepo(t), remote: t.TempDir(), tools: t.TempDir()}
 	f.calls = filepath.Join(f.tools, "calls")
 
+	commit(t, f.repo, "before the release")
 	commit(t, f.repo, "a release")
 
 	for _, tag := range []string{oldestRelease, earlierRelease, "v0.91.1", withdrawnRelease, "v0"} {
@@ -1663,6 +1664,8 @@ func TestTheMajorMovesOnlyToTheReleaseTheChannelNames(t *testing.T) {
 				t.Fatal("v0 already names the release")
 			}
 
+			f.repo = checkedOut(t, f.repo, f.remote)
+
 			if err := os.Symlink(scripts, filepath.Join(f.repo, "scripts")); err != nil {
 				t.Fatalf("link the scripts: %v", err)
 			}
@@ -1683,6 +1686,10 @@ func TestTheMajorMovesOnlyToTheReleaseTheChannelNames(t *testing.T) {
 
 			if got := gitOutput(t, f.remote, "rev-parse", "v0^{commit}"); got != want {
 				t.Errorf("v0 names %s, want %s:\n%s", got, want, out)
+			}
+
+			if tc.moves {
+				fetchedNoHistory(t, f.repo, withdrawnRelease)
 			}
 		})
 	}
