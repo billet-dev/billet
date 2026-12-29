@@ -265,6 +265,7 @@ func TestAGoneGuestsRecordStaysWhileTheMarksAreUnknown(t *testing.T) {
 	keepFile(t, h, aGuest(), listed(t, "example.com"))
 	h.Prepare(t.Context())
 
+	deviceGone(h)
 	h.Reconcile(t.Context(), map[string]bool{})
 
 	if _, err := h.readFile(guestKey); err != nil {
@@ -275,6 +276,7 @@ func TestAGoneGuestsRecordStaysWhileTheMarksAreUnknown(t *testing.T) {
 	f.refuse = nil
 	f.mu.Unlock()
 
+	deviceGone(h)
 	h.Reconcile(t.Context(), map[string]bool{})
 
 	if _, err := h.readFile(guestKey); err == nil {

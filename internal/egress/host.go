@@ -1376,13 +1376,19 @@ func (h *Host) judgeFile(ctx context.Context, key string, running bool, named Ru
 		}
 	}()
 
+	file, err := h.readFile(key)
+
 	if !running {
+		if h.stillHeld(key, file.Interface) {
+			settled = false
+
+			return
+		}
+
 		settled = h.settleGone(ctx, key)
 
 		return
 	}
-
-	file, err := h.readFile(key)
 
 	switch {
 	case errors.Is(err, fs.ErrNotExist):
@@ -3251,6 +3257,34 @@ func (h *Host) anyPresent(a *attached) bool {
 	return false
 }
 
+// stillHeld says whether a device holds, or may hold, an interface of a guest that an inventory does not show: could not
+// tell is yes. RULES AND THEIR RECORD GO ONLY ONCE NO DEVICE HOLDS THEIRS, for an inventory is read before it is acted on.
+// An interface that another guest here holds by now is that guest's.
+func (h *Host) stillHeld(key string, ifaces ...string) bool {
+	for _, iface := range ifaces {
+		if iface == "" {
+			continue
+		}
+
+		h.mu.Lock()
+		other := h.heldByOtherLocked(iface, key)
+		h.mu.Unlock()
+
+		if other != nil {
+			continue
+		}
+
+		if present, err := h.linkPresent(iface); err != nil || present {
+			h.log.Warn("no inventory shows a guest whose interface a device still holds, or may; its network rules and "+
+				"their record stay until none does", "guest", key, "interface", iface, "error", err)
+
+			return true
+		}
+	}
+
+	return false
+}
+
 // nameClearable answers ErrNameHeld when rules this owner found on iface would refuse an
 // attach there even of a device the caller made: a record of theirs this node cannot read,
 // or another interface they dispatch that a device holds. A launch given that name would be
@@ -4677,6 +4711,10 @@ func (h *Host) reconcileOne(ctx context.Context, a *attached, running bool) {
 
 	file, err := h.readFile(a.Key)
 
+	if !running && h.stillHeld(a.Key, append(a.interfaces(), file.Interface)...) {
+		return
+	}
+
 	switch {
 	case !running && err == nil:
 		if h.takeFound(a) {
@@ -4994,6 +5032,11 @@ func (h *Host) tendLost(ctx context.Context, lost []*attached, running map[strin
 		// it, read or there and unreadable, which only this node writes (#1489); with none they go back
 		// to what was found, for the proof rules found need.
 		if !running[a.Key] || a.detached {
+			// IT STAYS CLOSED MEANWHILE.
+			if h.stillHeld(a.Key, append(a.interfaces(), file.Interface)...) {
+				continue
+			}
+
 			h.mu.Lock()
 			h.takeLocked(a.Key)
 			a.lost = false

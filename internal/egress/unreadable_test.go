@@ -108,6 +108,11 @@ func TestAGoneGuestWhoseRecordCannotBeReadHasItsRulesTakenOff(t *testing.T) {
 
 			before := len(f.allScripts())
 
+			// RULES WITH NO RECORD GO BY THE DEVICE ALONE, which another deployment's guest may hold.
+			if c.record {
+				deviceGone(h)
+			}
+
 			h.ReconcileNamed(t.Context(), map[string]bool{}, nil)
 
 			removed := slices.ContainsFunc(f.allScripts()[before:], func(s string) bool {
@@ -195,6 +200,7 @@ func TestARunningGuestWithNoRulesAndAnUnreadableRecordIsClosedWhereItsInventoryN
 			}
 
 			// GONE: its rules and its record come off.
+			deviceGone(h)
 			h.ReconcileNamed(t.Context(), map[string]bool{}, map[string]Running{})
 
 			if got := h.Booked(); len(got) != 0 {
@@ -324,6 +330,7 @@ func TestARunningGuestWithNoRulesAndAnUnreadableRecordIsClosedWhereItsInventoryN
 		}
 
 		// GONE, ITS MARK IS FREE AGAIN.
+		deviceGone(h)
 		h.ReconcileNamed(t.Context(), map[string]bool{}, nil)
 
 		if _, held := h.slots[reserved]; held {

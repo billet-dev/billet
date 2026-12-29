@@ -732,6 +732,7 @@ func TestALostGuestThatHasGoneLeavesNothingBehind(t *testing.T) {
 	// ONLY WHAT COMES AFTER IT WAS LOST: the failed restore before it took off what it wrote.
 	before := len(f.allScripts())
 
+	deviceGone(h)
 	h.Reconcile(t.Context(), map[string]bool{})
 
 	removed := false
@@ -968,6 +969,7 @@ func TestALostGuestThatHasGoneWithNoRecordIsFoundAgain(t *testing.T) {
 		t.Fatalf("not lost: %+v", a)
 	}
 
+	deviceGone(h)
 	h.Reconcile(t.Context(), map[string]bool{})
 
 	if f := h.foundOnStart[guestKey]; f == nil || f.lost {
