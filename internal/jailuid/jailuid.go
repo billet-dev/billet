@@ -382,7 +382,7 @@ func (g Registry) Hold(deployment string) (func(), error) {
 		return nil, errors.Join(fmt.Errorf("jailuid: hold %s's jail uids: %w", deployment, err), f.Close())
 	}
 
-	return func() { _ = f.Close() }, nil
+	return func() { letGo(f) }, nil
 }
 
 // Forget removes deployment's registration once its node is proved not running (its
@@ -425,7 +425,7 @@ func (g Registry) Forget(deployment string, unused func(Range, Base) error) erro
 		return err
 	}
 
-	defer held.Close()
+	defer letGo(held)
 
 	if err := syscall.Flock(int(held.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
 		if errors.Is(err, syscall.EWOULDBLOCK) {
@@ -498,6 +498,13 @@ func (g Registry) openLock(name string) (*os.File, error) {
 	return f, nil
 }
 
+// letGo gives up a lock file's lock and closes it. THE LOCK FIRST, for a close alone does not end it: a process this one
+// starts holds a copy of every open descriptor from its fork to its exec, and the lock with it.
+func letGo(f *os.File) {
+	_ = syscall.Flock(int(f.Fd()), syscall.LOCK_UN) //nolint:errcheck // the close below lets go of what this could not.
+	_ = f.Close()
+}
+
 // lock takes the registry's lock, answering its release.
 func (g Registry) lock() (func(), error) {
 	f, err := g.openLock(lockName)
@@ -513,7 +520,7 @@ func (g Registry) lock() (func(), error) {
 	for {
 		err = syscall.Flock(int(f.Fd()), syscall.LOCK_EX|syscall.LOCK_NB)
 		if err == nil {
-			return func() { _ = f.Close() }, nil
+			return func() { letGo(f) }, nil
 		}
 
 		if !errors.Is(err, syscall.EWOULDBLOCK) && !errors.Is(err, syscall.EINTR) {
