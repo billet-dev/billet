@@ -2813,3 +2813,29 @@ test("a key after a tap on what is no field is the page's", () => {
   view.root.dispatch("keydown", { type: "keydown", key: "x", code: "KeyX", target: doc.body, preventDefault() {} });
   assert.ok(sent().length > before);
 });
+
+// pictureOf is a picture as its engine sends it, or one no viewer can read.
+const pictureOf = (meta) => {
+  const m = new TextEncoder().encode(JSON.stringify(meta));
+  const f = new Uint8Array(9 + m.length + 2);
+  f[0] = "f".charCodeAt(0);
+  new DataView(f.buffer).setUint32(1, 4 + m.length + 2, false);
+  new DataView(f.buffer).setUint32(5, m.length, false);
+  f.set(m, 9);
+  return f.buffer;
+};
+
+test("a view says how many pictures it has, one it cannot read among them, though it may not type", () => {
+  const { view } = connected();
+  view.onMessage(pictureOf({ ...META, counted: true }));
+  view.onMessage(pictureOf({}));
+  view.onMessage(pictureOf({ ...META, counted: true }));
+  assert.deepEqual(sent(), [1, 2, 3].map((pictures) => ({ kind: KIND.has, value: { pictures } })));
+});
+
+test("a view says nothing of its pictures to an engine that does not count them", () => {
+  const { view } = connected();
+  view.onMessage(pictureOf(META));
+  view.onMessage(pictureOf(META));
+  assert.deepEqual(sent(), []);
+});

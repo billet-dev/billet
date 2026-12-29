@@ -23,7 +23,7 @@ import (
 // THE LIVE VIEW, ON ViewPort AND InputPort, IS FRAMES BOTH WAYS: a kind byte, a
 // four-byte big-endian length, and the payload. The engine sends the watched page's
 // screencast, the focused field, the pages there are and whether this viewer holds
-// input. On ViewPort nothing a viewer sends is acted on. On InputPort a connection joins
+// input. On ViewPort nothing a viewer sends is acted on but how many pictures it has. On InputPort a connection joins
 // once the edge says its view was admitted (kindJoin), and the viewer that
 // joined last holds input: it may choose the page to watch and send pointer, touch, key
 // and text events, each naming the page and the document it was watching, as a frame
@@ -43,6 +43,8 @@ const (
 	kindEnded   byte = 'e' // no payload: there is no browser, or it has ended
 	kindRefused byte = 'r' // no payload: too many viewers
 	kindDialog  byte = 'd' // {"dialog": the watched page's open dialog, or null}
+	// From any viewer, whose pictures say that they are counted (confirmed.go).
+	kindHas byte = 'g' // {"pictures": how many it was sent so far}
 	// From a viewer on InputPort holding input; dropped from any other.
 	kindHold    byte = 'h' // no payload: the node's, first on an input connection the edge will say is admitted
 	kindJoin    byte = 'j' // no payload: the edge's, on an input connection it admitted
@@ -117,6 +119,11 @@ func readLiveFrame(r io.Reader, limit int) (byte, []byte, error) {
 
 	payload := make([]byte, n)
 	if _, err := io.ReadFull(r, payload); err != nil {
+		// AN END INSIDE A FRAME is a cut, though it came before the payload's first byte.
+		if errors.Is(err, io.EOF) {
+			err = io.ErrUnexpectedEOF
+		}
+
 		return 0, nil, err
 	}
 
@@ -215,6 +222,8 @@ type viewer struct {
 	// settled how many of them had settled when the focus was last read (#1347). Under the hub's lock.
 	touches, settled touchCount
 	touchedAt        time.Time
+	// confirmed is how many pictures it was sent and has.
+	confirmed *confirmed
 }
 
 // touchCount is how many of a viewer's touches ended, and the last of them, by its place, that the
@@ -223,7 +232,8 @@ type touchCount struct{ ended, dropped uint64 }
 
 func newViewer(input bool) *viewer {
 	return &viewer{input: input, frame: make(chan []byte, 1), pages: make(chan []byte, 1),
-		focus: make(chan []byte, 1), dialog: make(chan []byte, 1), ctrl: make(chan []byte, viewerControl), done: make(chan struct{})}
+		focus: make(chan []byte, 1), dialog: make(chan []byte, 1), ctrl: make(chan []byte, viewerControl), done: make(chan struct{}),
+		confirmed: newConfirmed()}
 }
 
 func (v *viewer) end() {
@@ -1044,6 +1054,8 @@ type frameMeta struct {
 	ScrollX   float64 `json:"scroll_x"`
 	ScrollY   float64 `json:"scroll_y"`
 	Timestamp float64 `json:"timestamp"`
+	// Counted says that a viewer is to say how many pictures it has.
+	Counted bool `json:"counted"`
 }
 
 // onFrame acknowledges a screencast frame and, from the page being watched, gives it to
@@ -1081,7 +1093,7 @@ func (h *hub) onFrame(ctx context.Context, session string, params json.RawMessag
 
 	meta := mustJSON(frameMeta{Page: page.target, Doc: page.doc, OffsetTop: f.Metadata.OffsetTop,
 		PageScale: f.Metadata.PageScaleFactor, Width: f.Metadata.DeviceWidth, Height: f.Metadata.DeviceHeight,
-		ScrollX: f.Metadata.ScrollOffsetX, ScrollY: f.Metadata.ScrollOffsetY, Timestamp: f.Metadata.Timestamp})
+		ScrollX: f.Metadata.ScrollOffsetX, ScrollY: f.Metadata.ScrollOffsetY, Timestamp: f.Metadata.Timestamp, Counted: true})
 
 	if 4+len(meta)+len(jpeg) > maxEngineFrame {
 		return
@@ -1691,8 +1703,24 @@ func writeViewer(conn net.Conn, v *viewer) {
 		return err == nil
 	}
 
+	look := time.NewTicker(silentLook)
+	defer look.Stop()
+
 	for {
+		// THE NEWEST PICTURE WAITS while its viewer has yet to confirm those before it.
+		pictures := v.frame
+		if !v.confirmed.may() {
+			pictures = nil
+		}
+
 		select {
+		case <-v.confirmed.room:
+		case now := <-look.C:
+			if len(v.frame) > 0 && v.confirmed.silent(now) {
+				v.end()
+
+				return
+			}
 		case <-v.done:
 			// WHAT MUST ARRIVE AND WAS QUEUED BEFORE THE END, the ended frame among it,
 			// still goes, within a short bound: an ended viewer's room is wanted back.
@@ -1735,7 +1763,9 @@ func writeViewer(conn net.Conn, v *viewer) {
 
 				return
 			}
-		case b := <-v.frame:
+		case b := <-pictures:
+			v.confirmed.sends(time.Now())
+
 			if !write(b, viewerWriteBound) {
 				v.end()
 
@@ -1762,17 +1792,68 @@ func readViewer(ctx context.Context, conn net.Conn, h *hub, v *viewer) {
 		_ = conn.SetReadDeadline(time.Now()) //nolint:errcheck // as above
 	}()
 
-	for {
-		kind, payload, err := readLiveFrame(conn, maxViewerFrame)
-		if err != nil {
-			return
-		}
+	type sent struct {
+		kind    byte
+		payload []byte
+	}
 
-		// A VIEW THAT MAY NOT TYPE IS ONE ON ViewPort: what it sends is read, so the
-		// stream goes on, and dropped, a choice of page with the rest.
-		if !v.input {
-			continue
+	// READ AHEAD OF WHAT IS CARRIED OUT: an input may wait for its page, and what the viewer has must not
+	// wait behind it.
+	ahead := make(chan sent, viewerAhead)
+
+	go func() {
+		defer close(ahead)
+
+		for {
+			kind, payload, err := readLiveFrame(conn, maxViewerFrame)
+			if err != nil {
+				// A CONNECTION THAT WAS CUT leaves nothing to carry out, and one that was closed what came
+				// before its close.
+				if !errors.Is(err, io.EOF) {
+					v.end()
+				}
+
+				return
+			}
+
+			if kind == kindHas {
+				var has struct {
+					Pictures uint64 `json:"pictures"`
+				}
+
+				if decodeStrict(payload, &has) == nil {
+					v.confirmed.has(has.Pictures, time.Now())
+				}
+
+				continue
+			}
+
+			// A VIEW THAT MAY NOT TYPE IS ONE ON ViewPort: what else it sends is read, so the
+			// stream goes on, and dropped, a choice of page with the rest.
+			if !v.input {
+				continue
+			}
+
+			select {
+			case ahead <- sent{kind, payload}:
+				continue
+			default:
+			}
+
+			// NOTHING IS READ UNTIL THERE IS ROOM, so what the viewer has is not known meanwhile.
+			v.confirmed.deaf(true, time.Now())
+
+			select {
+			case ahead <- sent{kind, payload}:
+				v.confirmed.deaf(false, time.Now())
+			case <-v.done:
+				return
+			}
 		}
+	}()
+
+	for in := range ahead {
+		kind, payload := in.kind, in.payload
 
 		if kind == kindSelect {
 			var s struct {
