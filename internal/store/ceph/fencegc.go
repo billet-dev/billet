@@ -186,8 +186,8 @@ func collectableFences(metadata map[string]string) []fenceRecord {
 }
 
 // collectFenceBatch removes up to fenceCollectBatch fence records nothing else in
-// the index names, under the cache lock its caller holds, for at most
-// evictionHoldLimit, and reports whether any it could collect is left.
+// the index names, under the cache lock its caller holds, until
+// upkeepHeldEnough, and reports whether any it could collect is left.
 func (c *Client) collectFenceBatch(ctx context.Context) (int, bool, error) {
 	held := c.now()
 

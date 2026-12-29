@@ -74,8 +74,8 @@ func TestTheLockLineOrdersItsTurns(t *testing.T) {
 	}
 }
 
-// ONE THAT GIVES UP LEAVES THE LINE, and upkeep yields only to a job, and only where it
-// had not itself waited past the patience.
+// ONE THAT GIVES UP LEAVES THE LINE, and upkeep keeps its hold only where it had itself waited
+// past the patience and no job has.
 func TestTheLockLineLetsGo(t *testing.T) {
 	t.Parallel()
 
@@ -96,14 +96,14 @@ func TestTheLockLineLetsGo(t *testing.T) {
 		if err := line.wait(ctx, gone, nil, nil); !errors.Is(err, context.Canceled) {
 			t.Fatalf("wait = %v, want the cancellation", err)
 		}
-		if !line.yields() {
-			t.Error("upkeep does not yield to a waiting clone")
+		if line.keeps() {
+			t.Error("upkeep keeps its hold from a waiting clone")
 		}
 		line.leave(gone)
-		more := line.enter("more upkeep", lockForUpkeep)
-		if line.yields() {
-			t.Error("upkeep yields to upkeep")
+		if line.keeps() {
+			t.Error("upkeep keeps its hold where nobody is seen to wait")
 		}
+		more := line.enter("more upkeep", lockForUpkeep)
 		line.leave(upkeep)
 		if ask, _ := line.mayAsk(more); !ask {
 			t.Error("the last in the line does not ask")
@@ -114,11 +114,11 @@ func TestTheLockLineLetsGo(t *testing.T) {
 		time.Sleep(lockPatience)
 		line.took(more)
 		line.enter("clone", lockForClone)
-		if line.yields() {
-			t.Error("upkeep that waited past the patience yields its hold")
+		if !line.keeps() {
+			t.Error("upkeep that waited past the patience does not keep its hold")
 		}
 		time.Sleep(lockPatience)
-		if !line.yields() {
+		if line.keeps() {
 			t.Error("upkeep keeps its hold from a clone that has waited as long as it did")
 		}
 	})
@@ -231,21 +231,6 @@ func TestAPanicLeavesTheLockLine(t *testing.T) {
 	}
 	if err := c.withCacheLock(t.Context(), time.Now(), func(time.Time) error { return nil }); err != nil {
 		t.Errorf("the next operation = %v, want the lock", err)
-	}
-}
-
-// A JOB THAT TOOK THE LOCK FROM A SWEEP STILL COUNTS AS WAITING FOR IT, though it has left the
-// line by the time the sweep asks; upkeep that has it does not.
-func TestAJobThatHasTheLockStopsASweep(t *testing.T) {
-	t.Parallel()
-
-	for class, want := range map[lockClass]bool{lockForClone: true, lockForJob: true, lockForUpkeep: false} {
-		var c Client
-		turn := c.lockLine.enter("one", class)
-		c.lockLine.took(turn)
-		if got := c.evictionSpent(supersededSweepBudget, supersededSweepBudget, supersededSweepOnward); got != want {
-			t.Errorf("a sweep past its budget beside a holder of class %d is spent %t, want %t", class, got, want)
-		}
 	}
 }
 
@@ -523,14 +508,31 @@ func TestOperationsWaitInTheirOwnClass(t *testing.T) {
 	}
 }
 
-// A PASS LETS GO OF THE LOCK SOON AFTER A JOB ASKS, not at the end of its hold.
+// A PASS LETS GO OF THE LOCK SOON AFTER A JOB ASKS, not at the end of its hold, and as soon
+// for a job on another node, which it cannot see (#2736).
 func TestAPassLetsGoEarlyForAWaitingClone(t *testing.T) {
 	t.Parallel()
+
+	for name, elsewhere := range map[string]bool{"of its own node": false, "of another node": true} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			passLetsGoEarly(t, elsewhere)
+		})
+	}
+}
+
+func passLetsGoEarly(t *testing.T, elsewhere bool) {
+	t.Helper()
 
 	synctest.Test(t, func(t *testing.T) {
 		old := time.Now().Add(-8 * 24 * time.Hour)
 		f := newCacheFake()
-		c := evictingClient(t, f, slowStore(f, 200*time.Millisecond, 0))
+		run := slowStore(f, 200*time.Millisecond, 0)
+		c := evictingClient(t, f, run)
+		job := c
+		if elsewhere {
+			job = evictingClient(t, f, run)
+		}
 		for i := range 100 {
 			f.addVolume(expiredGeneration(old.Add(time.Duration(i)*time.Second), 'a'))
 		}
@@ -540,7 +542,7 @@ func TestAPassLetsGoEarlyForAWaitingClone(t *testing.T) {
 		time.Sleep(100 * time.Millisecond)
 
 		asked := time.Now()
-		if err := c.withCacheLock(cloningFor(t.Context(), "a clone"), time.Now(),
+		if err := job.withCacheLock(cloningFor(t.Context(), "a clone"), time.Now(),
 			func(time.Time) error { return nil }); err != nil {
 			t.Fatal(err)
 		}
@@ -637,15 +639,12 @@ func TestIndexUpkeepLetsGoEarlyForAWaitingClone(t *testing.T) {
 	}
 }
 
-// A SWEEP GOES ON PAST ITS BUDGET WHILE NO JOB WAITS, to its own bound, and ends at the
-// budget where one does.
-func TestASweepGoesOnWhileNoJobWaits(t *testing.T) {
+// A SWEEP SPENDS ITS WHOLE BUDGET WHOEVER WAITS: ended early by a waiting job, it cleared a
+// fifth of what it did on a node with none (#2760).
+func TestASweepSpendsItsBudgetWhileJobsWait(t *testing.T) {
 	t.Parallel()
 
-	for name, tc := range map[string]struct {
-		busy bool
-		want time.Duration
-	}{"idle": {want: supersededSweepOnward}, "busy": {busy: true, want: supersededSweepBudget}} {
+	for name, busy := range map[string]bool{"idle": false, "busy": true} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 
@@ -683,7 +682,7 @@ func TestASweepGoesOnWhileNoJobWaits(t *testing.T) {
 
 				ctx, stop := context.WithCancel(t.Context())
 				var all sync.WaitGroup
-				if tc.busy {
+				if busy {
 					for range 3 {
 						all.Go(func() {
 							for ctx.Err() == nil {
@@ -719,8 +718,8 @@ func TestASweepGoesOnWhileNoJobWaits(t *testing.T) {
 					t.Errorf("the sweep's line lacks %q:\n%s", want, out.String())
 				}
 				held := time.Duration(removed) * removal
-				if held < tc.want-evictionHoldLimit || held > tc.want+evictionHoldLimit {
-					t.Errorf("the sweep's removals took %s, want about %s", held, tc.want)
+				if held < supersededSweepBudget-evictionHoldLimit || held > supersededSweepBudget+evictionHoldLimit {
+					t.Errorf("the sweep's removals took %s, want about %s", held, supersededSweepBudget)
 				}
 			})
 		})

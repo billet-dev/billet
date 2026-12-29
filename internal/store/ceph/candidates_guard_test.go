@@ -21,7 +21,6 @@ func TestAnAbandonedCandidateWhoseJudgementSpentTheBudgetIsKept(t *testing.T) {
 	candidate := expiredGeneration(twoHours, 'a')
 
 	c := candidateClient(t, f)
-	c.sweepOnward = supersededSweepBudget
 	c.clock = func() time.Time { return base.Add(offset) }
 	c.run = func(ctx context.Context, bin string, args []string) ([]byte, error) {
 		if slices.Contains(args, "info") && slices.Contains(args, candidate) {
@@ -209,20 +208,15 @@ func TestCandidateRefusalsSayWhy(t *testing.T) {
 }
 
 // A JUDGEMENT RUNS WITHIN WHAT THE ROUND HAS LEFT OF ITS BUDGET: each command it asks of rbd
-// carries a deadline no later than the budget's end, or, where the sweep goes on past its
-// budget because no job waits, no more than one hold's length on.
+// carries a deadline no later than the budget's end, and never more than candidateJudgeLimit on.
 func TestACandidatesJudgementIsBoundByTheRoundsBudget(t *testing.T) {
 	t.Parallel()
 
 	for name, tc := range map[string]struct {
-		onward, spent, most time.Duration
-		waits               bool
+		spent, least, most time.Duration
 	}{
-		"inside its budget, a job waiting": {spent: supersededSweepBudget - 2*time.Second, most: 2 * time.Second,
-			waits: true},
-		"inside its budget": {onward: supersededSweepBudget, spent: supersededSweepBudget - 2*time.Second,
-			most: 2 * time.Second},
-		"past it": {spent: supersededSweepBudget + time.Second, most: evictionHoldLimit},
+		"near its budget's end": {spent: supersededSweepBudget - 2*time.Second, most: 2 * time.Second},
+		"far from it":           {spent: time.Second, least: candidateJudgeLimit / 2, most: candidateJudgeLimit},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
@@ -237,17 +231,12 @@ func TestACandidatesJudgementIsBoundByTheRoundsBudget(t *testing.T) {
 			// tc.spent OF ITS BUDGET.
 			var deadlines []time.Duration
 			offset, spent := time.Duration(0), false
-			var waiting *lockTurn
 			c := candidateClient(t, f)
-			c.sweepOnward = tc.onward
 			c.clock = func() time.Time { return now.Add(offset) }
 			c.run = func(ctx context.Context, bin string, args []string) ([]byte, error) {
 				if !spent && slices.Contains(args, "--format") && slices.Contains(args, "image-meta") &&
 					slices.Contains(args, c.cacheIndex()) {
 					spent, offset = true, tc.spent
-					if tc.waits {
-						waiting = c.lockLine.enter("a clone", lockForClone)
-					}
 				}
 				if slices.Contains(args, candidate) && slices.Contains(args, "image-meta") {
 					left := time.Duration(-1)
@@ -255,8 +244,6 @@ func TestACandidatesJudgementIsBoundByTheRoundsBudget(t *testing.T) {
 						left = time.Until(deadline)
 					}
 					deadlines = append(deadlines, left)
-					// JUDGED, so the clone goes, or the sweep's next hold would wait behind it.
-					c.lockLine.leave(waiting)
 				}
 
 				return f.run(ctx, bin, args)
@@ -273,8 +260,8 @@ func TestACandidatesJudgementIsBoundByTheRoundsBudget(t *testing.T) {
 			}
 
 			// ITS JUDGEMENT'S FIRST READ, OF THE MAKER IT RECORDS.
-			if left := deadlines[0]; left < 0 || left > tc.most {
-				t.Errorf("the judgement's first read had %v left, want at most %v", left, tc.most)
+			if left := deadlines[0]; left < tc.least || left > tc.most {
+				t.Errorf("the judgement's first read had %v left, want %v to %v", left, tc.least, tc.most)
 			}
 		})
 	}

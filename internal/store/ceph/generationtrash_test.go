@@ -29,7 +29,6 @@ func TestASlowDeletionHoldsNoSweep(t *testing.T) {
 		return f.run(ctx, bin, args)
 	})
 	c.clock = clock.now
-	c.sweepOnward = supersededSweepBudget
 
 	const key = "acme/api/go"
 

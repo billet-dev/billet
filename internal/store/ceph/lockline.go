@@ -19,7 +19,8 @@ import (
 // whoever asked at the right moment had it, so an eviction pass that let it go every few
 // seconds took it back ahead of the clones jobs waited on: 51 waits past 15 seconds in
 // ten minutes, every holder this same process (the reference deployment, 2026-12-24). A
-// waiter on another node is still seen only by the gap eviction leaves.
+// waiter on another node is in no line here, so background work lets go as soon whoever
+// waits (upkeepYieldAfter).
 type lockLine struct {
 	mu sync.Mutex
 	// turns are everyone in the line, whether waiting or asking, and holding is the one
@@ -187,27 +188,17 @@ func (l *lockLine) wait(ctx context.Context, turn *lockTurn, late <-chan time.Ti
 	}
 }
 
-// yields reports whether upkeep that has the lock lets it go early: a job's operation
-// waits. Upkeep that had itself waited lockPatience keeps its whole hold, or a busy day
-// would leave eviction behind what jobs publish, unless that operation has waited as long:
-// where jobs alone nearly fill the lock, whole holds would add up to a job's minute.
-func (l *lockLine) yields() bool {
+// keeps reports whether upkeep that has the lock keeps it past upkeepYieldAfter: it had
+// itself waited lockPatience, or a busy day would leave eviction behind what jobs publish. Not
+// while a job's operation of this process has waited as long: where jobs alone nearly fill the
+// lock, whole holds would add up to a job's minute.
+func (l *lockLine) keeps() bool {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 
-	return l.holding != nil && slices.ContainsFunc(l.turns, func(t *lockTurn) bool {
-		return t.class != lockForUpkeep && (!l.holding.patient || time.Since(t.arrived) >= lockPatience)
+	return l.holding != nil && l.holding.patient && !slices.ContainsFunc(l.turns, func(t *lockTurn) bool {
+		return t.class != lockForUpkeep && time.Since(t.arrived) >= lockPatience
 	})
-}
-
-// jobWaits reports whether a job's operation is in the line, or took the lock from it: one
-// that waited out a sweep's hold has it by the time the sweep asks.
-func (l *lockLine) jobWaits() bool {
-	l.mu.Lock()
-	defer l.mu.Unlock()
-
-	return l.holding != nil && l.holding.class != lockForUpkeep ||
-		slices.ContainsFunc(l.turns, func(t *lockTurn) bool { return t.class != lockForUpkeep })
 }
 
 // doing is what this process is doing with the lock, "" where it does not have it.

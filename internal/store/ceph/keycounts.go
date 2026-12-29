@@ -753,7 +753,7 @@ func (c *Client) SetQuotaMarks(ctx context.Context, scopes []string, take []Quot
 
 	pass := quotaMarkPass{wanted: wanted, leave: leave, inScope: inScope}
 
-	// IN SHORT HOLDS, as eviction takes the lock (evictionHoldLimit): a job waiting to clone
+	// IN SHORT HOLDS, as eviction takes the lock (upkeepHeldEnough): a job waiting to clone
 	// gives up after a minute, which one hold for the whole budget would spend.
 	//
 	// EVERY HOLD APPLIES THE WHOLE PLAN, FROM ITS FIRST KEY, and one that finds nothing left
@@ -808,8 +808,8 @@ type quotaMarkPass struct {
 // errQuotaHoldSpent ends a hold that has more to write.
 var errQuotaHoldSpent = errors.New("ceph: the hold is spent")
 
-// setQuotaMarksHeld applies a pass's plan under the cache lock its caller holds, for at
-// most evictionHoldLimit and never fewer than one write, and reports whether anything is
+// setQuotaMarksHeld applies a pass's plan under the cache lock its caller holds, until
+// upkeepHeldEnough and never fewer than one write, and reports whether anything is
 // left to write.
 func (c *Client) setQuotaMarksHeld(ctx context.Context, now time.Time, pass *quotaMarkPass) (bool, error) {
 	err := c.applyQuotaMarks(ctx, now, pass)

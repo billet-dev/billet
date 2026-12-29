@@ -994,7 +994,6 @@ func TestASweepCutShortResumesWhereItStopped(t *testing.T) {
 		return f.run(ctx, bin, args)
 	}
 	c := evictingClient(t, f, run)
-	c.sweepOnward = supersededSweepBudget
 	c.clock = func() time.Time { return clock }
 	c.evictResume = "cache-g-0-resume"
 
@@ -1063,7 +1062,6 @@ func TestTheSupersededSweepHoldsTheLockForItsBudget(t *testing.T) {
 
 	f := newCacheFake()
 	c := cacheClient(t, f)
-	c.sweepOnward = supersededSweepBudget
 	first := cutOffLineage(t, f, c, "acme/api/go")
 	second := cutOffLineage(t, f, c, "acme/web/go")
 

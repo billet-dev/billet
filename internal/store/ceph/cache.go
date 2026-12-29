@@ -3073,14 +3073,12 @@ func (c *Client) fillSettle() time.Duration {
 // supersededSweepBudget is how long one superseded sweep starts new work under the
 // cache lock, its rounds together, evictionHoldLimit at a time. As in the full pass, the
 // removal in hand when it is spent finishes under the command bound.
-const supersededSweepBudget = 30 * time.Second
-
-// supersededSweepOnward is how long a superseded sweep holds the cache lock in all while no
-// job's operation waits for it. ITS BUDGET ALONE LEFT NO ROOM: at about 2 s a removal it
-// took some 15 generations a sweep, no more than were superseded meanwhile, so the
-// reference deployment ran an hour or two behind (2026-12-24). Well under
-// supersededSweepEvery, so the pressure sweep after it is not late.
-const supersededSweepOnward = 3 * time.Minute
+//
+// WHOEVER WAITS: what spares a waiting job is the length of each hold, not of them all. While
+// a job's wait ended a sweep at 30 s, one cleared 21 to 31 generations on a node that ran jobs
+// and 145 on one that did not (#2760). Well under supersededSweepEvery; and while the pool is
+// short of room pressedSweepLimit ends a sweep by the clock, so pressure's turn is not late.
+const supersededSweepBudget = 3 * time.Minute
 
 // evictInRounds alternates the trash purge, outside the cache lock, with rounds of
 // evictGenerations under it, while a round removes a generation, the rounds holding
@@ -3107,12 +3105,6 @@ func (c *Client) evictInRounds(
 	// pastGrace is what the pass's first hold found past its grace, -1 where none said.
 	pastGrace := -1
 	ctx = upkeepFor(ctx, mode.String())
-
-	// onward is what the pass may hold the lock for while no job waits.
-	onward := budget
-	if mode == evictSuperseded {
-		onward = max(budget, cmp.Or(c.sweepOnward, supersededSweepOnward))
-	}
 
 rounds:
 	for round := range evictionRounds {
@@ -3143,10 +3135,10 @@ rounds:
 		// ONE ROUND, IN HOLDS OF evictionHoldLimit: a job waiting to clone gives up
 		// after a minute, so the lock is let go every few seconds and the round taken up
 		// again where it stopped, with everything it judges by read again.
-		lap := evictionLap{budget: budget, onward: onward, tried: map[string]bool{}}
+		lap := evictionLap{budget: budget, tried: map[string]bool{}}
 		roundRemoved := 0
 		spent := func() bool {
-			if !c.evictionSpent(budget-remaining, budget, onward) {
+			if remaining > 0 {
 				return false
 			}
 			c.resumeEvictionAfter(mode, lap.last)
@@ -3227,7 +3219,7 @@ rounds:
 			}
 		}
 
-		if roundRemoved == 0 || c.evictionSpent(budget-remaining, budget, onward) {
+		if roundRemoved == 0 || remaining <= 0 {
 			break
 		}
 	}
@@ -3257,7 +3249,7 @@ type evictionRound struct {
 	removed int
 	// stop is why the pass ended before the round's last generation, nil when it did not.
 	stop error
-	// yielded says the hold ended at evictionHoldLimit with the round unfinished, so the
+	// yielded says the hold was long enough (upkeepHeldEnough) with the round unfinished, so the
 	// round goes on in another hold.
 	yielded bool
 	// failures are the generations the hold could not remove or judge.
@@ -3273,8 +3265,6 @@ type evictionLap struct {
 	// budget is what the pass may hold the lock for in all, and spent what its earlier
 	// holds took.
 	budget, spent time.Duration
-	// onward is what it may hold it for in all while no job waits (evictionSpent).
-	onward time.Duration
 	// holds is how many the pass has made, the one under way among them.
 	holds int
 	// tried are the generations and the pointers to removed ones this round has judged,
@@ -3311,31 +3301,33 @@ func (c *Client) resumeEvictionAfter(mode evictMode, name string) {
 	*cursor = name
 }
 
-// evictionHoldLimit is how long eviction holds the cache lock before it lets every
-// waiter at it, finishing the removal in hand. NOT THE PASS'S BUDGET IN ONE HOLD: a job
+// evictionHoldLimit is the longest eviction holds the cache lock before it lets every
+// waiter at it, finishing the removal in hand: a hold that had to wait lockPatience for its
+// turn, where any other ends at upkeepYieldAfter. NOT THE PASS'S BUDGET IN ONE HOLD: a job
 // gives its store a minute (cephStoreDeadline in internal/app), so a pass that held the
 // lock for its five sent every job starting meanwhile on without its cache and opened the
 // store's breaker (the reference deployment, December 2026). Reading the index and the
 // image list again at each hold took 0.3 s there, with 2,400 images and a 4 MB index.
 const evictionHoldLimit = 5 * time.Second
 
-// evictionSpent reports whether a pass that has held the cache lock for held stops: at its
-// budget, or, while no job's operation waits for the lock, at onward.
-func (c *Client) evictionSpent(held, budget, onward time.Duration) bool {
-	return held >= max(budget, onward) || held >= budget && c.lockLine.jobWaits()
-}
-
-// upkeepYieldAfter is how long background work holds the cache lock before it lets go to
-// an operation of this process that waits for it: long enough to be worth the reading of
-// the index each hold begins with.
+// upkeepYieldAfter is how long background work holds the cache lock before it lets go:
+// long enough to be worth the reading of the index each hold begins with.
+//
+// WHETHER OR NOT A JOB IS SEEN TO WAIT, since one on another node cannot be: it is in no line
+// of this process, and waited 4 s and up to 10.6 s while a sweep that saw nobody held the lock
+// for evictionHoldLimit at a time (#2736).
 const upkeepYieldAfter = time.Second
+
+// candidateJudgeLimit is the longest a pass judges one candidate under the cache lock, all its
+// commands together: well inside the minute a job waits for its cache.
+const candidateJudgeLimit = 10 * time.Second
 
 // upkeepHeldEnough reports whether background work that took the lock at started lets it
 // go now.
 func (c *Client) upkeepHeldEnough(started time.Time) bool {
 	held := c.now().Sub(started)
 
-	return held >= evictionHoldLimit || held >= upkeepYieldAfter && c.lockLine.yields()
+	return held >= evictionHoldLimit || held >= upkeepYieldAfter && !c.lockLine.keeps()
 }
 
 // evictionRoundGap is how long eviction leaves the cache lock free between rounds:
@@ -3585,7 +3577,7 @@ func (c *Client) evictGenerations(
 	started := c.now()
 	overBudget := func(what string) error {
 		held := lap.spent + c.now().Sub(started)
-		if !c.evictionSpent(held, lap.budget, lap.onward) {
+		if held < lap.budget {
 			return nil
 		}
 
@@ -3962,13 +3954,9 @@ func (c *Client) evictGenerations(
 			// A CANDIDATE THAT CANNOT BE JUDGED ABANDONED IS JUDGED AS BEFORE: the sweep
 			// leaves it, and the full pass by the retention every unrecorded image had.
 			// WITHIN WHAT THE ROUND HAS LEFT OF ITS BUDGET, so the cluster's clock's probes
-			// cannot hold the lock past it, each under its own bound.
-			// Past the budget, where only no job's waiting lets it go on, it has one hold's.
-			spent := lap.spent + c.now().Sub(started)
-			left := lap.budget - spent
-			if !c.lockLine.jobWaits() {
-				left = max(left, min(lap.onward-spent, evictionHoldLimit))
-			}
+			// cannot hold the lock past it, each under its own bound; and never more than
+			// candidateJudgeLimit, since the hold cannot end while it is judged.
+			left := min(lap.budget-lap.spent-c.now().Sub(started), candidateJudgeLimit)
 			judgeCtx, endJudgement := context.WithTimeout(ctx, max(left, 0))
 			abandoned, err := candidates.abandoned(judgeCtx, name, now)
 			endJudgement()

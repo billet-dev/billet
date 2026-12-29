@@ -40,7 +40,7 @@ func lockHolds(run runner, clock func() time.Time) (runner, func() []time.Durati
 	}, func() []time.Duration { return holds }
 }
 
-// A PASS NEVER HOLDS THE LOCK PAST evictionHoldLimit AND THE REMOVAL IN HAND, and still
+// A PASS THAT TOOK THE LOCK AT ONCE NEVER HOLDS IT PAST upkeepYieldAfter AND THE REMOVAL IN HAND, and still
 // removes everything its budget reaches: a job waiting to clone gives up after a minute.
 func TestAnEvictionPassLetsTheLockGoEveryFewSeconds(t *testing.T) {
 	t.Parallel()
@@ -80,8 +80,8 @@ func TestAnEvictionPassLetsTheLockGoEveryFewSeconds(t *testing.T) {
 		t.Fatalf("the pass took the lock %d times for 40 s of removals", len(holds()))
 	}
 	for i, held := range holds() {
-		if held > evictionHoldLimit+removal {
-			t.Errorf("hold %d lasted %s, want at most %s and one removal", i+1, held, evictionHoldLimit)
+		if held > upkeepYieldAfter+removal {
+			t.Errorf("hold %d lasted %s, want at most %s and one removal", i+1, held, upkeepYieldAfter)
 		}
 	}
 }
@@ -314,8 +314,8 @@ func TestSettingQuotaMarksLetsTheLockGoEveryFewSeconds(t *testing.T) {
 		t.Fatalf("marking took the lock %d time(s)", len(holds()))
 	}
 	for i, held := range holds() {
-		if held > evictionHoldLimit+3*write {
-			t.Errorf("hold %d lasted %s, want at most %s and one key", i+1, held, evictionHoldLimit)
+		if held > upkeepYieldAfter+3*write {
+			t.Errorf("hold %d lasted %s, want at most %s and one key", i+1, held, upkeepYieldAfter)
 		}
 	}
 }
@@ -457,8 +457,8 @@ func TestMarkingOneLongLineageLetsTheLockGo(t *testing.T) {
 		}
 	}
 	for i, held := range holds()[before:] {
-		if held > evictionHoldLimit {
-			t.Errorf("hold %d lasted %s, want at most %s", i+1, held, evictionHoldLimit)
+		if held > upkeepYieldAfter {
+			t.Errorf("hold %d lasted %s, want at most %s", i+1, held, upkeepYieldAfter)
 		}
 	}
 }
