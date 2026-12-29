@@ -104,10 +104,6 @@ func readAheadBound(ctx context.Context, now time.Time) time.Time {
 // production; a test sets it to prove who reads ahead.
 var onReadAhead func(end readAheadEnd, bytes int64, beside bool)
 
-// ReadAheadLogged is the message each read's end is logged under. A host upgrade finds a
-// candidate's lines by it.
-const ReadAheadLogged = "read the ledger ahead of a check or a copy"
-
 // run reads the ledger q is open on, of size bytes, and logs how that ended.
 func (r readAhead) run(ctx context.Context, q Querier, size int64) readAheadEnd {
 	// WHAT THE READ ITSELF WAS LAST TOLD, which is what decided it: asked again for the
@@ -126,8 +122,8 @@ func (r readAhead) run(ctx context.Context, q Querier, size int64) readAheadEnd 
 	began := time.Now()
 	end, bytes := r.read(ctx, q, size)
 
-	slog.Default().Info(ReadAheadLogged, "end", string(end), "read_bytes", bytes, "ledger_bytes", size,
-		"needed_bytes", size+readAheadMargin, "available_bytes", free,
+	slog.Default().Info("read the ledger ahead of a check or a copy", "end", string(end),
+		"read_bytes", bytes, "ledger_bytes", size, "needed_bytes", size+readAheadMargin, "available_bytes", free,
 		"took", time.Since(began).Round(time.Millisecond), "beside_control_plane", r.beside)
 
 	if onReadAhead != nil {

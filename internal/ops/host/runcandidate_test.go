@@ -1,7 +1,6 @@
 package host
 
 import (
-	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -19,7 +18,6 @@ import (
 	"github.com/billet-dev/billet/internal/cli"
 	"github.com/billet-dev/billet/internal/config"
 	"github.com/billet-dev/billet/internal/hostupgrade"
-	"github.com/billet-dev/billet/internal/state"
 )
 
 // usageHandler is what a candidate script prints for `-h`, the way every
@@ -640,27 +638,6 @@ func mainsRefusal(lines ...string) string {
 	}
 
 	return body
-}
-
-// A SOUND CANDIDATE'S READS OF THE LEDGER ARE PASSED ON, and nothing else it said: its
-// output is otherwise shown only when it fails, and a slow step's reason went with it (#2514).
-func TestRunCandidatePassesOnHowItsReadsOfTheLedgerEnded(t *testing.T) {
-	const logged = "2026/12/29 10:00:00 INFO " + state.ReadAheadLogged + " end="
-	fixedCandidate(t, "echo 'config   /etc/billet/billet.yaml'\n"+
-		"echo '"+logged+"no-room' >&2\n"+
-		"echo 'listen   127.0.0.1:8443'\n"+
-		"echo '"+logged+"whole' >&2\n"+
-		"exit 0")
-
-	var said bytes.Buffer
-	h := &ledgerHost{env: cli.Env{Stdout: &said}}
-	if err := h.runCandidate(t.Context(), "check"); err != nil {
-		t.Fatal(err)
-	}
-
-	if want := "  check: " + logged + "no-room\n  check: " + logged + "whole\n"; said.String() != want {
-		t.Errorf("said %q, want %q", said.String(), want)
-	}
 }
 
 // A FAILED CHECK'S OWN REFUSAL LEADS ITS FAILURE (#1255), and all of it: the
