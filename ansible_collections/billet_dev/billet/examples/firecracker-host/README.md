@@ -39,11 +39,13 @@ The generated config says which you got, in the comment above `untrusted_bridge`
 ## 3. Converge
 
 ```bash
-ansible-galaxy collection install -r requirements.yml
+ansible-galaxy collection install --offline --force -r requirements.yml
 ansible-playbook -i inventory.yml site.yml \
   -e billet_binary_src=/path/to/billet \
   -e billet_github_private_key_src=/path/to/app-private-key.pem
 ```
+
+Both collections come from their own repositories: `--offline` keeps the command from asking Ansible Galaxy for anything, and `--force` replaces a copy that is already installed, which it would otherwise keep.
 
 Or set `billet_version: v0.3.26` in `group_vars` and let the host fetch a pinned release itself — see the collection README on which of the two to use, because it is a decision about egress rather than convenience.
 

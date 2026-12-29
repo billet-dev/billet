@@ -2,10 +2,10 @@
 # install-collection.sh NAME DIR [ANSIBLE_GALAXY]: the collection NAME into DIR, built
 # from the commit collections.pins names beside its release.
 #
-# NEVER FROM GALAXY. It is a third party that answered 503 for hours on 2026-12-26 and
-# again on 2026-12-29 (#2646), and everything that runs this has reached GitHub already:
-# the action and the pool host's prelude to fetch this very file, CI to check it out.
-# One route, so the one an outage needs is the one every run proves.
+# NEVER FROM GALAXY (#2646). It serves whatever it holds under a release's name, which
+# nothing here could check, and in December 2026 a security incident took it offline.
+# Everything that runs this has reached GitHub already: the action and the pool host's
+# prelude to fetch this very file, CI to check it out. One route, so every run proves it.
 #
 # BY THE WHOLE COMMIT, never a tag, which can be moved: git holds what it fetched to that
 # hash. The archive's name carries the version the commit's own galaxy.yml states, so a

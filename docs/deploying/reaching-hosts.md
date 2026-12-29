@@ -18,10 +18,14 @@ A converge restarts billet's services, which drains the node. **Whatever route y
 Ansible is agentless, so this needs nothing installed anywhere.
 
 ```bash
-ansible-galaxy collection install billet_dev.billet
+ansible-galaxy collection install --offline --force \
+  'git+https://github.com/ansible-collections/ansible.posix.git,e98d9a0756458be1ac710988498000973889075c' \
+  'git+https://github.com/billet-dev/billet.git#/ansible_collections/billet_dev/billet/,<commit>'
 ansible-playbook -i inventory.ini site.yml --check --diff   # inspect
 ansible-playbook -i inventory.ini site.yml                  # apply
 ```
+
+Both collections come from their own repositories, by a whole commit, which nobody can move to other files as a tag can be. `<commit>` is the billet release you run: `git ls-remote https://github.com/billet-dev/billet.git 'vX.Y.Z*'` prints it, on the line that ends in `^{}` when there are two. The first line is `ansible.posix` 2.2.2, the release billet's own converges pin. `--offline` keeps the command from asking Ansible Galaxy for anything, and `--force` replaces a copy that is already installed, which it would otherwise keep. Until 2026-12-29 this page installed both from Galaxy, which the Ansible team [took offline after a security incident](https://forum.ansible.com/t/galaxy-ansible-com-currently-down/47041).
 
 Its limits are process properties rather than technical ones: no audit trail of who converged what, no review gate before a change reaches a host, and your machine has to be on. For many deployments they do not matter.
 

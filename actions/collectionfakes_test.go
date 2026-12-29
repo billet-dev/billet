@@ -101,9 +101,9 @@ func TestThePinnedCollectionsAreTheirReleasesCommits(t *testing.T) {
 	}
 }
 
-// A PRELUDE COPIED BEFORE v0.94 STILL FINDS ITS PIN (#2646): it reads ansible-posix-version
+// A PRELUDE COPIED BEFORE v0.93 STILL FINDS ITS PIN (#2646): it reads ansible-posix-version
 // from the collection it unpacked, and with the file gone it would ask Galaxy for whatever
-// is newest. The file goes in the release after v0.94.
+// is newest. The file goes in the release after v0.93.
 func TestAnOlderPreludesPinIsTheOneInstalled(t *testing.T) {
 	t.Parallel()
 
@@ -140,6 +140,50 @@ func TestEveryCollectionIsInstalledByTheOneInstaller(t *testing.T) {
 			if strings.Contains(line, "collection install") && !strings.HasPrefix(strings.TrimSpace(line), "#") {
 				t.Errorf("%s installs a collection by itself: %s", path, line)
 			}
+		}
+	}
+}
+
+// WHAT A PERSON IS TOLD TO RUN ASKS GALAXY FOR NOTHING EITHER (#2646): the examples, the page and
+// what `billet init hybrid` writes name the pinned commit, and every command is offline and replaces
+// a copy already installed, which ansible-galaxy would keep wherever it came from.
+func TestNoInstructionInstallsACollectionFromGalaxy(t *testing.T) {
+	t.Parallel()
+
+	version, commit := pinnedCollection(t, "ansible.posix")
+	examples := filepath.Join("..", "ansible_collections", "billet_dev", "billet", "examples")
+
+	for path, want := range map[string][]string{
+		filepath.Join(examples, "firecracker-host", "requirements.yml"):   {"ansible.posix " + version, "version: " + commit},
+		filepath.Join(examples, "single-host-docker", "requirements.yml"): {"ansible.posix " + version, "version: " + commit},
+		filepath.Join(examples, "firecracker-host", "README.md"):          nil,
+		filepath.Join(examples, "single-host-docker", "README.md"):        nil,
+		filepath.Join("..", "docs", "deploying", "reaching-hosts.md"):     {"`ansible.posix` " + version, "ansible.posix.git," + commit},
+		filepath.Join("..", "internal", "initconfig", "hybrid.go"):        {`= "` + version + `"`, `= "` + commit + `"`},
+		filepath.Join("..", "internal", "ops", "setup", "inithybrid.go"):  nil,
+	} {
+		body := string(readRecorded(t, path))
+		for _, w := range want {
+			if !strings.Contains(body, w) {
+				t.Errorf("%s does not name %q, as collections.pins does", path, w)
+			}
+		}
+		if strings.Contains(body, "- name: ansible.posix") {
+			t.Errorf("%s names ansible.posix by a name Galaxy is asked for", path)
+		}
+
+		installs := 0
+		for line := range strings.Lines(body) {
+			if strings.Contains(line, "ansible-galaxy collection install") {
+				installs++
+				if !strings.Contains(line, "ansible-galaxy collection install --offline --force ") {
+					t.Errorf("%s may ask Galaxy, or keep what it served: %s", path, strings.TrimSpace(line))
+				}
+			}
+		}
+		if commands := !strings.HasSuffix(path, "requirements.yml") && !strings.HasSuffix(path, "hybrid.go") ||
+			strings.HasSuffix(path, "inithybrid.go"); commands != (installs == 1) {
+			t.Errorf("%s holds %d commands that install a collection", path, installs)
 		}
 	}
 }

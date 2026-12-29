@@ -14,7 +14,7 @@ actions/	scripts
 ansible_collections/billet_dev/billet/	scripts
 ansible_collections/billet_dev/billet/examples/pool-host-prelude/prelude.sh	scripts
 ansible_collections/billet_dev/billet/examples/pool-host-prelude/prelude.sh	internal/app
-ansible_collections/billet_dev/billet/examples/pool-host-prelude/prelude.sh	actions
+ansible_collections/billet_dev/billet/examples/	actions
 ansible_collections/billet_dev/billet/playbooks/release_guard.yml	actions
 ansible_collections/billet_dev/billet/roles/development_host/files/verify-repository-key.sh	scripts
 ansible_collections/billet_dev/billet/roles/development_host/tasks/packages-linux.yml	scripts
@@ -67,6 +67,7 @@ docs/_static/examples/jobs-site/	internal/ops/fleetops
 docs/_templates/footer.html	scripts/mknotices
 docs/deploying/aws-lambda-microvm.md	internal/workspacectl
 docs/deploying/many-deployments.md	internal/e2e
+docs/deploying/reaching-hosts.md	actions
 docs/operating/compatibility.md	scripts
 docs/operating/edge.md	internal/edge
 docs/operating/sealing.md	internal/sealing
@@ -100,6 +101,8 @@ internal/imagesource/trustedroot/LICENSE	scripts/mknotices
 internal/imagesource/trustedroot/trusted_root.json	scripts/mknotices
 internal/provider/docker/devseccomp/LICENSE	scripts/mknotices
 internal/provider/docker/devseccomp/default.json	scripts/mknotices
+internal/initconfig/hybrid.go	actions
+internal/ops/setup/inithybrid.go	actions
 internal/nodeapi/testdata/wire/	internal/nodeplane
 internal/notices/THIRD_PARTY_NOTICES	scripts/mknotices
 internal/provider/firecracker/	internal/app
