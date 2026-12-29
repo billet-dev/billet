@@ -180,11 +180,15 @@ func TestAPurgeWaitsForNothingItCannotDelete(t *testing.T) {
 	each := int(purgeQuietMax / purgeQuietPoll)
 	for name, tc := range map[string]struct {
 		cloned, unread bool
+		answer         string
+		err            error
 		pauses, asks   int
 	}{
-		"its clone lives":   {cloned: true},
-		"no clone reads it": {pauses: each, asks: 1},
-		"its clones unread": {cloned: true, unread: true, pauses: each, asks: 1},
+		"its clone lives":    {cloned: true},
+		"no clone reads it":  {pauses: each, asks: 1},
+		"its clones unread":  {cloned: true, unread: true, err: errors.New("exit status 5"), pauses: each, asks: 1},
+		"a list naming none": {cloned: true, unread: true, answer: `[{"image":""}]`, pauses: each, asks: 1},
+		"no list":            {cloned: true, unread: true, answer: "{}", pauses: each, asks: 1},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
@@ -201,7 +205,7 @@ func TestAPurgeWaitsForNothingItCannotDelete(t *testing.T) {
 			asks := 0
 			c.run = func(ctx context.Context, bin string, args []string) ([]byte, error) {
 				if slices.Contains(args, "children") && tc.unread {
-					return nil, errors.New("exit status 5")
+					return []byte(tc.answer), tc.err
 				}
 				if slices.Contains(args, "trash") && slices.Contains(args, "rm") {
 					asks++
@@ -223,10 +227,9 @@ func TestAPurgeWaitsForNothingItCannotDelete(t *testing.T) {
 			}
 
 			// DUE AS SOON AS ITS CLONE IS DELETED, as one the deletion was refused is.
-			delete(f.parents, child)
-			c.freeParentOf("billet-cache/id-w", true)
-			if n, err := c.PurgeTrash(t.Context()); n != 1 || err != nil {
-				t.Errorf("once its clone was deleted: PurgeTrash = %d, %v, want it deleted", n, err)
+			f.trash["id-c"] = strings.TrimPrefix(child, "billet-cache/")
+			if n, err := c.PurgeTrash(t.Context()); n != 2 || err != nil {
+				t.Errorf("with its clone in the trash: PurgeTrash = %d, %v, want both deleted", n, err)
 			}
 		})
 	}
@@ -240,9 +243,18 @@ func TestEvictionHoldsLongerWhileThePoolIsNearlyFull(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		f, nodes, taken := siteOf(t, 1, 600, 600*time.Millisecond, 10*time.Millisecond)
 		c, fill := nodes[0], 0.76
+		var logged bytes.Buffer
+		WithLockLog(slog.New(slog.NewTextHandler(&logged, nil)))(c)
 		c.evictSettle = time.Millisecond
+		// empties is when the pool falls below its threshold by itself, zero for never.
+		var empties time.Time
 		f.dfAnswer = func() string {
-			return fmt.Sprintf(`{"pools":[{"name":"billet-cache","stats":{"percent_used":%v}}]}`, fill)
+			now := fill
+			if !empties.IsZero() && time.Now().After(empties) {
+				now = 0.7
+			}
+
+			return fmt.Sprintf(`{"pools":[{"name":"billet-cache","stats":{"percent_used":%v}}]}`, now)
 		}
 		longest := func(sweep func()) time.Duration {
 			c.lockLine.mu.Lock()
@@ -290,13 +302,17 @@ func TestEvictionHoldsLongerWhileThePoolIsNearlyFull(t *testing.T) {
 		if _, err := c.EvictUnderPressure(t.Context()); err != nil {
 			t.Fatalf("EvictUnderPressure: %v", err)
 		}
-		fill = 0.7
-		during(40 * time.Second)()
+		empties = time.Now().Add(20 * time.Second)
+		during(60 * time.Second)()
+		// WHAT THE SWEEP HAD REMOVED BY THEN is in its end, though the sweep went on.
+		if _, end, _ := strings.Cut(logged.String()[strings.LastIndex(logged.String(), saysNearlyFull):], saysNoLonger); !strings.Contains(end, " evicted=") || strings.Contains(end, " evicted=0 ") {
+			t.Errorf("its end does not say what was evicted: %q", end)
+		}
 		if c.clearsNearlyFull() {
 			t.Error("a sweep went on with long holds after the pool was below its threshold")
 		}
 
-		fill = 0.9
+		empties = time.Time{}
 		if _, err := c.EvictUnderPressure(t.Context()); err != nil {
 			t.Fatalf("EvictUnderPressure: %v", err)
 		}
@@ -308,14 +324,82 @@ func TestEvictionHoldsLongerWhileThePoolIsNearlyFull(t *testing.T) {
 				t.Errorf("the stopped sweep answered %v, want that it was cancelled", err)
 			}
 		})
-		for taken(0) < before+2 {
+		for range 6000 {
+			if taken(0) >= before+2 {
+				break
+			}
 			time.Sleep(10 * time.Millisecond)
 		}
 		stopped, had := time.Now(), taken(0)
+		if had < before+2 {
+			t.Error("the sweep removed nothing in a minute")
+		}
 		stop()
 		all.Wait()
 		if took := time.Since(stopped); took > 2*time.Second || taken(0) > had+1 {
 			t.Errorf("a stop in a long hold took %s and %d removals to end it", took, taken(0)-had)
 		}
 	})
+}
+
+// A SWEEP'S OWN READING BEGINS IT, so a node just started does not spend its first in short holds, and
+// an unread fill ends it there too, before pressure gives up on it.
+func TestASweepsOwnReadingDecidesNearlyFull(t *testing.T) {
+	t.Parallel()
+
+	fill := 0.9
+	_, c, clock, logged, _ := fullPool(t, &fill)
+	if err := c.EvictSuperseded(t.Context()); err != nil {
+		t.Fatalf("EvictSuperseded: %v", err)
+	}
+	if !c.clearsNearlyFull() {
+		t.Error("a sweep that read 90 percent goes on as if the pool had room")
+	}
+
+	fill, *clock = -1, clock.Add(nearlyFullUnread)
+	if _, err := c.EvictUnderPressure(t.Context()); err == nil || c.clearsNearlyFull() {
+		t.Errorf("a fill unread for a minute answered %v and left the pool nearly full %t", err, c.clearsNearlyFull())
+	}
+	if !strings.Contains(logged.String(), saysNoLonger) {
+		t.Errorf("its end was not said: %s", logged.String())
+	}
+
+	// AN OLDER READING THAT ENDED LATER decides nothing.
+	c.judgeNearlyFull(*clock, PoolReading{Fill: 0.9})
+	c.judgeNearlyFull(clock.Add(-time.Second), PoolReading{Fill: 0.5})
+	if !c.clearsNearlyFull() {
+		t.Error("a reading asked for before the last one ended it")
+	}
+}
+
+// ITS WORKERS READ THE FILL ONCE BETWEEN THEM and wait for nothing, nor for each other's reading.
+func TestAPurgesWorkersShareTheReading(t *testing.T) {
+	t.Parallel()
+
+	fill := 0.9
+	f, c, _, logged, _ := fullPool(t, &fill)
+	var (
+		mu    sync.Mutex
+		reads int
+	)
+	c.purgeWorkers, c.pause = 4, func(context.Context, time.Duration) bool { return true }
+	c.run = func(ctx context.Context, bin string, args []string) ([]byte, error) {
+		mu.Lock()
+		defer mu.Unlock()
+		if slices.Contains(args, "df") {
+			reads++
+		}
+
+		return f.run(ctx, bin, args)
+	}
+	for i := range 12 {
+		f.trash[fmt.Sprintf("id-%02d", i)] = fmt.Sprintf("cache-v-%d-0123456789abcdef01234567", 1790048184+i)
+	}
+	if n, err := c.PurgeTrash(t.Context()); n != 12 || err != nil {
+		t.Fatalf("PurgeTrash = %d, %v, want all twelve", n, err)
+	}
+	if reads != 1 || strings.Count(logged.String(), saysNearlyFull) != 1 {
+		t.Errorf("the fill was read %d times and the level begun %d times, want once each", reads,
+			strings.Count(logged.String(), saysNearlyFull))
+	}
 }

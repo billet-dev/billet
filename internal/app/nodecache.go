@@ -627,8 +627,10 @@ func sweepSuperseded(ctx context.Context, storage cacheEvictor, log *slog.Logger
 	// NEARLY FULL it asks for as long as passes begin, since giving up leaves the pool to fill until
 	// the next sweep.
 	deferred := 0
+	var waiting error
 	for began, first := time.Now(), true; ; first = false {
-		report := evictPressed(ctx, pressed, log, first, deferred > 0)
+		report := evictPressed(ctx, pressed, log, first, waiting)
+		waiting = report.Deferred
 		switch {
 		case ctx.Err() != nil || report.LockInDoubt || !report.Pressed():
 			return ctx.Err() == nil && report.Read && !report.Pressed() && !report.LockInDoubt && !inDoubt
@@ -640,7 +642,7 @@ func sweepSuperseded(ctx context.Context, storage cacheEvictor, log *slog.Logger
 			} else if deferred > pressureDeferrals {
 				return false
 			}
-			wait := time.NewTimer(pause)
+			wait := time.NewTimer(min(pause, max(supersededSweepEvery-time.Since(began), 0)))
 			select {
 			case <-ctx.Done():
 				wait.Stop()
@@ -672,10 +674,10 @@ const (
 )
 
 // evictPressed runs one pressure pass and logs it, what it read of the pool's ceiling only on
-// a tick's first, and that it waits for deletions only where the one before did not (deferred). One that failed may still have taken some, as a pass that spent its time under
+// a tick's first, and that it waits for deletions only where the one before, which answered waited, did not. One that failed may still have taken some, as a pass that spent its time under
 // the cache lock has.
 func evictPressed(
-	ctx context.Context, pressed pressureEvictor, log *slog.Logger, first, deferred bool,
+	ctx context.Context, pressed pressureEvictor, log *slog.Logger, first bool, waited error,
 ) ceph.PressureReport {
 	report, err := pressed.EvictUnderPressure(ctx)
 
@@ -699,7 +701,7 @@ func evictPressed(
 	}
 
 	switch {
-	case report.Pressed() && report.Deferred != nil && deferred:
+	case report.Pressed() && errors.Is(report.Deferred, ceph.ErrNotDeletedYet) && errors.Is(waited, ceph.ErrNotDeletedYet):
 		// SAID BY THE PASS BEFORE.
 	case report.Pressed() && report.Deferred != nil:
 		log.Warn("the site's cache pool is past its fill threshold, and what was evicted before is not deleted "+

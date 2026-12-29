@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"log/slog"
 	"strings"
 	"testing"
@@ -266,7 +267,7 @@ func (s *pressureStore) EvictUnderPressure(context.Context) (ceph.PressureReport
 	report := s.report
 	switch {
 	case s.passes < s.defers:
-		report.Deferred = errors.New("9 already removed")
+		report.Deferred = fmt.Errorf("9 %w", ceph.ErrNotDeletedYet)
 	case len(s.evicts) > 0:
 		report.Evicted = s.evicts[min(s.passes-s.defers, len(s.evicts)-1)]
 	}
@@ -397,7 +398,9 @@ func TestPressureGoesOnWhileThePoolIsPastItsThreshold(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
 				var logged bytes.Buffer
 				began := time.Now()
-				sweepSuperseded(t.Context(), tc.store, slog.New(slog.NewTextHandler(&logged, nil)))
+				if sweepSuperseded(t.Context(), tc.store, slog.New(slog.NewTextHandler(&logged, nil))) {
+					t.Error("it says a pool still past its threshold has room")
+				}
 
 				if waited := time.Since(began) - time.Duration(tc.store.passes)*tc.store.took; waited != tc.waits {
 					t.Errorf("it waited %s between passes, want %s", waited, tc.waits)
@@ -411,7 +414,7 @@ func TestPressureGoesOnWhileThePoolIsPastItsThreshold(t *testing.T) {
 				if n := strings.Count(logged.String(), "no cache generation can be evicted"); n > 1 {
 					t.Errorf("it said %d times that nothing can be evicted, want once", n)
 				}
-				if n := strings.Count(logged.String(), "nothing more is evicted until it is"); n > 1 && tc.store.report.NearlyFull {
+				if n := strings.Count(logged.String(), "nothing more is evicted until it is"); n != 1 && tc.store.report.NearlyFull {
 					t.Errorf("it said %d times that deletions are pending, want once", n)
 				}
 				if tc.store.cuts > 0 && strings.Contains(logged.String(), "are evicted ahead") {

@@ -11,6 +11,9 @@ import (
 // waiting for the host's disks to be quiet. It begins at nearlyFullFrom and lasts until a reading
 // finds the pool below its threshold.
 //
+// READ WHERE IT DECIDES SOMETHING, before a hold and before a deletion on busy disks, never by a timer
+// of its own: between those it changes nothing, and only the line that says it ended comes later.
+//
 // ONLY THE TWO TOGETHER ARE ENOUGH: on the reference deployment on 2026-12-24 clearing had to make about 400
 // GiB an hour of room, and short holds or a purge that waits each allow about that much alone.
 const (
@@ -79,23 +82,42 @@ func (c *Client) lookNearlyFull(ctx context.Context) bool {
 		return c.clearsNearlyFull()
 	}
 
-	if reading, err := c.PoolFill(ctx); err != nil {
-		c.fillUnread(ctx, err)
-	} else {
-		c.judgeNearlyFull(reading)
+	// WHAT IT WAS REFUSED IS JUDGED TOO, by how long the fill has gone unread.
+	_, err := c.judgedFill(ctx)
+	on := c.clearsNearlyFull()
+	if err != nil && ctx.Err() == nil {
+		c.lockLog().Info("could not read the cache pool's fill between two steps of clearing it", "error", err,
+			"nearly_full", on)
 	}
 
-	return c.clearsNearlyFull()
+	return on
 }
 
-// judgeNearlyFull begins or ends it by a reading of the fill, and says so once each.
-func (c *Client) judgeNearlyFull(reading PoolReading) {
+// judgedFill is PoolFill, whose answer begins or ends the level.
+func (c *Client) judgedFill(ctx context.Context) (PoolReading, error) {
+	asked := c.now()
+	reading, err := c.PoolFill(ctx)
+	if err != nil {
+		c.fillUnread(ctx, err)
+	} else {
+		c.judgeNearlyFull(asked, reading)
+	}
+
+	return reading, err
+}
+
+// judgeNearlyFull begins or ends it by a reading of the fill asked for then, and says so once each. One
+// asked for before the last is passed over, though it ended after it.
+func (c *Client) judgeNearlyFull(asked time.Time, reading PoolReading) {
 	n := &c.nearlyFull
 	n.mu.Lock()
 	defer n.mu.Unlock()
 
+	if asked.Before(n.read) {
+		return
+	}
 	now, threshold := c.now(), c.threshold(reading)
-	n.looked, n.read, n.last = now, now, reading
+	n.looked, n.read, n.last = asked, asked, reading
 
 	switch from := nearlyFullFrom(threshold, reading); {
 	case n.on && reading.Fill < threshold:

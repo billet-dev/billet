@@ -2142,7 +2142,7 @@ func (c *Client) trashCloned(ctx context.Context, handle string) bool {
 		Image string `json:"image"`
 	}
 
-	return json.Unmarshal(out, &children) == nil && len(children) > 0
+	return json.Unmarshal(out, &children) == nil && len(children) > 0 && children[0].Image != ""
 }
 
 // trashHeldDue reports whether a held entry is worth asking about again: a cache
@@ -2939,7 +2939,7 @@ func (c *Client) EvictSuperseded(ctx context.Context) error {
 
 	// PRESSURE'S TURN COMES SOON WHILE THE POOL IS SHORT OF ROOM (#2591), or may be: a fill nobody
 	// read limits the sweep too, and the pressure sweep after it says why it was not read.
-	if reading, err := c.PoolFill(ctx); err != nil || reading.Fill >= c.threshold(reading) {
+	if reading, err := c.judgedFill(ctx); err != nil || reading.Fill >= c.threshold(reading) {
 		ctx = context.WithValue(ctx, sweepEndKey{}, c.now().Add(pressedSweepLimit))
 		bounded, cancel := context.WithTimeout(ctx, pressedSweepMax)
 		defer cancel()
@@ -3039,7 +3039,7 @@ func (c *Client) EvictUnderPressure(ctx context.Context) (PressureReport, error)
 	}
 	report.Deferred = c.trashUndeleted(ctx, report.PurgeErr, nil)
 
-	reading, err := c.PoolFill(ctx)
+	reading, err := c.judgedFill(ctx)
 	if err != nil {
 		return report, err
 	}
@@ -3048,7 +3048,6 @@ func (c *Client) EvictUnderPressure(ctx context.Context) (PressureReport, error)
 	report.Fill, report.Ceiling, report.CeilingUnread = reading.Fill, reading.Ceiling, reading.CeilingUnread
 	report.CeilingRead = reading.CeilingRead
 	report.Threshold = c.threshold(reading)
-	c.judgeNearlyFull(reading)
 	report.NearlyFull = c.clearsNearlyFull()
 	if !report.evicts() {
 		return report, nil
@@ -3108,6 +3107,9 @@ func (c *Client) noteGenerationDeleted() {
 	c.generationDeleted = c.now()
 }
 
+// ErrNotDeletedYet means generations eviction removed still fill the pool.
+var ErrNotDeletedYet = errors.New("already removed are not deleted yet")
+
 // trashUndeleted says why the pool's fill cannot decide an eviction after a purge that answered
 // purgeErr: the purge could delete nothing, or generations already removed are not deleted yet,
 // by this client or another, and are still counted in it. Evicting then would take cache after
@@ -3141,7 +3143,7 @@ func (c *Client) trashUndeleted(ctx context.Context, purgeErr error, known map[s
 	}
 
 	if waiting > 0 {
-		return fmt.Errorf("ceph: %d cache generation(s) already removed are not deleted yet", waiting)
+		return fmt.Errorf("ceph: %d cache generation(s) %w", waiting, ErrNotDeletedYet)
 	}
 
 	return nil
@@ -3304,6 +3306,8 @@ rounds:
 			if pastGrace < 0 && r.counted {
 				pastGrace = r.pastGrace
 			}
+			// BEFORE THE FILL IS READ AGAIN, so what a level's end says it evicted is its own.
+			c.noteEvicted(r.removed)
 			removed += r.removed
 			roundRemoved += r.removed
 			for _, err := range r.failures {
@@ -3356,7 +3360,6 @@ rounds:
 
 	if removed > 0 {
 		c.evictedUnread.Store(true)
-		c.noteEvicted(removed)
 	}
 
 	return removed, errors.Join(stopped, failures.err())
