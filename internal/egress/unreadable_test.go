@@ -108,7 +108,14 @@ func TestAGoneGuestWhoseRecordCannotBeReadHasItsRulesTakenOff(t *testing.T) {
 
 			before := len(f.allScripts())
 
-			// RULES WITH NO RECORD GO BY THE DEVICE ALONE, which another deployment's guest may hold.
+			// ITS DEVICE THERE, NOTHING GOES, whatever its record. With no record its rules stay for that, and with
+			// one they go once its device has.
+			h.ReconcileNamed(t.Context(), map[string]bool{}, nil)
+
+			if s := strings.Join(f.allScripts()[before:], "\n"); strings.Contains(s, "delete chain") {
+				t.Fatalf("its rules were taken off while a device held its interface:\n%s", s)
+			}
+
 			if c.record {
 				deviceGone(h)
 			}

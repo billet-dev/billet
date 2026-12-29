@@ -2,7 +2,9 @@ package egress
 
 import (
 	"errors"
+	"log/slog"
 	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 )
@@ -206,6 +208,10 @@ func TestADeviceThatNeverGoesFillsNothingUp(t *testing.T) {
 
 			first, scripts := kept(), len(f.allScripts())
 
+			if _, err := h.readFile(guestKey); err != nil || (left != "its record alone" && first[2] == 0) {
+				t.Fatalf("nothing of it stayed, so this proves nothing: %v, %v", first, err)
+			}
+
 			for range 50 {
 				h.Reconcile(t.Context(), map[string]bool{})
 			}
@@ -225,9 +231,130 @@ func TestADeviceThatNeverGoesFillsNothingUp(t *testing.T) {
 				t.Errorf("once its device had gone, this node still holds %v", held)
 			}
 
-			if left != "its record alone" {
-				scriptWith(t, f, "delete chain bridge billet_egress job_"+guestKey)
+			if after := strings.Join(f.allScripts()[scripts:], "\n"); left != "its record alone" &&
+				!strings.Contains(after, "delete chain bridge billet_egress job_"+guestKey) {
+				t.Errorf("its rules did not come off once its device had gone:\n%s", after)
 			}
 		})
+	}
+}
+
+// AN INTERFACE THE INVENTORY NAMES FOR ANOTHER GUEST IS THAT GUEST'S, though nothing here is booked on it: a device there
+// keeps nothing of the one that had it before.
+func TestAnInterfaceTheInventoryNamesForAnotherKeepsNothingOfTheFirst(t *testing.T) {
+	t.Parallel()
+
+	for left, leave := range leftOfAGuest {
+		t.Run(left, func(t *testing.T) {
+			t.Parallel()
+
+			f := newFakeNft()
+			h := aHost(t, f)
+			leave(t, f, h)
+
+			const other = "billet-another"
+
+			h.ReconcileNamed(t.Context(), map[string]bool{other: true},
+				map[string]Running{other: {Interface: guestTap, Kind: BridgePort}})
+
+			if _, err := h.readFile(guestKey); !errors.Is(err, os.ErrNotExist) {
+				t.Errorf("the record of the guest that had it is still there: %v", err)
+			}
+
+			// AND ITS OWN NAME THERE IS NO OTHER'S.
+			h = aHost(t, newFakeNft())
+			h.Prepare(t.Context())
+			keepFile(t, h, aGuest(), listed(t, "example.com"))
+			h.ReconcileNamed(t.Context(), map[string]bool{},
+				map[string]Running{guestKey: {Interface: guestTap, Kind: BridgePort}})
+
+			if _, err := h.readFile(guestKey); err != nil {
+				t.Errorf("the record of a guest whose device is there is gone: %v", err)
+			}
+		})
+	}
+}
+
+// A LOST GUEST THIS NODE HAS NO RECORD OF IS NOT KEPT CLOSED BY WRITING ITS DROP AGAIN once no inventory shows it: its
+// interface may be another node's guest's by now. What the kernel holds of it stays as found.
+func TestALostGuestWithNoRecordIsNotClosedAgainOnAnothersDevice(t *testing.T) {
+	t.Parallel()
+
+	f := newFakeNft()
+	h := aHost(t, f)
+	leftOfAGuest["its drop, for it is lost"](t, f, h)
+	allowInstalls(f)
+
+	if err := os.Remove(filepath.Join(h.stateDir, guestKey+recordSuffix)); err != nil {
+		t.Fatal(err)
+	}
+
+	// ITS DROP IS GONE FROM THE KERNEL, so whoever tends it would write it again.
+	f.mu.Lock()
+	f.tableListing = nil
+	f.mu.Unlock()
+
+	before := len(f.allScripts())
+	h.Reconcile(t.Context(), map[string]bool{})
+
+	for _, s := range f.allScripts()[before:] {
+		if strings.Contains(s, guestTap) {
+			t.Errorf("the sweep wrote to the interface of a guest it has no record of:\n%s", s)
+		}
+	}
+
+	if h.live[guestKey] != nil || h.foundOnStart[guestKey] == nil {
+		t.Errorf("it is not back among what was found: live %v", h.live[guestKey])
+	}
+}
+
+// WHAT IS KEPT FOR ITS DEVICE CHANGES NO REPORT AND KEEPS THE END ITS JOB IS OWED.
+func TestARecordKeptForItsDeviceKeepsItsReportAndItsOwedEnd(t *testing.T) {
+	t.Parallel()
+
+	h := preparedHost(t, newFakeNft())
+	keepFile(t, h, aGuest(), listed(t, "example.com"))
+	h.keep(guestKey, Record{Listed: true})
+
+	marker := filepath.Join(h.stateDir, guestKey+endSuffix)
+	if err := os.WriteFile(marker, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	h.Reconcile(t.Context(), map[string]bool{})
+	h.Detach(t.Context(), guestKey)
+
+	if rec, ok := h.Take(guestKey); !ok || !rec.Listed || rec.Incomplete {
+		t.Errorf("its report was replaced: %+v, %t", rec, ok)
+	}
+
+	if _, err := os.Stat(marker); err != nil {
+		t.Errorf("the end its job is owed went while its record stayed: %v", err)
+	}
+
+	deviceGone(h)
+	h.Reconcile(t.Context(), map[string]bool{})
+
+	if _, err := os.Stat(marker); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("the end it was owed outlived it: %v", err)
+	}
+}
+
+// IT IS SAID ONCE, not at every sweep.
+func TestAGuestKeptForItsDeviceIsSaidOnce(t *testing.T) {
+	t.Parallel()
+
+	var out strings.Builder
+
+	h := preparedHost(t, newFakeNft())
+	h.log = slog.New(slog.NewTextHandler(&out, nil))
+	keepFile(t, h, aGuest(), listed(t, "example.com"))
+
+	for range 5 {
+		h.Reconcile(t.Context(), map[string]bool{})
+	}
+
+	if n := strings.Count(out.String(), "whose interface a device still holds"); n != 1 {
+		t.Errorf("said %d times in 5 sweeps", n)
 	}
 }
