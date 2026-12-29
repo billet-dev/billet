@@ -295,6 +295,8 @@ func (c *Client) TakePublishLock(ctx context.Context, now time.Time) (*PublishLo
 		lock.recorder = recorder
 	case uncertain:
 		c.abandon(image, cookie)
+
+		return nil, fmt.Errorf("%w: %w", errLockUndecided, err)
 	default:
 		forgetRecord(recorder, cookie)
 	}
@@ -472,7 +474,7 @@ func (c *Client) askForLock(
 	if found && holder.ID == cookie {
 		lock := &PublishLock{client: c, cookie: cookie, image: image, store: c.boundStore(ctx)}
 		if ended := deadline.Passed(ctx, time.Now()); ended != nil {
-			return nil, lock.releaseCanceledAcquisition(ctx, ended, addErr, uncertain)
+			return nil, lock.releaseCanceledAcquisition(ctx, ended, errors.Join(errAnsweredLate, addErr), uncertain)
 		}
 		lock.beat(ctx)
 
@@ -613,7 +615,7 @@ observing:
 		if ownsLock {
 			lock := &PublishLock{client: c, cookie: cookie, image: image, store: c.boundStore(ctx)}
 			if ended := deadline.Passed(ctx, time.Now()); ended != nil {
-				return nil, lock.releaseCanceledAcquisition(ctx, ended, addErr, uncertain)
+				return nil, lock.releaseCanceledAcquisition(ctx, ended, errors.Join(errAnsweredLate, addErr), uncertain)
 			}
 		}
 		if !ownsLock {

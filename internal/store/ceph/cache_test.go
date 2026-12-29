@@ -967,6 +967,9 @@ func TestCacheIndexLockReleasesAnInitialAddCommittedAsItsCallerCancels(t *testin
 	if !errors.Is(err, addErr) {
 		t.Fatalf("ambiguously acknowledged canceled acquisition lost the add failure: %v", err)
 	}
+	if !errors.Is(err, errAnsweredLate) || c.lockLine.takes() != 1 {
+		t.Fatalf("a lock taken and given back is not counted as one: %d, %v", c.lockLine.takes(), err)
+	}
 	if ran {
 		t.Fatal("cache work ran after its caller canceled during lock acquisition")
 	}
