@@ -97,7 +97,9 @@ func TestNearlyFullBeginsAndEndsOnce(t *testing.T) {
 		{fill: 0.78, after: nearlyFullLook, begins: 1, ends: 1},
 		{fill: 0.90, after: nearlyFullLook, on: true, begins: 2, ends: 1},
 		{fill: -1, after: nearlyFullLook, on: true, begins: 2, ends: 1},
-		{fill: -1, after: nearlyFullUnread - nearlyFullLook, begins: 2, ends: 2},
+		// A REFUSED READING JUST BEFORE THE MINUTE does not put the end off by another nearlyFullLook.
+		{fill: -1, after: nearlyFullUnread - nearlyFullLook - time.Second, on: true, begins: 2, ends: 1},
+		{fill: -1, after: time.Second, begins: 2, ends: 2},
 	} {
 		fill, *clock = step.fill, clock.Add(step.after)
 		if on := c.lookNearlyFull(t.Context()); on != step.on || on != c.clearsNearlyFull() {
@@ -247,11 +249,15 @@ func TestEvictionHoldsLongerWhileThePoolIsNearlyFull(t *testing.T) {
 		WithLockLog(slog.New(slog.NewTextHandler(&logged, nil)))(c)
 		c.evictSettle = time.Millisecond
 		// empties is when the pool falls below its threshold by itself, zero for never.
-		var empties time.Time
+		// And fills is when it passes the level's mark.
+		var empties, fills time.Time
 		f.dfAnswer = func() string {
 			now := fill
 			if !empties.IsZero() && time.Now().After(empties) {
 				now = 0.7
+			}
+			if !fills.IsZero() && time.Now().After(fills) {
+				now = 0.9
 			}
 
 			return fmt.Sprintf(`{"pools":[{"name":"billet-cache","stats":{"percent_used":%v}}]}`, now)
@@ -312,7 +318,13 @@ func TestEvictionHoldsLongerWhileThePoolIsNearlyFull(t *testing.T) {
 			t.Error("a sweep went on with long holds after the pool was below its threshold")
 		}
 
-		empties = time.Time{}
+		// AND A POOL THAT FILLS MIDWAY is cleared as nearly full from then on.
+		fill, empties = 0.7, time.Time{}
+		fills = time.Now().Add(20 * time.Second)
+		if held := longest(during(time.Minute)); held < evictionHoldLimit || !c.clearsNearlyFull() {
+			t.Errorf("a pool that filled during a sweep had holds of %s at most, want %s", held, evictionHoldLimit)
+		}
+		fill, fills = 0.9, time.Time{}
 		if _, err := c.EvictUnderPressure(t.Context()); err != nil {
 			t.Fatalf("EvictUnderPressure: %v", err)
 		}
@@ -377,17 +389,38 @@ func TestAPurgesWorkersShareTheReading(t *testing.T) {
 	t.Parallel()
 
 	fill := 0.9
-	f, c, _, logged, _ := fullPool(t, &fill)
+	f, c, clock, logged, _ := fullPool(t, &fill)
 	var (
-		mu    sync.Mutex
-		reads int
+		mu     sync.Mutex
+		reads  int
+		others = make(chan struct{})
 	)
-	c.purgeWorkers, c.pause = 4, func(context.Context, time.Duration) bool { return true }
+	c.purgeWorkers = 4
+	// THE LEVEL IS ON, and its next reading is due as the purge begins.
+	if !c.lookNearlyFull(t.Context()) {
+		t.Fatal("a pool at 90 percent is not nearly full")
+	}
+	*clock = clock.Add(nearlyFullLook)
 	c.run = func(ctx context.Context, bin string, args []string) ([]byte, error) {
+		// THE READING ENDS ONLY ONCE ANOTHER WORKER HAS DELETED SOMETHING.
+		if slices.Contains(args, "df") {
+			select {
+			case <-others:
+			case <-time.After(30 * time.Second):
+				t.Error("no worker went on while another read the fill")
+			}
+		}
 		mu.Lock()
 		defer mu.Unlock()
 		if slices.Contains(args, "df") {
 			reads++
+		}
+		if slices.Contains(args, "trash") && slices.Contains(args, "rm") {
+			select {
+			case <-others:
+			default:
+				close(others)
+			}
 		}
 
 		return f.run(ctx, bin, args)

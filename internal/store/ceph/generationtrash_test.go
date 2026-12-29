@@ -270,8 +270,10 @@ func TestPressureWaitsForWhatItRemovedToBeDeleted(t *testing.T) {
 		atOnce, later bool
 		// deletes puts another generation in the trash before the last sweep.
 		deletes bool
+		// unread says it cannot tell what is deleted.
+		unread bool
 	}{
-		"nothing can be purged":              {stage: func(_ *cacheFake, c *Client) { registryUnread(c) }},
+		"nothing can be purged":              {stage: func(_ *cacheFake, c *Client) { registryUnread(c) }, unread: true},
 		"a clone reads one":                  {stage: func(f *cacheFake, c *Client) { refuse(f, c, 39) }, atOnce: true, later: true},
 		"one is held open":                   {stage: func(f *cacheFake, c *Client) { refuse(f, c, 16) }, later: true},
 		"nothing that is tried is deleted":   {stage: func(f *cacheFake, c *Client) { refuse(f, c, 5) }},
@@ -297,6 +299,10 @@ func TestPressureWaitsForWhatItRemovedToBeDeleted(t *testing.T) {
 				}
 				if err != nil && !evicts || !report.Pressed() || report.Evicted != taken || (report.Deferred == nil) != evicts {
 					t.Fatalf("%s EvictUnderPressure = %+v, %v, want %d taken", when, report, err, taken)
+				}
+				// PENDING IS NOT COULD-NOT-TELL, which the node says each time.
+				if pending := errors.Is(report.Deferred, ErrNotDeletedYet); pending != (!evicts && !tc.unread) {
+					t.Errorf("%s it waits for %v, want that said to be pending %t", when, report.Deferred, !evicts && !tc.unread)
 				}
 			}
 

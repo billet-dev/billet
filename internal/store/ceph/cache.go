@@ -3267,10 +3267,9 @@ rounds:
 				break rounds
 			}
 
-			// BEFORE THE LOCK, NEVER UNDER IT: how long this hold lasts goes by what it reads.
-			if c.clearsNearlyFull() {
-				c.lookNearlyFull(ctx)
-			}
+			// BEFORE THE LOCK, NEVER UNDER IT: how long this hold lasts goes by what it reads, and a pool
+			// can fill, or empty, while a pass goes on.
+			c.lookNearlyFull(ctx)
 
 			var r evictionRound
 			var held time.Time

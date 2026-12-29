@@ -76,7 +76,8 @@ func (c *Client) lookNearlyFull(ctx context.Context) bool {
 	defer n.looking.Unlock()
 
 	n.mu.Lock()
-	due := n.looked.IsZero() || c.now().Sub(n.looked) >= nearlyFullLook
+	due := n.looked.IsZero() || c.now().Sub(n.looked) >= nearlyFullLook ||
+		n.on && c.now().Sub(n.read) >= nearlyFullUnread
 	n.mu.Unlock()
 	if !due {
 		return c.clearsNearlyFull()
