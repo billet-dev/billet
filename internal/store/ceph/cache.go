@@ -312,7 +312,13 @@ func (c *Client) withCacheLockReleased(
 	var lock *PublishLock
 	// contended is the last answer that named the lock's holder.
 	var contended error
+	// unread is why awaitFree's last look at the lock said nothing, nil where it did.
+	var unread error
 	gaveUp := func(last error) error {
+		if contended == nil && unread != nil {
+			return fmt.Errorf("ceph: %s waited %s for the cache index lock: %w (who holds it could not be read: %w)",
+				op, elapsed().Round(time.Second), lockCtx.Err(), unread)
+		}
 		if contended == nil {
 			return fmt.Errorf("ceph: %s waited %s for the cache index lock, behind this process's own %s: %w",
 				op, elapsed().Round(time.Second), cmp.Or(c.lockLine.doing(), "line"), lockCtx.Err())
@@ -343,7 +349,8 @@ func (c *Client) withCacheLockReleased(
 	// watched is how many times this process had taken the lock when awaitFree last looked.
 	watched, looked := uint64(0), false
 	if ctx.Value(lockAgainKey{}) != nil {
-		watched, looked = c.awaitFree(lockCtx, now, true, lockPatience), true
+		watched, unread = c.awaitFree(lockCtx, now, true, lockPatience)
+		looked = true
 	}
 
 	for {
@@ -352,7 +359,7 @@ func (c *Client) withCacheLockReleased(
 		}
 		// A GAP THIS PROCESS'S OWN JOB USED WHILE THE LINE WAS WAITED IN IS NOT ONE EITHER.
 		if left := lockPatience - time.Since(turn.arrived); looked && left > 0 && c.lockLine.takes() != watched {
-			watched = c.awaitFree(lockCtx, now.Add(elapsed()), false, left)
+			watched, unread = c.awaitFree(lockCtx, now.Add(elapsed()), false, left)
 
 			continue
 		}
@@ -396,7 +403,8 @@ func (c *Client) withCacheLockReleased(
 		// leave the lock free and the pool fill, for the one short hold it gets.
 		if left := lockPatience - time.Since(turn.arrived); class == lockForUpkeep && left > 0 {
 			c.metHolder.Store(true)
-			watched, looked = c.awaitFree(lockCtx, attemptAt, false, left), true
+			watched, unread = c.awaitFree(lockCtx, attemptAt, false, left)
+			looked = true
 
 			continue
 		}
@@ -3412,8 +3420,9 @@ func evictionRoundGap(retry time.Duration) time.Duration {
 // TWICE AS LONG ONCE IT MET ANOTHER HOLDER, where it was the last to have the lock: whoever waits
 // began counting later than the one that let it go, which would have it every time.
 //
-// It returns how many times this process had taken the lock before its last look.
-func (c *Client) awaitFree(ctx context.Context, now time.Time, free bool, patience time.Duration) uint64 {
+// It returns how many times this process had taken the lock before its last look, and why that look
+// said nothing, where it did.
+func (c *Client) awaitFree(ctx context.Context, now time.Time, free bool, patience time.Duration) (uint64, error) {
 	ctx, cancel := context.WithTimeout(ctx, patience)
 	defer cancel()
 
@@ -3423,16 +3432,22 @@ func (c *Client) awaitFree(ctx context.Context, now time.Time, free bool, patien
 		need *= 2
 	}
 
-	since := time.Now()
+	since, takes := time.Now(), c.lockLine.takes()
+	var unread error
 	for {
 		if !sleepFor(ctx, gap/4) {
-			return c.lockLine.takes()
+			return c.lockLine.takes(), unread
 		}
-		takes := c.lockLine.takes()
+		// THIS PROCESS'S OWN HOLD BETWEEN TWO LOOKS IS KNOWN, which a listing after it cannot show.
+		before := takes
+		takes = c.lockLine.takes()
 		_, _, _, held, err := c.heldLock(ctx, c.cacheIndex(), now)
+		unread = err
 		switch {
 		case err != nil:
 			// NOT SEEN FREE. Past its patience the work asks, and the asking says what is wrong.
+			free = false
+		case takes != before:
 			free, need = false, gap
 		case held:
 			free, need = false, gap
@@ -3440,7 +3455,7 @@ func (c *Client) awaitFree(ctx context.Context, now time.Time, free bool, patien
 		case !free:
 			free, since = true, time.Now()
 		case time.Since(since) >= need:
-			return takes
+			return takes, nil
 		}
 	}
 }

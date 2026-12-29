@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"strings"
 	"sync"
 	"testing"
 	"testing/synctest"
@@ -114,7 +115,8 @@ func ended(t *testing.T, ctx context.Context, err error) {
 	t.Helper()
 
 	// ITS TIME CAN END WITH AN ASK IN HAND, which leaves the lock in doubt and is said; nothing else may.
-	if errors.Is(err, ErrCacheLockMayBeHeld) && !errors.Is(err, context.DeadlineExceeded) {
+	if errors.Is(err, ErrCacheLockMayBeHeld) &&
+		(!errors.Is(err, errLockUndecided) || !errors.Is(err, context.DeadlineExceeded)) {
 		t.Errorf("a pass left the lock in doubt: %v", err)
 	}
 	if spent, ok := errors.AsType[budgetSpentError](err); ok && spent != "" {
@@ -235,68 +237,102 @@ func TestAGapNotSeenWholeIsWatchedAgain(t *testing.T) {
 	t.Parallel()
 
 	gap := evictionRoundGap(cacheLockRetryDelay)
-	t.Run("a listing failed", func(t *testing.T) {
+	// THE LOOK THAT FAILS IS THE SECOND, at half a gap, so the first that counts is at three quarters;
+	// and one that is owed two gaps still is.
+	for name, tc := range map[string]struct {
+		met  bool
+		want time.Duration
+	}{
+		"a listing failed":                     {want: gap + 3*gap/4},
+		"a listing failed, having met another": {met: true, want: 2*gap + 3*gap/4},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			synctest.Test(t, func(t *testing.T) {
+				f := newCacheFake()
+				looks := 0
+				c := evictingClient(t, f, func(ctx context.Context, bin string, args []string) ([]byte, error) {
+					if slices.Contains(args, "lock") && slices.Contains(args, "ls") {
+						looks++
+						if looks == 2 {
+							return nil, errors.New("rbd: no answer")
+						}
+					}
+
+					return f.run(ctx, bin, args)
+				})
+				c.cacheLockRetry = cacheLockRetryDelay
+				c.metHolder.Store(tc.met)
+				began := time.Now()
+				if err := c.withCacheLock(lockAgain(upkeepFor(t.Context(), "upkeep")), began, func(time.Time) error { return nil }); err != nil {
+					t.Fatal(err)
+				}
+				if took := time.Since(began); took < tc.want || took > tc.want+gap/2 {
+					t.Errorf("it had the lock after %s, want %s", took, tc.want)
+				}
+			})
+		})
+	}
+	t.Run("no listing answered", func(t *testing.T) {
 		t.Parallel()
 
 		synctest.Test(t, func(t *testing.T) {
 			f := newCacheFake()
-			looks := 0
 			c := evictingClient(t, f, func(ctx context.Context, bin string, args []string) ([]byte, error) {
 				if slices.Contains(args, "lock") && slices.Contains(args, "ls") {
-					looks++
-					if looks == 2 {
-						return nil, errors.New("rbd: no answer")
-					}
+					return nil, errors.New("rbd: no answer")
 				}
 
 				return f.run(ctx, bin, args)
 			})
 			c.cacheLockRetry = cacheLockRetryDelay
-			began := time.Now()
-			if err := c.withCacheLock(lockAgain(upkeepFor(t.Context(), "upkeep")), began, func(time.Time) error { return nil }); err != nil {
-				t.Fatal(err)
-			}
-			if took := time.Since(began); looks < 3 || took < gap+gap/2 || took > 3*gap {
-				t.Errorf("it had the lock after %s and %d looks, want a whole gap after the look that failed", took, looks)
+			ctx, stop := context.WithTimeout(t.Context(), 3*gap)
+			defer stop()
+			err := c.withCacheLock(lockAgain(upkeepFor(ctx, "upkeep")), time.Now(), func(time.Time) error { return nil })
+			if !errors.Is(err, context.DeadlineExceeded) || !strings.Contains(err.Error(), "rbd: no answer") {
+				t.Errorf("it gave up with %v, want its deadline and why the lock could not be read", err)
 			}
 		})
 	})
-	t.Run("this process's job used it", func(t *testing.T) {
-		t.Parallel()
+	for name, at := range map[string]time.Duration{
+		// ITS ASK IS IN HAND as the work sees the lock free for the last time.
+		"this process's job used it": gap - 20*time.Millisecond,
+		// IT COMES AND GOES between two looks.
+		"this process's job used it between two looks": gap/2 + 210*time.Millisecond,
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
 
-		synctest.Test(t, func(t *testing.T) {
-			f := newCacheFake()
-			c := evictingClient(t, f, slowStore(f, 0, 100*time.Millisecond))
-			c.cacheLockRetry = cacheLockRetryDelay
-			began := time.Now()
-			var freed time.Time
-			var all sync.WaitGroup
-			// ITS ASK IS IN HAND as the work sees the lock free for the last time.
-			all.Go(func() {
-				time.Sleep(gap - 20*time.Millisecond)
-				if err := c.withCacheLock(cloningFor(t.Context(), "a clone"), time.Now(), func(time.Time) error {
-					time.Sleep(100 * time.Millisecond)
+			synctest.Test(t, func(t *testing.T) {
+				f := newCacheFake()
+				c := evictingClient(t, f, slowStore(f, 0, 100*time.Millisecond))
+				c.cacheLockRetry = cacheLockRetryDelay
+				began := time.Now()
+				var freed time.Time
+				var all sync.WaitGroup
+				all.Go(func() {
+					time.Sleep(at)
+					if err := c.withCacheLock(cloningFor(t.Context(), "a clone"), time.Now(), func(time.Time) error { return nil }); err != nil {
+						t.Error(err)
+					}
+					freed = time.Now()
+				})
+				var got time.Time
+				if err := c.withCacheLock(lockAgain(upkeepFor(t.Context(), "upkeep")), began, func(time.Time) error {
+					got = time.Now()
 
 					return nil
 				}); err != nil {
-					t.Error(err)
+					t.Fatal(err)
 				}
-				freed = time.Now()
+				all.Wait()
+				if freed.IsZero() || got.Before(freed.Add(gap)) {
+					t.Errorf("it had the lock %s after the job let it go, want a whole gap", got.Sub(freed))
+				}
 			})
-			var got time.Time
-			if err := c.withCacheLock(lockAgain(upkeepFor(t.Context(), "upkeep")), began, func(time.Time) error {
-				got = time.Now()
-
-				return nil
-			}); err != nil {
-				t.Fatal(err)
-			}
-			all.Wait()
-			if freed.IsZero() || got.Before(freed.Add(gap)) {
-				t.Errorf("it had the lock %s after the job let it go, want a whole gap", got.Sub(freed))
-			}
 		})
-	})
+	}
 }
 
 // TWO NODES' SWEEPS LEAVE THEIR GAPS TO A JOB ON A THIRD, not to each other, and share the lock
