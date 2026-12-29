@@ -10,8 +10,8 @@
 # BY THE WHOLE COMMIT, never a tag, which can be moved: git holds what it fetched to that
 # hash. The archive's name carries the version the commit's own galaxy.yml states, so a
 # commit of another release than the pin's leaves no file of the name installed here. The
-# install is offline and not told to skip dependencies, so a collection that comes to
-# need another one is refused rather than installed without it.
+# install is offline and not told to skip dependencies, so on a clean machine a
+# collection that comes to need another one is refused rather than installed without it.
 set -euo pipefail
 
 name=${1:?the collection to install} into=${2:?the directory to install it into}
@@ -34,14 +34,27 @@ command -v git >/dev/null || {
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 
+# THE FILES ARE THE COMMIT'S, whatever the caller's git does to a checkout: line endings,
+# attributes, hooks and a template are the caller's to set, and would be packed into the
+# collection. A repository named in the environment, as inside a git hook, is not this one.
+# shellcheck disable=SC2046 # one name a line, and none holds a space
+unset $(git rev-parse --local-env-vars)
+plain() {
+	GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null GIT_ATTR_NOSYSTEM=1 \
+		git -c core.attributesFile=/dev/null -c core.hooksPath=/dev/null "$@"
+}
+
+# THE FETCH KEEPS THE CALLER'S CONFIGURATION, its proxy and authorities, since git holds
+# what arrives to the commit's hash wherever it came from.
+#
 # A FETCH THAT STALLS ENDS: under 1 KB/s for a minute. git's own bound, since a Mac that
 # converges from a laptop has no timeout(1). It asks no one for a password.
 fetch() {
 	rm -rf "$work/source" &&
-		git init -q "$work/source" &&
+		plain init -q --template= "$work/source" &&
 		GIT_TERMINAL_PROMPT=0 git -C "$work/source" -c http.lowSpeedLimit=1024 -c http.lowSpeedTime=60 \
 			fetch -q --depth 1 "$repository" "$commit" &&
-		git -C "$work/source" checkout -q --detach "$commit"
+		plain -C "$work/source" checkout -q --detach "$commit"
 }
 
 # Five attempts, fifteen seconds apart: a server's bad minute must not fail a converge.
@@ -55,6 +68,12 @@ until fetch; do
 	echo "fetching $name $version failed; retrying ($attempt/5) in 15s" >&2
 	sleep 15
 done
+
+# An annotated tag has a hash of its own, which a fetch and a checkout take for its commit.
+if [ "$(git -C "$work/source" rev-parse HEAD)" != "$commit" ]; then
+	echo "$commit is not a commit of $repository; a tag's own hash is not its commit's" >&2
+	exit 1
+fi
 
 "$galaxy" collection build --output-path "$work/built" "$work/source"
 archive=$work/built/${name/./-}-$version.tar.gz

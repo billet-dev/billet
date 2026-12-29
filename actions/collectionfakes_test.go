@@ -37,8 +37,10 @@ func fakeCollectionTools(t *testing.T, bin string) string {
 
 	const record = "#!/bin/sh\necho \"${0##*/} $*\" >>\"$BILLET_FAKE_CALLS\"\nfor last; do :; done\ncase \"$*\" in\n"
 
-	git := record + `"init "*) mkdir -p "$last" ;;
-*" fetch "*) awk -v c="$last" '$3 == c { sub(/[.]/, "-", $1); print $1 "-" $2 }' '` + pins + `' >"$2/holds" ;;
+	git := record + `*" init "*) mkdir -p "$last" ;;
+*" rev-parse HEAD") cat "$2/commit" ;;
+*" fetch "*) echo "$last" >"$2/commit"
+	awk -v c="$last" '$3 == c { sub(/[.]/, "-", $1); print $1 "-" $2 }' '` + pins + `' >"$2/holds" ;;
 esac
 `
 	galaxy := record + `"collection build "*) mkdir -p "$4" && : >"$4/$(cat "$last/holds").tar.gz" ;;
@@ -99,6 +101,19 @@ func TestThePinnedCollectionsAreTheirReleasesCommits(t *testing.T) {
 	}
 }
 
+// A PRELUDE COPIED BEFORE v0.94 STILL FINDS ITS PIN (#2646): it reads ansible-posix-version
+// from the collection it unpacked, and with the file gone it would ask Galaxy for whatever
+// is newest. The file goes in the release after v0.94.
+func TestAnOlderPreludesPinIsTheOneInstalled(t *testing.T) {
+	t.Parallel()
+
+	version, _ := pinnedCollection(t, "ansible.posix")
+	old := readRecorded(t, filepath.Join(filepath.Dir(collectionPins), "ansible-posix-version"))
+	if string(old) != version+"\n" {
+		t.Errorf("ansible-posix-version says %q and collections.pins %s", old, version)
+	}
+}
+
 // NOTHING THAT INSTALLS A COLLECTION ASKS GALAXY (#2646): each caller runs the one installer, and
 // none names a release of its own.
 func TestEveryCollectionIsInstalledByTheOneInstaller(t *testing.T) {
@@ -106,7 +121,7 @@ func TestEveryCollectionIsInstalledByTheOneInstaller(t *testing.T) {
 
 	for path, want := range map[string]string{
 		filepath.Join("converge-fleet", "install-ansible.sh"):                                                             "install-collection.sh\" ansible.posix ",
-		filepath.Join("converge-fleet", "install-aws-ssm.sh"):                                                             "install-collection.sh\" \\\n  amazon.aws ",
+		filepath.Join("converge-fleet", "install-aws-ssm.sh"):                                                             "install-collection.sh\"    amazon.aws ",
 		filepath.Join("..", ".github", "workflows", "ci.yml"):                                                             "billet/tests/install-collection.sh ansible.posix ",
 		filepath.Join("..", "ansible_collections", "billet_dev", "billet", "examples", "pool-host-prelude", "prelude.sh"): "install-collection.sh\" ansible.posix ",
 	} {
@@ -114,7 +129,11 @@ func TestEveryCollectionIsInstalledByTheOneInstaller(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if !strings.Contains(string(body), want) {
+		ran := false
+		for line := range strings.Lines(strings.ReplaceAll(string(body), "\\\n", " ")) {
+			ran = ran || (!strings.HasPrefix(strings.TrimSpace(line), "#") && strings.Contains(line, want))
+		}
+		if !ran {
 			t.Errorf("%s does not install its collection by install-collection.sh", path)
 		}
 		for line := range strings.Lines(string(body)) {
