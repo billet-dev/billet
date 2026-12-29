@@ -2,6 +2,7 @@ package ceph
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"slices"
@@ -218,19 +219,34 @@ func TestAPressurePassThatTriedNothingIsNotCutShort(t *testing.T) {
 	}
 }
 
-// A SWEEP STOPS WAITING FOR THE LOCK WHEN ITS TIME IS UP, however long another node keeps it.
+// A SWEEP STOPS WAITING FOR THE LOCK WHEN ITS TIME IS UP, however long another node keeps it: its
+// own time, which its earlier holds used too, and the next begins after what they judged.
 func TestASupersededSweepStopsWaitingByTheClock(t *testing.T) {
 	t.Parallel()
 
 	synctest.Test(t, func(t *testing.T) {
 		now := time.Now().UTC()
 		f := newCacheFake()
-		run := slowStore(f, 0, 0)
+		run := slowStore(f, 10*time.Second, 0)
 		c, elsewhere := evictingClient(t, f, run), evictingClient(t, f, run)
-		f.addVolume(expiredGeneration(now, 'a'))
+		const key = "acme/api/go"
+		setIndexRecord(t, f, c, pointerKey(key), cachePointer{Key: key, Generation: "g", Handle: "billet-cache/current",
+			UsedAt: now, RetentionHours: 7 * 24})
+		var handles []string
+		for i := range 5 {
+			used := now.Add(-3*time.Hour + time.Duration(i)*time.Second)
+			handle := expiredGeneration(used, 'b')
+			f.addVolume(handle)
+			setIndexRecord(t, f, c, generationKey(key, handle), cachePointer{Key: key, Generation: handle, Handle: handle,
+				UsedAt: used, RetentionHours: 7 * 24})
+			handles = append(handles, handle)
+		}
 
 		var all sync.WaitGroup
+		began := time.Now()
+		// ASKED DURING THE FIRST HOLD, so it has the lock from the gap after it.
 		all.Go(func() {
+			time.Sleep(time.Second)
 			if err := elsewhere.withCacheLock(cloningFor(t.Context(), "elsewhere"), time.Now(), func(time.Time) error {
 				time.Sleep(supersededSweepLimit + time.Minute)
 
@@ -239,14 +255,14 @@ func TestASupersededSweepStopsWaitingByTheClock(t *testing.T) {
 				t.Errorf("elsewhere: %v", err)
 			}
 		})
-		time.Sleep(time.Second)
-
-		began := time.Now()
 		if err := c.EvictSuperseded(t.Context()); !errors.Is(err, context.DeadlineExceeded) {
 			t.Errorf("EvictSuperseded = %v, want its wait's end said", err)
 		}
 		if took := time.Since(began); took < supersededSweepLimit || took > supersededSweepLimit+5*time.Second {
-			t.Errorf("the sweep waited %s, want %s", took, supersededSweepLimit)
+			t.Errorf("the sweep took %s, want %s", took, supersededSweepLimit)
+		}
+		if f.images[handles[0]] || !f.images[handles[1]] || "billet-cache/"+c.sweepResume != handles[0] {
+			t.Errorf("the sweep left %v and resumes after %q, want the first alone taken", f.images, c.sweepResume)
 		}
 		all.Wait()
 	})
@@ -267,13 +283,20 @@ func TestAPassThatCouldNotWithdrawMarksNothing(t *testing.T) {
 		t.Fatal(err)
 	}
 	quotaGeneration(t, f, c, half, idle, 2)
+	name := generationKey(half, "g2")
+	var record cachePointer
+	if err := json.Unmarshal([]byte(f.metadata[c.cacheIndex()][name]), &record); err != nil {
+		t.Fatal(err)
+	}
+	record.Expired = true
+	setIndexRecord(t, f, c, name, record)
 
 	pass := quotaMarkPass{wanted: map[string]time.Time{half: idle}, inScope: func(string) bool { return true },
 		spent: quotaMarkBudget, writing: half}
 	if err := c.applyQuotaMarks(t.Context(), c.clock(), &pass); !errors.Is(err, ErrQuotaMarkBudget) {
 		t.Errorf("applyQuotaMarks = %v, want its budget spent", err)
 	}
-	if quotaMarked(t, f, c, pointerKey(half)) || quotaMarked(t, f, c, generationKey(half, "g2")) {
-		t.Error("it marked a key while another waited to be withdrawn")
+	if quotaMarked(t, f, c, pointerKey(half)) || slices.Contains(pass.marked, half) {
+		t.Errorf("it marked a key while another waited to be withdrawn, and answered %v", pass.marked)
 	}
 }
