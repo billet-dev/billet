@@ -205,7 +205,7 @@ func TestEachReadAheadLogsHowItEnded(t *testing.T) {
 			t.Errorf("%s: logged that it took %s, and it rested %s", name, got.Took, rest)
 		}
 
-		want := line{Msg: ReadAheadLogged, End: tc.end, Read: tc.read,
+		want := line{Msg: "read the ledger ahead of a check or a copy", End: tc.end, Read: tc.read,
 			Ledger: size, Needed: enough, Available: tc.said, Took: got.Took, Beside: tc.beside}
 		if got != want || string(end) != tc.end {
 			t.Errorf("%s: ended %q and logged %+v, want %+v", name, end, got, want)

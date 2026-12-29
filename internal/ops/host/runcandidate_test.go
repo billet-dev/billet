@@ -8,6 +8,7 @@ import (
 	"go/ast"
 	"go/parser"
 	"go/token"
+	"io"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -835,8 +836,8 @@ func TestRunCandidatePassesOnABoundedPartOfAGreatDeal(t *testing.T) {
 	if len(lines) != passedOnLines+1 {
 		t.Fatalf("passed on %d lines, want %d and what was left out", len(lines), passedOnLines)
 	}
-	if long := lines[0]; len(long) > passedOnBytes+64 || !strings.HasSuffix(long, "xxx (cut)") {
-		t.Errorf("the long line is %d bytes and ends %q", len(long), long[max(0, len(long)-20):])
+	if want := "  check: " + (readAheadLine + strings.Repeat("x", 200000))[:1024] + " (cut)"; lines[0] != want {
+		t.Errorf("the long line is %d bytes, want %d", len(lines[0]), len(want))
 	}
 	for i, line := range lines[1:passedOnLines] {
 		if want := fmt.Sprintf("  check: %s%d", readAheadLine, i); line != want {
@@ -848,12 +849,12 @@ func TestRunCandidatePassesOnABoundedPartOfAGreatDeal(t *testing.T) {
 	}
 }
 
-// AN OUTPUT STILL OPEN AFTER THE CANDIDATE EXITED is waited for as before, within its grace: one let
-// go in time passes with what was said until then, and one kept past it cordons the host and passes
-// nothing on.
+// AN OUTPUT STILL OPEN AFTER THE CANDIDATE EXITED is waited for as before, until the probe's own
+// deadline and the grace after it: one let go in time passes with what was said until then, and one
+// kept past both cordons the host and passes nothing on.
 func TestRunCandidatePassesNothingOnBehindAHolder(t *testing.T) {
 	t.Run("let go in time", func(t *testing.T) {
-		fixedCandidate(t, "(sleep 0.3; echo '"+readAheadLine+"late') &\necho '"+readAheadLine+"whole'\nexit 0")
+		fixedCandidate(t, "echo '"+readAheadLine+"whole'\n(sleep 0.3; echo '"+readAheadLine+"late') &\nexit 0")
 		said, err := passedOn(t, "check")
 		if want := "  check: " + readAheadLine + "whole\n  check: " + readAheadLine + "late\n"; err != nil || said != want {
 			t.Errorf("said %q, %v, want %q", said, err, want)
@@ -862,15 +863,21 @@ func TestRunCandidatePassesNothingOnBehindAHolder(t *testing.T) {
 	t.Run("kept", func(t *testing.T) {
 		pidFile := filepath.Join(t.TempDir(), "holder.pid")
 		t.Setenv("BILLET_TEST_GRANDCHILD_PIDFILE", pidFile)
-		fixedCandidate(t, "sleep 60 &\necho $! > \"$BILLET_TEST_GRANDCHILD_PIDFILE\"\n"+
-			"echo '"+readAheadLine+"whole'\nexit 0")
+		fixedCandidate(t, "echo '"+readAheadLine+"whole'\nsleep 60 &\n"+
+			"echo $! > \"$BILLET_TEST_GRANDCHILD_PIDFILE\"\nexit 0")
 		shortDeadline(t, 2*time.Second)
 		shortOutputGrace(t)
 
 		said, err := passedOn(t, "check")
 		killLater(t, recordedPID(t, pidFile))
 		if !errors.Is(err, hostupgrade.ErrUnsafeToRestore) || said != "" {
-			t.Errorf("said %q, %v, want nothing and the host cordoned", said, err)
+			t.Fatalf("said %q, %v, want nothing and the host cordoned", said, err)
+		}
+		// THE LINE WAS THERE TO PASS ON, and the holder is what decided.
+		for _, want := range []string{"still holds its output", readAheadLine + "whole"} {
+			if !strings.Contains(err.Error(), want) {
+				t.Errorf("the refusal does not say %q: %v", want, err)
+			}
 		}
 	})
 }
@@ -881,5 +888,32 @@ func TestRunCandidatePassesNothingOnOfOneThatFails(t *testing.T) {
 	said, err := passedOn(t, "check")
 	if err == nil || !strings.Contains(err.Error(), readAheadLine+"no-room") || said != "" {
 		t.Errorf("said %q, %v, want it in the failure alone", said, err)
+	}
+}
+
+// noWriter is an operator's output that takes nothing.
+type noWriter struct{}
+
+func (noWriter) Write([]byte) (int, error) { return 0, io.ErrClosedPipe }
+
+func TestRunCandidatePassesWhoeverReadsItsLines(t *testing.T) {
+	fixedCandidate(t, "echo '"+readAheadLine+"whole'\nexit 0")
+	if err := (&ledgerHost{env: cli.Env{Stdout: noWriter{}}}).runCandidate(t.Context(), "check"); err != nil {
+		t.Errorf("a sound candidate failed for what could not be shown of it: %v", err)
+	}
+}
+
+// A LINE IS CUT BETWEEN CHARACTERS, never inside one, and a carriage return is no part of it.
+func TestPassOnCutsALineBetweenCharacters(t *testing.T) {
+	head := readAheadLine + strings.Repeat("x", 1023-len(readAheadLine))
+	out := &probeOutput{ready: make(chan struct{})}
+	if _, err := out.Write([]byte(head + "\u00e9 and more\n" + readAheadLine + "whole\r\n")); err != nil {
+		t.Fatal(err)
+	}
+
+	var said bytes.Buffer
+	out.passOn(&said, "check")
+	if want := "  check: " + head + " (cut)\n  check: " + readAheadLine + "whole\n"; said.String() != want {
+		t.Errorf("said %q, want %q", said.String(), want)
 	}
 }

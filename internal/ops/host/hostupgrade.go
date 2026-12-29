@@ -1246,6 +1246,10 @@ func abandonUntouchedClaim(env cli.Env, tx *txLock) error {
 func finishHostUpgrade(ctx context.Context, env cli.Env, root *os.File, journal *hostupgrade.Journal,
 	host hostupgrade.Host, cfgPath string,
 ) error {
+	// WHOEVER READ THIS OUTPUT MAY BE GONE BEFORE THE HOST IS BACK, and a line written then,
+	// with the services down, must not end the transaction by its signal.
+	cli.ReportBrokenPipes()
+
 	err := hostupgrade.Run(ctx, hostupgrade.Request{Journal: journal, Host: host})
 
 	// THE DECISION IS SETTLED HERE, AS A REQUIRED STEP OF ITS OWN. A committed
@@ -1288,8 +1292,8 @@ func finishHostUpgrade(ctx context.Context, env cli.Env, root *os.File, journal 
 		return errors.Join(err, claimErr)
 	}
 
-	// AFTER THE CLAIM'S RELEASE, since a reader of this output that has gone ends the
-	// process, and a good host would be left claimed.
+	// AFTER THE CLAIM'S RELEASE, so an output nobody reads any more cannot leave a good
+	// host claimed.
 	if took, ok := journal.StopToStart(); ok {
 		fmt.Fprintf(env.Stdout, "\nIt took %s from stopping the control plane to its services being started.\n",
 			took.Round(time.Second))
@@ -3024,8 +3028,9 @@ const (
 
 // passOn writes how a sound candidate's reads of the ledger ended, and nothing else it said.
 //
-// CALLED ONCE ITS VERDICT IS IN AND ITS OUTPUT CLOSED, so it waits for nothing and decides
-// nothing, however much the candidate printed and whether or not its last line ended.
+// CALLED ONCE ITS VERDICT IS IN AND ITS OUTPUT CLOSED, so it waits for nothing of the
+// candidate's and decides nothing, however much was printed and whether or not its last line
+// ended. A write that fails is not reported: finishHostUpgrade keeps one from ending the process.
 func (p *probeOutput) passOn(w io.Writer, what string) {
 	passed, left := 0, 0
 

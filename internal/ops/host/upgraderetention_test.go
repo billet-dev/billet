@@ -5,8 +5,10 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io/fs"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -520,5 +522,59 @@ func TestTheTimerRemovesNothingFromAGuardedHost(t *testing.T) {
 
 	if err := guardRun(t, "release", "--holder", "ci-1"); err != nil {
 		t.Fatal(err)
+	}
+}
+
+// talkingHost says something with the services down, as an upgrade does.
+type talkingHost struct{ committedHost }
+
+func (talkingHost) StartServices(context.Context) error {
+	_, _ = os.Stdout.WriteString("the services are down\n")
+
+	return nil
+}
+
+// AN OUTPUT NOBODY READS ANY MORE ENDS NO UPGRADE (#2514). It runs in a child process, whose
+// standard output is a real descriptor: without the signal policy its first line would end it.
+func TestAnUpgradeOutlivesTheReaderOfItsOutput(t *testing.T) {
+	const child = "BILLET_TEST_UPGRADE_UNREAD"
+	if os.Getenv(child) != "" {
+		root := useRecoveryRoot(t)
+		timedRecovery(t, "upgrade-14", time.Date(2026, 10, 1, 0, 0, 0, 0, time.UTC), 0, func(*hostupgrade.Journal) {})
+		current := filepath.Join(upgradeRoot, "upgrade-14")
+		if err := os.Symlink(current, filepath.Join(upgradeRoot, activePointer)); err != nil {
+			t.Fatal(err)
+		}
+		journal, err := hostupgrade.ReadJournal(current)
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		env := cli.Env{Stdout: os.Stdout, Stderr: os.Stderr, Getenv: func(string) string { return "" }}
+		err = finishHostUpgrade(t.Context(), env, root, journal, talkingHost{}, "")
+		_, claimed := os.Lstat(activePath())
+		fmt.Fprintf(os.Stderr, "finished: %v, claim gone: %t\n", err, errors.Is(claimed, os.ErrNotExist))
+
+		return
+	}
+
+	r, w, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := r.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	var said bytes.Buffer
+	cmd := exec.CommandContext(t.Context(), os.Args[0], "-test.run=^TestAnUpgradeOutlivesTheReaderOfItsOutput$")
+	cmd.Env = append(os.Environ(), child+"=1")
+	cmd.Stdout, cmd.Stderr = w, &said
+	runErr := cmd.Run()
+	if err := w.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(said.String(), "finished: <nil>, claim gone: true\n") {
+		t.Errorf("the upgrade ended with its reader: %v, %q", runErr, said.String())
 	}
 }

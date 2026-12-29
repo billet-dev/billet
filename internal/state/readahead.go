@@ -105,7 +105,8 @@ func readAheadBound(ctx context.Context, now time.Time) time.Time {
 var onReadAhead func(end readAheadEnd, bytes int64, beside bool)
 
 // ReadAheadLogged is the message each read's end is logged under. A host upgrade finds a
-// candidate's lines by it, from a release that can be another than its own.
+// candidate's lines by it, from a release that can be newer than its own, so the words do
+// not change.
 const ReadAheadLogged = "read the ledger ahead of a check or a copy"
 
 // run reads the ledger q is open on, of size bytes, and logs how that ended.
