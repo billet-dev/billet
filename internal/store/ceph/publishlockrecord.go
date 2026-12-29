@@ -102,7 +102,7 @@ func (c *Client) RemoveDeadPublishLock(ctx context.Context, cookie, store string
 		return false, err
 	}
 
-	if _, err := c.rbdCmd(ctx, false, noBlocklist("lock", "rm", image, held[i].ID, held[i].Locker)...); err != nil {
+	if err := c.rbdWrite(ctx, noBlocklist("lock", "rm", image, held[i].ID, held[i].Locker)...); err != nil {
 		if exitedWith(err, 2) {
 			return false, nil
 		}
@@ -112,7 +112,7 @@ func (c *Client) RemoveDeadPublishLock(ctx context.Context, cookie, store string
 
 	// ITS COUNTER GOES TOO, best effort: one left behind is read by nobody once its lock is
 	// gone.
-	if _, rmErr := c.rbdCmd(ctx, false, "image-meta", "remove", image, heartbeatKey(cookie)); rmErr != nil {
+	if rmErr := c.rbdWrite(ctx, "image-meta", "remove", image, heartbeatKey(cookie)); rmErr != nil {
 		_ = rmErr
 	}
 

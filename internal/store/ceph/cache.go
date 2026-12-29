@@ -530,7 +530,7 @@ func (c *Client) metaGet(
 }
 
 func (c *Client) metaSet(ctx context.Context, image, key, value string) error {
-	if _, err := c.rbdCmd(ctx, false, noBlocklist("image-meta", "set", image, key, value)...); err != nil {
+	if err := c.rbdWrite(ctx, noBlocklist("image-meta", "set", image, key, value)...); err != nil {
 		return fmt.Errorf("ceph: write cache metadata %s: %w", key, err)
 	}
 
@@ -538,7 +538,7 @@ func (c *Client) metaSet(ctx context.Context, image, key, value string) error {
 }
 
 func (c *Client) metaRemove(ctx context.Context, image, key string) error {
-	if _, err := c.rbdCmd(ctx, false, noBlocklist("image-meta", "remove", image, key)...); err != nil &&
+	if err := c.rbdWrite(ctx, noBlocklist("image-meta", "remove", image, key)...); err != nil &&
 		!isNoSuchFile(err) {
 		return fmt.Errorf("ceph: remove cache metadata %s: %w", key, err)
 	}
@@ -4049,6 +4049,10 @@ func (c *Client) evictGenerations(
 		// WHY THE PASS STOPPED is never one of the failures the cap counts away.
 		if err := ctx.Err(); err != nil {
 			return done(err)
+		}
+
+		if lastWrites(ctx) {
+			return done(context.DeadlineExceeded)
 		}
 
 		if lap.tried[name] {

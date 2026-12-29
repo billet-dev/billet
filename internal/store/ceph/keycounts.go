@@ -888,6 +888,11 @@ func (c *Client) applyQuotaMarks(ctx context.Context, now time.Time, pass *quota
 			return ErrQuotaMarkBudget
 		}
 
+		// NOR IS ANOTHER KEY BEGUN AS THE PASS'S OWN TIME RUNS OUT (lastWriteMargin).
+		if r.record.Key != pass.writing && lastWrites(ctx) {
+			return ErrQuotaMarkBudget
+		}
+
 		if wrote && c.upkeepHeldEnough(started) {
 			return errQuotaHoldSpent
 		}

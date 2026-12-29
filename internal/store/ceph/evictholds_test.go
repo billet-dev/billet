@@ -328,8 +328,14 @@ func TestSettingQuotaMarksLetsTheLockGoEveryFewSeconds(t *testing.T) {
 func TestALockWaitNamesItsHolder(t *testing.T) {
 	t.Parallel()
 
-	// THE DEADLINE LANDS BETWEEN TWO ATTEMPTS, AND INSIDE ONE.
-	for name, answer := range map[string]time.Duration{"between attempts": 0, "during an attempt": 7 * time.Second} {
+	// THE DEADLINE LANDS BETWEEN TWO ATTEMPTS, AND INSIDE ONE, which is let finish (rbdWrite).
+	for name, tc := range map[string]struct {
+		answer time.Duration
+		waited string
+	}{
+		"between attempts":  {waited: "a clone waited 1m0s"},
+		"during an attempt": {answer: 7 * time.Second, waited: "a clone waited 1m5s"},
+	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 
@@ -341,7 +347,7 @@ func TestALockWaitNamesItsHolder(t *testing.T) {
 				var logged bytes.Buffer
 				c := cacheClient(t, f, WithLockLog(slog.New(slog.NewTextHandler(&logged, nil))))
 				c.run = func(ctx context.Context, bin string, args []string) ([]byte, error) {
-					if slices.Contains(args, "lock") && slices.Contains(args, "add") && !sleepFor(ctx, answer) {
+					if slices.Contains(args, "lock") && slices.Contains(args, "add") && !sleepFor(ctx, tc.answer) {
 						return nil, ctx.Err()
 					}
 
@@ -356,7 +362,7 @@ func TestALockWaitNamesItsHolder(t *testing.T) {
 				if !errors.Is(err, context.DeadlineExceeded) || errors.Is(err, storecontract.ErrMiss) {
 					t.Fatalf("Clone = %v, want its deadline", err)
 				}
-				for _, said := range []string{"a clone waited 1m0s", holder} {
+				for _, said := range []string{tc.waited, holder} {
 					if !strings.Contains(err.Error(), said) {
 						t.Errorf("Clone = %v, want it to say %q", err, said)
 					}

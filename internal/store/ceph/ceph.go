@@ -1072,6 +1072,63 @@ func (c *Client) rbdOutputWithin(ctx context.Context, wait time.Duration, asJSON
 	return c.exec(ctx, c.bin, append(args, command...))
 }
 
+// cancelledWriteGrace is how long a write in flight goes on once its caller was cancelled, and
+// lastWriteMargin what a pass must have left of its time to begin another.
+//
+// A STOP WAITS NO LONGER THAN THIS FOR IT: a write takes some 40 ms, and one killed instead has
+// the lock's release, which a stop waits for, take 5 s.
+const (
+	cancelledWriteGrace = time.Second
+	lastWriteMargin     = 3 * time.Second
+)
+
+// rbdWrite is rbdCmd for a write to an image others write to at the same time, the cache index
+// above all: one already sent goes on to its own bound when its caller's time runs out, and for
+// cancelledWriteGrace when its caller is cancelled. One whose caller is done already never starts.
+//
+// A KILLED WRITE HOLDS UP EVERYBODY'S NEXT ONES. rbd registers as a watcher of an image it opens to
+// write and a killed one never takes that back, so until Ceph forgets it 30 s later each command
+// that announces a change waits 5 s for its answer: a `lock add` took 5.1 s in place of 0.1 s, a
+// `lock rm` 4 to 5 s and an `image-meta set` up to 10 s (2026-12-29, Ceph 20.2.0). One pass whose
+// time ran out in a write so had a lock held for 10.5 s with a job waiting (#2736).
+func (c *Client) rbdWrite(ctx context.Context, command ...string) error {
+	if ctx.Err() != nil {
+		_, err := c.rbdCmd(ctx, false, command...)
+
+		return err
+	}
+
+	writing, end := context.WithCancel(context.WithoutCancel(ctx))
+	defer end()
+
+	stop := context.AfterFunc(ctx, func() {
+		if !errors.Is(ctx.Err(), context.Canceled) {
+			return
+		}
+
+		grace := time.NewTimer(cancelledWriteGrace)
+		defer grace.Stop()
+
+		select {
+		case <-grace.C:
+			end()
+		case <-writing.Done():
+		}
+	})
+	defer stop()
+
+	_, err := c.rbdCmd(writing, false, command...)
+
+	return err
+}
+
+// lastWrites reports whether ctx's time is too nearly up to begin another write.
+func lastWrites(ctx context.Context) bool {
+	end, bounded := ctx.Deadline()
+
+	return bounded && time.Until(end) < lastWriteMargin
+}
+
 // rbdMap maps one image under MapTimeout rather than DefaultTimeout, with the
 // kernel client's mapRequestTimeout, and is the only way billet runs `rbd device
 // map`. options come before the spec.

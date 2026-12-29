@@ -225,7 +225,7 @@ func (l *PublishLock) beat(ctx context.Context) {
 				// existed before heartbeats at all.
 				writeCtx, done := context.WithTimeout(beatCtx, l.client.wait)
 
-				if _, beatErr := l.client.rbdCmd(writeCtx, false, "image-meta", "set", l.image,
+				if beatErr := l.client.rbdWrite(writeCtx, "image-meta", "set", l.image,
 					heartbeatKey(l.cookie), strconv.FormatUint(counter, 10)); beatErr != nil {
 					// SILENT AND BEST EFFORT. A failed beat is not a reason to abort an
 					// import that is otherwise working; its only consequence is that a
@@ -362,7 +362,7 @@ func (c *Client) wasAbandoned(image, cookie string) bool {
 // removeAbandoned takes away a lock held under a cookie this process abandoned,
 // and always answers contention, so a waiter retries the add rather than failing.
 func (c *Client) removeAbandoned(ctx context.Context, image string, holder lockEntry) error {
-	_, err := c.rbdCmd(ctx, false, noBlocklist("lock", "rm", image, holder.ID, holder.Locker)...)
+	err := c.rbdWrite(ctx, noBlocklist("lock", "rm", image, holder.ID, holder.Locker)...)
 	if err == nil || exitedWith(err, 2) {
 		c.abandoned.Delete(abandonKey(image, holder.ID))
 
@@ -414,7 +414,7 @@ func (c *Client) takeLockAttempt(
 		}
 	}
 
-	_, addErr := c.rbdCmd(ctx, false, "lock", "add", image, cookie)
+	addErr := c.rbdWrite(ctx, "lock", "add", image, cookie)
 	*uncertain = uncertainAdd(addErr)
 	switch {
 	case addErr == nil, exitedWith(addErr, 16):
@@ -557,7 +557,7 @@ observing:
 			image, holder.ID, current.ID, currentAge.Round(time.Second))
 	}
 
-	if _, err := c.rbdCmd(ctx, false, noBlocklist("lock", "rm", image, holder.ID, holder.Locker)...); err != nil {
+	if err := c.rbdWrite(ctx, noBlocklist("lock", "rm", image, holder.ID, holder.Locker)...); err != nil {
 		if exitedWith(err, 2) {
 			return nil, lockContendedf("ceph: %s was released while its holder was being removed; "+
 				"this publisher will retry rather than treating the race as a failure", image)
@@ -567,7 +567,7 @@ observing:
 			"and it could not be broken: %w", image, holder.ID, age.Round(time.Second), err)
 	}
 
-	if _, addErr := c.rbdCmd(ctx, false, "lock", "add", image, cookie); addErr != nil {
+	if addErr := c.rbdWrite(ctx, "lock", "add", image, cookie); addErr != nil {
 		*uncertain = uncertainAdd(addErr)
 		replacement, replacementAge, replacementAgeKnown, replacementFound, readErr :=
 			c.heldLockAfterAdd(ctx, image, now, addErr)
@@ -611,7 +611,7 @@ observing:
 	// THE BROKEN HOLDER'S COUNTER IS REMOVED, so a future breaker does not read a
 	// dead publisher's number and mistake it for this one's. Best effort: failing
 	// to tidy it costs one fallback to the age bound, not correctness.
-	if _, rmErr := c.rbdCmd(ctx, false, "image-meta", "remove", image,
+	if rmErr := c.rbdWrite(ctx, "image-meta", "remove", image,
 		heartbeatKey(holder.ID)); rmErr != nil {
 		_ = rmErr
 	}
@@ -754,7 +754,7 @@ func (l *PublishLock) Release(ctx context.Context) error {
 
 	// Best effort, for the reason above: a counter left behind makes the next
 	// breaker fall back to age, which is what it did before heartbeats existed.
-	if _, rmErr := l.client.rbdCmd(ctx, false, "image-meta", "remove", l.image,
+	if rmErr := l.client.rbdWrite(ctx, "image-meta", "remove", l.image,
 		heartbeatKey(l.cookie)); rmErr != nil {
 		_ = rmErr
 	}
@@ -787,7 +787,7 @@ func (l *PublishLock) Release(ctx context.Context) error {
 
 		l.removalSent = true
 
-		if _, err := l.client.rbdCmd(ctx, false, noBlocklist("lock", "rm", l.image,
+		if err := l.client.rbdWrite(ctx, noBlocklist("lock", "rm", l.image,
 			entry.ID, entry.Locker)...); err != nil {
 			l.client.abandon(l.image, l.cookie)
 

@@ -129,7 +129,7 @@ func (c *Client) recordCapture(ctx context.Context, clone, generation, deploymen
 		}
 	}
 
-	if _, err := c.rbdCmd(ctx, false, noBlocklist("image-meta", "set", c.capturesHandle(),
+	if err := c.rbdWrite(ctx, noBlocklist("image-meta", "set", c.capturesHandle(),
 		captureKey(clone, generation), string(value))...); err != nil {
 		c.captures.made.Store(false)
 
@@ -361,7 +361,7 @@ func (c *Client) sweepCaptureRecords(ctx context.Context, cs captures) []error {
 		}
 
 		for _, r := range ids[id] {
-			if _, err := c.rbdCmd(ctx, false, noBlocklist("image-meta", "remove", c.capturesHandle(),
+			if err := c.rbdWrite(ctx, noBlocklist("image-meta", "remove", c.capturesHandle(),
 				captureKey(r.Clone, r.Generation))...); err != nil && !exitedWith(err, enoent) {
 				failures = append(failures, fmt.Errorf("ceph: remove the capture record %s@%s, whose image is gone: %w",
 					r.Clone, r.Generation, err))

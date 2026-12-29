@@ -139,7 +139,7 @@ func (c *Client) recordDiscard(ctx context.Context, handle, deployment string) e
 		}
 	}
 
-	if _, err := c.rbdCmd(ctx, false, noBlocklist("image-meta", "set", c.discardsHandle(),
+	if err := c.rbdWrite(ctx, noBlocklist("image-meta", "set", c.discardsHandle(),
 		discardKey(deployment, id), string(value))...); err != nil {
 		c.discards.made.Store(false)
 
@@ -351,7 +351,7 @@ func (c *Client) sweepDiscardRecords(ctx context.Context, records map[string]dis
 			continue
 		}
 
-		if _, err := c.rbdCmd(ctx, false, noBlocklist("image-meta", "remove", c.discardsHandle(),
+		if err := c.rbdWrite(ctx, noBlocklist("image-meta", "remove", c.discardsHandle(),
 			discardKey(record.Deployment, id))...); err != nil && !exitedWith(err, enoent) {
 			failures = append(failures, fmt.Errorf("ceph: remove the discard record of %s, whose image is gone: %w",
 				bounded(id), err))

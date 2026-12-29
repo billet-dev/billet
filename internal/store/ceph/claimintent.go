@@ -276,7 +276,7 @@ func (c *Client) recordClaimIntent(ctx context.Context, id string, intent claimI
 
 	key := c.intentKeys.next(id, c.now(), func(seq uint64) string { return c.claimIntentKey(id, seq) })
 
-	if _, err := c.rbdCmd(ctx, false, noBlocklist("image-meta", "set", c.claimIntentsHandle(), key,
+	if err := c.rbdWrite(ctx, noBlocklist("image-meta", "set", c.claimIntentsHandle(), key,
 		string(value))...); err != nil {
 		c.intentsImageMade.Store(false)
 
@@ -294,7 +294,7 @@ func (c *Client) recordClaimIntent(ctx context.Context, id string, intent claimI
 // resolved or held by where its claim is.
 func (c *Client) forgetClaimIntent(ctx context.Context, id string) error {
 	for _, key := range c.intentKeys.known(id) {
-		if _, err := c.rbdCmd(ctx, false, noBlocklist("image-meta", "remove", c.claimIntentsHandle(),
+		if err := c.rbdWrite(ctx, noBlocklist("image-meta", "remove", c.claimIntentsHandle(),
 			key)...); err != nil && !exitedWith(err, enoent) {
 			return fmt.Errorf("ceph: forget the intent of the claim of %s: %w", bounded(id), err)
 		}
