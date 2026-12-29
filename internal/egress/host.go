@@ -4709,6 +4709,18 @@ func (h *Host) ReconcileNamed(ctx context.Context, running map[string]bool, name
 	h.keepEnds(running)
 }
 
+// stillThere is stillHeld of every interface that a, or its record, names.
+func (h *Host) stillThere(a *attached) bool {
+	names := a.interfaces()
+
+	// A RECORD THAT CANNOT BE READ NAMES NONE beside its rules' own.
+	if file, err := h.readFile(a.Key); err == nil {
+		names = append(names, file.Interface)
+	}
+
+	return h.stillHeld(a.Key, names...)
+}
+
 // takeFound takes a guest off the books for judging it, unless it has already gone from them.
 func (h *Host) takeFound(a *attached) bool {
 	h.mu.Lock()
@@ -4725,6 +4737,10 @@ func (h *Host) takeFound(a *attached) bool {
 
 func (h *Host) reconcileOne(ctx context.Context, a *attached, running bool) {
 	if a.removalOnly {
+		if h.stillThere(a) {
+			return
+		}
+
 		if h.takeFound(a) {
 			h.removeOrKeep(ctx, a)
 		}
