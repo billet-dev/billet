@@ -142,6 +142,10 @@ func Upgrade(ctx context.Context, env cli.Env, args []string) error {
 		return nil
 	}
 
+	// WHOEVER READ THIS OUTPUT MAY BE GONE BEFORE THE HOST IS BACK, and a line written then,
+	// with a claim held or the services down, must not end the transaction by its signal.
+	cli.ReportBrokenPipes()
+
 	if *fromRollout {
 		// THE LEDGER IS THE ONLY INPUT. A target, a digest, a generation or an
 		// ack passed beside it would be a second opinion about a decision the
@@ -1246,10 +1250,6 @@ func abandonUntouchedClaim(env cli.Env, tx *txLock) error {
 func finishHostUpgrade(ctx context.Context, env cli.Env, root *os.File, journal *hostupgrade.Journal,
 	host hostupgrade.Host, cfgPath string,
 ) error {
-	// WHOEVER READ THIS OUTPUT MAY BE GONE BEFORE THE HOST IS BACK, and a line written then,
-	// with the services down, must not end the transaction by its signal.
-	cli.ReportBrokenPipes()
-
 	err := hostupgrade.Run(ctx, hostupgrade.Request{Journal: journal, Host: host})
 
 	// THE DECISION IS SETTLED HERE, AS A REQUIRED STEP OF ITS OWN. A committed
@@ -3030,7 +3030,7 @@ const (
 //
 // CALLED ONCE ITS VERDICT IS IN AND ITS OUTPUT CLOSED, so it waits for nothing of the
 // candidate's and decides nothing, however much was printed and whether or not its last line
-// ended. A write that fails is not reported: finishHostUpgrade keeps one from ending the process.
+// ended. A write that fails is not reported: Upgrade keeps one from ending the process.
 func (p *probeOutput) passOn(w io.Writer, what string) {
 	passed, left := 0, 0
 

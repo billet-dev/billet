@@ -891,15 +891,21 @@ func TestRunCandidatePassesNothingOnOfOneThatFails(t *testing.T) {
 	}
 }
 
-// noWriter is an operator's output that takes nothing.
-type noWriter struct{}
+// noWriter is an operator's output that takes nothing, and counts what it was offered.
+type noWriter struct{ offered int }
 
-func (noWriter) Write([]byte) (int, error) { return 0, io.ErrClosedPipe }
+func (w *noWriter) Write([]byte) (int, error) {
+	w.offered++
+
+	return 0, io.ErrClosedPipe
+}
 
 func TestRunCandidatePassesWhoeverReadsItsLines(t *testing.T) {
 	fixedCandidate(t, "echo '"+readAheadLine+"whole'\nexit 0")
-	if err := (&ledgerHost{env: cli.Env{Stdout: noWriter{}}}).runCandidate(t.Context(), "check"); err != nil {
-		t.Errorf("a sound candidate failed for what could not be shown of it: %v", err)
+	var out noWriter
+	err := (&ledgerHost{env: cli.Env{Stdout: &out}}).runCandidate(t.Context(), "check")
+	if err != nil || out.offered != 1 {
+		t.Errorf("a sound candidate whose line could not be shown: %v, offered %d times", err, out.offered)
 	}
 }
 
