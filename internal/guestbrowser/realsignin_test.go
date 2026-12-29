@@ -9,7 +9,9 @@ import (
 	"net"
 	"net/http"
 	"slices"
+	"strconv"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -39,7 +41,16 @@ func TestRealChromesHTTPSignInsAreAnsweredThroughTheLiveView(t *testing.T) {
 		t.Fatal(err)
 	}
 
+	// copied is Chrome's error page for /empty/auth as another site serves it.
+	var copied atomic.Pointer[string]
+
 	srv := &http.Server{Handler: http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		if page := copied.Load(); req.URL.Path == "/copy" && page != nil {
+			writeBody(w, *page)
+
+			return
+		}
+
 		// EACH SIGN-IN IN A DIRECTORY OF ITS OWN: Chrome gives one directory's answer to all it holds.
 		if req.URL.Path == "/moved" {
 			http.Redirect(w, req, "/cancelled/auth#part", http.StatusFound)
@@ -63,7 +74,7 @@ func TestRealChromesHTTPSignInsAreAnsweredThroughTheLiveView(t *testing.T) {
 		w.Header().Set("WWW-Authenticate", fmt.Sprintf(`Basic realm=%q`, req.URL.Path))
 		w.WriteHeader(http.StatusUnauthorized)
 
-		if strings.HasPrefix(req.URL.Path, "/empty") {
+		if strings.Contains(req.URL.Path, "/empty/") {
 			return
 		}
 
@@ -221,6 +232,95 @@ func TestRealChromesHTTPSignInsAreAnsweredThroughTheLiveView(t *testing.T) {
 					case msg := <-holder.dialog:
 						if !strings.Contains(string(msg), noDialog) {
 							t.Errorf("a page that could not be reached asked %q", msg[5:])
+						}
+
+						continue
+					default:
+					}
+
+					break
+				}
+			})
+
+			// THE ADDRESS IS CHROME'S WORD, which no page can say: one that is Chrome's own error page to the
+			// letter, and names the site it stands for, has nobody asked for that site's sign-in.
+			t.Run("a copy of the error page's", func(t *testing.T) {
+				session := r.page(t, address+"/")
+				holder, _ := h.join(true)
+
+				// unreachable is the address Chrome says session's page stands for.
+				unreachable := func() string {
+					t.Helper()
+
+					var tree struct {
+						FrameTree struct {
+							Frame struct {
+								UnreachableURL string `json:"unreachableUrl"`
+							} `json:"frame"`
+						} `json:"frameTree"`
+					}
+
+					if err := r.running(t).cdp.Call(t.Context(), session, "Page.getFrameTree", map[string]any{}, &tree); err != nil {
+						t.Fatal(err)
+					}
+
+					return tree.FrameTree.Frame.UnreachableURL
+				}
+
+				r.call(t, session, "Page.navigate", map[string]any{"url": address + "/copied/empty/auth"})
+				d := asked(t, holder, true)
+				reads(t, session, "location.protocol", "chrome-error:")
+
+				if got := unreachable(); got != address+"/copied/empty/auth" {
+					t.Fatalf("the error page stands for %q", got)
+				}
+
+				var read struct {
+					Result struct {
+						Value string `json:"value"`
+					} `json:"result"`
+				}
+
+				if err := r.running(t).cdp.Call(t.Context(), session, "Runtime.evaluate",
+					map[string]any{"expression": "document.documentElement.outerHTML", "returnByValue": true}, &read); err != nil {
+					t.Fatal(err)
+				}
+
+				page := read.Result.Value
+
+				answer(t, holder, d, false, "")
+				asked(t, holder, false)
+
+				if !strings.Contains(page, "localhost") {
+					t.Fatal("the error page does not name its site")
+				}
+
+				copied.Store(&page)
+
+				other := "http://127.0.0.1:" + port + "/copy"
+				r.call(t, session, "Page.navigate", map[string]any{"url": other})
+				reads(t, session, "location.href", other)
+
+				for _, act := range []string{
+					"0",
+					"try { history.pushState(null, '', 'chrome-error://chromewebdata/') } catch {}",
+					"document.open(), document.write(" + strconv.Quote("<title>localhost</title>") + "), document.close()",
+					"setTimeout(() => { location.href = 'chrome-error://chromewebdata/' })",
+					"setTimeout(() => { location.replace('chrome-error://chromewebdata/') })",
+				} {
+					r.eval(t, session, "(() => { "+act+"; return true })()", new(bool))
+					time.Sleep(300 * time.Millisecond)
+
+					if got := unreachable(); got != "" {
+						t.Errorf("after %q the page stands for %q", act, got)
+					}
+				}
+
+				for {
+					select {
+					case msg := <-holder.dialog:
+						if !strings.Contains(string(msg), noDialog) {
+							t.Errorf("a copy of the error page had its person asked %q", msg[5:])
 						}
 
 						continue
