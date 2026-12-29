@@ -11,6 +11,7 @@ import (
 	"fmt"
 	"maps"
 	"math"
+	mathrand "math/rand/v2"
 	"regexp"
 	"slices"
 	"strconv"
@@ -339,13 +340,21 @@ func (c *Client) withCacheLockReleased(
 	late := time.NewTimer(cacheLockSlow)
 	defer late.Stop()
 
+	// watched is how many times this process had taken the lock when awaitFree last looked.
+	watched, looked := uint64(0), false
 	if ctx.Value(lockAgainKey{}) != nil {
-		c.awaitFree(lockCtx, now, true, lockPatience)
+		watched, looked = c.awaitFree(lockCtx, now, true, lockPatience), true
 	}
 
 	for {
 		if err := c.lockLine.wait(lockCtx, turn, late.C, tell); err != nil {
 			return gaveUp(err), nil
+		}
+		// A GAP THIS PROCESS'S OWN JOB USED WHILE THE LINE WAS WAITED IN IS NOT ONE EITHER.
+		if left := lockPatience - time.Since(turn.arrived); looked && left > 0 && c.lockLine.takes() != watched {
+			watched = c.awaitFree(lockCtx, now.Add(elapsed()), false, left)
+
+			continue
 		}
 		attemptAt := now.Add(elapsed())
 
@@ -387,7 +396,7 @@ func (c *Client) withCacheLockReleased(
 		// leave the lock free and the pool fill, for the one short hold it gets.
 		if left := lockPatience - time.Since(turn.arrived); class == lockForUpkeep && left > 0 {
 			c.metHolder.Store(true)
-			c.awaitFree(lockCtx, attemptAt, false, left)
+			watched, looked = c.awaitFree(lockCtx, attemptAt, false, left), true
 
 			continue
 		}
@@ -395,6 +404,11 @@ func (c *Client) withCacheLockReleased(
 		delay := cacheLockRetryDelay
 		if c.cacheLockRetry > 0 {
 			delay = c.cacheLockRetry
+		}
+		// NEVER IN STEP WITH THE JOBS, which may take the lock as regularly as this asks for it: at a
+		// fixed pace, work past its patience could ask in every hold of theirs and in none of the gaps.
+		if class == lockForUpkeep {
+			delay = delay/2 + mathrand.N(delay) //nolint:gosec // a pause's spread, never a secret
 		}
 		timer := time.NewTimer(delay)
 		select {
@@ -3397,7 +3411,9 @@ func evictionRoundGap(retry time.Duration) time.Duration {
 //
 // TWICE AS LONG ONCE IT MET ANOTHER HOLDER, where it was the last to have the lock: whoever waits
 // began counting later than the one that let it go, which would have it every time.
-func (c *Client) awaitFree(ctx context.Context, now time.Time, free bool, patience time.Duration) {
+//
+// It returns how many times this process had taken the lock before its last look.
+func (c *Client) awaitFree(ctx context.Context, now time.Time, free bool, patience time.Duration) uint64 {
 	ctx, cancel := context.WithTimeout(ctx, patience)
 	defer cancel()
 
@@ -3410,20 +3426,21 @@ func (c *Client) awaitFree(ctx context.Context, now time.Time, free bool, patien
 	since := time.Now()
 	for {
 		if !sleepFor(ctx, gap/4) {
-			return
+			return c.lockLine.takes()
 		}
-		// WHAT CANNOT BE READ IS ASKED FOR: the asking says what is wrong.
+		takes := c.lockLine.takes()
 		_, _, _, held, err := c.heldLock(ctx, c.cacheIndex(), now)
 		switch {
 		case err != nil:
-			return
+			// NOT SEEN FREE. Past its patience the work asks, and the asking says what is wrong.
+			free, need = false, gap
 		case held:
 			free, need = false, gap
 			c.metHolder.Store(true)
 		case !free:
 			free, since = true, time.Now()
 		case time.Since(since) >= need:
-			return
+			return takes
 		}
 	}
 }

@@ -27,6 +27,8 @@ type lockLine struct {
 	// that has the lock, no longer among them.
 	turns   []*lockTurn
 	holding *lockTurn
+	// taken is how many times this process has had the lock.
+	taken uint64
 	// still is when the line last moved: when it stopped being empty, or a hold ended.
 	still time.Time
 	// changed is closed, and made again, whenever any of these change.
@@ -104,9 +106,18 @@ func (l *lockLine) took(turn *lockTurn) {
 	defer l.mu.Unlock()
 
 	turn.held = time.Now()
+	l.taken++
 	l.turns = slices.DeleteFunc(l.turns, func(t *lockTurn) bool { return t == turn })
 	l.holding = turn
 	l.wake()
+}
+
+// takes is how many times this process has had the lock.
+func (l *lockLine) takes() uint64 {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+
+	return l.taken
 }
 
 // leave takes turn out of the line, whether it held the lock or gave up.

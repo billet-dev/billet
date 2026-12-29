@@ -68,7 +68,8 @@ func siteOf(t *testing.T, nodes, n int, removal, command time.Duration) (*cacheF
 	}
 }
 
-// jobsAt has a job of c take the lock every so often until ctx ends, and returns its waits.
+// jobsAt has a job of c take the lock every so often until ctx ends, and returns its waits, the one
+// ctx ended among them as long as it had lasted. A job waits a minute for its cache at most.
 func jobsAt(ctx context.Context, t *testing.T, all *sync.WaitGroup, c *Client, every time.Duration) func() []time.Duration {
 	t.Helper()
 
@@ -79,16 +80,24 @@ func jobsAt(ctx context.Context, t *testing.T, all *sync.WaitGroup, c *Client, e
 	all.Go(func() {
 		for sleepFor(ctx, every) {
 			asked := time.Now()
-			if err := c.withCacheLock(cloningFor(ctx, "a clone"), asked, func(time.Time) error {
-				mu.Lock()
-				defer mu.Unlock()
-				waits = append(waits, time.Since(asked))
+			waited := time.Duration(-1)
+			jobCtx, end := context.WithTimeout(ctx, time.Minute)
+			err := c.withCacheLock(cloningFor(jobCtx, "a clone"), asked, func(time.Time) error {
+				waited = time.Since(asked)
 				time.Sleep(100 * time.Millisecond)
 
 				return nil
-			}); err != nil && ctx.Err() == nil {
+			})
+			end()
+			if err != nil && ctx.Err() == nil {
 				t.Errorf("clone: %v", err)
 			}
+			if waited < 0 {
+				waited = time.Since(asked)
+			}
+			mu.Lock()
+			waits = append(waits, waited)
+			mu.Unlock()
 		}
 	})
 
@@ -104,6 +113,10 @@ func jobsAt(ctx context.Context, t *testing.T, all *sync.WaitGroup, c *Client, e
 func ended(t *testing.T, ctx context.Context, err error) {
 	t.Helper()
 
+	// ITS TIME CAN END WITH AN ASK IN HAND, which leaves the lock in doubt and is said; nothing else may.
+	if errors.Is(err, ErrCacheLockMayBeHeld) && !errors.Is(err, context.DeadlineExceeded) {
+		t.Errorf("a pass left the lock in doubt: %v", err)
+	}
 	if spent, ok := errors.AsType[budgetSpentError](err); ok && spent != "" {
 		return
 	}
@@ -175,6 +188,115 @@ func TestBackgroundWorkAsksOnceTheLockStayedFree(t *testing.T) {
 			})
 		})
 	}
+}
+
+// WORK PAST ITS PATIENCE GETS A LOCK ANOTHER NODE TAKES IN STEP WITH ITS ASKING: free for 200 ms of
+// every 550, which is what an ask of 150 ms commands and a fixed 250 ms pause comes to. At that
+// fixed pace four of the eleven phases never had it in a minute.
+func TestBackgroundWorkIsNeverInStepWithTheJobs(t *testing.T) {
+	t.Parallel()
+
+	const command = 150 * time.Millisecond
+	for phase := time.Duration(0); phase < 550*time.Millisecond; phase += 50 * time.Millisecond {
+		t.Run(phase.String(), func(t *testing.T) {
+			t.Parallel()
+
+			synctest.Test(t, func(t *testing.T) {
+				_, nodes, _ := siteOf(t, 2, 0, 0, command)
+				ctx, stop := context.WithTimeout(t.Context(), time.Minute)
+				defer stop()
+				var all sync.WaitGroup
+				all.Go(func() {
+					for ctx.Err() == nil {
+						if err := nodes[1].withCacheLock(cloningFor(ctx, "elsewhere"), time.Now(), func(time.Time) error {
+							time.Sleep(50 * time.Millisecond)
+
+							return nil
+						}); err != nil && ctx.Err() == nil {
+							t.Errorf("elsewhere: %v", err)
+						}
+						sleepFor(ctx, 50*time.Millisecond)
+					}
+				})
+				time.Sleep(200*time.Millisecond + phase)
+				if err := nodes[0].withCacheLock(upkeepFor(ctx, "upkeep"), time.Now(), func(time.Time) error { return nil }); err != nil {
+					t.Errorf("upkeep never had the lock: %v", err)
+				}
+				stop()
+				all.Wait()
+			})
+		})
+	}
+}
+
+// A LISTING THAT FAILS IS NOT A LOCK SEEN FREE, nor is a gap this process's own job used while the
+// work waited in the line.
+func TestAGapNotSeenWholeIsWatchedAgain(t *testing.T) {
+	t.Parallel()
+
+	gap := evictionRoundGap(cacheLockRetryDelay)
+	t.Run("a listing failed", func(t *testing.T) {
+		t.Parallel()
+
+		synctest.Test(t, func(t *testing.T) {
+			f := newCacheFake()
+			looks := 0
+			c := evictingClient(t, f, func(ctx context.Context, bin string, args []string) ([]byte, error) {
+				if slices.Contains(args, "lock") && slices.Contains(args, "ls") {
+					looks++
+					if looks == 2 {
+						return nil, errors.New("rbd: no answer")
+					}
+				}
+
+				return f.run(ctx, bin, args)
+			})
+			c.cacheLockRetry = cacheLockRetryDelay
+			began := time.Now()
+			if err := c.withCacheLock(lockAgain(upkeepFor(t.Context(), "upkeep")), began, func(time.Time) error { return nil }); err != nil {
+				t.Fatal(err)
+			}
+			if took := time.Since(began); looks < 3 || took < gap+gap/2 || took > 3*gap {
+				t.Errorf("it had the lock after %s and %d looks, want a whole gap after the look that failed", took, looks)
+			}
+		})
+	})
+	t.Run("this process's job used it", func(t *testing.T) {
+		t.Parallel()
+
+		synctest.Test(t, func(t *testing.T) {
+			f := newCacheFake()
+			c := evictingClient(t, f, slowStore(f, 0, 100*time.Millisecond))
+			c.cacheLockRetry = cacheLockRetryDelay
+			began := time.Now()
+			var freed time.Time
+			var all sync.WaitGroup
+			// ITS ASK IS IN HAND as the work sees the lock free for the last time.
+			all.Go(func() {
+				time.Sleep(gap - 20*time.Millisecond)
+				if err := c.withCacheLock(cloningFor(t.Context(), "a clone"), time.Now(), func(time.Time) error {
+					time.Sleep(100 * time.Millisecond)
+
+					return nil
+				}); err != nil {
+					t.Error(err)
+				}
+				freed = time.Now()
+			})
+			var got time.Time
+			if err := c.withCacheLock(lockAgain(upkeepFor(t.Context(), "upkeep")), began, func(time.Time) error {
+				got = time.Now()
+
+				return nil
+			}); err != nil {
+				t.Fatal(err)
+			}
+			all.Wait()
+			if freed.IsZero() || got.Before(freed.Add(gap)) {
+				t.Errorf("it had the lock %s after the job let it go, want a whole gap", got.Sub(freed))
+			}
+		})
+	})
 }
 
 // TWO NODES' SWEEPS LEAVE THEIR GAPS TO A JOB ON A THIRD, not to each other, and share the lock
@@ -269,6 +391,9 @@ func TestPressureGoesOnBesideASweepAndJobs(t *testing.T) {
 					taken(0), taken(1), longest)
 				if longest > tc.most {
 					t.Errorf("a job waited %s, want %s at most", longest, tc.most)
+				}
+				if tc.sweep && taken(1) < 5 {
+					t.Errorf("the sweep beside it took %d, want it to go on", taken(1))
 				}
 				if taken(0) < tc.least {
 					t.Errorf("pressure took %d in five minutes, want %d at least", taken(0), tc.least)
