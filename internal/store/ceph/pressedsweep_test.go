@@ -32,8 +32,11 @@ func TestASupersededSweepIsShortWhileThePoolIsPressed(t *testing.T) {
 		// ONE DELETION THAT OUTLASTS THE LIMIT is stopped, and taken up by a later purge.
 		"pressed, a deletion that does not end": {fill: "0.9", deletion: 20 * time.Minute, within: pressedSweepMax,
 			least: pressedSweepMax},
-		"pressed, a disk that is never quiet": {fill: "0.9", deletion: time.Second, busy: true,
+		"pressed, a disk that is never quiet": {fill: "0.76", deletion: time.Second, busy: true,
 			within: pressedSweepLimit + time.Minute},
+		// NEARLY FULL, NO DISK IS WAITED FOR.
+		"nearly full, a disk that is never quiet": {fill: "0.9", deletion: time.Second, busy: true,
+			within: time.Minute, all: true},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()

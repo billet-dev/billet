@@ -354,6 +354,8 @@ func TestPressureGoesOnWhileThePoolIsPastItsThreshold(t *testing.T) {
 	t.Parallel()
 
 	pressed := ceph.PressureReport{Read: true, Fill: 0.9, Threshold: 0.75, Target: 0.75}
+	full := pressed
+	full.NearlyFull = true
 	for name, tc := range map[string]struct {
 		store *pressureStore
 		want  int
@@ -382,6 +384,12 @@ func TestPressureGoesOnWhileThePoolIsPastItsThreshold(t *testing.T) {
 			want: 3, says: "nothing more is evicted until it is", waits: pressureDeferralWait},
 		"not while what it took stays undeleted": {store: &pressureStore{report: pressed, defers: 9}, want: 3,
 			says: "9 already removed", waits: 2 * pressureDeferralWait},
+		// NEARLY FULL, IT GOES ON ASKING, calmly and saying so once, until the next sweep is due.
+		"while nearly full, until the next sweep is due": {store: &pressureStore{report: full, defers: 99},
+			want: int(supersededSweepEvery / nearlyFullDeferralWait), waits: supersededSweepEvery,
+			says: "at its last reading and the next sweep is due"},
+		"while nearly full, once what it took is deleted": {store: &pressureStore{report: full, defers: 9,
+			evicts: []int{9, 0}}, want: 11, waits: 9 * nearlyFullDeferralWait, says: "no cache generation can be evicted"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
@@ -402,6 +410,9 @@ func TestPressureGoesOnWhileThePoolIsPastItsThreshold(t *testing.T) {
 				}
 				if n := strings.Count(logged.String(), "no cache generation can be evicted"); n > 1 {
 					t.Errorf("it said %d times that nothing can be evicted, want once", n)
+				}
+				if n := strings.Count(logged.String(), "nothing more is evicted until it is"); n > 1 && tc.store.report.NearlyFull {
+					t.Errorf("it said %d times that deletions are pending, want once", n)
 				}
 				if tc.store.cuts > 0 && strings.Contains(logged.String(), "are evicted ahead") {
 					t.Errorf("a round that took nothing says it evicts: %q", logged.String())

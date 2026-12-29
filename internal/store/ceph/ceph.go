@@ -192,6 +192,8 @@ type Client struct {
 	waitObserve func(context.Context) error
 	// purgeWorkers is how many trash deletions PurgeTrash runs at once.
 	purgeWorkers int
+	// nearlyFull is whether the pool is being cleared as nearly full.
+	nearlyFull nearlyFull
 	// ioPressure reads how starved the host is for IO, which each purge deletion
 	// waits out (waitForQuietIO), and pause is how it waits. Nil reads nothing and
 	// paces nothing.

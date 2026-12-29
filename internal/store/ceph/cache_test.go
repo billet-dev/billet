@@ -263,7 +263,9 @@ func (f *cacheFake) run(ctx context.Context, _ string, args []string) ([]byte, e
 	// answers (measured 2026-12-24, Ceph 20.2.3).
 	if i := slices.Index(args, "children"); i >= 0 {
 		image := args[len(args)-1]
-		if !f.images[image] {
+		if slices.Contains(args, "--image-id") {
+			image = "billet-cache/" + f.trash[image]
+		} else if !f.images[image] {
 			return nil, errors.New("rbd: (2) No such file or directory")
 		}
 

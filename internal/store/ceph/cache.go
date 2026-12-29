@@ -2129,6 +2129,22 @@ func (c *Client) trashParent(ctx context.Context, handle string) (string, bool) 
 	return c.cfg.CachePool + "/" + info.Parent.ID, info.Parent.ID != ""
 }
 
+// trashCloned reports whether a clone, one in the trash included, reads a trashed image, so that its
+// deletion would be refused. Anything that is not a list naming one is no: the deletion then says.
+func (c *Client) trashCloned(ctx context.Context, handle string) bool {
+	out, err := c.rbdCmd(ctx, true, "children", "--all", "-p", c.cfg.CachePool, "--image-id",
+		strings.TrimPrefix(handle, c.cfg.CachePool+"/"))
+	if err != nil {
+		return false
+	}
+
+	var children []struct {
+		Image string `json:"image"`
+	}
+
+	return json.Unmarshal(out, &children) == nil && len(children) > 0
+}
+
 // trashHeldDue reports whether a held entry is worth asking about again: a cache
 // image whose parent is not known has been removed since, or trashHeldRecheck has
 // passed. A writer whose generation was deleted is due by trashFreedTaken.
@@ -2352,11 +2368,26 @@ func (c *Client) purgeTrashEntries(ctx context.Context, budget *yieldBudget) (in
 	)
 
 	remove := func(d deletion) {
-		c.waitForQuietIO(ctx, budget)
+		// READ BEFORE EITHER ASK, so a removal racing it makes the entry due.
+		holdNow := func() trashHold {
+			return trashHold{removals: c.cacheRemovals.Load(), golden: goldenTrashName(d.name),
+				rootPurges: c.rootPurges.Load()}
+		}
+		hold := holdNow()
 
-		// READ BEFORE THE ASK, so a removal racing it makes the entry due.
-		removals, rootPurges := c.cacheRemovals.Load(), c.rootPurges.Load()
-		hold := trashHold{removals: removals, golden: goldenTrashName(d.name), rootPurges: rootPurges}
+		// A BUILDER'S CLONE IS SETTLED INSTEAD (settleCarriedGenerations), whatever reads it.
+		var kept func() bool
+		if _, settleable := settleableName(d.name); !settleable {
+			kept = func() bool { return c.trashCloned(ctx, d.handle) }
+		}
+		pace := c.waitForQuietIO(ctx, budget, kept)
+		if pace == purgeKeeps {
+			hold.at = c.now()
+			c.holdTrash(d.handle, hold)
+
+			return
+		}
+		hold = holdNow()
 
 		// READ BEFORE THE DELETION, after which nothing says it.
 		var parent string
@@ -2448,6 +2479,9 @@ func (c *Client) purgeTrashEntries(ctx context.Context, budget *yieldBudget) (in
 		switch {
 		case err == nil:
 			purged++
+			if pace == purgeHurries {
+				c.noteUnwaited()
+			}
 
 			if rootTrashName(d.name) {
 				c.rootPurges.Add(1)
@@ -2770,7 +2804,7 @@ func (c *Client) finishHalfRemoved(ctx context.Context, budget *yieldBudget) (in
 			continue
 		}
 
-		c.waitForQuietIO(ctx, budget)
+		pace := c.waitForQuietIO(ctx, budget, nil)
 
 		if err := c.rbdCmdWithin(ctx, PurgeTimeout, noBlocklist("rm", handle)...); err != nil &&
 			!isNoSuchFile(err) {
@@ -2785,6 +2819,9 @@ func (c *Client) finishHalfRemoved(ctx context.Context, budget *yieldBudget) (in
 		}
 
 		c.cacheRemovals.Add(1)
+		if pace == purgeHurries {
+			c.noteUnwaited()
+		}
 
 		finished++
 	}
@@ -2950,6 +2987,8 @@ type PressureReport struct {
 	Threshold float64
 	// Read says the fill was read; nothing unread is pressed.
 	Read bool
+	// NearlyFull says the pool is being cleared as nearly full (nearlyFullFrom).
+	NearlyFull bool
 	// Evicted is how many generations the sweep removed ahead of their retention, and CutShort
 	// whether its budget of the cache lock ended it on ones it could not take, which the next
 	// pass leaves out.
@@ -3009,6 +3048,8 @@ func (c *Client) EvictUnderPressure(ctx context.Context) (PressureReport, error)
 	report.Fill, report.Ceiling, report.CeilingUnread = reading.Fill, reading.Ceiling, reading.CeilingUnread
 	report.CeilingRead = reading.CeilingRead
 	report.Threshold = c.threshold(reading)
+	c.judgeNearlyFull(reading)
+	report.NearlyFull = c.clearsNearlyFull()
 	if !report.evicts() {
 		return report, nil
 	}
@@ -3224,6 +3265,11 @@ rounds:
 				break rounds
 			}
 
+			// BEFORE THE LOCK, NEVER UNDER IT: how long this hold lasts goes by what it reads.
+			if c.clearsNearlyFull() {
+				c.lookNearlyFull(ctx)
+			}
+
 			var r evictionRound
 			var held time.Time
 
@@ -3310,6 +3356,7 @@ rounds:
 
 	if removed > 0 {
 		c.evictedUnread.Store(true)
+		c.noteEvicted(removed)
 	}
 
 	return removed, errors.Join(stopped, failures.err())
@@ -3391,7 +3438,7 @@ func (c *Client) resumeEvictionAfter(mode evictMode, name string) {
 //
 // AND WHETHER OR NOT A JOB IS SEEN TO WAIT, since one on another node cannot be: it is in no line
 // of this process, and waited 4 s and up to 10.6 s while a sweep that saw nobody held the lock
-// for five seconds at a time (#2736).
+// for five seconds at a time (#2736). Only a pool nearly full is worth that (evictionHoldLimit).
 const upkeepYieldAfter = time.Second
 
 // candidateJudgeLimit is the longest a pass judges one candidate under the cache lock, all it
@@ -3693,8 +3740,8 @@ func (c *Client) prunePressureLineage() {
 }
 
 // evictGenerations is one hold of a round of a pass, under the cache lock, for at most
-// upkeepYieldAfter and what the pass has left of its budget, whichever ends first (lap). evictSuperseded confines it to
-// the superseded generations, without the index bookkeeping; evictPressure takes
+// upkeepYieldAfter, or evictionHoldLimit while the pool is nearly full, and what the pass has left
+// of its budget, whichever ends first (lap). evictSuperseded confines it to the superseded generations, without the index bookkeeping; evictPressure takes
 // the generations a pointer names, and the lineage behind a pointer it removed,
 // that nothing holds and went unused for olderThan, least recently used first,
 // whatever their retention, and removes the pointers naming each it removes. Every
@@ -3724,7 +3771,11 @@ func (c *Client) evictGenerations(
 	// ONE THING DONE IN EVERY HOLD, whatever reading the index took, or a store slow to
 	// answer would have eviction yield for ever and remove nothing.
 	progressed := false
-	holdSpent := func() bool { return progressed && c.upkeepHeldEnough(started) }
+	limitHold := upkeepYieldAfter
+	if c.clearsNearlyFull() {
+		limitHold = evictionHoldLimit
+	}
+	holdSpent := func() bool { return progressed && c.now().Sub(started) >= limitHold }
 
 	var failures []error
 

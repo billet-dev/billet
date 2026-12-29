@@ -1,6 +1,7 @@
 package ceph
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -375,6 +376,7 @@ func TestPressureGoesOnBesideASweepAndJobs(t *testing.T) {
 
 	for name, tc := range map[string]struct {
 		sweep bool
+		full  float64
 		jobs  int
 		least int
 		most  time.Duration
@@ -382,6 +384,9 @@ func TestPressureGoesOnBesideASweepAndJobs(t *testing.T) {
 		"beside another node's sweep": {sweep: true, least: 40},
 		"beside three nodes of jobs":  {jobs: 3, least: 20, most: 4 * time.Second},
 		"beside both":                 {sweep: true, jobs: 3, least: 20, most: 7 * time.Second},
+		// LONG HOLDS CLEAR FASTER, and a job still has its turn after one.
+		"nearly full, beside three nodes of jobs": {full: 0.9, jobs: 3, least: 60, most: 11 * time.Second},
+		"nearly full, beside both":                {full: 0.9, sweep: true, jobs: 3, least: 40, most: 15 * time.Second},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
@@ -389,7 +394,7 @@ func TestPressureGoesOnBesideASweepAndJobs(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
 				f, nodes, taken := siteOf(t, 5, 600, time.Second, 100*time.Millisecond)
 				f.dfAnswer = func() string {
-					return `{"pools":[{"name":"billet-cache","stats":{"percent_used":0.9}}]}`
+					return fmt.Sprintf(`{"pools":[{"name":"billet-cache","stats":{"percent_used":%v}}]}`, cmp.Or(tc.full, 0.76))
 				}
 				for i := range 200 {
 					handle := expiredGeneration(time.Now().Add(-100*time.Hour+time.Duration(i)*time.Second), 'c')

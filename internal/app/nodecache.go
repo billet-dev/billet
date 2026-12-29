@@ -623,19 +623,24 @@ func sweepSuperseded(ctx context.Context, storage cacheEvictor, log *slog.Logger
 	// the superseded sweep is due again and a full pass may be.
 	//
 	// ONE THAT FINDS EARLIER REMOVALS NOT DELETED YET WAITS AND ASKS AGAIN, a few times: a deletion
-	// stopped partway is refused until Ceph forgets its client, about half a minute.
+	// stopped partway is refused until Ceph forgets its client, about half a minute. WHILE THE POOL IS
+	// NEARLY FULL it asks for as long as passes begin, since giving up leaves the pool to fill until
+	// the next sweep.
 	deferred := 0
 	for began, first := time.Now(), true; ; first = false {
-		report := evictPressed(ctx, pressed, log, first)
+		report := evictPressed(ctx, pressed, log, first, deferred > 0)
 		switch {
 		case ctx.Err() != nil || report.LockInDoubt || !report.Pressed():
 			return ctx.Err() == nil && report.Read && !report.Pressed() && !report.LockInDoubt && !inDoubt
 		case report.Deferred != nil:
 			deferred++
-			if deferred > pressureDeferrals {
+			pause := pressureDeferralWait
+			if report.NearlyFull {
+				pause = nearlyFullDeferralWait
+			} else if deferred > pressureDeferrals {
 				return false
 			}
-			wait := time.NewTimer(pressureDeferralWait)
+			wait := time.NewTimer(pause)
 			select {
 			case <-ctx.Done():
 				wait.Stop()
@@ -645,6 +650,8 @@ func sweepSuperseded(ctx context.Context, storage cacheEvictor, log *slog.Logger
 			}
 		case report.Evicted == 0 && !report.CutShort:
 			return false
+		default:
+			deferred = 0
 		}
 		if time.Since(began) >= supersededSweepEvery {
 			log.Warn("the site's cache pool was past its fill threshold at its last reading and the next sweep "+
@@ -660,13 +667,15 @@ func sweepSuperseded(ctx context.Context, storage cacheEvictor, log *slog.Logger
 const (
 	pressureDeferrals    = 2
 	pressureDeferralWait = 45 * time.Second
+	// nearlyFullDeferralWait is that wait while the pool is nearly full.
+	nearlyFullDeferralWait = 15 * time.Second
 )
 
 // evictPressed runs one pressure pass and logs it, what it read of the pool's ceiling only on
-// a tick's first. One that failed may still have taken some, as a pass that spent its time under
+// a tick's first, and that it waits for deletions only where the one before did not (deferred). One that failed may still have taken some, as a pass that spent its time under
 // the cache lock has.
 func evictPressed(
-	ctx context.Context, pressed pressureEvictor, log *slog.Logger, first bool,
+	ctx context.Context, pressed pressureEvictor, log *slog.Logger, first, deferred bool,
 ) ceph.PressureReport {
 	report, err := pressed.EvictUnderPressure(ctx)
 
@@ -690,6 +699,8 @@ func evictPressed(
 	}
 
 	switch {
+	case report.Pressed() && report.Deferred != nil && deferred:
+		// SAID BY THE PASS BEFORE.
 	case report.Pressed() && report.Deferred != nil:
 		log.Warn("the site's cache pool is past its fill threshold, and what was evicted before is not deleted "+
 			"yet, so nothing more is evicted until it is", "fill", report.Fill, "threshold", report.Threshold,

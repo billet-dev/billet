@@ -14,7 +14,8 @@ import (
 // starved the host is for IO and, while that is past purgePressureLimit, waits
 // purgeQuietPoll at a time, for at most purgeQuietMax, then deletes anyway; and a
 // whole pass yields for at most purgePassYieldMax, shared by its workers, after
-// which it deletes without asking.
+// which it deletes without asking. While the pool is nearly full it waits for nothing
+// (nearlyfull.go).
 //
 // THE PURGE IS THE ONE STORAGE WORK NOTHING WAITS FOR, and it once took both OSDs
 // of the reference deployment for hours while every job's IO queued behind it
@@ -61,25 +62,55 @@ func (b *yieldBudget) take(d time.Duration) bool {
 	return b.remaining.Add(-int64(d)) >= 0
 }
 
+// purgePace is how a purge goes on with one deletion.
+type purgePace int
+
+const (
+	// purgeGoes is a deletion whose wait is over, or that had none.
+	purgeGoes purgePace = iota
+	// purgeHurries is one that goes on though the disks are busy, the pool being nearly full.
+	purgeHurries
+	// purgeKeeps is one that would be refused, so it neither waited nor is asked for.
+	purgeKeeps
+)
+
 // waitForQuietIO holds a purge deletion while the host is starved for IO, up to
-// purgeQuietMax and while the pass's budget lasts; see purgePressureLimit.
-func (c *Client) waitForQuietIO(ctx context.Context, budget *yieldBudget) {
+// purgeQuietMax and while the pass's budget lasts; see purgePressureLimit. kept says the
+// deletion would be refused, nil where nobody asks.
+//
+// ASKED BEFORE THE FIRST WAIT, AND ONLY THEN: a writer whose clone lives cannot be deleted, and on the
+// reference deployment on 2026-12-29 18 of 25 purges that waited, up to the whole pass's budget,
+// deleted nothing. On quiet disks the deletion itself is the cheaper question.
+func (c *Client) waitForQuietIO(ctx context.Context, budget *yieldBudget, kept func() bool) purgePace {
 	if c.ioPressure == nil {
-		return
+		return purgeGoes
 	}
 
 	waited := time.Duration(0)
 	for waited < purgeQuietMax && !c.sweepOver(ctx) {
 		full, known := c.ioPressure()
-		if !known || full < purgePressureLimit || !budget.take(purgeQuietPoll) {
-			return
+		if !known || full < purgePressureLimit {
+			return purgeGoes
 		}
-		if !c.pause(ctx, purgeQuietPoll) {
-			return
+		// READ BEFORE EVERY WAIT, so one under way ends as the pool fills, and a purge under way
+		// waits again once it has emptied.
+		if c.lookNearlyFull(ctx) {
+			return purgeHurries
+		}
+		if budget.remaining.Load() <= 0 {
+			return purgeGoes
+		}
+		if waited == 0 && kept != nil && kept() {
+			return purgeKeeps
+		}
+		if !budget.take(purgeQuietPoll) || !c.pause(ctx, purgeQuietPoll) {
+			return purgeGoes
 		}
 		waited += purgeQuietPoll
 		budget.waited.Add(int64(purgeQuietPoll))
 	}
+
+	return purgeGoes
 }
 
 // sleepFor waits d or until ctx ends, and reports whether it waited the whole time.
