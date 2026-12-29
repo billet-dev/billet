@@ -686,7 +686,7 @@ host_role_checks() {
 	say "the host role or the collection's tests changed: CI's host-lifecycle retirement shards are not run here; let this pull request's own CI run finish green before it merges, rather than cancelling it"
 
 	local posix_pin posix_found="" dir manifest
-	posix_pin=$(cat ansible_collections/billet_dev/billet/tests/ansible-posix-version 2>/dev/null)
+	posix_pin=$(awk '$1 == "ansible.posix" { print $2 }' ansible_collections/billet_dev/billet/tests/collections.pins 2>/dev/null)
 	local IFS=:
 	for dir in ${PREMERGE_ANSIBLE_COLLECTIONS:-$HOME/.ansible/collections:/usr/share/ansible/collections}; do
 		manifest=$dir/ansible_collections/ansible/posix/MANIFEST.json

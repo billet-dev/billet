@@ -2,6 +2,7 @@ package initconfig
 
 import (
 	"fmt"
+	"os"
 	"regexp"
 	"slices"
 	"strings"
@@ -1022,5 +1023,40 @@ func TestGenerateHybridNoCacheNoCacheRule(t *testing.T) {
 	files, _ := mustGenerateHybrid(t, hybridParams())
 	if strings.Contains(files[HybridTerraformFile], "untrusted_runner_cache") {
 		t.Error("no cache means no path to one")
+	}
+}
+
+// ANSIBLE.POSIX IS INSTALLED BY THE COMMIT THE COLLECTION PINS (#2646), from its own repository and
+// never from Galaxy: the requirements are read as ansible-galaxy reads them, and compared with
+// tests/collections.pins.
+func TestTheHybridRequirementsNameThePinnedCommit(t *testing.T) {
+	t.Parallel()
+
+	files, _ := mustGenerateHybrid(t, hybridParams())
+	pins, err := os.ReadFile("../../ansible_collections/billet_dev/billet/tests/collections.pins")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	var got struct {
+		Collections []struct{ Name, Type, Version string }
+	}
+	if err := yaml.Unmarshal([]byte(files[HybridRequirementsFile]), &got); err != nil {
+		t.Fatal(err)
+	}
+	if len(got.Collections) != 2 {
+		t.Fatalf("the requirements name %d collections, want billet's and ansible.posix", len(got.Collections))
+	}
+	if c := got.Collections[0]; c.Type != "git" || c.Version != "v0.5.0" ||
+		c.Name != "git+https://github.com/billet-dev/billet.git#/ansible_collections/billet_dev/billet/" {
+		t.Errorf("billet's collection is %+v", c)
+	}
+	posix := got.Collections[1]
+	if posix.Name != "https://github.com/ansible-collections/ansible.posix.git" || posix.Type != "git" ||
+		!strings.Contains(string(pins), "\nansible.posix "+posixRelease+" "+posix.Version+"\n") {
+		t.Errorf("ansible.posix is %+v, said to be %s, want what collections.pins names:\n%s", posix, posixRelease, pins)
+	}
+	if !strings.Contains(files[HybridRequirementsFile], "# ansible.posix "+posixRelease+",") {
+		t.Errorf("the requirements do not say their commit is %s", posixRelease)
 	}
 }

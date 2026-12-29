@@ -14,18 +14,16 @@
 # ansible.posix IS NOT IN THE CHECKOUT. galaxy.yml declares it and the roles
 # use it (authorized_key, sysctl), so pointing ANSIBLE_COLLECTIONS_PATH at the
 # billet checkout alone resolves the fleet playbook and then fails inside a
-# role. It is installed from Galaxy at the version CI pins, with retries,
-# because Galaxy answers a 504 now and then and one of those must not fail a
-# converge behind an approval; a real outage fails here, before anything
+# role. The collection's own installer builds it from the commit its pins name, as
+# CI does, and never asks Galaxy (#2646); a failure is here, before anything
 # touches a host.
 set -euo pipefail
 
 checkout=$(cd "$GITHUB_ACTION_PATH/../.." && pwd)
 tests="$checkout/ansible_collections/billet_dev/billet/tests"
 core_version=$(tr -d '[:space:]' <"$tests/ansible-core-version")
-posix_version=$(tr -d '[:space:]' <"$tests/ansible-posix-version")
-[[ -n $core_version && -n $posix_version ]] || {
-  echo "::error::the collection's version pins are empty ($tests/ansible-core-version, ansible-posix-version)"
+[[ -n $core_version ]] || {
+  echo "::error::the collection's version pin is empty ($tests/ansible-core-version)"
   exit 1
 }
 
@@ -75,13 +73,7 @@ echo "$venv/bin" >>"$GITHUB_PATH"
 
 collections="$RUNNER_TEMP/billet-collections"
 mkdir -p "$collections"
-attempt=1
-until "$venv/bin/ansible-galaxy" collection install --collections-path "$collections" "ansible.posix:${posix_version}"; do
-  if [[ $attempt -ge 5 ]]; then
-    echo "::error::installing ansible.posix ${posix_version} from Galaxy failed ${attempt} times; nothing has touched a host"
-    exit 1
-  fi
-  attempt=$((attempt + 1))
-  echo "ansible.posix install failed; retrying (${attempt}/5) in 15s"
-  sleep 15
-done
+if ! "$tests/install-collection.sh" ansible.posix "$collections" "$venv/bin/ansible-galaxy"; then
+  echo "::error::ansible.posix could not be installed; nothing has touched a host"
+  exit 1
+fi

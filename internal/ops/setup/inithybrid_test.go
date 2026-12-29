@@ -385,6 +385,14 @@ func TestInitHybridRunbookOrder(t *testing.T) {
 	if !strings.Contains(runbook, "BILLET_GITHUB_PRIVATE_KEY_PATH=") || !strings.Contains(runbook, "No key this time") {
 		t.Error("the runbook must put the App key on the prepare-only converge and not on the commission one")
 	}
+	// The collections are installed without Galaxy, where the playbook looks first, and a failed
+	// install converges nothing (#2646).
+	if strings.Count(runbook, "ansible-galaxy collection install") != 1 ||
+		!strings.Contains(runbook, "\nansible-galaxy collection install --offline --force -p ./collections -r requirements.yml &&\n"+
+			"BILLET_GITHUB_PRIVATE_KEY_PATH='/path/to/the/key/github-app/create/wrote.pem' \\\n"+
+			"  ansible-playbook -i inventory.yml site.yml -l ") {
+		t.Error("the runbook must install the collections offline beside its playbook, and converge only then")
+	}
 	// The re-run commands repeat this generation's flags, canonically and
 	// shell-quoted (a declared shape carries characters a shell would split).
 	if !strings.Contains(runbook, "--instance-type 'c7i.xlarge=4,8GiB,0.17'") ||

@@ -1,5 +1,6 @@
 # What reach aws-ssm installs (#2359), each pinned. install-aws-ssm.sh reads NAME=value
-# lines and nothing else; a line it does not know is refused.
+# lines and nothing else; a line it does not know is refused. amazon.aws is pinned with the
+# collection's other dependency, in its tests/collections.pins.
 #
 # The Session Manager plugin's package for each architecture is verified twice: by AWS's
 # signature, under the key session-manager-plugin.asc holds, which gpg must answer
@@ -8,7 +9,6 @@
 # Manager plugin", read 2026-12-20); both packages of 1.2.936.0 were downloaded and
 # verified under it on 2026-12-20, which is where the digests come from. A new version
 # is pinned the same way: download, verify, then record its digests.
-amazon_aws=12.2.0
 boto3=1.45.5
 botocore=1.45.5
 session_manager_plugin=1.2.936.0
