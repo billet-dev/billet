@@ -1936,8 +1936,17 @@ func TestRealEgressClosesAGuestWhoseRulesCannotGoBack(t *testing.T) { //nolint:p
 			n.mustBeClosed(realHardcode)
 			n.mustBeClosed(realAllowed)
 
-			// GONE: its rules come off, and its interface is the next guest's.
+			// IN NO INVENTORY, ITS DEVICE THERE: it stays closed.
 			next.Reconcile(t.Context(), map[string]bool{})
+			n.mustBeClosed(realHardcode)
+			n.mustBeClosed(realAllowed)
+
+			// GONE, as the host is told, since the next guest here is given the same device: its rules come off, and its
+			// interface is the next guest's.
+			there := next.linkPresent
+			next.linkPresent = func(string) (bool, error) { return false, nil }
+			next.Reconcile(t.Context(), map[string]bool{})
+			next.linkPresent = there
 
 			out, err := exec.CommandContext(t.Context(), "nft", "list", "ruleset").CombinedOutput()
 			if err != nil {
