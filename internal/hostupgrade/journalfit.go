@@ -41,7 +41,8 @@ func (j *Journal) render() ([]byte, error) {
 	}
 
 	// REFUSED, AS A FULL DISK WOULD REFUSE IT, which leaves the journal before it on the
-	// disk. Everything but the failure is of a fixed shape, so nothing known gets here.
+	// disk. Nothing but the failure is long: the parts' times grow by one short entry each
+	// time a committed upgrade is resumed and its services do not stay up.
 	return nil, fmt.Errorf("hostupgrade: the recovery journal would be %d bytes, more than the %d "+
 		"that can be read back, so it is not written and the one before it stays", len(body), maxJournalBytes)
 }
