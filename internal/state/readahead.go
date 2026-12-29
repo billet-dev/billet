@@ -109,9 +109,9 @@ func (r readAhead) run(ctx context.Context, q Querier, size int64) readAheadEnd 
 	// WHAT THE READ ITSELF WAS LAST TOLD, which is what decided it: asked again for the
 	// log, a host this close to the limit can answer something else.
 	var free any = "could not tell"
-	ask := r.available
-	r.available = func() (int64, bool) {
-		available, ok := ask()
+	asked := r
+	asked.available = func() (int64, bool) {
+		available, ok := r.available()
 		if free = "could not tell"; ok {
 			free = available
 		}
@@ -120,7 +120,7 @@ func (r readAhead) run(ctx context.Context, q Querier, size int64) readAheadEnd 
 	}
 
 	began := time.Now()
-	end, bytes := r.read(ctx, q, size)
+	end, bytes := asked.read(ctx, q, size)
 
 	slog.Default().Info("read the ledger ahead of a check or a copy", "end", string(end),
 		"read_bytes", bytes, "ledger_bytes", size, "needed_bytes", size+readAheadMargin, "available_bytes", free,

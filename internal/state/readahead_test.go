@@ -1,7 +1,6 @@
 package state
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -14,6 +13,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"syscall"
 	"testing"
 	"testing/synctest"
@@ -163,7 +163,7 @@ func TestEachReadAheadLogsHowItEnded(t *testing.T) {
 		"ended on the way":        {told: []int64{enough}, cancel: true, beside: true, end: "canceled", read: chunk, said: float64(enough)},
 		"beside a control plane":  {told: []int64{enough}, beside: true, end: "whole", read: size, said: float64(enough)},
 	} {
-		var logged bytes.Buffer
+		var logged strings.Builder
 		slog.SetDefault(slog.New(slog.NewJSONHandler(&logged, nil)))
 
 		ctx, cancel := context.WithCancel(t.Context())
@@ -195,7 +195,7 @@ func TestEachReadAheadLogsHowItEnded(t *testing.T) {
 		cancel()
 
 		var got line
-		if err := json.Unmarshal(logged.Bytes(), &got); err != nil {
+		if err := json.Unmarshal([]byte(logged.String()), &got); err != nil {
 			t.Errorf("%s: logged %q, want one line: %v", name, logged.String(), err)
 
 			continue
