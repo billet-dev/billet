@@ -284,6 +284,10 @@ type Host struct {
 	// restore of that guest takes back: its chains are referenced under them, and could not
 	// be deleted otherwise.
 	orphanMarks map[string]uint32
+	// shown is the guest an inventory names on each interface, and heldSaid the guests a sweep has said it keeps for
+	// their device: both a sweep's own, under the lifecycle lock.
+	shown    map[string]string
+	heldSaid map[string]bool
 	// detachedKeys are guests this process detached while nothing of theirs was booked, which no
 	// inventory taken before their detach may show running again (#1483): their record, if it stays,
 	// is a gone guest's. Cleared when an attach books the key or settleGone settles its record.
@@ -1363,11 +1367,16 @@ func (h *Host) judgeFile(ctx context.Context, key string, running bool, named Ru
 		return
 	}
 
-	settled := true
+	settled, held := true, false
 
 	defer func() {
 		h.mu.Lock()
 		defer h.mu.Unlock()
+
+		// KEPT FOR ITS DEVICE, IT IS AS IT WAS, neither settled nor a guest whose rules could not go back.
+		if held {
+			return
+		}
 
 		if settled {
 			delete(h.unrestored, key)
@@ -1376,13 +1385,17 @@ func (h *Host) judgeFile(ctx context.Context, key string, running bool, named Ru
 		}
 	}()
 
+	file, err := h.readFile(key)
+
 	if !running {
+		if held = h.stillHeld(key, file.Interface); held {
+			return
+		}
+
 		settled = h.settleGone(ctx, key)
 
 		return
 	}
-
-	file, err := h.readFile(key)
 
 	switch {
 	case errors.Is(err, fs.ErrNotExist):
@@ -2458,7 +2471,8 @@ func (h *Host) keepEnds(running map[string]bool) {
 	}
 
 	for _, key := range h.markedEnds() {
-		if !running[key] && !booked[key] {
+		// AN END OWED STAYS WITH A GUEST KEPT FOR ITS DEVICE, with nothing here booked for it.
+		if !running[key] && !booked[key] && !h.heldSaid[key] {
 			if err := os.Remove(filepath.Join(h.stateDir, key+endSuffix)); err != nil && !errors.Is(err, fs.ErrNotExist) {
 				h.log.Warn("could not take away the owed end of a guest that has gone", "guest", key, "error", err)
 			}
@@ -3249,6 +3263,44 @@ func (h *Host) anyPresent(a *attached) bool {
 	}
 
 	return false
+}
+
+// stillHeld says whether a device holds, or may hold, an interface of a guest that an inventory does not show: could not
+// tell is yes. RULES AND THEIR RECORD GO ONLY ONCE NO DEVICE HOLDS THEIRS, for an inventory is read before it is acted on.
+// An interface that another guest here holds by now, or that the inventory names for one, is that guest's. The caller holds
+// the lifecycle lock.
+func (h *Host) stillHeld(key string, ifaces ...string) bool {
+	for _, iface := range ifaces {
+		if iface == "" {
+			continue
+		}
+
+		h.mu.Lock()
+		other := h.heldByOtherLocked(iface, key)
+		h.mu.Unlock()
+
+		if at, named := h.shown[iface]; other != nil || (named && at != key) {
+			continue
+		}
+
+		if present, err := h.linkPresent(iface); err != nil || present {
+			h.heldSaid[key] = true
+
+			return true
+		}
+	}
+
+	return false
+}
+
+// sayHeld logs each guest this sweep kept for its device and the last one, whose guests are said, did not.
+func (h *Host) sayHeld(said map[string]bool) {
+	for key := range h.heldSaid {
+		if !said[key] {
+			h.log.Warn("no inventory shows a guest whose interface a device still holds, or may; its network rules and "+
+				"their record stay until none does", "guest", key)
+		}
+	}
 }
 
 // nameClearable answers ErrNameHeld when rules this owner found on iface would refuse an
@@ -4638,14 +4690,35 @@ func (h *Host) ReconcileNamed(ctx context.Context, running map[string]bool, name
 		return
 	}
 
+	h.shown = make(map[string]string, len(named))
+	for key, at := range named {
+		h.shown[at.Interface] = key
+	}
+
+	said := h.heldSaid
+	h.heldSaid = map[string]bool{}
+
 	for _, a := range found {
 		h.reconcileOne(ctx, a, running[a.Key])
 	}
 
 	h.tendLost(ctx, lost, running)
 	h.judgeFilesWithoutRules(ctx, running, named)
+	h.sayHeld(said)
 	h.verify(ctx)
 	h.keepEnds(running)
+}
+
+// stillThere is stillHeld of every interface that a, or its record, names.
+func (h *Host) stillThere(a *attached) bool {
+	names := a.interfaces()
+
+	// A RECORD THAT CANNOT BE READ NAMES NONE beside its rules' own.
+	if file, err := h.readFile(a.Key); err == nil {
+		names = append(names, file.Interface)
+	}
+
+	return h.stillHeld(a.Key, names...)
 }
 
 // takeFound takes a guest off the books for judging it, unless it has already gone from them.
@@ -4664,6 +4737,10 @@ func (h *Host) takeFound(a *attached) bool {
 
 func (h *Host) reconcileOne(ctx context.Context, a *attached, running bool) {
 	if a.removalOnly {
+		if h.stillThere(a) {
+			return
+		}
+
 		if h.takeFound(a) {
 			h.removeOrKeep(ctx, a)
 		}
@@ -4676,6 +4753,10 @@ func (h *Host) reconcileOne(ctx context.Context, a *attached, running bool) {
 	running = running && !a.detached && !h.isDetached(a.Key)
 
 	file, err := h.readFile(a.Key)
+
+	if !running && h.stillHeld(a.Key, append(a.interfaces(), file.Interface)...) {
+		return
+	}
 
 	switch {
 	case !running && err == nil:
@@ -4994,12 +5075,30 @@ func (h *Host) tendLost(ctx context.Context, lost []*attached, running map[strin
 		// it, read or there and unreadable, which only this node writes (#1489); with none they go back
 		// to what was found, for the proof rules found need.
 		if !running[a.Key] || a.detached {
+			own, ownErr := h.recordOf(a.Key)
+			ours := err == nil || (ownErr == nil && own)
+
+			// IT STAYS CLOSED MEANWHILE, WHERE A RECORD SAYS IT IS THIS NODE'S: with none, its interface may be
+			// another's by now, and nothing may be written there again.
+			if ours && h.stillHeld(a.Key, append(a.interfaces(), file.Interface)...) {
+				// NOT ON AN INTERFACE THE INVENTORY NAMES FOR ANOTHER, where its drop is never written again.
+				h.mu.Lock()
+				a.closeOn = slices.DeleteFunc(slices.Clone(a.closeOn), func(t closeTarget) bool {
+					at, named := h.shown[t.iface]
+
+					return named && at != a.Key
+				})
+				h.mu.Unlock()
+
+				continue
+			}
+
 			h.mu.Lock()
 			h.takeLocked(a.Key)
 			a.lost = false
 			h.mu.Unlock()
 
-			if own, ownErr := h.recordOf(a.Key); err == nil || (ownErr == nil && own) {
+			if ours {
 				h.removeOrKeep(ctx, a)
 
 				continue

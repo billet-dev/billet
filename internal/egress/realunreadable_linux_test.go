@@ -75,7 +75,13 @@ func TestRealEgressClosesAGuestItsInventoryNamesWithNoRulesAndNoRecord(t *testin
 				t.Fatalf("Ending() = %v for a guest nothing says had a list", got)
 			}
 
+			// IN NO INVENTORY, ITS DEVICE THERE: it stays closed.
+			next.ReconcileNamed(t.Context(), map[string]bool{}, nil)
+			n.mustBeClosed(realAllowed)
+			n.mustBeClosed(realHardcode)
+
 			// GONE: its rules come off, and so does its record.
+			sh(t, "ip", "link", "del", a.Interface)
 			next.ReconcileNamed(t.Context(), map[string]bool{}, nil)
 
 			out, err := exec.CommandContext(t.Context(), "nft", "list", "ruleset").CombinedOutput()

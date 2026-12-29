@@ -4,9 +4,12 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
+	"syscall"
 	"testing"
 	"time"
 )
@@ -642,5 +645,86 @@ func TestCheckStartPassesOverItsOwnEntry(t *testing.T) {
 
 	if err := g.Check(deploymentA, r, newBase); err == nil {
 		t.Fatal("Check passed over its own entry on another base")
+	}
+}
+
+// A LOCK LET GO IS FREE AT ONCE, though a process started meanwhile still holds a copy of its descriptor, as each does from
+// its fork to its exec: a node that had just stopped would otherwise be told of as running.
+func TestALockLetGoIsFreeThoughAChildHoldsItsDescriptor(t *testing.T) {
+	t.Parallel()
+
+	g := registry(t)
+	if err := g.makeDir(); err != nil {
+		t.Fatal(err)
+	}
+
+	f, err := g.openLock(deploymentA + heldSuffix)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if err := syscall.Flock(int(f.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
+		t.Fatal(err)
+	}
+
+	inherited, err := syscall.Dup(int(f.Fd()))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	t.Cleanup(func() {
+		if err := syscall.Close(inherited); err != nil {
+			t.Error(err)
+		}
+	})
+
+	letGo(f)
+
+	release, err := g.Hold(deploymentA)
+	if err != nil {
+		t.Fatalf("Hold once it was let go: %v", err)
+	}
+
+	release()
+}
+
+// EVERY LOCK OF THE REGISTRY'S IS LET GO SO, beside processes that start all the while.
+func TestTheRegistrysLocksAreFreeBesideStartingProcesses(t *testing.T) {
+	t.Parallel()
+
+	g := registry(t)
+
+	var starts sync.WaitGroup
+
+	stop := make(chan struct{})
+
+	for range 4 {
+		starts.Go(func() {
+			for {
+				select {
+				case <-stop:
+					return
+				default:
+				}
+
+				if err := exec.CommandContext(t.Context(), "true").Run(); err != nil {
+					t.Errorf("start a process: %v", err)
+
+					return
+				}
+			}
+		})
+	}
+
+	defer starts.Wait()
+	defer close(stop)
+
+	for i := range 300 {
+		release, err := g.Hold(deploymentA)
+		if err != nil {
+			t.Fatalf("hold %d, after the last was let go: %v", i, err)
+		}
+
+		release()
 	}
 }
