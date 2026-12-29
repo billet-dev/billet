@@ -353,6 +353,10 @@ func (c *Client) withCacheLockReleased(
 		if err == nil {
 			break
 		}
+		// AS A FAILED RELEASE IS: whoever would go on beside a lock that may be held must know.
+		if errors.Is(err, errLockUndecided) {
+			err = fmt.Errorf("%w: %w", ErrCacheLockMayBeHeld, err)
+		}
 		if !errors.Is(err, errLockContended) {
 			// ITS TIME CAN RUN OUT WITH AN ATTEMPT IN HAND, whose own error says nothing of
 			// what held the lock until then.
@@ -3272,7 +3276,8 @@ type budgetSpentError string
 
 func (e budgetSpentError) Error() string { return string(e) }
 
-// ErrCacheLockMayBeHeld means a release of the cache lock failed, so the lock may
+// ErrCacheLockMayBeHeld means a release of the cache lock failed, or an attempt at it ended with its
+// answer lost, so the lock may
 // still be held and nothing more of the pass takes it.
 var ErrCacheLockMayBeHeld = errors.New("the cache lock may still be held")
 

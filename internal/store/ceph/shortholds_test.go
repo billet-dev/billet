@@ -357,3 +357,69 @@ func TestPressureThatCanTakeNothingMakesOneRound(t *testing.T) {
 		})
 	}
 }
+
+// A LOCK TAKEN AS THE SWEEP'S TIME RAN OUT, WHOSE RELEASE THEN FAILS, IS SAID TO BE IN DOUBT, so nothing
+// else of the pass runs beside it; one whose release answered is not.
+func TestALockTakenAsTheSweepsTimeEndsIsSaidToBeInDoubt(t *testing.T) {
+	t.Parallel()
+
+	for name, refused := range map[string]bool{"its release fails": true, "its release answers": false} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			synctest.Test(t, func(t *testing.T) {
+				now := time.Now().UTC()
+				f := newCacheFake()
+				run := slowStore(f, 0, 0)
+				refusal := errors.New("rbd did not answer")
+				late := false
+				c := evictingClient(t, f, func(ctx context.Context, bin string, args []string) ([]byte, error) {
+					switch {
+					case !slices.Contains(args, "lock"):
+					case slices.Contains(args, "rm") && late && refused:
+						return nil, refusal
+					case slices.Contains(args, "add"):
+						out, err := run(ctx, bin, args)
+						if err != nil {
+							return out, err
+						}
+						// COMMITTED, AND ITS ANSWER LOST to the sweep's end.
+						late = true
+						<-ctx.Done()
+
+						return nil, ctx.Err()
+					}
+
+					return run(ctx, bin, args)
+				})
+				elsewhere := evictingClient(t, f, run)
+				f.addVolume(expiredGeneration(now, 'a'))
+
+				var all sync.WaitGroup
+				all.Go(func() {
+					if err := elsewhere.withCacheLock(cloningFor(t.Context(), "elsewhere"), time.Now(),
+						func(time.Time) error {
+							time.Sleep(supersededSweepLimit - 5*time.Second)
+
+							return nil
+						}); err != nil {
+						t.Errorf("elsewhere: %v", err)
+					}
+				})
+				time.Sleep(time.Second)
+
+				err := c.EvictSuperseded(t.Context())
+				all.Wait()
+				if !late || !errors.Is(err, context.DeadlineExceeded) {
+					t.Fatalf("EvictSuperseded = %v, want its time over with the lock just taken (%v)", err, late)
+				}
+				if errors.Is(err, ErrCacheLockMayBeHeld) != refused || errors.Is(err, refusal) != refused {
+					t.Errorf("EvictSuperseded = %v, want the lock in doubt %v", err, refused)
+				}
+				if (f.lockCookie != "") != refused {
+					t.Errorf("the lock is held by %q, want it held %v", f.lockCookie, refused)
+				}
+			})
+		})
+	}
+}

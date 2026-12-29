@@ -1056,7 +1056,7 @@ func TestCacheIndexLockPreservesReleaseFailureAfterCanceledAmbiguousAdds(t *test
 				return nil
 			})
 			for name, want := range map[string]error{
-				"add": addErr, "cancellation": context.Canceled, "release": releaseErr,
+				"add": addErr, "cancellation": context.Canceled, "release": releaseErr, "doubt": ErrCacheLockMayBeHeld,
 			} {
 				if !errors.Is(err, want) {
 					t.Errorf("canceled ambiguous acquisition lost its %s failure: %v", name, err)

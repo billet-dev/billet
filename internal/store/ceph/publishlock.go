@@ -66,6 +66,9 @@ func lockCookieTimestamp(cookie string) (string, bool) {
 
 var errLockContended = errors.New("ceph: advisory lock is contended")
 
+// errLockUndecided is an attempt that ended not knowing whether Ceph holds the lock under its cookie.
+var errLockUndecided = errors.New("ceph: the lock may have been taken and left held")
+
 // errLockNotHeld is a release that found its cookie no longer holding the lock.
 var errLockNotHeld = errors.New("the lock is no longer held by this cookie")
 
@@ -314,6 +317,8 @@ func (c *Client) takeLock(
 	lock, err := c.takeLockAttempt(ctx, image, cookie, now, staleAfter, &uncertain)
 	if lock == nil && uncertain {
 		c.abandon(image, cookie)
+
+		return nil, fmt.Errorf("%w: %w", errLockUndecided, err)
 	}
 
 	return lock, err
@@ -441,7 +446,7 @@ func (c *Client) takeLockAttempt(
 
 	if found && holder.ID == cookie {
 		lock := &PublishLock{client: c, cookie: cookie, image: image, store: c.boundStore(ctx)}
-		if err := lock.releaseCanceledAcquisition(ctx, addErr); err != nil {
+		if err := lock.releaseCanceledAcquisition(ctx, addErr, uncertain); err != nil {
 			return nil, err
 		}
 		lock.beat(ctx)
@@ -578,7 +583,7 @@ observing:
 		ownsLock := replacementFound && replacement.ID == cookie
 		if ownsLock {
 			lock := &PublishLock{client: c, cookie: cookie, image: image, store: c.boundStore(ctx)}
-			if err := lock.releaseCanceledAcquisition(ctx, addErr); err != nil {
+			if err := lock.releaseCanceledAcquisition(ctx, addErr, uncertain); err != nil {
 				return nil, err
 			}
 		}
@@ -640,7 +645,9 @@ func (c *Client) heldLockAfterAdd(
 
 // releaseCanceledAcquisition gives back an ambiguously acknowledged lock when
 // its caller can no longer accept custody of it.
-func (l *PublishLock) releaseCanceledAcquisition(ctx context.Context, addErr error) error {
+//
+// ONE IT PROVED GONE IS NOT UNCERTAIN ANY MORE; one it could not release still is.
+func (l *PublishLock) releaseCanceledAcquisition(ctx context.Context, addErr error, uncertain *bool) error {
 	if ctx.Err() == nil {
 		return nil
 	}
@@ -648,11 +655,14 @@ func (l *PublishLock) releaseCanceledAcquisition(ctx context.Context, addErr err
 	releaseCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), l.client.wait)
 	defer cancel()
 
+	released := l.Release(releaseCtx)
+	*uncertain = released != nil
+
 	return errors.Join(
 		fmt.Errorf("ceph: the advisory lock on %s may have been taken before the response failed: %w",
 			l.image, addErr),
 		fmt.Errorf("ceph: its caller can no longer accept custody: %w", ctx.Err()),
-		l.Release(releaseCtx),
+		released,
 	)
 }
 
