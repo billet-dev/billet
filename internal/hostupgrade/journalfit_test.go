@@ -1,6 +1,7 @@
 package hostupgrade
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -120,28 +121,41 @@ func TestABoundedFailureSaysHowMuchIsLeftOut(t *testing.T) {
 	}
 }
 
-// THE LAST SIZE A READER ACCEPTS IS THE LAST ONE WRITTEN: one byte more is refused.
+// THE LAST SIZE A READER ACCEPTS IS THE LAST ONE WRITTEN: one byte more is refused,
+// with no failure and with one the fixed sentence stands for.
 func TestTheLargestJournalWrittenIsTheLargestRead(t *testing.T) {
-	j := newJournal(t)
+	for name, failure := range map[string]string{
+		"no failure":       "",
+		"failure left out": strings.Repeat("a", 1<<20),
+	} {
+		t.Run(name, func(t *testing.T) {
+			j := newJournal(t)
+			j.Failure = failure
 
-	body, err := j.render()
-	if err != nil {
-		t.Fatal(err)
-	}
-	j.FromVersion += strings.Repeat("v", maxJournalBytes-len(body))
+			// NO ROOM FOR THE TEXT ITSELF, so the padding is counted beside what is kept.
+			j.FromVersion = strings.Repeat("v", maxJournalBytes-maxFailureBytes/2)
+			body, err := j.render()
+			if err != nil {
+				t.Fatal(err)
+			}
+			j.FromVersion += strings.Repeat("v", maxJournalBytes-len(body))
 
-	body, err = j.render()
-	if err != nil || len(body) != maxJournalBytes {
-		t.Fatalf("a journal of exactly the bound came to %d bytes: %v", len(body), err)
-	}
-	if err := os.WriteFile(filepath.Join(j.Dir, JournalName), body, 0o600); err != nil {
-		t.Fatal(err)
-	}
-	readBack(t, j)
+			body, err = j.render()
+			if err != nil || len(body) != maxJournalBytes {
+				t.Fatalf("a journal of exactly the bound came to %d bytes: %v", len(body), err)
+			}
+			if err := os.WriteFile(filepath.Join(j.Dir, JournalName), body, 0o600); err != nil {
+				t.Fatal(err)
+			}
+			if got := readBack(t, j).Failure; (got == failureLeftOut) != (failure != "") {
+				t.Fatalf("the journal's failure is %.60q, so this case stages the other", got)
+			}
 
-	j.FromVersion += "v"
-	if body, err := j.render(); err == nil {
-		t.Errorf("a journal of %d bytes was not refused", len(body))
+			j.FromVersion += "v"
+			if body, err := j.render(); err == nil {
+				t.Errorf("a journal of %d bytes was not refused", len(body))
+			}
+		})
 	}
 }
 
@@ -242,7 +256,7 @@ func TestAJournalThatCannotBeMadeToFitStopsTheUpgrade(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if string(after) != string(before) {
+	if !bytes.Equal(after, before) {
 		t.Error("the refused journal replaced the one before it")
 	}
 }
