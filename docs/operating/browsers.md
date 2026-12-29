@@ -209,7 +209,7 @@ Have one or the other answer, not both: if an application's client answers a dia
 
 Some sites ask for a user name and a password over HTTP itself, and Chrome opens a window of its own for it.
 
-- **A page's own sign-in** never holds up a navigation. The site's 401 page loads at once, and the live view asks for the user name and password over it. Signing in loads the page again with them. Cancelling leaves the 401 page. Someone who joins later is still asked, until the page moves on.
+- **A page's own sign-in** never holds up a navigation. The site's 401 page loads at once (Chrome's own error page, where the site sends none), and the live view asks for the user name and password over it. Signing in loads the page again with them. Cancelling leaves the 401 page. Someone who joins later is still asked, until the page moves on.
 - **A frame's sign-in** keeps that frame waiting until it is answered, as it does in Chrome.
 - **An application can answer instead**, over CDP with `Fetch.enable` and `handleAuthRequests` on the page: Chrome then asks the application and not the person. Allow a second after attaching to a page before navigating it to such a site. In that second the person may be asked instead.
 

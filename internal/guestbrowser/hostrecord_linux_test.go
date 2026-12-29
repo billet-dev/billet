@@ -272,9 +272,26 @@ func TestTheEngineHearsASignInSessionGo(t *testing.T) {
 	}
 }
 
-// A DOCUMENT RESTORED FROM HISTORY SHOWS NO SIGN-IN, though its address is the one that asked for it.
-func TestARestoredDocumentShowsNoSignIn(t *testing.T) {
-	for kind, shown := range map[string]bool{"Navigation": true, "BackForwardCacheRestore": false} {
+// A PAGE'S SIGN-IN IS SHOWN OVER ITS OWN 401 PAGE, or over the error page Chrome shows in place of one with
+// no body, and over no other: not one restored from history, though at that address, nor another's error.
+func TestASignInIsShownOverTheDocumentThatAskedForItAlone(t *testing.T) {
+	const (
+		asked = `"url":"https://a.example/in"`
+		empty = `"url":"chrome-error://chromewebdata/","unreachableUrl":"https://a.example/in#part"`
+		other = `"url":"chrome-error://chromewebdata/","unreachableUrl":"https://b.example/in"`
+	)
+
+	for _, c := range []struct {
+		kind, at string
+		shown    bool
+	}{
+		{"Navigation", asked, true},
+		{"BackForwardCacheRestore", asked, false},
+		{"Navigation", empty, true},
+		{"BackForwardCacheRestore", empty, false},
+		{"Navigation", other, false},
+		{"Navigation", `"url":"chrome-error://chromewebdata/"`, false},
+	} {
 		f := newFakeChrome(t)
 		h := newHub(&fakeCaller{}, quiet())
 
@@ -286,7 +303,7 @@ func TestARestoredDocumentShowsNoSignIn(t *testing.T) {
 		b.watchCommits(t.Context())
 
 		f.write(t, fmt.Sprintf(`{"method":"Page.frameNavigated","sessionId":"S1","params":{"type":%q,`+
-			`"frame":{"id":"T1","loaderId":"L2","url":"https://a.example/in"}}}`, kind))
+			`"frame":{"id":"T1","loaderId":"L2",%s}}}`, c.kind, c.at))
 
 		settled := func() (bool, bool) {
 			h.mu.Lock()
@@ -299,8 +316,8 @@ func TestARestoredDocumentShowsNoSignIn(t *testing.T) {
 
 		for deadline := time.Now().Add(10 * time.Second); ; time.Sleep(5 * time.Millisecond) {
 			done, left := settled()
-			if done && left != shown {
-				t.Errorf("after a %s the sign-in is shown: %v, want %v", kind, left, shown)
+			if done && left != c.shown {
+				t.Errorf("after a %s to %s the sign-in is shown: %v, want %v", c.kind, c.at, left, c.shown)
 			}
 
 			if done {
@@ -308,7 +325,7 @@ func TestARestoredDocumentShowsNoSignIn(t *testing.T) {
 			}
 
 			if time.Now().After(deadline) {
-				t.Fatalf("a %s changed nothing", kind)
+				t.Fatalf("a %s to %s changed nothing", c.kind, c.at)
 			}
 		}
 	}

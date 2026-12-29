@@ -62,6 +62,11 @@ func TestRealChromesHTTPSignInsAreAnsweredThroughTheLiveView(t *testing.T) {
 		w.Header().Set("Content-Type", "text/html")
 		w.Header().Set("WWW-Authenticate", fmt.Sprintf(`Basic realm=%q`, req.URL.Path))
 		w.WriteHeader(http.StatusUnauthorized)
+
+		if strings.HasPrefix(req.URL.Path, "/empty") {
+			return
+		}
+
 		writeBody(w, "<!doctype html><title>no</title><p>not signed in</p>")
 	}), ReadHeaderTimeout: time.Minute}
 
@@ -180,6 +185,50 @@ func TestRealChromesHTTPSignInsAreAnsweredThroughTheLiveView(t *testing.T) {
 				answer(t, holder, again, true, "right")
 				reads(t, session, said, "signed in")
 				asked(t, holder, false)
+			})
+
+			// A 401 WITH NO BODY, for which Chrome shows an error page of its own.
+			t.Run("an empty page's", func(t *testing.T) {
+				session := r.page(t, address+"/")
+				holder, _ := h.join(true)
+
+				r.call(t, session, "Page.navigate", map[string]any{"url": address + "/empty/auth#part"})
+
+				d := asked(t, holder, true)
+				reads(t, session, "location.protocol", "chrome-error:")
+				answer(t, holder, d, true, "wrong")
+
+				var again toldDialog
+				for again.ID == d.ID || again.ID == 0 {
+					again = asked(t, holder, true)
+				}
+
+				if !again.Again {
+					t.Error("a wrong password is asked for again without saying so")
+				}
+
+				answer(t, holder, again, true, "right")
+				reads(t, session, said, "signed in")
+				reads(t, session, "location.pathname + location.hash", "/empty/auth#part")
+				asked(t, holder, false)
+
+				// AN ERROR PAGE FOR A SITE THAT ANSWERS NOTHING asks nobody.
+				r.call(t, session, "Page.navigate", map[string]any{"url": "http://localhost:1/auth"})
+				reads(t, session, "location.protocol", "chrome-error:")
+
+				for {
+					select {
+					case msg := <-holder.dialog:
+						if !strings.Contains(string(msg), noDialog) {
+							t.Errorf("a page that could not be reached asked %q", msg[5:])
+						}
+
+						continue
+					default:
+					}
+
+					break
+				}
 			})
 
 			t.Run("cancelled", func(t *testing.T) {

@@ -1681,10 +1681,11 @@ func (b *browser) watchCommits(ctx context.Context) {
 
 		var p struct {
 			Frame struct {
-				ID       string `json:"id"`
-				ParentID string `json:"parentId"`
-				LoaderID string `json:"loaderId"`
-				URL      string `json:"url"`
+				ID             string `json:"id"`
+				ParentID       string `json:"parentId"`
+				LoaderID       string `json:"loaderId"`
+				URL            string `json:"url"`
+				UnreachableURL string `json:"unreachableUrl"`
 			} `json:"frame"`
 			Type string `json:"type"`
 		}
@@ -1696,6 +1697,12 @@ func (b *browser) watchCommits(ctx context.Context) {
 
 		if p.Frame.ParentID == "" {
 			b.hub.navigated(ev.Session, p.Frame.ID, p.Frame.LoaderID, p.Type == "BackForwardCacheRestore")
+		}
+
+		// A 401 WITH NO BODY is shown as Chrome's own error page, which names the address it stands for
+		// (measured on Chrome 159, 2026-12-29).
+		if p.Frame.UnreachableURL != "" {
+			p.Frame.URL = p.Frame.UnreachableURL
 		}
 
 		// AFTER ITS PAGE IS THE NEW DOCUMENT'S: a sign-in it shows is answered by reloading that one.
