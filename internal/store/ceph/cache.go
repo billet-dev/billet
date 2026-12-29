@@ -2972,7 +2972,9 @@ func (c *Client) EvictUnderPressure(ctx context.Context) (PressureReport, error)
 	report.Evicted, err = c.evictInRounds(ctx, pressureIdle, pressureSweepBudget, evictPressure, pressureSweepLimit)
 	report.LockInDoubt = errors.Is(err, ErrCacheLockMayBeHeld)
 	// ONLY WHERE IT TRIED ONE, or the next pass would begin where this one did.
-	report.CutShort = errors.As(err, new(budgetSpentError)) && c.pressureTriedAny()
+	if spent, ok := errors.AsType[budgetSpentError](err); ok && spent != "" {
+		report.CutShort = c.pressureTriedAny()
+	}
 	c.deferPressureTried()
 
 	return report, err
@@ -3277,8 +3279,7 @@ type budgetSpentError string
 func (e budgetSpentError) Error() string { return string(e) }
 
 // ErrCacheLockMayBeHeld means a release of the cache lock failed, or an attempt at it ended with its
-// answer lost, so the lock may
-// still be held and nothing more of the pass takes it.
+// answer lost, so the lock may still be held and nothing more of the pass takes it.
 var ErrCacheLockMayBeHeld = errors.New("the cache lock may still be held")
 
 // evictionRound is what one hold of the cache lock did of a round of eviction.

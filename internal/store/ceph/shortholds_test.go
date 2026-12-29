@@ -99,9 +99,10 @@ func TestAPressurePassSaysItsBudgetEndedIt(t *testing.T) {
 			}
 			c.clock, c.cacheLockRetry = func() time.Time { return clock }, time.Microsecond
 
-			report, _ := c.EvictUnderPressure(t.Context())
-			if report.Evicted != 0 || report.CutShort != tc.want {
-				t.Errorf("EvictUnderPressure = %+v, want nothing taken and cut short %v", report, tc.want)
+			report, err := c.EvictUnderPressure(t.Context())
+			if err == nil || report.Evicted != 0 || report.CutShort != tc.want {
+				t.Errorf("EvictUnderPressure = %+v, %v, want nothing taken, its refusals said and cut short %v",
+					report, err, tc.want)
 			}
 			if tried != tc.tries {
 				t.Errorf("it tried %d of %d, want %d", tried, len(handles), tc.tries)
@@ -334,8 +335,11 @@ func TestPressureThatCanTakeNothingMakesOneRound(t *testing.T) {
 
 			passes := 0
 			for {
-				report, _ := c.EvictUnderPressure(t.Context())
+				report, err := c.EvictUnderPressure(t.Context())
 				passes++
+				if err == nil && report.CutShort {
+					t.Fatalf("pass %d was cut short and says nothing of it", passes)
+				}
 				if report.Evicted != 0 || !report.Pressed() {
 					t.Fatalf("pass %d = %+v, want the pool pressed and nothing taken", passes, report)
 				}
