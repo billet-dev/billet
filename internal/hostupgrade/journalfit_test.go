@@ -18,7 +18,7 @@ func longOutputs() map[string]string {
 
 	return map[string]string{
 		"plain":          strings.Repeat("a", n),
-		"lines":          strings.Repeat("a made-up line\tof output\r\n", n/27),
+		"lines":          strings.Repeat("a made-up line\tof output\r\n", n/26),
 		"zero bytes":     strings.Repeat("\x00", n),
 		"control":        strings.Repeat("\x1b[1m\x07", n/5),
 		"broken utf-8":   strings.Repeat("\xff", n),
