@@ -5,7 +5,8 @@
 #
 # On a bump, read the commit from the release's tag, and for an annotated tag take the
 # line that ends in ^{}:
-#   git ls-remote https://github.com/ansible-collections/<name>.git '<release>*'
+#   git ls-remote https://github.com/ansible-collections/<name>.git \
+#     'refs/tags/<release>' 'refs/tags/<release>^{}'
 #
 # ansible-posix-version repeats ansible.posix's release for v0.93 alone: a copy of the
 # pool host's prelude from before it reads that file, and asks Galaxy. Remove it after.

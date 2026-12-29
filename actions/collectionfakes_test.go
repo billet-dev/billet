@@ -5,6 +5,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"gopkg.in/yaml.v3"
 )
 
 // collectionPins is the collection's own pins file, which the installers read.
@@ -144,46 +146,55 @@ func TestEveryCollectionIsInstalledByTheOneInstaller(t *testing.T) {
 	}
 }
 
-// WHAT A PERSON IS TOLD TO RUN ASKS GALAXY FOR NOTHING EITHER (#2646): the examples, the page and
-// what `billet init hybrid` writes name the pinned commit, and every command is offline and replaces
-// a copy already installed, which ansible-galaxy would keep wherever it came from.
+// WHAT A PERSON IS TOLD TO RUN ASKS GALAXY FOR NOTHING EITHER (#2646): the examples and the page
+// name the pinned commit. Every command is offline, installs where the playbook beside it looks
+// first, replaces what is there, and converges only once it succeeded. What `billet init hybrid`
+// writes is held to the same by its own packages.
 func TestNoInstructionInstallsACollectionFromGalaxy(t *testing.T) {
 	t.Parallel()
 
+	const command = "ansible-galaxy collection install --offline --force -p ./collections "
 	version, commit := pinnedCollection(t, "ansible.posix")
 	examples := filepath.Join("..", "ansible_collections", "billet_dev", "billet", "examples")
 
-	for path, want := range map[string][]string{
-		filepath.Join(examples, "firecracker-host", "requirements.yml"):   {"ansible.posix " + version, "version: " + commit},
-		filepath.Join(examples, "single-host-docker", "requirements.yml"): {"ansible.posix " + version, "version: " + commit},
-		filepath.Join(examples, "firecracker-host", "README.md"):          nil,
-		filepath.Join(examples, "single-host-docker", "README.md"):        nil,
-		filepath.Join("..", "docs", "deploying", "reaching-hosts.md"):     {"`ansible.posix` " + version, "ansible.posix.git," + commit},
-		filepath.Join("..", "internal", "initconfig", "hybrid.go"):        {`= "` + version + `"`, `= "` + commit + `"`},
-		filepath.Join("..", "internal", "ops", "setup", "inithybrid.go"):  nil,
-	} {
-		body := string(readRecorded(t, path))
-		for _, w := range want {
-			if !strings.Contains(body, w) {
-				t.Errorf("%s does not name %q, as collections.pins does", path, w)
-			}
+	for _, example := range []string{"firecracker-host", "single-host-docker"} {
+		body := readRecorded(t, filepath.Join(examples, example, "requirements.yml"))
+		var file struct {
+			Collections []struct{ Name, Type, Version string }
 		}
-		if strings.Contains(body, "- name: ansible.posix") {
-			t.Errorf("%s names ansible.posix by a name Galaxy is asked for", path)
+		if err := yaml.Unmarshal(body, &file); err != nil {
+			t.Fatalf("%s: %v", example, err)
+		}
+		if len(file.Collections) != 2 {
+			t.Fatalf("%s names %d collections, want billet's and ansible.posix", example, len(file.Collections))
+		}
+		if c := file.Collections[0]; c.Type != "git" || !strings.HasPrefix(c.Name, "git+https://github.com/billet-dev/billet.git#") {
+			t.Errorf("%s installs billet's collection from %+v", example, c)
+		}
+		if c := file.Collections[1]; c.Type != "git" || c.Version != commit ||
+			c.Name != "https://github.com/ansible-collections/ansible.posix.git" {
+			t.Errorf("%s installs %+v, want ansible.posix at %s", example, c, commit)
+		}
+		if !strings.Contains(string(body), "This is ansible.posix "+version+".") {
+			t.Errorf("%s does not say its commit is %s", example, version)
 		}
 
-		installs := 0
-		for line := range strings.Lines(body) {
-			if strings.Contains(line, "ansible-galaxy collection install") {
-				installs++
-				if !strings.Contains(line, "ansible-galaxy collection install --offline --force ") {
-					t.Errorf("%s may ask Galaxy, or keep what it served: %s", path, strings.TrimSpace(line))
-				}
-			}
+		readme := string(readRecorded(t, filepath.Join(examples, example, "README.md")))
+		if strings.Count(readme, "ansible-galaxy collection install") != 1 ||
+			!strings.Contains(readme, "\n"+command+"-r requirements.yml &&\nansible-playbook ") {
+			t.Errorf("%s's README does not install by %q and converge only then", example, command)
 		}
-		if commands := !strings.HasSuffix(path, "requirements.yml") && !strings.HasSuffix(path, "hybrid.go") ||
-			strings.HasSuffix(path, "inithybrid.go"); commands != (installs == 1) {
-			t.Errorf("%s holds %d commands that install a collection", path, installs)
-		}
+	}
+
+	page := string(readRecorded(t, filepath.Join("..", "docs", "deploying", "reaching-hosts.md")))
+	install := command + "\\\n" +
+		"  'git+https://github.com/ansible-collections/ansible.posix.git," + commit + "' \\\n" +
+		"  'git+https://github.com/billet-dev/billet.git#/ansible_collections/billet_dev/billet/,<commit>' &&\n" +
+		"ansible-playbook -i inventory.ini site.yml --check --diff "
+	if strings.Count(page, "ansible-galaxy collection install") != 1 || !strings.Contains(page, "\n"+install) {
+		t.Errorf("reaching-hosts.md does not run\n%s", install)
+	}
+	if !strings.Contains(page, "`ansible.posix` "+version+",") {
+		t.Errorf("reaching-hosts.md does not say its commit is %s", version)
 	}
 }
