@@ -14,6 +14,7 @@ actions/	scripts
 ansible_collections/billet_dev/billet/	scripts
 ansible_collections/billet_dev/billet/examples/pool-host-prelude/prelude.sh	scripts
 ansible_collections/billet_dev/billet/examples/pool-host-prelude/prelude.sh	internal/app
+ansible_collections/billet_dev/billet/examples/pool-host-prelude/prelude.sh	actions
 ansible_collections/billet_dev/billet/playbooks/release_guard.yml	actions
 ansible_collections/billet_dev/billet/roles/development_host/files/verify-repository-key.sh	scripts
 ansible_collections/billet_dev/billet/roles/development_host/tasks/packages-linux.yml	scripts
@@ -115,7 +116,6 @@ scripts/boot-guest-image.sh	internal/provider/firecracker
 scripts/build-guest-image.sh	internal/provider/firecracker
 scripts/build-guest-image.sh	internal/ops/guest
 scripts/check-guest-image.sh	internal/provider/firecracker
-scripts/install-ansible-posix.sh	actions
 scripts/kernel/LICENSE	scripts/mknotices
 scripts/kernel/NOTICE	scripts/mknotices
 scripts/kernel/check-config.sh	scripts/mknotices

@@ -562,18 +562,18 @@ func TestTheSecondPassCarriesTheEnvironmentInput(t *testing.T) {
 }
 
 // install-ansible.sh CONSUMES THE PINS: the venv's pip is asked for exactly the
-// ansible-core the file names and galaxy for exactly the ansible.posix, which
-// a substring check on the script's text could not prove.
+// ansible-core the file names, and ansible.posix is built from exactly the commit
+// collections.pins names, which a substring check on the script's text could not prove.
 func TestInstallAnsibleConsumesThePins(t *testing.T) {
 	t.Parallel()
 	f := newConvergeFixture(t)
 
 	tests := filepath.Join("..", "ansible_collections", "billet_dev", "billet", "tests")
 	core := strings.TrimSpace(string(readRecorded(t, filepath.Join(tests, "ansible-core-version"))))
-	posix := strings.TrimSpace(string(readRecorded(t, filepath.Join(tests, "ansible-posix-version"))))
-	if core == "" || posix == "" {
-		t.Fatal("the pin files are empty")
+	if core == "" {
+		t.Fatal("the pin file is empty")
 	}
+	galaxy := fakeCollectionTools(t, f.bin)
 	ghPath := filepath.Join(f.dir, "github-path")
 	cmd := exec.CommandContext(t.Context(), "bash", filepath.Join("converge-fleet", "install-ansible.sh"))
 	cmd.Env = []string{
@@ -583,6 +583,7 @@ func TestInstallAnsibleConsumesThePins(t *testing.T) {
 		"GITHUB_ACTION_PATH=" + actionDir(t),
 		"BILLET_FAKE_CALLS=" + f.calls,
 		"BILLET_REAL_PYTHON3=" + realPython3(t),
+		"BILLET_FAKE_GALAXY=" + galaxy,
 	}
 	out, err := cmd.CombinedOutput()
 	if err != nil {
@@ -592,9 +593,7 @@ func TestInstallAnsibleConsumesThePins(t *testing.T) {
 	if !strings.Contains(calls, "ansible-core=="+core+"\n") {
 		t.Errorf("pip was not asked for ansible-core==%s:\n%s", core, calls)
 	}
-	if !strings.Contains(calls, "ansible.posix:"+posix+"\n") {
-		t.Errorf("galaxy was not asked for ansible.posix:%s:\n%s", posix, calls)
-	}
+	wantCollectionInstalled(t, calls, "ansible.posix", filepath.Join(f.runnerTm, "billet-collections"))
 	if body := string(readRecorded(t, ghPath)); !strings.Contains(body, filepath.Join(f.runnerTm, "billet-ansible", "bin")+"\n") {
 		t.Errorf("the venv's bin was not put on GITHUB_PATH:\n%s", body)
 	}

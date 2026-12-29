@@ -164,7 +164,8 @@ func premergeFixture(t *testing.T, before ...func(root string)) (root, remote, b
 	hookWrite(t, root, "gone.txt", "going\n")
 	hookWrite(t, root, "docs/index.rst", "Fixture\n=======\n")
 	hookWrite(t, root, "ansible_collections/billet_dev/billet/tests/ansible-core-version", "2.21.2\n")
-	hookWrite(t, root, "ansible_collections/billet_dev/billet/tests/ansible-posix-version", "2.2.2\n")
+	hookWrite(t, root, "ansible_collections/billet_dev/billet/tests/collections.pins",
+		"ansible.posix 2.2.2 e98d9a0756458be1ac710988498000973889075c\n")
 
 	for _, f := range before {
 		f(root)

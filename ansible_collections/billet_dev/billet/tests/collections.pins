@@ -1,0 +1,10 @@
+# The collections billet's playbooks need beside billet's own: a name, its release, and
+# the commit in the collection's own repository that release was tagged on, on one line,
+# so one is never raised without the other. install-collection.sh installs from the
+# commit and refuses it when it holds another release.
+#
+# On a bump, read the commit from the release's tag, and for an annotated tag take the
+# line that ends in ^{}:
+#   git ls-remote https://github.com/ansible-collections/<name>.git '<release>*'
+ansible.posix 2.2.2 e98d9a0756458be1ac710988498000973889075c
+amazon.aws 12.2.0 f0a5a5eb42e381cf1783d93ebc819cd385c82ee7

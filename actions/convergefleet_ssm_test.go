@@ -372,12 +372,13 @@ func newInstallFixture(t *testing.T) *installFixture {
 	dir := t.TempDir()
 	f := &installFixture{
 		dir:      dir,
-		action:   filepath.Join(dir, "action"),
+		action:   filepath.Join(dir, "checkout", "actions", "converge-fleet"),
 		runnerTm: filepath.Join(dir, "runner-temp"),
 		calls:    filepath.Join(dir, "calls"),
 		ghPath:   filepath.Join(dir, "github-path"),
 	}
-	for _, d := range []string{f.action, filepath.Join(dir, "bin"), filepath.Join(f.runnerTm, "billet-ansible", "bin")} {
+	tests := filepath.Join(dir, "checkout", "ansible_collections", "billet_dev", "billet", "tests")
+	for _, d := range []string{f.action, tests, filepath.Join(dir, "bin"), filepath.Join(f.runnerTm, "billet-ansible", "bin")} {
 		if err := os.MkdirAll(d, 0o755); err != nil {
 			t.Fatal(err)
 		}
@@ -392,16 +393,25 @@ func newInstallFixture(t *testing.T) *installFixture {
 			t.Fatal(err)
 		}
 	}
+	for _, name := range []string{"install-collection.sh", "collections.pins"} {
+		if err := forkSafeWriteFile(filepath.Join(tests, name),
+			readRecorded(t, filepath.Join(filepath.Dir(collectionPins), name)), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
 	sum := sha256.Sum256([]byte(fakeDeb))
 	f.pins(t, hex.EncodeToString(sum[:]))
 	if err := os.WriteFile(f.ghPath, nil, 0o600); err != nil {
 		t.Fatal(err)
 	}
 	recorder := "#!/bin/sh\nprintf '%s %s\\n' \"$(basename \"$0\")\" \"$*\" >>\"$BILLET_FAKE_CALLS\"\nexit 0\n"
-	for _, tool := range []string{"python", "ansible-galaxy"} {
-		if err := forkSafeWriteFile(filepath.Join(f.runnerTm, "billet-ansible", "bin", tool), []byte(recorder), 0o755); err != nil {
-			t.Fatal(err)
-		}
+	venv := filepath.Join(f.runnerTm, "billet-ansible", "bin")
+	if err := forkSafeWriteFile(filepath.Join(venv, "python"), []byte(recorder), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	galaxy := readRecorded(t, fakeCollectionTools(t, filepath.Join(dir, "bin")))
+	if err := forkSafeWriteFile(filepath.Join(venv, "ansible-galaxy"), galaxy, 0o755); err != nil {
+		t.Fatal(err)
 	}
 	fakes := map[string]string{
 		"uname": "#!/bin/sh\necho \"${BILLET_FAKE_ARCH:-x86_64}\"\n",
@@ -449,7 +459,7 @@ chmod +x "$3/usr/local/sessionmanagerplugin/bin/session-manager-plugin"
 
 func (f *installFixture) pins(t *testing.T, amd64 string) {
 	t.Helper()
-	body := "# test pins\namazon_aws=12.2.0\nboto3=1.45.5\nbotocore=1.45.5\nsession_manager_plugin=1.2.936.0\n" +
+	body := "# test pins\nboto3=1.45.5\nbotocore=1.45.5\nsession_manager_plugin=1.2.936.0\n" +
 		"session_manager_plugin_signer=" + fakeSigner + "\n" +
 		"session_manager_plugin_sha256_amd64=" + amd64 + "\n" +
 		"session_manager_plugin_sha256_arm64=" + strings.Repeat("0", 64) + "\n"
@@ -486,7 +496,6 @@ func TestTheInstallerKeepsOnlyAVerifiedPinnedPlugin(t *testing.T) {
 	calls := string(readRecorded(t, f.calls))
 	for _, want := range []string{
 		"python -m pip install --disable-pip-version-check --quiet boto3==1.45.5 botocore==1.45.5",
-		"ansible-galaxy collection install --collections-path " + filepath.Join(f.runnerTm, "billet-collections") + " amazon.aws:12.2.0",
 		"https://s3.amazonaws.com/session-manager-downloads/plugin/1.2.936.0/ubuntu_64bit/session-manager-plugin.deb",
 		"https://s3.amazonaws.com/session-manager-downloads/plugin/1.2.936.0/ubuntu_64bit/session-manager-plugin.deb.sig",
 		"--status-fd 1 --verify",
@@ -495,6 +504,7 @@ func TestTheInstallerKeepsOnlyAVerifiedPinnedPlugin(t *testing.T) {
 			t.Errorf("the installer did not run %q:\n%s", want, calls)
 		}
 	}
+	wantCollectionInstalled(t, calls, "amazon.aws", filepath.Join(f.runnerTm, "billet-collections"))
 	if _, err := os.Stat(filepath.Join(f.runnerTm, "billet-ssm-plugin-stage")); !os.IsNotExist(err) {
 		t.Errorf("the staging directory, its keyring with it, outlived the install: %v", err)
 	}
@@ -555,12 +565,12 @@ func TestTheInstallerRefusesAPluginItCannotVerify(t *testing.T) {
 func TestTheInstallerRefusesPinsItCannotRead(t *testing.T) {
 	t.Parallel()
 
-	whole := "amazon_aws=12.2.0\nboto3=1.45.5\nbotocore=1.45.5\nsession_manager_plugin=1.2.936.0\nsession_manager_plugin_signer=" + fakeSigner + "\nsession_manager_plugin_sha256_amd64=" + strings.Repeat("0", 64) + "\nsession_manager_plugin_sha256_arm64=" + strings.Repeat("0", 64) + "\n"
+	whole := "boto3=1.45.5\nbotocore=1.45.5\nsession_manager_plugin=1.2.936.0\nsession_manager_plugin_signer=" + fakeSigner + "\nsession_manager_plugin_sha256_amd64=" + strings.Repeat("0", 64) + "\nsession_manager_plugin_sha256_arm64=" + strings.Repeat("0", 64) + "\n"
 	for name, tc := range map[string]struct{ body, want string }{
-		"a malformed line": {body: whole + "boto3 1.45.5\n", want: "line 8 is not name=value"},
-		"a name twice":     {body: whole + "amazon_aws=12.1.0\n", want: "names amazon_aws twice"},
+		"a malformed line": {body: whole + "boto3 1.45.5\n", want: "line 7 is not name=value"},
+		"a name twice":     {body: whole + "boto3=1.45.4\n", want: "names boto3 twice"},
 		"a pin missing":    {body: strings.Replace(whole, "botocore=1.45.5\n", "", 1), want: "names no botocore"},
-		"a name it lacks":  {body: whole + "aiobotocore=2.23.0\n", want: "line 8 names aiobotocore, which is not a pin"},
+		"a name it lacks":  {body: whole + "aiobotocore=2.23.0\n", want: "line 7 names aiobotocore, which is not a pin"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
@@ -595,7 +605,7 @@ func TestTheShippedPinsAreWhole(t *testing.T) {
 		}
 		got[name] = value
 	}
-	want := []string{"amazon_aws", "boto3", "botocore", "session_manager_plugin", "session_manager_plugin_signer",
+	want := []string{"boto3", "botocore", "session_manager_plugin", "session_manager_plugin_signer",
 		"session_manager_plugin_sha256_amd64", "session_manager_plugin_sha256_arm64"}
 	if len(got) != len(want) {
 		t.Errorf("the shipped pins name %d values, want exactly %v: %v", len(got), want, got)

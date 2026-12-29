@@ -151,6 +151,7 @@ if [ "${1:-}" = -m ] && [ "${2:-}" = venv ]; then
     printf '#!/bin/sh\nprintf "%%s %%s\\n" "$(basename "$0")" "$*" >>"$BILLET_FAKE_CALLS"\nexit 0\n' >"$3/bin/$tool"
     chmod +x "$3/bin/$tool"
   done
+  [ -z "${BILLET_FAKE_GALAXY:-}" ] || cp "$BILLET_FAKE_GALAXY" "$3/bin/ansible-galaxy"
   exit 0
 fi
 exec "$BILLET_REAL_PYTHON3" "$@"
@@ -1003,58 +1004,29 @@ func TestTheActionAndCIPinOneAnsibleCore(t *testing.T) {
 	t.Parallel()
 
 	tests := filepath.Join("..", "ansible_collections", "billet_dev", "billet", "tests")
-	for _, name := range []string{"ansible-core-version", "ansible-posix-version"} {
-		body, err := os.ReadFile(filepath.Join(tests, name))
-		if err != nil {
-			t.Fatalf("read %s: %v", name, err)
-		}
-		if v := strings.TrimSpace(string(body)); v == "" || strings.ContainsAny(v, " \n~>=<*") {
-			t.Errorf("%s must hold one exact version, got %q", name, v)
-		}
+	core, err := os.ReadFile(filepath.Join(tests, "ansible-core-version"))
+	if err != nil {
+		t.Fatalf("read ansible-core-version: %v", err)
+	}
+	if v := strings.TrimSpace(string(core)); v == "" || strings.ContainsAny(v, " \n~>=<*") {
+		t.Errorf("ansible-core-version must hold one exact version, got %q", v)
 	}
 
 	ci, err := os.ReadFile(filepath.Join("..", ".github", "workflows", "ci.yml"))
 	if err != nil {
 		t.Fatalf("read ci.yml: %v", err)
 	}
-	// CI installs ansible.posix through its own script, which has a second source.
-	posix, err := os.ReadFile(filepath.Join("..", "scripts", "install-ansible-posix.sh"))
-	if err != nil {
-		t.Fatalf("read install-ansible-posix.sh: %v", err)
+	if !strings.Contains(string(ci), "ansible_collections/billet_dev/billet/tests/ansible-core-version") {
+		t.Error("ci.yml does not install ansible-core from the collection's pin file")
 	}
-	if !strings.Contains(string(ci), "ansible_collections/billet_dev/billet/tests/ansible-core-version") ||
-		!strings.Contains(string(ci), "\n          scripts/install-ansible-posix.sh\n") ||
-		!strings.Contains(string(posix), `"$tests/ansible-posix-version"`) {
-		t.Error("ci.yml does not install ansible-core and ansible.posix from the collection's pin files")
-	}
-	if strings.Contains(string(ci), "ansible-core==2.") || strings.Contains(string(ci)+string(posix), "ansible.posix:2.") {
+	if strings.Contains(string(ci), "ansible-core==2.") {
 		t.Error("ci.yml spells a version of its own beside the pin files")
 	}
 	install, err := os.ReadFile(filepath.Join("converge-fleet", "install-ansible.sh"))
 	if err != nil {
 		t.Fatalf("read install-ansible.sh: %v", err)
 	}
-	if !strings.Contains(string(install), "ansible-core-version") || !strings.Contains(string(install), "ansible-posix-version") {
-		t.Error("install-ansible.sh does not read the collection's pin files")
-	}
-}
-
-// THE COMMIT CI INSTALLS ansible.posix FROM WHEN GALAXY IS DOWN IS THE PINNED RELEASE'S. The file
-// names the version its commit is of, so a bump of one file alone is refused here, and the pair
-// is held to one read from the release's tag, so a commit changed alone, or left behind under a
-// new version, is refused too. On a bump, read the new one with
-// `git ls-remote https://github.com/ansible-collections/ansible.posix.git <version>`.
-func TestTheAnsiblePosixCommitIsThePinnedReleases(t *testing.T) {
-	t.Parallel()
-
-	const release = "2.2.2 e98d9a0756458be1ac710988498000973889075c"
-
-	tests := filepath.Join("..", "ansible_collections", "billet_dev", "billet", "tests")
-	version := strings.TrimSpace(string(readRecorded(t, filepath.Join(tests, "ansible-posix-version"))))
-	commit := strings.TrimSpace(string(readRecorded(t, filepath.Join(tests, "ansible-posix-commit"))))
-
-	if commit != release || !strings.HasPrefix(commit, version+" ") {
-		t.Errorf("ansible-posix-commit is %q beside the pin %q, and the release read from its tag is %q; "+
-			"change all three together", commit, version, release)
+	if !strings.Contains(string(install), "ansible-core-version") {
+		t.Error("install-ansible.sh does not read the collection's pin file")
 	}
 }
