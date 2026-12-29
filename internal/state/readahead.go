@@ -3,6 +3,7 @@ package state
 import (
 	"context"
 	"database/sql"
+	"log/slog"
 	"time"
 
 	"github.com/billet-dev/billet/internal/hostmem"
@@ -42,7 +43,7 @@ const (
 	readAheadWithin = 3 * time.Minute
 )
 
-// readAheadEnd is how one read ended, which only a test and a report look at.
+// readAheadEnd is how one read ended, which only a test, a report and the log look at.
 type readAheadEnd string
 
 const (
@@ -103,9 +104,32 @@ func readAheadBound(ctx context.Context, now time.Time) time.Time {
 // production; a test sets it to prove who reads ahead.
 var onReadAhead func(end readAheadEnd, bytes int64, beside bool)
 
-// run reads the ledger q is open on, of size bytes.
+// ReadAheadLogged is the message each read's end is logged under. A host upgrade finds a
+// candidate's lines by it.
+const ReadAheadLogged = "read the ledger ahead of a check or a copy"
+
+// run reads the ledger q is open on, of size bytes, and logs how that ended.
 func (r readAhead) run(ctx context.Context, q Querier, size int64) readAheadEnd {
+	// WHAT THE READ ITSELF WAS LAST TOLD, which is what decided it: asked again for the
+	// log, a host this close to the limit can answer something else.
+	var free any = "could not tell"
+	ask := r.available
+	r.available = func() (int64, bool) {
+		available, ok := ask()
+		if free = "could not tell"; ok {
+			free = available
+		}
+
+		return available, ok
+	}
+
+	began := time.Now()
 	end, bytes := r.read(ctx, q, size)
+
+	slog.Default().Info(ReadAheadLogged, "end", string(end), "read_bytes", bytes, "ledger_bytes", size,
+		"needed_bytes", size+readAheadMargin, "available_bytes", free,
+		"took", time.Since(began).Round(time.Millisecond), "beside_control_plane", r.beside)
+
 	if onReadAhead != nil {
 		onReadAhead(end, bytes, r.beside)
 	}

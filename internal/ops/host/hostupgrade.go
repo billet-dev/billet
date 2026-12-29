@@ -3320,6 +3320,14 @@ func (h *ledgerHost) runCandidate(ctx context.Context, args ...string) error {
 		return err
 	}
 
+	// A FAILED CANDIDATE'S OUTPUT IS QUOTED WHOLE; of a sound one's, only how its reads
+	// of the ledger ended is worth keeping, since nothing else shows why a step was slow.
+	for line := range strings.Lines(out.String()) {
+		if strings.Contains(line, state.ReadAheadLogged) {
+			fmt.Fprintf(h.env.Stdout, "  %s: %s\n", what, strings.TrimRight(line, "\n"))
+		}
+	}
+
 	return nil
 }
 

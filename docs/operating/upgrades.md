@@ -208,6 +208,7 @@ What to expect:
 - **It never takes longer than three minutes**, or a quarter of the time its caller has left.
 - **A backup does not do it.** `billet local backup` copies the ledger of a running control plane, and a copy made from memory writes so fast that the control plane's own writes wait for the disk: 3.9 seconds in a test, against 0.8 without it.
 - **The upgrade says what became of it**, on a line that starts `the ledger, before the control plane stops`. One that is resumed (`--resume`) does not do it, since the control plane may be down already, so its first read is part of the downtime.
+- **Each read logs how it ended**, on a line that contains `read the ledger ahead of a check or a copy`: `whole`, `no-room`, `no-time`, `unread` or `canceled`, with the bytes read, the memory needed and the memory available, or `could not tell`. The upgrade's log has the lines of the copy, the migration and the probe, and the server's log has its own start's. The release you upgrade from carries the upgrade out, so the first upgrade to a release with this line shows only the server's.
 
 The host role's own upgrade does not read ahead before its stop, so its first read is part of the downtime.
 
