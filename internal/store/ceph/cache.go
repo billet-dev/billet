@@ -2899,8 +2899,10 @@ type PressureReport struct {
 	Threshold float64
 	// Read says the fill was read; nothing unread is pressed.
 	Read bool
-	// Evicted is how many generations the sweep removed ahead of their retention.
-	Evicted int
+	// Evicted is how many generations the sweep removed ahead of their retention, and CutShort
+	// whether its budget of the cache lock ended it with some it had not tried.
+	Evicted  int
+	CutShort bool
 	// Deferred says why a pressed sweep evicted nothing: what was removed before is not deleted
 	// yet, so the fill still counts it. PurgeErr is what the purge before the fill was read
 	// could not delete.
@@ -2964,6 +2966,7 @@ func (c *Client) EvictUnderPressure(ctx context.Context) (PressureReport, error)
 
 	report.Evicted, err = c.evictInRounds(ctx, pressureIdle, pressureSweepBudget, evictPressure, pressureSweepLimit)
 	report.LockInDoubt = errors.Is(err, ErrCacheLockMayBeHeld)
+	report.CutShort = errors.As(err, new(budgetSpentError))
 	c.deferPressureTried()
 
 	return report, err
@@ -3071,18 +3074,26 @@ func (c *Client) fillSettle() time.Duration {
 }
 
 // supersededSweepBudget is how long one superseded sweep starts new work under the
-// cache lock, its rounds together, evictionHoldLimit at a time. As in the full pass, the
+// cache lock, its rounds together, a short hold at a time. As in the full pass, the
 // removal in hand when it is spent finishes under the command bound.
 //
 // WHOEVER WAITS: what spares a waiting job is the length of each hold, not of them all. While
 // a job's wait ended a sweep at 30 s, one cleared 21 to 31 generations on a node that ran jobs
 // and 145 on one that did not (#2760). Well under supersededSweepEvery; and while the pool is
-// short of room pressedSweepLimit ends a sweep by the clock, so pressure's turn is not late.
+// short of room pressedSweepLimit ends a sweep by the clock, as supersededSweepLimit does
+// any, so pressure's turn is not late.
 const supersededSweepBudget = 3 * time.Minute
+
+// supersededSweepLimit is how long a superseded sweep goes on taking the lock, by the clock and
+// its rounds together, however little of its budget it has had; the purges between the rounds have
+// bounds of their own. THE POOL CAN RUN SHORT OF ROOM WHILE IT RUNS, which it read once, as it
+// began (pressedSweepLimit), and pressure's turn comes only after it: beside enough jobs the
+// waits between its holds would add up to more than its budget.
+const supersededSweepLimit = 8 * time.Minute
 
 // evictInRounds alternates the trash purge, outside the cache lock, with rounds of
 // evictGenerations under it, while a round removes a generation, the rounds holding
-// the lock for at most budget together, evictionHoldLimit at a time; mode says which
+// the lock for at most budget together, upkeepHeldEnough at a time; mode says which
 // generations a round may take, and limit, when it is not zero, the most pressure's
 // rounds remove together. It reports how many its rounds removed.
 func (c *Client) evictInRounds(
@@ -3105,6 +3116,8 @@ func (c *Client) evictInRounds(
 	// pastGrace is what the pass's first hold found past its grace, -1 where none said.
 	pastGrace := -1
 	ctx = upkeepFor(ctx, mode.String())
+	// taking is how long the rounds before the one in hand took the lock and waited for it.
+	taking := time.Duration(0)
 
 rounds:
 	for round := range evictionRounds {
@@ -3132,19 +3145,23 @@ rounds:
 			}
 		}
 
-		// ONE ROUND, IN HOLDS OF evictionHoldLimit: a job waiting to clone gives up
+		// ONE ROUND, IN SHORT HOLDS (upkeepHeldEnough): a job waiting to clone gives up
 		// after a minute, so the lock is let go every few seconds and the round taken up
 		// again where it stopped, with everything it judges by read again.
 		lap := evictionLap{budget: budget, tried: map[string]bool{}}
 		roundRemoved := 0
+		roundBegan := c.now()
+		overtime := func() bool {
+			return mode == evictSuperseded && taking+c.now().Sub(roundBegan) >= supersededSweepLimit
+		}
 		spent := func() bool {
 			if remaining > 0 {
 				return false
 			}
 			c.resumeEvictionAfter(mode, lap.last)
-			stopped = errors.Join(ctx.Err(), fmt.Errorf("ceph: the cache lock was held %s in all, over %d "+
-				"short hold(s), so what is left of the round waits for the next eviction pass",
-				(budget-remaining).Round(time.Second), holds))
+			stopped = errors.Join(ctx.Err(), budgetSpentError(fmt.Sprintf("ceph: the cache lock was held %s in all, "+
+				"over %d short hold(s), so what is left of the round waits for the next eviction pass",
+				(budget-remaining).Round(time.Second), holds)))
 
 			return true
 		}
@@ -3155,7 +3172,7 @@ rounds:
 			if spent() {
 				break rounds
 			}
-			if c.sweepOver(ctx) {
+			if c.sweepOver(ctx) || overtime() {
 				c.resumeEvictionAfter(mode, lap.last)
 				stopped = ctx.Err()
 
@@ -3219,6 +3236,7 @@ rounds:
 			}
 		}
 
+		taking += c.now().Sub(roundBegan)
 		if roundRemoved == 0 || remaining <= 0 {
 			break
 		}
@@ -3239,6 +3257,11 @@ rounds:
 
 	return removed, errors.Join(stopped, failures.err())
 }
+
+// budgetSpentError says a pass stopped at its budget of the cache lock with work left.
+type budgetSpentError string
+
+func (e budgetSpentError) Error() string { return string(e) }
 
 // ErrCacheLockMayBeHeld means a release of the cache lock failed, so the lock may
 // still be held and nothing more of the pass takes it.
@@ -3318,8 +3341,8 @@ const evictionHoldLimit = 5 * time.Second
 // for evictionHoldLimit at a time (#2736).
 const upkeepYieldAfter = time.Second
 
-// candidateJudgeLimit is the longest a pass judges one candidate under the cache lock, all its
-// commands together: well inside the minute a job waits for its cache.
+// candidateJudgeLimit is the longest a pass judges one candidate under the cache lock, all it
+// asks of Ceph together: well inside the minute a job waits for its cache.
 const candidateJudgeLimit = 10 * time.Second
 
 // upkeepHeldEnough reports whether background work that took the lock at started lets it
@@ -3586,8 +3609,8 @@ func (c *Client) evictGenerations(
 		// generations it only passes over.
 		c.resumeEvictionAfter(mode, lap.last)
 
-		return fmt.Errorf("ceph: the cache lock was held %s in all, over %d short hold(s), so %s wait for the "+
-			"next eviction pass", held.Round(time.Second), lap.holds, what)
+		return budgetSpentError(fmt.Sprintf("ceph: the cache lock was held %s in all, over %d short hold(s), so %s "+
+			"wait for the next eviction pass", held.Round(time.Second), lap.holds, what))
 	}
 
 	// ONE THING DONE IN EVERY HOLD, whatever reading the index took, or a store slow to
@@ -3741,6 +3764,10 @@ func (c *Client) evictGenerations(
 		return len(keys) > 0
 	}
 
+	// NOT BEGUN PAST THE HOLD'S TIME, as nothing that takes a command of its own is.
+	if holdSpent() {
+		return yield()
+	}
 	images, err := c.cacheImages(ctx)
 	if err != nil {
 		return done(err)
@@ -3827,6 +3854,9 @@ func (c *Client) evictGenerations(
 		return indexErr == nil && !strings.Contains(indexText, strings.TrimPrefix(handle, c.cfg.CachePool+"/"))
 	}
 
+	if holdSpent() {
+		return yield()
+	}
 	generations := make([]string, 0, len(images))
 	for _, name := range images {
 		kind, named, ok := cacheImageName(name)

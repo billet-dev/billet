@@ -617,7 +617,8 @@ func sweepSuperseded(ctx context.Context, storage cacheEvictor, log *slog.Logger
 
 	// PASS AFTER PASS WHILE THE POOL IS PAST ITS THRESHOLD (#2591): one pass a tick is the same
 	// small amount however full the pool is, and jobs wrote more than it took. A pass that takes
-	// nothing ends it, since the next would too, and none begins after supersededSweepEvery, when
+	// nothing ends it, since the next would too, unless its budget ended it: the next begins
+	// after what this one tried and could not take. None begins after supersededSweepEvery, when
 	// the superseded sweep is due again and a full pass may be.
 	//
 	// ONE THAT FINDS EARLIER REMOVALS NOT DELETED YET WAITS AND ASKS AGAIN, a few times: a deletion
@@ -641,7 +642,7 @@ func sweepSuperseded(ctx context.Context, storage cacheEvictor, log *slog.Logger
 				return false
 			case <-wait.C:
 			}
-		case report.Evicted == 0:
+		case report.Evicted == 0 && !report.CutShort:
 			return false
 		}
 		if time.Since(began) >= supersededSweepEvery {

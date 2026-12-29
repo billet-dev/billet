@@ -922,18 +922,65 @@ func (c *Client) applyQuotaMarks(ctx context.Context, now time.Time, pass *quota
 	// still found, for the answer.
 	var stopped error
 
-	for _, key := range keys {
-		pointer, hasPointer := pointers[key]
-		if !hasPointer {
-			// A KEY WITH NO POINTER A MARK OF WHICH STANDS IS GOING, and its whole lineage
-			// with it, should a mark have been cut short.
-			if !slices.ContainsFunc(generations[key], func(r *record) bool { return r.record.Expired }) {
+	// WITHDRAWN BEFORE ANYTHING IS MARKED: a pass its budget ends must leave no mark standing on a
+	// key back within its quota, which the full pass after it would remove for good.
+	for _, withdrawing := range []bool{true, false} {
+		for _, key := range keys {
+			pointer, hasPointer := pointers[key]
+			if !hasPointer {
+				if withdrawing {
+					continue
+				}
+
+				// A KEY WITH NO POINTER A MARK OF WHICH STANDS IS GOING, and its whole lineage
+				// with it, should a mark have been cut short.
+				if !slices.ContainsFunc(generations[key], func(r *record) bool { return r.record.Expired }) {
+					continue
+				}
+
+				for _, r := range generations[key] {
+					if err := write(r, true); errors.Is(err, ErrQuotaMarkBudget) {
+						stopped = err
+
+						break
+					} else if err != nil {
+						return err
+					}
+				}
+
 				continue
 			}
 
-			for _, r := range generations[key] {
-				if err := write(r, true); errors.Is(err, ErrQuotaMarkBudget) {
-					stopped = err
+			if pass.leave[key] {
+				continue
+			}
+
+			// ITS LAST USE IS ITS POINTER'S OR ITS CURRENT GENERATION'S, which a clone by name
+			// refreshes alone.
+			used := pointer.record.UsedAt
+			for _, g := range generations[key] {
+				if g.record.Generation == pointer.record.Generation && g.record.UsedAt.After(used) {
+					used = g.record.UsedAt
+				}
+			}
+
+			lastUsed, ok := pass.wanted[key]
+			mark := ok && !used.After(lastUsed) && now.Sub(used) >= supersededGrace && !held[key]
+			if mark == withdrawing {
+				continue
+			}
+
+			// THE POINTER LAST WHEN MARKING AND FIRST WHEN WITHDRAWING, so a write that fails
+			// leaves the pointer unmarked, which keeps its generation and its key in the next
+			// pass, never a marked pointer the full pass removes ahead of a lineage left unmarked.
+			order := append(slices.Clone(generations[key]), pointer)
+			if !mark {
+				order = append([]*record{pointer}, generations[key]...)
+			}
+
+			for _, r := range order {
+				if err := write(r, mark); errors.Is(err, ErrQuotaMarkBudget) {
+					stopped, mark = err, false
 
 					break
 				} else if err != nil {
@@ -941,45 +988,9 @@ func (c *Client) applyQuotaMarks(ctx context.Context, now time.Time, pass *quota
 				}
 			}
 
-			continue
-		}
-
-		if pass.leave[key] {
-			continue
-		}
-
-		// ITS LAST USE IS ITS POINTER'S OR ITS CURRENT GENERATION'S, which a clone by name
-		// refreshes alone.
-		used := pointer.record.UsedAt
-		for _, g := range generations[key] {
-			if g.record.Generation == pointer.record.Generation && g.record.UsedAt.After(used) {
-				used = g.record.UsedAt
+			if mark {
+				pass.marked = append(pass.marked, key)
 			}
-		}
-
-		lastUsed, ok := pass.wanted[key]
-		mark := ok && !used.After(lastUsed) && now.Sub(used) >= supersededGrace && !held[key]
-
-		// THE POINTER LAST WHEN MARKING AND FIRST WHEN WITHDRAWING, so a write that fails
-		// leaves the pointer unmarked, which keeps its generation and its key in the next
-		// pass, never a marked pointer the full pass removes ahead of a lineage left unmarked.
-		order := append(slices.Clone(generations[key]), pointer)
-		if !mark {
-			order = append([]*record{pointer}, generations[key]...)
-		}
-
-		for _, r := range order {
-			if err := write(r, mark); errors.Is(err, ErrQuotaMarkBudget) {
-				stopped, mark = err, false
-
-				break
-			} else if err != nil {
-				return err
-			}
-		}
-
-		if mark {
-			pass.marked = append(pass.marked, key)
 		}
 	}
 

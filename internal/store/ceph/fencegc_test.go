@@ -138,7 +138,7 @@ func TestARecordAnEarlierReleaseWroteAgainDoesNotCarryTheFenceBack(t *testing.T)
 	}
 }
 
-// ONE BATCH HOLDS THE LOCK FOR AT MOST upkeepYieldAfter, however slow its
+// ONE BATCH HOLDS THE LOCK FOR upkeepYieldAfter AND THE REMOVAL IN HAND, however slow its
 // removals, and the rest go in the next.
 func TestABatchStopsAtItsHoldOfTheLock(t *testing.T) {
 	t.Parallel()

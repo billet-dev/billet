@@ -105,6 +105,8 @@ The breaker of a reference deployment's Ceph node opened nine times in seven day
 
 **What changed.** Eviction, its sweeps, the fence collection and the quota marks now let the lock go every five seconds (`evictionHoldLimit`) for a second, and go on from where they were, so a pass keeps its budget and a waiting clone gets the lock between holds. Reading the index and the image list again at each hold cost 0.3 s on that node, with about 2,400 images and a 4 MB index. A removal in hand still finishes, so one slow `rbd rm` can hold the lock for up to its own command's bound. A wait for the lock past 15 seconds is logged with what waited and who holds it, a hold that long with what held it, and the breaker's opening names its last call's instance, how long it had waited and its error.
 
+**Later (2026-12-29, #2736).** The five seconds became one, because a job on another node is in no line the evicting process can see and waited out whole holds.
+
 **Not yet seen.** The change has not run on that site, so that its openings stop is expected and not measured.
 
 ## What this does not establish

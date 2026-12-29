@@ -546,7 +546,11 @@ func passLetsGoEarly(t *testing.T, elsewhere bool) {
 			func(time.Time) error { return nil }); err != nil {
 			t.Fatal(err)
 		}
-		if waited := time.Since(asked); waited > upkeepYieldAfter+time.Second {
+		waited := time.Since(asked)
+		if waited < upkeepYieldAfter/2 {
+			t.Errorf("the clone waited %s, so it never met the pass's hold", waited)
+		}
+		if waited > upkeepYieldAfter+time.Second {
 			t.Errorf("the clone waited %s, want the pass to let go %s into its hold", waited, upkeepYieldAfter)
 		}
 		if err := <-evicted; err != nil {
@@ -683,20 +687,20 @@ func TestASweepSpendsItsBudgetWhileJobsWait(t *testing.T) {
 				ctx, stop := context.WithCancel(t.Context())
 				var all sync.WaitGroup
 				if busy {
-					for range 3 {
-						all.Go(func() {
-							for ctx.Err() == nil {
-								err := c.withCacheLock(cloningFor(ctx, "a clone"), time.Now(), func(time.Time) error {
-									time.Sleep(time.Second)
+					// AS A PEAK HOUR'S JOBS, one every two seconds.
+					all.Go(func() {
+						for ctx.Err() == nil {
+							time.Sleep(2 * time.Second)
+							err := c.withCacheLock(cloningFor(ctx, "a clone"), time.Now(), func(time.Time) error {
+								time.Sleep(time.Second / 2)
 
-									return nil
-								})
-								if err != nil && ctx.Err() == nil {
-									t.Errorf("clone: %v", err)
-								}
+								return nil
+							})
+							if err != nil && ctx.Err() == nil {
+								t.Errorf("clone: %v", err)
 							}
-						})
-					}
+						}
+					})
 				}
 				err := c.EvictSuperseded(t.Context())
 				stop()
@@ -718,8 +722,8 @@ func TestASweepSpendsItsBudgetWhileJobsWait(t *testing.T) {
 					t.Errorf("the sweep's line lacks %q:\n%s", want, out.String())
 				}
 				held := time.Duration(removed) * removal
-				if held < supersededSweepBudget-evictionHoldLimit || held > supersededSweepBudget+evictionHoldLimit {
-					t.Errorf("the sweep's removals took %s, want about %s", held, supersededSweepBudget)
+				if want := 3 * time.Minute; held < want-evictionHoldLimit || held > want+evictionHoldLimit {
+					t.Errorf("the sweep's removals took %s, want about %s", held, want)
 				}
 			})
 		})

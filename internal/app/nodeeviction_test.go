@@ -359,6 +359,10 @@ func TestPressureGoesOnWhileThePoolIsPastItsThreshold(t *testing.T) {
 		// A PASS THAT SPENT ITS TIME UNDER THE LOCK says so as an error, having taken some.
 		"past a pass that ran out of time": {store: &pressureStore{report: pressed, evicts: []int{9, 9, 0},
 			err: errors.New("the cache lock was held 2m0s")}, want: 3, says: "held 2m0s"},
+		// ONE ITS BUDGET ENDED HAS NOT TRIED EVERYTHING, and the next begins after what it tried.
+		"past a pass cut short that took nothing": {store: &pressureStore{report: ceph.PressureReport{Read: true,
+			Fill: 0.9, Threshold: 0.75, CutShort: true}, evicts: []int{0}, took: supersededSweepEvery / 4}, want: 4,
+			says: "at its last reading and the next sweep is due"},
 		"until the next sweep is due": {store: &pressureStore{report: pressed, evicts: []int{9},
 			took: supersededSweepEvery / 4}, want: 4, says: "at its last reading and the next sweep is due"},
 		"not past a lock it may still hold": {store: &pressureStore{report: ceph.PressureReport{Read: true,
