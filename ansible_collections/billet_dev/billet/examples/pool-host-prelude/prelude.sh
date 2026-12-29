@@ -106,7 +106,7 @@ retry() {
 # takes, and a first boot's own apt may hold either.
 apt_install() {
 	apt-get -o Acquire::Retries=10 -o DPkg::Lock::Timeout=600 update -qq &&
-		apt-get -o Acquire::Retries=10 -o DPkg::Lock::Timeout=600 install -y -qq python3-venv curl
+		apt-get -o Acquire::Retries=10 -o DPkg::Lock::Timeout=600 install -y -qq python3-venv curl git
 } >>"$work/apt.log" 2>&1
 retry 5 20 apt_install
 
@@ -221,11 +221,9 @@ pip_install() {
 	python3 -m venv venv
 	retry 5 15 pip_install
 }
-galaxy() {
-	venv/bin/ansible-galaxy collection install -p "$work/collections" \
-		"ansible.posix:$(cat "$tests/ansible-posix-version")" >>"$work/galaxy.log" 2>&1
-}
-retry 5 15 galaxy
+# From its own repository, at the commit the collection pins; the installer retries.
+bash "$tests/install-collection.sh" ansible.posix "$work/collections" "$work/venv/bin/ansible-galaxy" \
+	>>"$work/collection.log" 2>&1
 
 # THE DISKS, CHOSEN ONCE AND RECORDED. The OSD takes PRELUDE_OSD_DEVICE, else the first
 # whole disk with no partitions, nothing mounted, no signature and not the root's; a

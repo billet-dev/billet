@@ -5,5 +5,8 @@ collections:
   - name: git+https://github.com/billet-dev/billet.git#/ansible_collections/billet_dev/billet/
     type: git
     version: main
-  - name: ansible.posix
-    version: ">=1.5.4"
+  # From its own repository and by its whole commit, never from Ansible Galaxy, which
+  # serves whatever it holds under a version's name (#2646). This is ansible.posix 2.2.2.
+  - name: https://github.com/ansible-collections/ansible.posix.git
+    type: git
+    version: e98d9a0756458be1ac710988498000973889075c

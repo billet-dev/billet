@@ -10,7 +10,7 @@
 # development-check-mode runs in check mode: it is the first dry run of a Linux
 # development host before its tools exist. They need ansible-core and
 # ansible.posix at the pins in that directory's ansible-core-version and
-# ansible-posix-version, as CI installs them.
+# collections.pins, as CI installs them.
 set -euo pipefail
 
 here=$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd -P)

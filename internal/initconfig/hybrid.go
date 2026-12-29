@@ -1444,6 +1444,13 @@ func renderHybridSite(p HybridParams) string {
 `, HybridMarker, p.Name)
 }
 
+// posixRelease and posixCommit are ansible.posix as the collection's tests/collections.pins
+// names it.
+const (
+	posixRelease = "2.2.2"
+	posixCommit  = "e98d9a0756458be1ac710988498000973889075c"
+)
+
 // renderHybridRequirements pins the collection to the same release as the
 // module and the binary.
 func renderHybridRequirements(p HybridParams) string {
@@ -1456,9 +1463,12 @@ collections:
   - name: git+https://github.com/billet-dev/billet.git#/ansible_collections/billet_dev/billet/
     type: git
     version: %s
-  - name: ansible.posix
-    version: ">=1.5.4"
-`, HybridMarker, p.Name, p.Ref)
+  # ansible.posix %s, from its own repository and by its whole commit, never from
+  # Ansible Galaxy, which serves whatever it holds under a version's name.
+  - name: https://github.com/ansible-collections/ansible.posix.git
+    type: git
+    version: %s
+`, HybridMarker, p.Name, p.Ref, posixRelease, posixCommit)
 }
 
 // TargetPath is the path of the owner these runners serve, or empty when
