@@ -15,23 +15,25 @@ A converge restarts billet's services, which drains the node. **Whatever route y
 
 ## Route A: a workstation on the same network
 
-Ansible is agentless, so this needs nothing on the hosts. Your own machine needs Ansible and `git`, and a way to reach github.com.
+Ansible is agentless: the hosts need SSH and Python and no agent. Your own machine needs Ansible and `git`, and a way to reach github.com.
+
+Look up the billet release you run:
 
 ```bash
-release=vX.Y.Z   # the billet release you run
+release=vX.Y.Z
 git ls-remote https://github.com/billet-dev/billet.git "refs/tags/$release" "refs/tags/$release^{}"
 ```
 
-That prints the release's whole commit, on the line that ends in `^{}` when there are two. Put it in place of `<commit>`:
+That prints the release's whole commit, on the line that ends in `^{}` when there are two. Put it in place of `<commit>`, and inspect what a converge would change:
 
 ```bash
 ansible-galaxy collection install --offline --force -p ./collections \
   'git+https://github.com/ansible-collections/ansible.posix.git,e98d9a0756458be1ac710988498000973889075c' \
   'git+https://github.com/billet-dev/billet.git#/ansible_collections/billet_dev/billet/,<commit>' &&
-ansible-playbook -i inventory.ini site.yml --check --diff   # inspect
+ansible-playbook -i inventory.ini site.yml --check --diff
 ```
 
-When you have read what it would change, apply it:
+When you have read that, apply it:
 
 ```bash
 ansible-playbook -i inventory.ini site.yml

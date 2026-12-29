@@ -389,7 +389,8 @@ func TestInitHybridRunbookOrder(t *testing.T) {
 	// install converges nothing (#2646).
 	if strings.Count(runbook, "ansible-galaxy collection install") != 1 ||
 		!strings.Contains(runbook, "\nansible-galaxy collection install --offline --force -p ./collections -r requirements.yml &&\n"+
-			"BILLET_GITHUB_PRIVATE_KEY_PATH='") {
+			"BILLET_GITHUB_PRIVATE_KEY_PATH='/path/to/the/key/github-app/create/wrote.pem' \\\n"+
+			"  ansible-playbook -i inventory.yml site.yml -l ") {
 		t.Error("the runbook must install the collections offline beside its playbook, and converge only then")
 	}
 	// The re-run commands repeat this generation's flags, canonically and

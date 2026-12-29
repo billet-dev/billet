@@ -168,7 +168,8 @@ func TestNoInstructionInstallsACollectionFromGalaxy(t *testing.T) {
 		if len(file.Collections) != 2 {
 			t.Fatalf("%s names %d collections, want billet's and ansible.posix", example, len(file.Collections))
 		}
-		if c := file.Collections[0]; c.Type != "git" || !strings.HasPrefix(c.Name, "git+https://github.com/billet-dev/billet.git#") {
+		if c := file.Collections[0]; c.Type != "git" ||
+			c.Name != "git+https://github.com/billet-dev/billet.git#/ansible_collections/billet_dev/billet/" {
 			t.Errorf("%s installs billet's collection from %+v", example, c)
 		}
 		if c := file.Collections[1]; c.Type != "git" || c.Version != commit ||
@@ -190,9 +191,18 @@ func TestNoInstructionInstallsACollectionFromGalaxy(t *testing.T) {
 	install := command + "\\\n" +
 		"  'git+https://github.com/ansible-collections/ansible.posix.git," + commit + "' \\\n" +
 		"  'git+https://github.com/billet-dev/billet.git#/ansible_collections/billet_dev/billet/,<commit>' &&\n" +
-		"ansible-playbook -i inventory.ini site.yml --check --diff "
+		"ansible-playbook -i inventory.ini site.yml --check --diff\n"
 	if strings.Count(page, "ansible-galaxy collection install") != 1 || !strings.Contains(page, "\n"+install) {
 		t.Errorf("reaching-hosts.md does not run\n%s", install)
+	}
+	// BY ITS EXACT TAG: a prefix also matches the releases after it, v0.12.1 those of v0.12.10.
+	for _, says := range []string{
+		"\ngit ls-remote https://github.com/billet-dev/billet.git \"refs/tags/$release\" \"refs/tags/$release^{}\"\n",
+		"Put it in place of `<commit>`",
+	} {
+		if !strings.Contains(page, says) {
+			t.Errorf("reaching-hosts.md does not say %q", says)
+		}
 	}
 	if !strings.Contains(page, "`ansible.posix` "+version+",") {
 		t.Errorf("reaching-hosts.md does not say its commit is %s", version)

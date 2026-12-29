@@ -1047,7 +1047,8 @@ func TestTheHybridRequirementsNameThePinnedCommit(t *testing.T) {
 	if len(got.Collections) != 2 {
 		t.Fatalf("the requirements name %d collections, want billet's and ansible.posix", len(got.Collections))
 	}
-	if c := got.Collections[0]; c.Type != "git" || c.Version != "v0.5.0" {
+	if c := got.Collections[0]; c.Type != "git" || c.Version != "v0.5.0" ||
+		c.Name != "git+https://github.com/billet-dev/billet.git#/ansible_collections/billet_dev/billet/" {
 		t.Errorf("billet's collection is %+v", c)
 	}
 	posix := got.Collections[1]
