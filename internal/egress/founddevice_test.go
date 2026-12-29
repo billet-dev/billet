@@ -308,6 +308,82 @@ func TestALostGuestWithNoRecordIsNotClosedAgainOnAnothersDevice(t *testing.T) {
 	}
 }
 
+// A LOST GUEST KEPT FOR ONE INTERFACE IS NOT CLOSED AGAIN ON ANOTHER of its, once the inventory names that for a guest
+// that runs.
+func TestALostGuestIsNotClosedAgainWhereAnotherRuns(t *testing.T) {
+	t.Parallel()
+
+	const (
+		other  = "billet-another"
+		second = "bt-another"
+	)
+
+	for name, named := range map[string]map[string]Running{
+		"another runs there": {other: {Interface: second, Kind: BridgePort}},
+		"none is named":      nil,
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			f := newFakeNft()
+			h := aHost(t, f)
+			leftOfAGuest["its drop, for it is lost"](t, f, h)
+
+			h.mu.Lock()
+			a := h.live[guestKey]
+			a.also = append(a.also, second)
+			a.closeOn = append(a.closeOn, closeTarget{second, BridgePort})
+			h.byIface[second] = guestKey
+			h.mu.Unlock()
+
+			// NOTHING OF ITS DROP IS IN THE KERNEL, so all of it is written again.
+			f.mu.Lock()
+			f.tableListing = nil
+			f.mu.Unlock()
+
+			before := len(f.allScripts())
+			h.ReconcileNamed(t.Context(), map[string]bool{other: named != nil}, named)
+
+			written := strings.Join(f.allScripts()[before:], "\n")
+			if !strings.Contains(written, `"`+guestTap+`"`) {
+				t.Errorf("it is not closed again on its own interface:\n%s", written)
+			}
+
+			if there := strings.Contains(written, `"`+second+`"`); there != (named == nil) {
+				t.Errorf("its drop was written on the second interface %v:\n%s", there, written)
+			}
+		})
+	}
+}
+
+// AN END OWED GOES ONCE NOTHING KEEPS ITS GUEST FOR A DEVICE, though a record that cannot be read stays.
+func TestAnOwedEndDoesNotStayForARecordAlone(t *testing.T) {
+	t.Parallel()
+
+	h := preparedHost(t, newFakeNft())
+	record, marker := filepath.Join(h.stateDir, guestKey+recordSuffix), filepath.Join(h.stateDir, guestKey+endSuffix)
+
+	for _, file := range []string{record, marker} {
+		if err := os.WriteFile(file, []byte("not a record"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	h.mu.Lock()
+	h.orphanMarks[guestKey] = 0xb1e70009
+	h.mu.Unlock()
+
+	h.Reconcile(t.Context(), map[string]bool{})
+
+	if _, err := os.Stat(record); err != nil {
+		t.Fatalf("its record went, so this proves nothing: %v", err)
+	}
+
+	if got := h.Ending(); len(got) != 0 {
+		t.Errorf("Ending() = %v for a guest that has gone", got)
+	}
+}
+
 // WHAT IS KEPT FOR ITS DEVICE CHANGES NO REPORT AND KEEPS THE END ITS JOB IS OWED.
 func TestARecordKeptForItsDeviceKeepsItsReportAndItsOwedEnd(t *testing.T) {
 	t.Parallel()

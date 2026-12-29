@@ -2471,8 +2471,8 @@ func (h *Host) keepEnds(running map[string]bool) {
 	}
 
 	for _, key := range h.markedEnds() {
-		// AN END OWED STAYS WITH ITS GUEST'S RECORD, one kept for its device among them.
-		if own, err := h.recordOf(key); !running[key] && !booked[key] && err == nil && !own {
+		// AN END OWED STAYS WITH A GUEST KEPT FOR ITS DEVICE, with nothing here booked for it.
+		if !running[key] && !booked[key] && !h.heldSaid[key] {
 			if err := os.Remove(filepath.Join(h.stateDir, key+endSuffix)); err != nil && !errors.Is(err, fs.ErrNotExist) {
 				h.log.Warn("could not take away the owed end of a guest that has gone", "guest", key, "error", err)
 			}
@@ -5065,6 +5065,15 @@ func (h *Host) tendLost(ctx context.Context, lost []*attached, running map[strin
 			// IT STAYS CLOSED MEANWHILE, WHERE A RECORD SAYS IT IS THIS NODE'S: with none, its interface may be
 			// another's by now, and nothing may be written there again.
 			if ours && h.stillHeld(a.Key, append(a.interfaces(), file.Interface)...) {
+				// NOT ON AN INTERFACE THE INVENTORY NAMES FOR ANOTHER, where its drop is never written again.
+				h.mu.Lock()
+				a.closeOn = slices.DeleteFunc(slices.Clone(a.closeOn), func(t closeTarget) bool {
+					at, named := h.shown[t.iface]
+
+					return named && at != a.Key
+				})
+				h.mu.Unlock()
+
 				continue
 			}
 
