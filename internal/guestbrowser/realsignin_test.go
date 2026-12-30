@@ -39,10 +39,22 @@ func TestRealChromesHTTPSignInsAreAnsweredThroughTheLiveView(t *testing.T) {
 		t.Fatal(err)
 	}
 
+	// begun is each slow document a sign-in is asked for, as it is asked for.
+	begun := make(chan string, 16)
+
 	srv := &http.Server{Handler: http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
 		// EACH SIGN-IN IN A DIRECTORY OF ITS OWN: Chrome gives one directory's answer to all it holds.
 		if req.URL.Path == "/moved" {
 			http.Redirect(w, req, "/cancelled/auth#part", http.StatusFound)
+
+			return
+		}
+
+		if strings.HasSuffix(req.URL.Path, "/204") {
+			begun <- req.URL.Path
+
+			time.Sleep(time.Second)
+			w.WriteHeader(http.StatusNoContent)
 
 			return
 		}
@@ -57,6 +69,12 @@ func TestRealChromesHTTPSignInsAreAnsweredThroughTheLiveView(t *testing.T) {
 			writeBody(w, "<!doctype html><title>in</title><p>signed in</p>")
 
 			return
+		}
+
+		if strings.HasPrefix(req.URL.Path, "/slow") {
+			begun <- req.URL.Path
+
+			time.Sleep(time.Second)
 		}
 
 		w.Header().Set("Content-Type", "text/html")
@@ -220,6 +238,96 @@ func TestRealChromesHTTPSignInsAreAnsweredThroughTheLiveView(t *testing.T) {
 				asked(t, holder, false)
 			})
 
+			// swaps replaces target's sign-in session while the site has yet to answer path.
+			swaps := func(t *testing.T, target, path string) {
+				t.Helper()
+
+				// A PAGE'S OWN IS ASKED FOR AGAIN by the reload that gives its answer.
+				for got, end := "", time.After(10*time.Second); got != path; {
+					select {
+					case got = <-begun:
+					case <-end:
+						t.Fatalf("the site was not asked for %s", path)
+					}
+				}
+
+				for range 2 {
+					if err := h.rejoinSignIns(t.Context(), target); err != nil {
+						t.Fatal(err)
+					}
+				}
+			}
+
+			targetOf := func(t *testing.T, session string) string {
+				t.Helper()
+
+				b := r.running(t)
+
+				b.attachMu.Lock()
+				defer b.attachMu.Unlock()
+
+				for target, s := range b.attached {
+					if s == session {
+						return target
+					}
+				}
+
+				t.Fatal("the page is not attached")
+
+				return ""
+			}
+
+			// CHROME TELLS NOBODY of a challenge whose request's session was left before the site answered (#2776).
+			t.Run("a session replaced before the site answers", func(t *testing.T) {
+				session := r.page(t, address+"/")
+				holder, _ := h.join(true)
+				target := targetOf(t, session)
+
+				for i := range 3 {
+					path := fmt.Sprintf("/slow-frame-%d/auth", i)
+
+					r.eval(t, session, fmt.Sprintf("(globalThis.f?.remove(), globalThis.f = document.createElement('iframe'), f.src = %q, document.body.append(f), true)", path), new(bool))
+					swaps(t, target, path)
+					answer(t, holder, asked(t, holder, true), true, "right")
+					reads(t, session, "f.contentDocument?.querySelector('p')?.textContent", "signed in")
+					asked(t, holder, false)
+
+					path = fmt.Sprintf("/slow-page-%d/auth", i)
+
+					r.eval(t, session, fmt.Sprintf("(setTimeout(() => { location.href = %q }), true)", path), new(bool))
+					swaps(t, target, path)
+					answer(t, holder, asked(t, holder, true), true, "right")
+					reads(t, session, said, "signed in")
+					asked(t, holder, false)
+
+					// THE OLDER IS LEFT once all is over, at the engine's next look.
+					for end := time.Now().Add(10 * time.Second); h.joinedOn(target) == ""; time.Sleep(20 * time.Millisecond) {
+						if time.Now().After(end) {
+							t.Fatal("the older session was kept after its request was over")
+						}
+					}
+				}
+			})
+
+			// ONE THAT COMMITS NOTHING IS OVER TOO, by its load's stop alone.
+			t.Run("a session kept for a request that commits nothing", func(t *testing.T) {
+				session := r.page(t, address+"/")
+				target := targetOf(t, session)
+
+				r.eval(t, session, "(setTimeout(() => { location.href = '/slow-none/204' }), true)", new(bool))
+				swaps(t, target, "/slow-none/204")
+
+				if h.joinedOn(target) != "" {
+					t.Fatal("the older session was left while its request was under way")
+				}
+
+				for end := time.Now().Add(10 * time.Second); h.joinedOn(target) == ""; time.Sleep(20 * time.Millisecond) {
+					if time.Now().After(end) {
+						t.Fatal("the older session was kept after its request was over")
+					}
+				}
+			})
+
 			t.Run("an application's", func(t *testing.T) {
 				session := r.page(t, address+"/")
 				conn, br := wsDial(t, addrs["cdp"], "/devtools/browser")
@@ -256,15 +364,9 @@ func TestRealChromesHTTPSignInsAreAnsweredThroughTheLiveView(t *testing.T) {
 					}
 				}
 
-				var target, app string
+				var app string
 
-				r.running(t).attachMu.Lock()
-				for tid, s := range r.cur.attached {
-					if s == session {
-						target = tid
-					}
-				}
-				r.cur.attachMu.Unlock()
+				target := targetOf(t, session)
 
 				wsSend(t, conn, fmt.Sprintf(`{"id":1,"method":"Target.attachToTarget","params":{"targetId":%q,"flatten":true}}`, target))
 
@@ -296,26 +398,40 @@ func TestRealChromesHTTPSignInsAreAnsweredThroughTheLiveView(t *testing.T) {
 
 				holder, _ := h.join(true)
 
-				// IT ANSWERS ONLY ONCE THE APPLICATION LETS THE REQUEST GO ON.
-				r.eval(t, session, "(setTimeout(() => { location.href = '/application/auth' }), true)", new(bool))
+				// IT ANSWERS ONLY ONCE THE APPLICATION LETS THE REQUEST GO ON; and one whose engine's session is
+				// replaced before the site answers is the application's all the same, and only its.
+				for _, path := range []string{"/application/auth", "/slow-application/auth"} {
+					r.eval(t, session, fmt.Sprintf("(setTimeout(() => { location.href = %q }), true)", path), new(bool))
 
-				var p struct {
-					RequestID string `json:"requestId"`
+					var p struct {
+						RequestID string `json:"requestId"`
+						Request   struct {
+							URL string `json:"url"`
+						} `json:"request"`
+					}
+
+					// IT IS TOLD OF ALL A PAGE ASKS FOR, its icon among it.
+					for !strings.HasSuffix(p.Request.URL, path) {
+						if err := json.Unmarshal(wait("Fetch.requestPaused"), &p); err != nil {
+							t.Fatal(err)
+						}
+
+						wsSend(t, conn, fmt.Sprintf(`{"id":3,"sessionId":%q,"method":"Fetch.continueRequest","params":{"requestId":%q}}`, app, p.RequestID))
+					}
+
+					if strings.HasPrefix(path, "/slow") {
+						swaps(t, target, path)
+					}
+
+					if err := json.Unmarshal(wait("Fetch.authRequired"), &p); err != nil {
+						t.Fatal(err)
+					}
+
+					wsSend(t, conn, fmt.Sprintf(`{"id":4,"sessionId":%q,"method":"Fetch.continueWithAuth","params":{"requestId":%q,`+
+						`"authChallengeResponse":{"response":"ProvideCredentials","username":"someone","password":"right"}}}`, app, p.RequestID))
+					reads(t, session, said, "signed in")
+					reads(t, session, "location.pathname", path)
 				}
-
-				if err := json.Unmarshal(wait("Fetch.requestPaused"), &p); err != nil {
-					t.Fatal(err)
-				}
-
-				wsSend(t, conn, fmt.Sprintf(`{"id":3,"sessionId":%q,"method":"Fetch.continueRequest","params":{"requestId":%q}}`, app, p.RequestID))
-
-				if err := json.Unmarshal(wait("Fetch.authRequired"), &p); err != nil {
-					t.Fatal(err)
-				}
-
-				wsSend(t, conn, fmt.Sprintf(`{"id":4,"sessionId":%q,"method":"Fetch.continueWithAuth","params":{"requestId":%q,`+
-					`"authChallengeResponse":{"response":"ProvideCredentials","username":"someone","password":"right"}}}`, app, p.RequestID))
-				reads(t, session, said, "signed in")
 
 				for {
 					select {

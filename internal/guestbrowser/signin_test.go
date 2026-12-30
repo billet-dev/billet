@@ -516,6 +516,265 @@ func TestASignInSessionIsReplacedByANewerOne(t *testing.T) {
 	})
 }
 
+// A SESSION IS NOT LEFT BEFORE THE REQUESTS IT ALONE WAS TOLD OF ARE OVER (#2776): Chrome tells nobody of
+// their challenge then, and they wait for good.
+func TestASessionIsKeptForTheRequestsItAloneWasToldOf(t *testing.T) {
+	t.Parallel()
+
+	// began is session told that frame asks for its document.
+	began := func(t *testing.T, h *hub, session, request, frame string) {
+		t.Helper()
+
+		if c, ok := h.documentAsked(session, paused(request, frame)); !ok || c.session != session {
+			t.Fatalf("a document asked for on %s was let on by %+v", session, c)
+		}
+	}
+
+	ends := map[string]func(t *testing.T, h *hub){
+		"committed":                func(_ *testing.T, h *hub) { h.frameCommitted("S1", "F", false, "https://b.example/", "L2") },
+		"its frame gone":           func(_ *testing.T, h *hub) { h.frameCommitted("S1", "F", false, "", "") },
+		"stopped":                  func(_ *testing.T, h *hub) { h.loadStopped("S1", "F") },
+		"its page's document gone": func(_ *testing.T, h *hub) { h.frameCommitted("S1", "T1", true, "https://a.example/2", "L2") },
+		"its frame asked for another, told to both": func(t *testing.T, h *hub) {
+			t.Helper()
+			began(t, h, "J2", "r9", "F")
+			began(t, h, "J1", "r9", "F")
+		},
+	}
+
+	for name, end := range ends {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			synctest.Test(t, func(t *testing.T) {
+				h, f, _ := signInHub(t)
+				joined := func(when string, want ...string) {
+					t.Helper()
+
+					if got := h.signIns["T1"].joined; !slices.Equal(got, want) {
+						t.Fatalf("%s %v is joined, want %v", when, got, want)
+					}
+				}
+
+				began(t, h, "J1", "r1", "F")
+				rejoin(t, h)
+				joined("while the older's request is under way", "J1", "J2")
+
+				// NEVER A THIRD, however long it lasts; and what both were told of keeps neither.
+				began(t, h, "J2", "r2", "G")
+				began(t, h, "J1", "r2", "G")
+
+				for range 5 {
+					rejoin(t, h)
+				}
+
+				joined("a while later", "J1", "J2")
+
+				if got := len(f.of("Target.detachFromTarget")); got != 0 {
+					t.Fatalf("%d sessions were left", got)
+				}
+
+				h.loadStopped("S1", "another")
+				h.loadStopped("another", "F")
+
+				// NOR BY AN OLDER DOCUMENT OF ITS OWN that came late.
+				h.navigating("S1", "F", "L2")
+				h.frameCommitted("S1", "F", false, "https://b.example/", "L1")
+				rejoin(t, h)
+				joined("once another frame's ended", "J1", "J2")
+
+				end(t, h)
+
+				if got := h.signInPages(false); !slices.Equal(got, []string{"T1"}) {
+					t.Errorf("with no application there %v are looked at, and the older would stay", got)
+				}
+
+				rejoin(t, h)
+				joined("once it was over", "J2")
+				h.loadStopped("S1", "G")
+				h.loadStopped("S1", "F")
+				rejoin(t, h)
+				joined("at the next look", "J3")
+			})
+		})
+	}
+}
+
+// A PAGE'S OLDER DOCUMENT THAT COMES LATE takes its frames' requests with it, never the page's own newer one; and
+// what a page no longer moves to is forgotten.
+func TestAPagesLateDocumentEndsNoNewerRequest(t *testing.T) {
+	t.Parallel()
+
+	h, _, _ := signInHub(t)
+	s := h.signIns["T1"]
+
+	for request, frame := range map[string]string{"r1": "F", "r2": "T1"} {
+		h.navigating("S1", frame, "L"+request)
+
+		if _, ok := h.documentAsked("J1", paused(request, frame)); !ok {
+			t.Fatal("a document's request was not let on")
+		}
+	}
+
+	h.navigating("another", "T1", "L9")
+	h.frameCommitted("S1", "T1", true, "https://a.example/1", "L1")
+
+	if len(s.under["J1"]) != 1 || !s.under["J1"]["T1"] || len(s.moves) != 1 {
+		t.Fatalf("after an older document %v are under way and %v moved to", s.under["J1"], s.moves)
+	}
+
+	h.frameCommitted("S1", "T1", true, "https://a.example/2", "Lr2")
+
+	if len(s.under["J1"]) != 0 || len(s.moves) != 0 {
+		t.Errorf("after its own %v are under way and %v moved to", s.under["J1"], s.moves)
+	}
+}
+
+// A LOAD THAT BEGAN keeps the session that took the page's requests then until one is told of its own, and a second
+// at most: an application may hold the request.
+func TestASessionIsKeptForALoadThatBegan(t *testing.T) {
+	t.Parallel()
+
+	for name, c := range map[string]struct {
+		then func(h *hub)
+		want []string
+	}{
+		"told to the older alone": {func(h *hub) { _, _ = h.documentAsked("J1", paused("r1", "F")) }, []string{"J1", "J2"}},
+		"told to the newer":       {func(h *hub) { _, _ = h.documentAsked("J2", paused("r1", "F")) }, []string{"J2"}},
+		"another frame's told":    {func(h *hub) { _, _ = h.documentAsked("J2", paused("r1", "G")) }, []string{"J1", "J2"}},
+		"not told yet":            {func(*hub) { time.Sleep(signInRejoin - time.Millisecond) }, []string{"J1", "J2"}},
+		"told to nobody":          {func(*hub) { time.Sleep(signInRejoin) }, []string{"J2"}},
+		"over":                    {func(h *hub) { h.loadStopped("S1", "F") }, []string{"J2"}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			synctest.Test(t, func(t *testing.T) {
+				h, _, _ := signInHub(t)
+
+				h.navigating("S1", "F", "L1")
+				rejoin(t, h)
+
+				if got := h.signIns["T1"].joined; !slices.Equal(got, []string{"J1", "J2"}) {
+					t.Fatalf("as a load began %v is joined", got)
+				}
+
+				c.then(h)
+				rejoin(t, h)
+
+				if got := h.signIns["T1"].joined; !slices.Equal(got, c.want) {
+					t.Errorf("%v is joined, want %v", got, c.want)
+				}
+			})
+		})
+	}
+}
+
+// A PAGE WHOSE SESSIONS ALL TAKE NOTHING is joined anew, and one gone is told of nothing.
+func TestAPageWithNoSessionThatTakesIsJoined(t *testing.T) {
+	t.Parallel()
+
+	h, _, _ := signInHub(t)
+	s := h.signIns["T1"]
+
+	if _, ok := h.documentAsked("J1", paused("r1", "F")); !ok {
+		t.Fatal("a document's request was not let on")
+	}
+
+	rejoin(t, h)
+	h.sessionDetached("J1")
+
+	if len(s.under["J1"]) != 0 {
+		t.Errorf("a session gone is still told of %v", s.under["J1"])
+	}
+
+	s.joined, s.taking = []string{"J8", "J9"}, nil
+	rejoin(t, h)
+
+	if !slices.Equal(s.joined, []string{"J3"}) {
+		t.Errorf("%v is joined, want a new one alone", s.joined)
+	}
+}
+
+// A CHALLENGE TOLD TO THE SESSION THAT WAS KEPT is asked of a person once and answered there, and one answered is
+// kept until its document has come: it may be challenged again.
+func TestAKeptSessionsChallengeIsAskedOnce(t *testing.T) {
+	t.Parallel()
+
+	synctest.Test(t, func(t *testing.T) {
+		h, f, v := signInHub(t)
+
+		if _, ok := h.documentAsked("J1", paused("r1", "F")); !ok {
+			t.Fatal("a document's request was not let on")
+		}
+
+		rejoin(t, h)
+
+		if _, now := h.challenged("J1", challenge("r1", "F", "https://b.example")); now {
+			t.Fatal("a frame's sign-in was answered with nobody asked")
+		}
+
+		if got := toldDialogTo(t, v); !strings.Contains(got, `"type":"signin"`) || len(h.signIns["T1"].asks) != 1 {
+			t.Fatalf("the person was told %q, want one sign-in", got)
+		}
+
+		rejoin(t, h)
+		h.answerDialog(t.Context(), v, signInAnswer(1, true, "someone", "secret"))
+		synctest.Wait()
+
+		if got := f.of("Fetch.continueWithAuth"); !slices.Equal(got, []string{"J1"}) {
+			t.Fatalf("it was answered on %v, want J1 alone", got)
+		}
+
+		rejoin(t, h)
+
+		if got := h.signIns["T1"].joined; !slices.Equal(got, []string{"J1", "J2"}) {
+			t.Fatalf("answered and not yet let in, %v is joined", got)
+		}
+
+		h.frameCommitted("S1", "F", false, "https://b.example/", "L2")
+		rejoin(t, h)
+
+		if got := h.signIns["T1"].joined; !slices.Equal(got, []string{"J2"}) {
+			t.Errorf("once its document came %v is joined", got)
+		}
+	})
+}
+
+// A REQUEST READ WHILE ITS SESSION WAITS TO BE LEFT keeps it, unless the newer was told of it too.
+func TestASessionToldAsItIsLeftIsKept(t *testing.T) {
+	t.Parallel()
+
+	for both, want := range map[bool][]string{false: {"J1", "J2"}, true: {"J2"}} {
+		synctest.Test(t, func(t *testing.T) {
+			h, f, _ := signInHub(t)
+			gate := make(chan struct{})
+
+			f.mu.Lock()
+			f.hold = map[string]chan struct{}{"Target.detachFromTarget": gate}
+			f.mu.Unlock()
+
+			done := make(chan struct{})
+			go func() { rejoin(t, h); close(done) }()
+
+			synctest.Wait()
+
+			for _, o := range map[bool][]string{false: {"J1"}, true: {"J2", "J1"}}[both] {
+				if _, ok := h.documentAsked(o, paused("r1", "F")); !ok {
+					t.Error("a document's request was not let on")
+				}
+			}
+
+			close(gate)
+			<-done
+
+			if got := h.signIns["T1"].joined; !slices.Equal(got, want) {
+				t.Errorf("told to both %t: %v is joined, want %v", both, got, want)
+			}
+		})
+	}
+}
+
 // TWO JOINS OF ONE PAGE NEVER LEAVE EACH OTHER'S SESSION: the second does nothing.
 func TestAPageIsJoinedByOneAtATime(t *testing.T) {
 	t.Parallel()
@@ -1323,6 +1582,9 @@ func TestAnAnswerNotGivenIsAskedAgain(t *testing.T) {
 		},
 		"its time passed": func(*hub, *fakeCaller, *viewer) { time.Sleep(signInGiven) },
 		"its turn never came": func(_ *hub, f *fakeCaller, _ *viewer) {
+			f.mu.Lock()
+			defer f.mu.Unlock()
+
 			f.unwritten = map[string]int{"Fetch.continueWithAuth": signInTries}
 		},
 	} {
