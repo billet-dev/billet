@@ -343,6 +343,9 @@ func NewNodeRunner(
 // signature that drifted from it would boot every runner cold with nothing saying so.
 var _ nodeclient.GoldenAwareCompute = (*node.Runner)(nil)
 
+// AND IT REFUSES A LAUNCH FOR GOOD, found the same way.
+var _ nodeclient.RefusingLaunches = (*node.Runner)(nil)
+
 // RunNodeLoop registers the node and executes what its control plane sends
 // until ctx ends and the node has drained or handed over.
 func RunNodeLoop(ctx context.Context, client *nodeclient.Client, runner *node.Runner, loop nodeclient.LoopOptions) error {

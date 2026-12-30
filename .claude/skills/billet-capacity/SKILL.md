@@ -34,6 +34,7 @@ Each invariant below is one line here and stated in full, with the incident or m
 - **The lease state machine is written down and terminal phases have no successors.**
 - **A remote lease is charged for the shape, not the tier request.**
 - **The epoch is a fence and a reclaim bumps it.**
+- **A lease gets one machine, ever.**
 - **A heartbeat pass's budget starts after it holds the mutex.**
 - **Exactly one party renews a lease, and every defect here was a moment when that count was zero.**
 - **An inventory that shrinks is capacity that gets resold.**
@@ -120,4 +121,4 @@ Measured facts for this area, dated: [references/measured-facts.md](references/m
 
 ## Related skills
 
-`billet-node-wire` (the transport the commands ride), `billet-lifecycle` (what `local down` does with the barrier), `billet-providers-local` and `billet-providers-aws` (what `List` and `Destroy` prove), `billet-state` (the fence inside every write).
+`billet-node-wire` (transport), `billet-lifecycle` (what `local down` does with the barrier), `billet-providers-local` and `billet-providers-aws` (what `List` and `Destroy` prove), `billet-state` (the write fence).

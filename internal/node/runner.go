@@ -251,6 +251,10 @@ type Runner struct {
 	// overAsksBy is when the present Tend stops asking whether adopted machines' runners are over,
 	// guarded by tending. Zero, as outside one, asks nothing.
 	overAsksBy time.Time
+	// begun is every launch this process began whose lease may still be open, by lease, and repeatBound how
+	// long a repeat of one waits for it, where a test shortens it. See onemachine.go.
+	begun       map[string]*begunLaunch
+	repeatBound time.Duration
 	// lifecycle serializes a normal completion with an external interruption for
 	// the same instance. Whichever records the outcome first owns it.
 	lifecycle sync.Mutex
@@ -566,9 +570,23 @@ func (r *Runner) Launch(
 func (r *Runner) LaunchFrom(
 	ctx context.Context, lease *alloc.Lease, tier *nodeapi.TierSpec, job Job, golden *nodeapi.RunnerGolden,
 ) (*nodeapi.StartReport, error) {
+	// ONE MACHINE A LEASE (onemachine.go), decided before anything else is.
+	begun, first := r.beginLaunch(lease.ID)
+	if !first {
+		return r.answerOf(ctx, lease.ID, begun)
+	}
+	defer close(begun.done)
+
+	if err := r.begunBefore(ctx, lease.ID); err != nil {
+		begun.err = err
+
+		return &nodeapi.StartReport{}, err
+	}
+
 	var report nodeapi.StartReport
 
 	err := r.launch(ctx, lease, tier, job, golden, &report)
+	begun.report, begun.err = report, err
 
 	return &report, err
 }
@@ -1223,7 +1241,7 @@ func (r *Runner) destroy(ctx context.Context, requestID int64) error {
 	// the guest's tap, and with it the MAC and address, to the next launch.
 	destroyAt := time.Now()
 
-	state, err := r.provider.Destroy(ctx, inst.ID)
+	state, err := r.stop(ctx, inst)
 	if err != nil {
 		// SAID HERE TOO, since the caller's answer goes to the control plane and the node's
 		// journal otherwise holds nothing of a stop that failed (#1554).
@@ -1583,7 +1601,7 @@ func (r *Runner) destroyStray(ctx context.Context, name string) (strayCleanup, e
 	r.log.Warn("a failed launch had in fact started something; removing it",
 		"name", name, "instance", inst.ID)
 
-	state, err := r.provider.Destroy(ctx, inst.ID)
+	state, err := r.stop(ctx, inst)
 	if err != nil {
 		return strayCleanup{evidence: custodyEvidence{observed: true}},
 			fmt.Errorf("could not remove %s, which a failed launch had started: %w", name, err)
@@ -2170,7 +2188,7 @@ func (r *Runner) recoverLeftovers(ctx context.Context) error {
 		// over-committed by its size until it actually goes. Reporting that as a
 		// failed destroy would make every startup on an EC2 host refuse to admit work
 		// while the outcome is uncertain; a later inventory reconciles it.
-		state, err := r.provider.Destroy(ctx, inst.ID)
+		state, err := r.stop(ctx, inst)
 		if err != nil {
 			failed++
 
@@ -2479,6 +2497,7 @@ func (r *Runner) Sweep(ctx context.Context) error {
 	}
 
 	r.purgeDiscarded(ctx)
+	r.forgetBegun(ctx)
 
 	r.noteStopped(instances)
 
@@ -2554,7 +2573,7 @@ func (r *Runner) Sweep(ctx context.Context) error {
 		r.log.Warn("destroying an instance whose lease is gone",
 			"name", inst.Name, "instance", inst.ID, "lease", leaseID)
 
-		state, err := r.provider.Destroy(ctx, inst.ID)
+		state, err := r.stop(ctx, inst)
 		if err != nil {
 			failed++
 
