@@ -1539,6 +1539,44 @@ func refuseHeldRequest(ctx context.Context, tx *sql.Tx, leaseID string, requestI
 		Phase: Phase(other.Phase)}
 }
 
+// OpenLease is one lease that is not over, as ListOpenLeasesOfRequest names it.
+type OpenLease struct {
+	ID    string
+	Tier  string
+	Phase Phase
+	// Node is the host it is on, or the one it was bought for before it was placed.
+	Node string
+}
+
+// OpenLeasesOfRequest is every lease of any tier that has a request and is not over. Request zero
+// is no request, whatever old rows hold it.
+func (a *Allocator) OpenLeasesOfRequest(ctx context.Context, requestID int64) ([]OpenLease, error) {
+	if requestID == 0 {
+		return nil, nil
+	}
+
+	var open []OpenLease
+
+	err := a.db.View(ctx, func(tx querier) error {
+		rows, err := state.ReadQueries(tx).ListOpenLeasesOfRequest(ctx,
+			sql.NullInt64{Int64: requestID, Valid: true})
+		if err != nil {
+			return fmt.Errorf("alloc: read the open leases of request %d: %w", requestID, err)
+		}
+
+		open = make([]OpenLease, 0, len(rows))
+		for i := range rows {
+			open = append(open, OpenLease{ID: rows[i].ID, Tier: rows[i].Tier,
+				Phase: Phase(rows[i].Phase), Node: rows[i].Node})
+		}
+		slices.SortFunc(open, func(a, b OpenLease) int { return strings.Compare(a.ID, b.ID) })
+
+		return nil
+	})
+
+	return open, err
+}
+
 // attribution is the host a history row belongs to.
 //
 // COALESCE(node, target_node), the way the rest of the arithmetic reads a lease.

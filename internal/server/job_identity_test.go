@@ -311,8 +311,8 @@ func TestCompletionRequestDisambiguatesBothCandidateOrdersThroughHandle(t *testi
 			}); err != nil {
 				t.Fatal(err)
 			}
-			if !slices.Equal(destroyed, []int64{12}) {
-				t.Fatalf("destroyed %v, want [12]", destroyed)
+			if len(destroyed) != 0 {
+				t.Fatalf("destroyed %v for a cancelled job no lease was open for", destroyed)
 			}
 			if assignedID == 11 {
 				if !slices.Equal(launched, []int64{11}) || len(session.acquiredIDs()) != 0 || l.Running() != 1 {
@@ -652,7 +652,8 @@ func TestCancellationAfterAHoldDoesNotReconcileDuringDrain(t *testing.T) {
 		if polls == 1 {
 			return &Message{MessageID: 42,
 				Available: []dispatch.Job{{RequestID: 31, JobID: "J", RunID: 101}},
-				Completed: []dispatch.Job{{JobID: "J", Result: "Cancelled"}, {RequestID: 22, Result: "Succeeded"}},
+				Completed: []dispatch.Job{{JobID: "J", Result: "Cancelled"},
+					finishedOn(t, a, dispatch.Job{RequestID: 22, Result: "Succeeded"})},
 			}, nil
 		}
 		if !l.isDraining() || ctx.Err() == nil {

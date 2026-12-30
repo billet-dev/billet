@@ -1578,7 +1578,7 @@ func TestAPendingCompletionWrittenAtVersion22SurvivesVersion23(t *testing.T) {
 		t.Fatalf("Open: %v", err)
 	}
 	if err := db.Tx(t.Context(), func(tx *sql.Tx) error {
-		for _, stmt := range []string{
+		for _, stmt := range append(slices.Clone(undoCompletionByLease),
 			// BEFORE the column it names: SQLite refuses to drop a column an
 			// index still references. Its migration is wound back too, so the
 			// reopen rebuilds it rather than leaving this database without one.
@@ -1590,7 +1590,7 @@ func TestAPendingCompletionWrittenAtVersion22SurvivesVersion23(t *testing.T) {
 			`DELETE FROM schema_migrations WHERE version IN (23, 36)`,
 			`INSERT INTO pending_completions (tier, request_id, run_id, result)
 			 VALUES ('linux', 91, 101, 'Succeeded')`,
-		} {
+		) {
 			if _, err := tx.ExecContext(t.Context(), stmt); err != nil {
 				return fmt.Errorf("%s: %w", stmt, err)
 			}
@@ -1613,9 +1613,9 @@ func TestAPendingCompletionWrittenAtVersion22SurvivesVersion23(t *testing.T) {
 	if err != nil {
 		t.Fatalf("PendingCompletions: %v", err)
 	}
-	want := PendingCompletion{Tier: "linux", RequestID: 91, RunID: 101, Result: "Succeeded"}
-	if !slices.Equal(got, []PendingCompletion{want}) {
-		t.Fatalf("upgraded pending completions = %+v, want %+v", got, want)
+	// IT NAMES NO LEASE, which migration 23 left it without and migration 191 keeps none of.
+	if len(got) != 0 {
+		t.Fatalf("upgraded pending completions = %+v, want none", got)
 	}
 
 	// AND THE INDEX THE REWIND DROPPED IS BACK. This fixture has to wind back
@@ -1701,8 +1701,8 @@ func TestAPendingCompletionWrittenAtVersion24SurvivesVersion25(t *testing.T) {
 			`ALTER TABLE pending_completions DROP COLUMN acknowledged`,
 			`DELETE FROM schema_migrations WHERE version = 25`,
 			`INSERT INTO pending_completions
-			 (tier, request_id, run_id, result, message_id, retired)
-			 VALUES ('linux', 93, 103, 'Succeeded', 7, 1)`,
+			 (tier, request_id, run_id, result, message_id, retired, lease_id, outcome)
+			 VALUES ('linux', 93, 103, 'Succeeded', 7, 1, 'lease-93', 'done')`,
 		} {
 			if _, err := tx.ExecContext(t.Context(), stmt); err != nil {
 				return fmt.Errorf("%s: %w", stmt, err)
@@ -1727,7 +1727,7 @@ func TestAPendingCompletionWrittenAtVersion24SurvivesVersion25(t *testing.T) {
 		t.Fatalf("PendingCompletions: %v", err)
 	}
 	want := PendingCompletion{Tier: "linux", RequestID: 93, RunID: 103, Result: "Succeeded",
-		MessageID: 7, Retired: true}
+		MessageID: 7, Retired: true, LeaseID: "lease-93", Outcome: "done"}
 	if !slices.Equal(got, []PendingCompletion{want}) {
 		t.Fatalf("upgraded pending completions = %+v, want %+v", got, want)
 	}
@@ -1759,6 +1759,8 @@ func TestAPendingCompletionWrittenAtVersion25SurvivesVersion26(t *testing.T) {
 			) STRICT`,
 			`DROP TABLE job_identities`,
 			`DELETE FROM schema_migrations WHERE version = 26`,
+			// 191 rebuilds the same table from what these leave.
+			`DELETE FROM schema_migrations WHERE version = 191`,
 			// Migration 53 adds columns to the table rebuilt above, so the
 			// rewind takes it back too and the upgrade applies both.
 			`ALTER TABLE pool_runners DROP COLUMN job_owner`,

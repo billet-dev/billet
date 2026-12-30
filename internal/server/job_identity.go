@@ -36,15 +36,8 @@ type resolvedJob struct {
 	// went (overOnThisSet): it owes nothing but its message's acknowledgement.
 	settledElsewhere bool
 	held             []actualJobIdentity
-	// detached is a runner-less completion whose request is the launch identity
-	// of a pool runner GitHub gave another job, or a job not yet known: the
-	// completion is not that runner's, and settling it would end the other job.
-	detached bool
-	// unbound says the runner launched for a detached completion's job is bound
-	// to no job, so the pool, not the completion, decides what becomes of it.
-	unbound bool
-	// launched is that runner, for an unbound cancellation: the one the
-	// listener withdraws at once (withdrawCancelledRunner).
+	// launched is the idle runner launched for a cancelled job no runner took, which the listener
+	// withdraws at once (withdrawCancelledRunner).
 	launched *alloc.PoolRunner
 }
 
@@ -187,7 +180,7 @@ func actualJobCandidates(actual actualJobIdentity, requestID int64, known []actu
 // no JobID started twice, no runner started two jobs, and every completion named
 // its runner. Cross-run JobID ambiguity and request-only assignments were unseen.
 // Not every completion does: a job cancelled before any runner took it completes
-// with none (a controller's journal, 2026-09-22), which is what detached is for.
+// with none (a controller's journal, 2026-09-22), and ends nothing (endsNothing).
 func (l *Listener) resolveActualJob(ctx context.Context, job dispatch.Job, mode jobResolution,
 	known []actualJobIdentity,
 ) (resolvedJob, error) {
@@ -240,6 +233,11 @@ func (l *Listener) resolveActualJob(ctx context.Context, job dispatch.Job, mode 
 				actual.RunID = binding.RunID
 			}
 			out.cleanup.RequestID = binding.LaunchRequestID
+			if mode == resolveCompletion {
+				// THE NAME BILLET GIVES THE LEASE, by which a completion says what it ends (namedLease). The
+				// row keeps the name GitHub answered the registration with.
+				out.cleanup.RunnerName = provider.InstanceName(binding.LeaseID)
+			}
 			out.binding = &binding
 		case !errors.Is(err, alloc.ErrLeaseNotFound):
 			return out, fmt.Errorf("%w: cannot resolve runner %q: %w",
@@ -340,41 +338,27 @@ func (l *Listener) resolveActualJob(ctx context.Context, job dispatch.Job, mode 
 			launched, err := l.alloc.PoolRunnerLaunchedFor(ctx, l.tier, out.cleanup.RequestID)
 			switch {
 			case err == nil:
-				// A busy runner whose job is not yet known (recovered, awaiting its
-				// JobStarted) is held too: only a binding to this very job settles it.
-				bound := actualJobIdentity{job: launched.JobID, run: launched.RunID}
-				if launched.ActualRequestID != 0 {
-					bound.requests = []int64{launched.ActualRequestID}
-				}
-				// A completion naming the runner's own id is that runner's while the
-				// runner is bound to no job: it is not runner-less. One bound to
-				// another job stays detached, because nothing here weighs the
-				// completion against that binding as the by-name path does.
+				// AS GOOD AS NAMED: it carries this runner's own id while that is bound to no job, or it
+				// is of the very job this runner's start bound, by GitHub's id for the job and never by a
+				// request, and contradicts no runner id. It takes the runner's name, and its
+				// binding is handed back, so the lease is restored and settled as a named one's.
 				own := job.RunnerID != 0 && job.RunnerID == launched.RunnerID && launched.ActualRequestID == 0
-				if own {
-					// AND ITS BINDING IS THE ONE HANDED BACK, so the lease is restored
-					// and settled as a named completion's would be after a restart.
+				itsJob := job.JobID != "" && job.JobID == launched.JobID &&
+					(job.RunnerID == 0 || launched.RunnerID == 0 || job.RunnerID == launched.RunnerID)
+				if own || itsJob {
 					out.binding = &launched
+					out.cleanup.RunnerID, out.cleanup.RunnerName = launched.RunnerID, provider.InstanceName(launched.LeaseID)
+
+					break
 				}
-				out.detached = !own &&
-					(launched.ActualRequestID != 0 || launched.Status == alloc.PoolRunnerBusy) &&
-					!sameActualJob(out.actual, bound)
-				// NOR IS AN UNBOUND ONE BY A CANCELLATION: it never ran the job, and
-				// GitHub may already have given it another whose JobStarted has not
-				// arrived (2026-10-20, 04:43 to 04:47Z, 20 runners on one pool).
-				// Settled, it took the cancelled job's identity and result, refused
-				// the late JobStarted and then its real result. It is withdrawn at
-				// once instead (withdrawCancelledRunner), which GitHub refuses if it
-				// is running a job, and otherwise the pool retires it as surplus or
-				// reinstates it busy, as before. Only a cancellation
-				// is known to name no runner for a job none took; any other result
-				// keeps settling its launch runner.
+				// NO OTHER RUNNER-LESS COMPLETION IS THIS RUNNER'S: GitHub may have given it another job,
+				// whose JobStarted has not arrived (2026-10-20, 04:43 to 04:47Z, 20 runners on one pool).
+				// One bound to no job, launched for a job now cancelled, is withdrawn at once, which GitHub
+				// refuses if it is running one, and otherwise the pool retires it or reinstates it busy.
 				if (launched.Status == alloc.PoolRunnerIdle || launched.Status == alloc.PoolRunnerRetiring) &&
 					launched.ActualRequestID == 0 && job.RunnerID == 0 &&
 					strings.EqualFold(job.Result, resultCanceled) {
-					out.detached, out.unbound = true, true
-					runner := launched
-					out.launched = &runner
+					out.launched = &launched
 				}
 			case !errors.Is(err, alloc.ErrLeaseNotFound):
 				return out, fmt.Errorf("%w: cannot resolve the runner launched for %s request %d: %w",

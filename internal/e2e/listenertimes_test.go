@@ -52,6 +52,8 @@ func (*listenerTimes) KeptCancelled(string) {}
 
 func (*listenerTimes) LedgerSilent(string) {}
 
+func (*listenerTimes) UnnamedCompletion(string) {}
+
 func (*listenerTimes) StepTook(string, string, time.Duration) {}
 
 func (l *listenerTimes) all() bool {
@@ -91,7 +93,7 @@ func TestAControlPlanesListenersReportTheirTimes(t *testing.T) {
 	s.awaitOneRunning(t)
 
 	s.plane.queue(fakeactions.StatisticsJSON(0, 0),
-		fakeactions.JobJSON("JobCompleted", 4001, "push", testTier))
+		finishedJSON(t, s.alloc, 4001, testTier))
 	s.awaitGone(t)
 
 	deadline = time.Now().Add(30 * time.Second)

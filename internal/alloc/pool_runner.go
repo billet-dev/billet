@@ -521,27 +521,27 @@ func (a *Allocator) claimPoolRunner(
 	})
 }
 
-// SettlePoolRunner preserves the physical identity until GitHub acknowledges
-// the completion that used it. A redelivery must resolve to the same compute
-// even after teardown and capacity release have both completed.
-func (a *Allocator) SettlePoolRunner(ctx context.Context, tier string, requestID int64) error {
+// SettlePoolRunner preserves a lease's physical identity until GitHub acknowledges the completion
+// that used it. A redelivery must resolve to the same compute even after teardown and capacity
+// release have both completed. acknowledged says GitHub already has.
+//
+// BY ITS LEASE, since a request can be another lease's by now, and a runner marked retired has its
+// node, asking after a restart, told to end the machine.
+func (a *Allocator) SettlePoolRunner(ctx context.Context, leaseID string, acknowledged bool) error {
 	return a.db.Tx(ctx, func(tx *sql.Tx) error {
 		q := state.WriteQueries(tx)
 
-		row, err := q.ReadPoolRunnerSettlementByRequest(ctx,
-			ledgerdb.ReadPoolRunnerSettlementByRequestParams{
-				Tier:            tier,
-				LaunchRequestID: requestID,
-			})
+		row, err := q.ReadPoolRunnerByLease(ctx, leaseID)
 		if errors.Is(err, sql.ErrNoRows) {
 			return nil
 		}
 		if err != nil {
 			return err
 		}
-		if row.SourceAcknowledged == 1 {
+		if acknowledged || row.SourceAcknowledged == 1 {
 			return q.DeletePoolRunner(ctx, row.LeaseID)
 		}
+
 		return q.MarkPoolRunnerRetired(ctx, ledgerdb.MarkPoolRunnerRetiredParams{
 			UpdatedAt: nowStamp(),
 			LeaseID:   row.LeaseID,
@@ -549,17 +549,13 @@ func (a *Allocator) SettlePoolRunner(ctx context.Context, tier string, requestID
 	})
 }
 
-// AcknowledgePoolRunner records that GitHub cannot redeliver the completion.
+// AcknowledgePoolRunner records that GitHub cannot redeliver the completion that ended a lease.
 // The row is removed immediately only when physical settlement already landed.
-func (a *Allocator) AcknowledgePoolRunner(ctx context.Context, tier string, requestID int64) error {
+func (a *Allocator) AcknowledgePoolRunner(ctx context.Context, leaseID string) error {
 	return a.db.Tx(ctx, func(tx *sql.Tx) error {
 		q := state.WriteQueries(tx)
 
-		row, err := q.ReadPoolRunnerSettlementByRequest(ctx,
-			ledgerdb.ReadPoolRunnerSettlementByRequestParams{
-				Tier:            tier,
-				LaunchRequestID: requestID,
-			})
+		row, err := q.ReadPoolRunnerByLease(ctx, leaseID)
 		if errors.Is(err, sql.ErrNoRows) {
 			return nil
 		}
@@ -569,6 +565,7 @@ func (a *Allocator) AcknowledgePoolRunner(ctx context.Context, tier string, requ
 		if row.Status == PoolRunnerRetired {
 			return q.DeletePoolRunner(ctx, row.LeaseID)
 		}
+
 		return q.AcknowledgePoolRunnerSource(ctx, ledgerdb.AcknowledgePoolRunnerSourceParams{
 			UpdatedAt: nowStamp(),
 			LeaseID:   row.LeaseID,

@@ -133,13 +133,17 @@ func TestACompletionFillsTheQueueTimeOnlyWhenItNamesItsRunner(t *testing.T) {
 	t.Parallel()
 
 	for _, named := range []bool{true, false} {
-		p := newRunnerlessPool(t, job11)
+		p := newRunnerlessPool(t, job11, job12)
 		runner := p.launchedFor11(t)
 
 		told := &waitsTold{}
 		p.a.ObserveQueueWaits(told)
 
+		// UNNAMED, THE COMPLETION IS OF THE JOB THE RUNNER WAS LAUNCHED FOR, which runs another.
 		started := job11
+		if !named {
+			started = job12
+		}
 		started.RunnerID, started.RunnerName = 77, runner.RunnerName
 		if err := p.l.handle(t.Context(), &Message{MessageID: 2, Started: []dispatch.Job{started},
 			Statistics: &Statistics{TotalAssignedJobs: 1}}); err != nil {
@@ -151,6 +155,7 @@ func TestACompletionFillsTheQueueTimeOnlyWhenItNamesItsRunner(t *testing.T) {
 		completed.QueuedAt = time.Now().Add(-5 * time.Minute)
 		completed.FinishedAt = time.Now().Add(-time.Minute)
 		if !named {
+			completed.RequestID, completed.JobID, completed.RunID = job11.RequestID, job11.JobID, job11.RunID
 			completed.RunnerID, completed.RunnerName = 0, ""
 		}
 		if err := p.l.handle(t.Context(), &Message{MessageID: 3, Completed: []dispatch.Job{completed},

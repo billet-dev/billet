@@ -205,7 +205,7 @@ func TestAMultiDayJobBlocksUpdateAndTeardown(t *testing.T) {
 
 			// THE JOB FINISHES, AND THE DEFERRED OPERATION RESUMES BY ITSELF.
 			s.plane.queue(fakeactions.StatisticsJSON(0, 0),
-				fakeactions.JobJSON("JobCompleted", 5101, "push", testTier))
+				finishedJSON(t, s.alloc, 5101, testTier))
 
 			select {
 			case <-drained:

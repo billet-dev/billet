@@ -88,6 +88,7 @@ type ReadOps interface {
 	ListAttributedFailures(ctx context.Context, arg ledgerdb.ListAttributedFailuresParams) ([]ledgerdb.ListAttributedFailuresRow, error)
 	ListRerunCandidates(ctx context.Context, arg ledgerdb.ListRerunCandidatesParams) ([]ledgerdb.ListRerunCandidatesRow, error)
 	ListRerunDecisions(ctx context.Context, since string) ([]ledgerdb.ListRerunDecisionsRow, error)
+	CountPendingCompletions(ctx context.Context) (int64, error)
 	CountStrandedJobs(ctx context.Context, since string) ([]ledgerdb.CountStrandedJobsRow, error)
 	CountStrandedRecoveries(ctx context.Context, since string) ([]ledgerdb.CountStrandedRecoveriesRow, error)
 	ReadOpenRerun(ctx context.Context, arg ledgerdb.ReadOpenRerunParams) (ledgerdb.ReadOpenRerunRow, error)
@@ -140,7 +141,8 @@ type ReadOps interface {
 	ListNodeGuestContracts(ctx context.Context) ([]ledgerdb.ListNodeGuestContractsRow, error)
 	ListOutstandingLeases(ctx context.Context) ([]ledgerdb.ListOutstandingLeasesRow, error)
 	ListOutstandingRemoteShapes(ctx context.Context) ([]ledgerdb.ListOutstandingRemoteShapesRow, error)
-	ListPendingCompletions(ctx context.Context, tier string) ([]ledgerdb.ListPendingCompletionsRow, error)
+	ListOwedCompletions(ctx context.Context) ([]ledgerdb.PendingCompletion, error)
+	ListPendingCompletions(ctx context.Context, tier string) ([]ledgerdb.PendingCompletion, error)
 	ListPlaceableNodes(ctx context.Context) ([]ledgerdb.ListPlaceableNodesRow, error)
 	ListPoolRunnersInTier(ctx context.Context, tier string) ([]ledgerdb.PoolRunner, error)
 	ListQuarantinedLeaseIDsOn(ctx context.Context, arg ledgerdb.ListQuarantinedLeaseIDsOnParams) ([]string, error)
@@ -163,7 +165,7 @@ type ReadOps interface {
 	LiveCertsFor(ctx context.Context, arg ledgerdb.LiveCertsForParams) ([]ledgerdb.IssuedCert, error)
 	LiveJoinTokenExists(ctx context.Context, arg ledgerdb.LiveJoinTokenExistsParams) (bool, error)
 	NodeRevocationCutoff(ctx context.Context, node string) (string, error)
-	PendingCompletionMessage(ctx context.Context, arg ledgerdb.PendingCompletionMessageParams) (ledgerdb.PendingCompletionMessageRow, error)
+	PendingCompletionOfLease(ctx context.Context, arg ledgerdb.PendingCompletionOfLeaseParams) (ledgerdb.PendingCompletion, error)
 	PendingForceTargets(ctx context.Context, arg ledgerdb.PendingForceTargetsParams) ([]ledgerdb.PendingForceTargetsRow, error)
 	ReadAdmission(ctx context.Context) (ledgerdb.ReadAdmissionRow, error)
 	ReadBarrierRun(ctx context.Context, arg ledgerdb.ReadBarrierRunParams) (ledgerdb.ReadBarrierRunRow, error)
@@ -307,6 +309,9 @@ type ReadOps interface {
 	ReadOtherOpenLeaseOfRequest(
 		ctx context.Context, arg ledgerdb.ReadOtherOpenLeaseOfRequestParams,
 	) (ledgerdb.ReadOtherOpenLeaseOfRequestRow, error)
+	ListOpenLeasesOfRequest(
+		ctx context.Context, requestID sql.NullInt64,
+	) ([]ledgerdb.ListOpenLeasesOfRequestRow, error)
 	ReadLeaseSettlement(ctx context.Context, id string) (ledgerdb.ReadLeaseSettlementRow, error)
 	ReadLeaseTargetSize(ctx context.Context, id string) (ledgerdb.ReadLeaseTargetSizeRow, error)
 	ReadListenerCapacity(ctx context.Context, tier string) (ledgerdb.ListenerCapacity, error)
@@ -323,7 +328,6 @@ type ReadOps interface {
 	ReadNodeSize(ctx context.Context, name string) (ledgerdb.ReadNodeSizeRow, error)
 	ReadPoolRunnerByLease(ctx context.Context, leaseID string) (ledgerdb.PoolRunner, error)
 	ReadPoolRunnerByName(ctx context.Context, runnerName string) (ledgerdb.PoolRunner, error)
-	ReadPoolRunnerSettlementByRequest(ctx context.Context, arg ledgerdb.ReadPoolRunnerSettlementByRequestParams) (ledgerdb.ReadPoolRunnerSettlementByRequestRow, error)
 	ReadPoolSlotIdentity(ctx context.Context, leaseID string) (int64, error)
 	ReadRolloutControllerPhase(ctx context.Context, id string) (string, error)
 	ReadRolloutInState(ctx context.Context, state string) (ledgerdb.Rollout, error)
@@ -690,7 +694,6 @@ type WriteOps interface {
 	CorrectProvisionalLease(ctx context.Context, arg ledgerdb.CorrectProvisionalLeaseParams) error
 	DecideEnrollment(ctx context.Context, arg ledgerdb.DecideEnrollmentParams) error
 	DecommissionNode(ctx context.Context, arg ledgerdb.DecommissionNodeParams) error
-	DeleteAcknowledgedCompletion(ctx context.Context, arg ledgerdb.DeleteAcknowledgedCompletionParams) error
 	DeleteBarrierRun(ctx context.Context, node string) error
 	DeleteCacheBlock(ctx context.Context, arg ledgerdb.DeleteCacheBlockParams) error
 	DeleteComputeBarrier(ctx context.Context) error
@@ -699,7 +702,7 @@ type WriteOps interface {
 	DeleteMovedScaleSet(ctx context.Context, arg ledgerdb.DeleteMovedScaleSetParams) error
 	DeletePoolRunner(ctx context.Context, leaseID string) error
 	DeleteReservedRetirement(ctx context.Context, arg ledgerdb.DeleteReservedRetirementParams) (sql.Result, error)
-	DeleteRetiredCompletion(ctx context.Context, arg ledgerdb.DeleteRetiredCompletionParams) error
+	DeleteSettledCompletion(ctx context.Context, arg ledgerdb.DeleteSettledCompletionParams) error
 	DeleteScaleSet(ctx context.Context, arg ledgerdb.DeleteScaleSetParams) error
 	ExpireLease(ctx context.Context, arg ledgerdb.ExpireLeaseParams) error
 	FenceQuarantinedLease(ctx context.Context, arg ledgerdb.FenceQuarantinedLeaseParams) error

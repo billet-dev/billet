@@ -89,7 +89,7 @@ func newHandoffFixture(t *testing.T, opts ...Option) *handoffFixture {
 	f := &handoffFixture{db: openState(t), session: &fakeSession{}, log: &drainLog{},
 		hurry: make(chan struct{}), held: make(chan struct{}, 1)}
 
-	a, err := alloc.New(f.db, alloc.Limits{MaxVCPU: 8, MaxMemory: 64 * config.GiB}, tiers,
+	a, err := alloc.New(f.db, alloc.Limits{MaxVCPU: 16, MaxMemory: 64 * config.GiB}, tiers,
 		alloc.WithLeaseTTL(outlivesTheDrain))
 	if err != nil {
 		t.Fatalf("alloc.New: %v", err)
@@ -140,14 +140,10 @@ func newHandoffFixture(t *testing.T, opts ...Option) *handoffFixture {
 }
 
 // owe gives the listener a destroy it owes for a job GitHub already concluded.
-func (f *handoffFixture) owe(id int64) {
-	f.l.mu.Lock()
-	defer f.l.mu.Unlock()
+func (f *handoffFixture) owe(t *testing.T, id int64) {
+	t.Helper()
 
-	if f.l.cleanup == nil {
-		f.l.cleanup = map[int64]*pendingCleanup{}
-	}
-	f.l.cleanup[id] = &pendingCleanup{job: dispatch.Job{RequestID: id}, at: time.Now().Add(time.Hour)}
+	owesDestroy(t, f.l, f.a, f.l.tier, id, time.Now().Add(time.Hour))
 }
 
 // A STOP WHILE THE DEPLOYMENT ADMITS WORK IS A RESTART, AND IT DOES NOT WAIT FOR
@@ -191,7 +187,7 @@ func handsOverWithoutWaiting(t *testing.T, closeErr error, wantSession string) {
 	run := f.start(ctx, t, cancel)
 
 	waitUntil(deadline, t, "the job to be running", func() bool { return f.l.Running() == 1 })
-	f.owe(22)
+	f.owe(t, 22)
 
 	// A POLL HELD OPEN while the escrow is staged, so the loop cannot hand that
 	// escrow back as surplus before the stop: what this test sees released is the
@@ -429,7 +425,7 @@ func TestAHandoffFencedBeforeItsTeardownClosesNothing(t *testing.T) {
 	run := f.start(ctx, t, cancel)
 
 	waitUntil(deadline, t, "the job to be running", func() bool { return f.l.Running() == 1 })
-	f.owe(22)
+	f.owe(t, 22)
 
 	cancel()
 	awaitRun(deadline, t, run)
@@ -446,15 +442,19 @@ func TestAHandoffFencedBeforeItsTeardownClosesNothing(t *testing.T) {
 // oweRecorded gives the listener a destroy it owes for a completion the ledger
 // holds: one carrying GitHub's result, on a listener whose completion store was
 // set before it started.
-func (f *handoffFixture) oweRecorded(id int64) {
+func (f *handoffFixture) oweRecorded(t *testing.T, id int64) {
+	t.Helper()
+
+	f.owe(t, id)
+	if _, err := f.db.PutPendingCompletion(t.Context(), state.PendingCompletion{Tier: f.l.tier,
+		RequestID: id, Result: "succeeded", MessageID: 7, LeaseID: string(workNumbered(f.l, id)),
+		Outcome: "done"}); err != nil {
+		t.Fatalf("PutPendingCompletion: %v", err)
+	}
+
 	f.l.mu.Lock()
 	defer f.l.mu.Unlock()
-
-	if f.l.cleanup == nil {
-		f.l.cleanup = map[int64]*pendingCleanup{}
-	}
-	f.l.cleanup[id] = &pendingCleanup{job: dispatch.Job{RequestID: id, Result: "succeeded", CompletionID: 7},
-		at: time.Now().Add(time.Hour)}
+	underNumber(f.l, id).job = dispatch.Job{RequestID: id, Result: "succeeded", CompletionID: 7}
 }
 
 // A HANDOFF LEAVES A RECORDED COMPLETION'S DESTROY TO THE NEXT PROCESS, which
@@ -475,8 +475,8 @@ func TestAHandoffLeavesARecordedCompletionsDestroyToTheNextProcess(t *testing.T)
 	run := f.start(ctx, t, cancel)
 
 	waitUntil(deadline, t, "the job to be running", func() bool { return f.l.Running() == 1 })
-	f.oweRecorded(33)
-	f.owe(22)
+	f.oweRecorded(t, 33)
+	f.owe(t, 22)
 
 	cancel()
 	awaitRun(deadline, t, run)
@@ -534,7 +534,7 @@ func TestTheNextProcessDestroysWhatAHandoffLeft(t *testing.T) {
 		t.Fatalf("complete job 11: %v", err)
 	}
 	p.l.mu.Lock()
-	owed := p.l.cleanup[11]
+	owed := underNumber(p.l, 11)
 	p.l.mu.Unlock()
 	if owed == nil || owed.job.Result == "" {
 		t.Fatalf("the failed destroy left no obligation carrying the result: %+v", owed)
@@ -587,7 +587,7 @@ func TestASealedStopStillDestroysARecordedCompletion(t *testing.T) {
 	run := f.start(ctx, t, cancel)
 
 	waitUntil(deadline, t, "the job to be running", func() bool { return f.l.Running() == 1 })
-	f.oweRecorded(33)
+	f.oweRecorded(t, 33)
 	if _, err := f.db.Seal(t.Context(), state.SealRequest{
 		Provenance: state.ProvenanceOperator, Reason: "leaving", Actor: "ops",
 	}); err != nil {

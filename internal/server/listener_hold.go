@@ -36,15 +36,6 @@ func (l *Listener) holdCompletion(ctx context.Context, job dispatch.Job, lease *
 		return false
 	}
 
-	// ONLY A PROMISE: no VM was started to look at.
-	l.mu.Lock()
-	_, promised := l.acquiring[job.RequestID]
-	l.mu.Unlock()
-
-	if promised {
-		return false
-	}
-
 	// A ROW ALREADY THERE STANDS WHATEVER THIS TIER SAYS NOW, opened by an earlier process or
 	// under an earlier setting, and only a new one reads the setting.
 	var (
@@ -138,9 +129,9 @@ func (l *Listener) retirementHeld(ctx context.Context, member alloc.PoolRunner) 
 	l.mu.Lock()
 	defer l.mu.Unlock()
 
-	entry, owed := l.cleanup[member.LaunchRequestID]
+	entry := l.work(workID(member.LeaseID))
 
-	return owed && !entry.releaseOnly && !entry.retireOnly
+	return entry != nil && !entry.releaseOnly && !entry.retireOnly
 }
 
 // parkHeld keeps a held completion's entry for the cleanup clock to look at again, with no
@@ -149,27 +140,19 @@ func (l *Listener) retirementHeld(ctx context.Context, member alloc.PoolRunner) 
 func (l *Listener) parkHeld(ctx context.Context, job dispatch.Job, lease *alloc.Lease, hold alloc.LeaseHold) {
 	l.mu.Lock()
 
-	if l.cleanup == nil {
-		l.cleanup = make(map[int64]*pendingCleanup)
-	}
-
-	entry, ok := l.cleanup[job.RequestID]
-	if !ok {
+	id := workID(lease.ID)
+	entry := l.work(id)
+	if entry == nil {
 		entry = &pendingCleanup{}
-		l.cleanup[job.RequestID] = entry
+		l.keepWork(id, entry)
 	}
 
-	// A LATER DELIVERY OWNS THE OBLIGATION: a pass that began before it arrived must not put this one
-	// back, or settling it later retires the wrong delivery.
-	if entry.job.CompletionID <= job.CompletionID {
-		entry.job = job
-	}
-
+	entry.take(job)
 	entry.held = true
 	entry.wait, entry.at = 0, time.Time{}
 	// A COMPLETION PARKED FOR THE CLEANUP LOOP WAS WITHDRAWN AS IT WAS PARKED, and this is the same
 	// flag: the destroy that follows the hold then withdraws nothing again.
-	withdrawn := entry.deregistered && entry.job.CompletionID == job.CompletionID
+	withdrawn := entry.deregistered
 	l.mu.Unlock()
 
 	if withdrawn {
@@ -208,7 +191,7 @@ func (l *Listener) restoreHolds(ctx context.Context, completions []state.Pending
 
 	for i := range completions {
 		completion := &completions[i]
-		if completion.Retired || completion.LeaseID == "" {
+		if completion.Retired {
 			continue
 		}
 
@@ -218,7 +201,7 @@ func (l *Listener) restoreHolds(ctx context.Context, completions []state.Pending
 		}
 
 		l.mu.Lock()
-		if entry := l.cleanup[completion.RequestID]; entry != nil {
+		if entry := l.work(workID(completion.LeaseID)); entry != nil {
 			entry.held = true
 		}
 		l.mu.Unlock()
@@ -227,11 +210,11 @@ func (l *Listener) restoreHolds(ctx context.Context, completions []state.Pending
 
 // notHeld says this completion's destroy is no longer waiting for a hold, so a shutdown owes it as it
 // owes any other.
-func (l *Listener) notHeld(requestID int64) {
+func (l *Listener) notHeld(id workID) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 
-	if entry := l.cleanup[requestID]; entry != nil {
+	if entry := l.work(id); entry != nil {
 		entry.held = false
 	}
 }

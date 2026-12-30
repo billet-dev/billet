@@ -1083,8 +1083,10 @@ func TestEveryCapacitySumCountsWorkspaceComputes(t *testing.T) {
 
 	// THE EXCEPTIONS, and why: a target's share is a ceiling for the tiers of one target,
 	// and a workspace belongs to no target; and the trims of old scheduler ids ask whether
-	// an open lease names an ID, which no workspace's compute has.
-	exempt := map[string]bool{"UsageByTier": true, "TrimJobIdentities": true, "TrimPoolSlotIdentities": true}
+	// an open lease names an ID, which no workspace's compute has, as the runner of an ended lease asks
+	// of that one lease.
+	exempt := map[string]bool{"UsageByTier": true, "TrimJobIdentities": true, "TrimPoolSlotIdentities": true,
+		"ReadEndedPoolRunnerByRequest": true}
 
 	for _, file := range files {
 		data, err := os.ReadFile(file)

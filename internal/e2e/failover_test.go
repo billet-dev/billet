@@ -347,7 +347,7 @@ func TestASupersededProcessFollowsTheControllerThatReplacedTheOneItKnew(t *testi
 			runScheduler(t, replaced)
 
 			// GITHUB SAYS IT IS DONE, and billet has handled that once it acknowledges.
-			done := fakeactions.JobJSON("JobCompleted", requestID, "push", testTier)
+			done := finishedJSON(t, ledger, requestID, testTier)
 			done["result"] = "Succeeded"
 			p.queue(fakeactions.StatisticsJSON(0, 0), done)
 
@@ -355,21 +355,19 @@ func TestASupersededProcessFollowsTheControllerThatReplacedTheOneItKnew(t *testi
 				return slices.Contains(p.ackedIDs(), 3)
 			})
 
-			// ON A SECOND MACHINE NOTHING THAT CAN REACH THE GUEST WAS ASKED, so it runs and
-			// its lease stays held until it ends. ON THE SAME ONE the current process holds
-			// the guest too, and may have removed it, which is the job finishing.
-			if !tc.sameMachine {
-				if _, found, err := holderProvider.Find(t.Context(), inst.Name); err != nil || !found {
-					t.Fatalf("the completion removed an instance only the superseded process has: found=%v err=%v", found, err)
-				}
+			// ONLY THE PROCESS THAT HOLDS THE LEASE MAY BE ASKED, and it takes no commands, so the
+			// guest runs and its lease stays held until it ends, on the same machine too, where the
+			// current process sees the guest and holds nothing of it.
+			if _, found, err := holderProvider.Find(t.Context(), inst.Name); err != nil || !found {
+				t.Fatalf("the completion removed an instance the superseded process holds: found=%v err=%v", found, err)
+			}
 
-				if _, err := ledger.Lease(t.Context(), leaseID); err != nil {
-					t.Fatalf("the lease was released under a running job: %v", err)
-				}
+			if _, err := ledger.Lease(t.Context(), leaseID); err != nil {
+				t.Fatalf("the lease was released under a running job: %v", err)
+			}
 
-				if _, err := holderProvider.Destroy(t.Context(), inst.ID); err != nil {
-					t.Fatalf("end the job: %v", err)
-				}
+			if _, err := holderProvider.Destroy(t.Context(), inst.ID); err != nil {
+				t.Fatalf("end the job: %v", err)
 			}
 
 			waitUntil(t, "the holder to settle the lease", func() bool {

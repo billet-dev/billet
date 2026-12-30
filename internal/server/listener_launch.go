@@ -90,7 +90,7 @@ func (l *Listener) assignResolved(ctx context.Context, entry resolvedJob, counte
 	// block every message behind it. Doing better needs the assignment held locally
 	// until the obligation clears, which needs a launch identity rather than a request
 	// id. Tracked separately.
-	if _, ok := l.cleanup[job.RequestID]; ok {
+	if l.owedUnder(job.RequestID) != nil {
 		l.log.Error("cannot start an assigned job while its previous run's compute is still "+
 			"waiting to be destroyed; billet is not launching it and GitHub will reassign it "+
 			"after its pickup deadline",
@@ -387,15 +387,11 @@ func (l *Listener) launchSettled(ctx context.Context, lease *alloc.Lease, job di
 	delete(l.runningJobs, job.RequestID)
 
 	if !releaseSettled(relErr) {
-		if l.cleanup == nil {
-			l.cleanup = make(map[int64]*pendingCleanup)
-		}
-
-		if _, pending := l.cleanup[job.RequestID]; !pending {
-			l.cleanup[job.RequestID] = &pendingCleanup{
+		if id := workID(lease.ID); l.work(id) == nil {
+			l.keepWork(id, &pendingCleanup{
 				job: job, lease: lease, outcome: alloc.PhaseFailed, releaseOnly: true,
 				failureReason: why.reason, withdrawn: why.withdrawn, registeredNone: true,
-			}
+			})
 		}
 	}
 
@@ -560,24 +556,15 @@ func (l *Listener) parkFailedLaunch(job dispatch.Job, lease *alloc.Lease, withdr
 	defer l.mu.Unlock()
 
 	// NOT OVER A NEWER LEASE OF THE REQUEST: the ledger gives a request a second one only once
-	// the first is over, so there is nothing left to ask, and the question would take the
-	// newer job's completion for its own.
+	// the first is over, so there is nothing left to ask.
 	if _, held := l.running[job.RequestID]; held && !l.runsLocked(job.RequestID, lease) {
 		return
 	}
-	// NOR OVER WHAT ANOTHER LEASE OF IT IS STILL OWED, a release that has not landed: the
-	// question would take its place, and nothing would ask for that release again.
-	if owed := l.cleanup[job.RequestID]; owed != nil && owed.lease != nil && owed.lease.ID != lease.ID {
-		return
-	}
 
-	if l.cleanup == nil {
-		l.cleanup = make(map[int64]*pendingCleanup)
-	}
-
-	entry, pending := l.cleanup[job.RequestID]
+	id := workID(lease.ID)
+	entry := l.work(id)
 	switch {
-	case !pending:
+	case entry == nil:
 		entry = &pendingCleanup{job: job}
 	case entry.retireOnly || entry.releaseOnly:
 		// AN ENTRY OF ITS OWN: an attempt still inside the old one deletes that one as it ends, and
@@ -585,9 +572,9 @@ func (l *Listener) parkFailedLaunch(job dispatch.Job, lease *alloc.Lease, withdr
 		own := *entry
 		entry = &own
 	}
-	l.cleanup[job.RequestID] = entry
+	l.keepWork(id, entry)
 	// ONE MADE FOR A LEASE THAT WAS LOST names no job, and what it knew came before this answer.
-	if entry.job.Result == "" && entry.job.JobID == "" {
+	if !delivered(entry.job) && entry.job.JobID == "" {
 		entry.job = job
 	}
 	entry.lease = lease
@@ -598,19 +585,19 @@ func (l *Listener) parkFailedLaunch(job dispatch.Job, lease *alloc.Lease, withdr
 }
 
 // retryFailedLaunch asks again what a failed launch registered.
-func (l *Listener) retryFailedLaunch(ctx context.Context, entry *pendingCleanup, requestID int64) {
+func (l *Listener) retryFailedLaunch(ctx context.Context, id workID, entry *pendingCleanup) {
 	l.mu.Lock()
 	job, lease := entry.job, entry.lease
 	l.mu.Unlock()
 
 	registered, err := l.settleFailedLaunch(ctx, lease)
 	if err != nil {
-		l.failedLaunchUnread(entry, requestID, err)
+		l.failedLaunchUnread(entry, job.RequestID, err)
 
 		return
 	}
 	if !registered {
-		l.releaseUnstarted(ctx, entry, job, lease)
+		l.releaseUnstarted(ctx, id, entry, job, lease)
 
 		return
 	}
@@ -619,8 +606,8 @@ func (l *Listener) retryFailedLaunch(ctx context.Context, entry *pendingCleanup,
 	defer l.mu.Unlock()
 
 	// A COMPLETION THAT ARRIVED MEANWHILE KEEPS THE ENTRY, and is settled by its own path.
-	if l.cleanup[requestID] == entry && entry.job.Result == "" {
-		delete(l.cleanup, requestID)
+	if l.work(id) == entry && !delivered(entry.job) {
+		l.dropWork(id)
 	}
 }
 
@@ -635,7 +622,9 @@ func (l *Listener) failedLaunchUnread(entry *pendingCleanup, requestID int64, er
 }
 
 // releaseUnstarted gives back the room of a failed launch that registered no runner.
-func (l *Listener) releaseUnstarted(ctx context.Context, entry *pendingCleanup, job dispatch.Job, lease *alloc.Lease) {
+func (l *Listener) releaseUnstarted(ctx context.Context, id workID, entry *pendingCleanup, job dispatch.Job,
+	lease *alloc.Lease,
+) {
 	// THE JOB IT WAS BOUGHT FOR, ON ITS ROW, as launchSettled records it.
 	if job.JobID != "" {
 		l.recordJobIdentity(ctx, lease.ID, job, job.RunID)
@@ -644,7 +633,7 @@ func (l *Listener) releaseUnstarted(ctx context.Context, entry *pendingCleanup, 
 	l.mu.Lock()
 	entry.launchUnsettled, entry.releaseOnly, entry.registeredNone = false, true, true
 	entry.outcome, entry.failureReason = alloc.PhaseFailed, alloc.LaunchFailedReason
-	l.forgetBacking(job.RequestID)
+	l.forgetBacking(id, job.RequestID)
 	l.mu.Unlock()
 	// ONCE IT HAS LEFT `running`, as in launchSettled.
 	l.forgetRetired(lease.ID)
@@ -652,8 +641,8 @@ func (l *Listener) releaseUnstarted(ctx context.Context, entry *pendingCleanup, 
 	l.log.Info("a failed launch registered no runner; handing its capacity back",
 		"tier", l.tier, "request", job.RequestID, "lease", lease.ID)
 
-	if handled, settled := l.releaseParked(ctx, job.RequestID); handled && settled {
-		l.settledRelease(ctx, entry)
+	if handled, settled := l.releaseParked(ctx, id); handled && settled {
+		l.settledRelease(ctx, id, entry)
 	}
 }
 
@@ -661,37 +650,19 @@ func (l *Listener) releaseUnstarted(ctx context.Context, entry *pendingCleanup, 
 // reports whether this attempt is over. False leaves the completion to complete, with the
 // lease as the ledger has it: the parked copy is from before the launch, so it names no
 // node, and a destroy bound to none takes an absent node's silence for the machine's end.
-func (l *Listener) completesFailedLaunch(ctx context.Context, job dispatch.Job) bool {
+func (l *Listener) completesFailedLaunch(ctx context.Context, id workID, job dispatch.Job) bool {
 	l.mu.Lock()
-	entry := l.cleanup[job.RequestID]
-	if entry == nil || !entry.launchUnsettled || job.Result == "" {
+	entry := l.work(id)
+	if entry == nil || !entry.launchUnsettled || !delivered(job) {
 		l.mu.Unlock()
 
 		return false
 	}
-	// A LATER DELIVERY OWNS THE OBLIGATION, and the ledger refuses to settle this one. The next
-	// attempt takes that one up.
-	if entry.job.CompletionID > job.CompletionID {
-		l.mu.Unlock()
-
-		return true
-	}
-	entry.job = job
+	entry.take(job)
 	parked := entry.lease
 	l.mu.Unlock()
 
 	member, lease, err := l.failedLaunchRecord(ctx, parked.ID)
-	if err == nil && member != nil && lease != nil && cancelledUnstarted(job) &&
-		failedLaunchOutcome(*member) == alloc.PhaseFailed {
-		// NO JOB WAS EVER GIVEN TO IT: the job it was bought for was cancelled. It is retired as a
-		// question's answer is, since its node has said nothing runs and would not know it.
-		if _, err = l.settleFailedLaunch(ctx, parked); err == nil {
-			member, lease, err = l.failedLaunchRecord(ctx, parked.ID)
-		}
-		if err == nil && member != nil && lease != nil && member.Status != alloc.PoolRunnerBusy {
-			err = errRetirementUnfinished
-		}
-	}
 	if err != nil {
 		l.failedLaunchUnread(entry, job.RequestID, err)
 
@@ -701,7 +672,7 @@ func (l *Listener) completesFailedLaunch(ctx context.Context, job dispatch.Job) 
 	// NOTHING REGISTERED, OR THE LEASE IS OVER: there is no machine to ask for, and a destroy by
 	// the request could reach one bought for it since.
 	if member == nil || lease == nil {
-		l.releaseUnstarted(ctx, entry, job, parked)
+		l.releaseUnstarted(ctx, id, entry, job, parked)
 
 		return true
 	}
@@ -768,7 +739,7 @@ func (l *Listener) leaseFor(requestID int64) *alloc.Lease {
 		return p.lease
 	}
 
-	if entry, ok := l.cleanup[requestID]; ok {
+	if entry := l.owedUnder(requestID); entry != nil {
 		return entry.lease
 	}
 

@@ -13,7 +13,46 @@ import (
 )
 
 // newestMigration is the version rewindNewest takes back off a ledger.
-const newestMigration = 190
+const newestMigration = 191
+
+// undoCompletionByLease is what migration 191 changed, taken back with its record: the table as it
+// was at 190, keyed by the request alone.
+var undoCompletionByLease = []string{
+	`CREATE TABLE pending_completions_at_190 (
+		tier TEXT NOT NULL CHECK (length(trim(tier)) > 0),
+		request_id INTEGER NOT NULL CHECK (request_id != 0),
+		run_id INTEGER NOT NULL DEFAULT 0 CHECK (run_id >= 0),
+		result TEXT NOT NULL CHECK (length(trim(result)) > 0),
+		lease_id TEXT NOT NULL DEFAULT '',
+		lease_epoch INTEGER NOT NULL DEFAULT 0 CHECK (lease_epoch >= 0),
+		outcome TEXT NOT NULL DEFAULT '' CHECK (outcome IN ('','done','failed')),
+		release_only INTEGER NOT NULL DEFAULT 0 CHECK (release_only IN (0,1)),
+		lease_node TEXT NOT NULL DEFAULT '',
+		message_id INTEGER NOT NULL DEFAULT 0 CHECK (message_id >= 0),
+		retired INTEGER NOT NULL DEFAULT 0 CHECK (retired IN (0,1)),
+		acknowledged INTEGER NOT NULL DEFAULT 0 CHECK (acknowledged IN (0,1)),
+		job_id TEXT NOT NULL DEFAULT '',
+		job_owner TEXT NOT NULL DEFAULT '',
+		job_repository TEXT NOT NULL DEFAULT '',
+		job_workflow_ref TEXT NOT NULL DEFAULT '',
+		job_event TEXT NOT NULL DEFAULT '',
+		job_runner_assigned_at TEXT NOT NULL DEFAULT '',
+		job_finished_at TEXT NOT NULL DEFAULT '',
+		PRIMARY KEY (tier, request_id)
+	)`,
+	`INSERT INTO pending_completions_at_190
+		(tier, request_id, run_id, result, lease_id, lease_epoch, outcome, release_only, lease_node,
+		 message_id, retired, acknowledged, job_id, job_owner, job_repository, job_workflow_ref,
+		 job_event, job_runner_assigned_at, job_finished_at)
+	 SELECT tier, request_id, run_id, result, lease_id, lease_epoch, outcome, release_only, lease_node,
+		 message_id, retired, acknowledged, job_id, job_owner, job_repository, job_workflow_ref,
+		 job_event, job_runner_assigned_at, job_finished_at
+	   FROM pending_completions`,
+	`DROP TABLE pending_completions`,
+	`ALTER TABLE pending_completions_at_190 RENAME TO pending_completions`,
+	`CREATE INDEX pending_completions_lease_idx ON pending_completions(lease_id)`,
+	`DELETE FROM schema_migrations WHERE version = 191`,
+}
 
 // undoLeaseRunnerEnd is what migration 190 added, taken back with its record.
 var undoLeaseRunnerEnd = []string{
@@ -883,7 +922,7 @@ func rewindNewest(t *testing.T, db *DB) {
 	}
 
 	if err := db.Tx(t.Context(), func(tx *sql.Tx) error {
-		for _, stmt := range undoLeaseRunnerEnd {
+		for _, stmt := range undoCompletionByLease {
 			if _, err := tx.ExecContext(t.Context(), stmt); err != nil {
 				return fmt.Errorf("%s: %w", stmt, err)
 			}
@@ -910,7 +949,7 @@ func ledgerAt78(t *testing.T) string {
 	rewindNewest(t, db)
 
 	if err := db.Tx(t.Context(), func(tx *sql.Tx) error {
-		for _, stmt := range append(slices.Concat(undoRunnerGoldenHosts, undoJobHistoryRetention, undoHomeKeySettledBy, undoGoldenPasskeys, undoKeepAliveRefusals, undoIdleMissed, undoJobGitHubStartedAt, undoWorkspaceRootDiscards, undoLeaseProvedCustodyHash, undoGoldenRootReservations, undoLeaseScaleSet, undoGoldenFamilyOwed, undoKeptAssignmentEnds, undoGoldenStoreListings, undoHomeRemovalGuard, undoLeaseLaunch, undoIdleStop, undoGoldenDiskBytes, undoWorkspaceReservationsUnchecked, undoWorkspaceVolumeReserved, undoWorkspaceVolumeBytes, undoHomeRemovalEvents, undoHomeRemovalTarget, undoContextBlobAttempt, undoGoldenChrome, undoKeepAliveRunsApplication, undoBrowserStrictEgress, undoJobRunWindows, undoNodeEgress, undoBrowserSessionContextRuns, undoWebPush, undoJobGuestMemory, undoBrowserSessionEgress, undoPullRequestComments, undoJobScopeIDs, undoBrowserSessionHosts, undoHomeRemovals, undoWorkspaceConversations, undoScheduleMaxSuspended, undoScheduleRunStartCommit, undoPoolJoinTokenRelease, undoScheduleCredentials, undoJobRepositoryIDs, undoWorkspaceEgressClosed, undoJobSeriesRetention, undoGoldenSizes, undoWorkspaceSuspendRefusal, undoGoldenDisk, undoWorkspaceStartWaiting, undoGoldenBuildOutputs, undoNodeCordon, undoWorkspaceRecovered, undoNodeGuestDisks, undoScheduleAttribution, undoWorkspaceSuspendHolders, undoNodeGuestContract, undoGoldenRequests, undoGoldenRebuilds, undoAlertOutboxReaderIndexes, undoWorkspaceTaskRequests, undoGoldenBarrierRevision, undoBrowserAllowedHosts, undoNodeGuestImages, undoScheduleRunPublish, undoApplicationAudit, undoBrowserKeepAlive, undoScheduleRunAgentRestarts, undoWorkspaceHomePersistRefusal, undoApplicationEvents, undoNodeOwnAddress, undoGoldenComponents, undoWorkspaceSchedules, undoWorkspaceShares, undoApplicationEmbedOrigins, undoGoldenApplication, undoGoldenNetwork, undoWorkspaceHomeUnsettled, undoWorkspaceComputeHomes, undoNodeUpgradeClaims, undoEFSHomeProbes, undoWorkspaceConversation, undoKeptAssignments, undoWorkspaceForks, undoWorkspaceClone, undoBrowserLiveViews, undoEFSHomes, undoWorkspaceRemovalGuard, undoBrowserContexts, undoBrowserSessions, undoWorkspaceSecretsRefusal, undoWorkspaceSecretSources, undoApplications, undoWorkspaceTokenRefusal, undoWorkspaceDestroyProofs, undoWorkspaceSecrets, undoWorkspaceSuspends, undoEdgeGitHubLinks, undoEdgeTokens, undoWorkspaceNetwork, undoSealing, undoNodeMemoryGuard, undoWorkspaceOwnerIDs, undoEdgeSessions, undoWorkspaces, undoStrandedRecoveries, undoJobStranded, undoJobDestinationOpenings, undoNodeCacheStores, undoJobHistoryNode, undoPoolClearance),
+		for _, stmt := range append(slices.Concat(undoLeaseRunnerEnd, undoRunnerGoldenHosts, undoJobHistoryRetention, undoHomeKeySettledBy, undoGoldenPasskeys, undoKeepAliveRefusals, undoIdleMissed, undoJobGitHubStartedAt, undoWorkspaceRootDiscards, undoLeaseProvedCustodyHash, undoGoldenRootReservations, undoLeaseScaleSet, undoGoldenFamilyOwed, undoKeptAssignmentEnds, undoGoldenStoreListings, undoHomeRemovalGuard, undoLeaseLaunch, undoIdleStop, undoGoldenDiskBytes, undoWorkspaceReservationsUnchecked, undoWorkspaceVolumeReserved, undoWorkspaceVolumeBytes, undoHomeRemovalEvents, undoHomeRemovalTarget, undoContextBlobAttempt, undoGoldenChrome, undoKeepAliveRunsApplication, undoBrowserStrictEgress, undoJobRunWindows, undoNodeEgress, undoBrowserSessionContextRuns, undoWebPush, undoJobGuestMemory, undoBrowserSessionEgress, undoPullRequestComments, undoJobScopeIDs, undoBrowserSessionHosts, undoHomeRemovals, undoWorkspaceConversations, undoScheduleMaxSuspended, undoScheduleRunStartCommit, undoPoolJoinTokenRelease, undoScheduleCredentials, undoJobRepositoryIDs, undoWorkspaceEgressClosed, undoJobSeriesRetention, undoGoldenSizes, undoWorkspaceSuspendRefusal, undoGoldenDisk, undoWorkspaceStartWaiting, undoGoldenBuildOutputs, undoNodeCordon, undoWorkspaceRecovered, undoNodeGuestDisks, undoScheduleAttribution, undoWorkspaceSuspendHolders, undoNodeGuestContract, undoGoldenRequests, undoGoldenRebuilds, undoAlertOutboxReaderIndexes, undoWorkspaceTaskRequests, undoGoldenBarrierRevision, undoBrowserAllowedHosts, undoNodeGuestImages, undoScheduleRunPublish, undoApplicationAudit, undoBrowserKeepAlive, undoScheduleRunAgentRestarts, undoWorkspaceHomePersistRefusal, undoApplicationEvents, undoNodeOwnAddress, undoGoldenComponents, undoWorkspaceSchedules, undoWorkspaceShares, undoApplicationEmbedOrigins, undoGoldenApplication, undoGoldenNetwork, undoWorkspaceHomeUnsettled, undoWorkspaceComputeHomes, undoNodeUpgradeClaims, undoEFSHomeProbes, undoWorkspaceConversation, undoKeptAssignments, undoWorkspaceForks, undoWorkspaceClone, undoBrowserLiveViews, undoEFSHomes, undoWorkspaceRemovalGuard, undoBrowserContexts, undoBrowserSessions, undoWorkspaceSecretsRefusal, undoWorkspaceSecretSources, undoApplications, undoWorkspaceTokenRefusal, undoWorkspaceDestroyProofs, undoWorkspaceSecrets, undoWorkspaceSuspends, undoEdgeGitHubLinks, undoEdgeTokens, undoWorkspaceNetwork, undoSealing, undoNodeMemoryGuard, undoWorkspaceOwnerIDs, undoEdgeSessions, undoWorkspaces, undoStrandedRecoveries, undoJobStranded, undoJobDestinationOpenings, undoNodeCacheStores, undoJobHistoryNode, undoPoolClearance),
 			`ALTER TABLE pool_orders DROP COLUMN release_contradicted`,
 			`ALTER TABLE pool_orders DROP COLUMN release_reason`,
 			`ALTER TABLE pool_orders DROP COLUMN release_requested_at`,

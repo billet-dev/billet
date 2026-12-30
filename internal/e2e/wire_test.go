@@ -51,7 +51,7 @@ func TestAJobRunsOnANodeAcrossTheWire(t *testing.T) {
 			s.awaitOneRunning(t)
 
 			s.plane.queue(fakeactions.StatisticsJSON(0, 0),
-				fakeactions.JobJSON("JobCompleted", 4001, "push", testTier))
+				finishedJSON(t, s.alloc, 4001, testTier))
 
 			// And the teardown crosses it too: a destroy is broadcast to the fleet, the
 			// node removes the container, and the capacity comes back.

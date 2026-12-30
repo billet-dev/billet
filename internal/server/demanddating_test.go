@@ -110,7 +110,7 @@ func TestADeliveryUndatesTheCountBeforeItIsHandled(t *testing.T) {
 			before = published()
 
 			return &Message{MessageID: 2, Statistics: one,
-				Completed: []dispatch.Job{{RequestID: 11, RunID: 101, Result: "succeeded"}},
+				Completed: []dispatch.Job{finishedOn(t, a, dispatch.Job{RequestID: 11, RunID: 101, Result: "succeeded"})},
 				Assigned:  []dispatch.Job{{RequestID: 12, RunID: 102}}}, nil
 		}
 

@@ -6,6 +6,7 @@ import (
 	"fmt"
 
 	"github.com/billet-dev/billet/internal/alloc"
+	"github.com/billet-dev/billet/internal/dispatch"
 	"github.com/billet-dev/billet/internal/state"
 )
 
@@ -73,9 +74,10 @@ func (l *Listener) forceDestroy(ctx context.Context) {
 	// is the only handle there is. Keying the whole operation on the in-memory map
 	// would make a force silently do nothing after exactly the restart that most
 	// often precedes one.
-	scope := make(map[int64]bool, len(targets))
+	scope := make(map[workID]bool, len(targets))
 	adopted := make([]state.ForceTarget, 0, len(targets))
 	unaddressable := make([]state.ForceTarget, 0)
+	underway := make([]state.ForceTarget, 0)
 
 	l.mu.Lock()
 
@@ -88,11 +90,19 @@ func (l *Listener) forceDestroy(ctx context.Context) {
 			continue
 		}
 
-		_, running := l.running[t.SchedulerRequest]
-		_, pending := l.cleanup[t.SchedulerRequest]
+		// THIS LEASE, not only its request, which another open lease can have.
+		id := workID(t.LeaseID)
+		held := l.running[t.SchedulerRequest]
+		entry := l.work(id)
+		if (held != nil && held.ID == t.LeaseID) || (entry != nil && entry.lease != nil) {
+			scope[id] = true
 
-		if running || pending {
-			scope[t.SchedulerRequest] = true
+			continue
+		}
+
+		// A COMPLETION IS DESTROYING IT.
+		if l.destroyUnderWay(id) {
+			underway = append(underway, *t)
 
 			continue
 		}
@@ -102,9 +112,15 @@ func (l *Listener) forceDestroy(ctx context.Context) {
 
 	l.mu.Unlock()
 
-	destroyed := map[int64]bool{}
+	// BY LEASE, since two of them can have one request.
+	destroyed := make(map[string]bool, len(targets))
 	if len(scope) > 0 {
-		destroyed = l.destroyAll(ctx, true, scope)
+		done := l.destroyAll(ctx, true, scope)
+		for i := range targets {
+			if id := workID(targets[i].LeaseID); scope[id] {
+				destroyed[string(id)] = done[id]
+			}
+		}
 	}
 
 	// SETTLED ONCE, AND TRACKED. Without this a target the adopted loop already
@@ -124,17 +140,22 @@ func (l *Listener) forceDestroy(ctx context.Context) {
 	for i := range adopted {
 		t := &adopted[i]
 
-		// STRAIGHT AT THE RUNNER, because there is nothing else to go through. The
-		// node is holding this guest on its own; Destroy is required to be
-		// idempotent, so asking about compute that has already gone costs a no-op.
-		if err := l.runner.Destroy(ctx, t.SchedulerRequest); err != nil {
+		// STRAIGHT AT THE NODE, because there is nothing else to go through: it is holding this
+		// guest on its own. Destroy is required to be idempotent, so asking about compute that
+		// has already gone costs a no-op.
+		if err := l.destroyTarget(ctx, t); err != nil {
 			settle(t, state.ForceTargetFailed,
 				fmt.Sprintf("destroying adopted compute failed: %v", err))
 
 			continue
 		}
 
-		destroyed[t.SchedulerRequest] = true
+		destroyed[t.LeaseID] = true
+	}
+
+	for i := range underway {
+		settle(&underway[i], state.ForceTargetFailed,
+			"a finished job's destroy for this lease's request is under way; ask again once it has ended")
 	}
 
 	for i := range unaddressable {
@@ -156,7 +177,14 @@ func (l *Listener) forceDestroy(ctx context.Context) {
 			continue
 		}
 
-		if !destroyed[t.SchedulerRequest] {
+		if !destroyed[t.LeaseID] {
+			// OVER MEANWHILE, and settled as its own completion's would be (settleOver).
+			if _, isOpen, err := l.openLease(ctx, t.LeaseID); err == nil && !isOpen {
+				settle(t, state.ForceTargetDestroyed, "")
+
+				continue
+			}
+
 			// NOT PROOF THE CONTAINER SURVIVED, and nothing is released on it. The
 			// lease stays charged and the row says `failed`, which is what an
 			// operator reads when a force reports it did not finish.
@@ -164,7 +192,7 @@ func (l *Listener) forceDestroy(ctx context.Context) {
 				"teardown is not evidence the compute is gone"
 
 			l.mu.Lock()
-			if entry := l.cleanup[t.SchedulerRequest]; entry != nil && entry.inCustody {
+			if entry := l.work(workID(t.LeaseID)); entry != nil && entry.inCustody {
 				detail = forceHeldDetail
 			}
 			l.mu.Unlock()
@@ -190,15 +218,38 @@ func (l *Listener) forceDestroy(ctx context.Context) {
 			// have until the next heartbeat happened to get ErrLeaseNotFound and
 			// drop it, which is an overcommit window that exists only because
 			// nobody removed a map entry.
-			l.mu.Lock()
-			delete(l.running, t.SchedulerRequest)
-			delete(l.runningJobs, t.SchedulerRequest)
-			delete(l.cleanup, t.SchedulerRequest)
-			l.mu.Unlock()
+			//
+			// ONLY WHERE IT IS THIS LEASE'S: another with the request goes on.
+			if id := workID(t.LeaseID); scope[id] {
+				l.mu.Lock()
+				l.stopHolding(id, t.SchedulerRequest)
+				l.dropWork(id)
+				l.mu.Unlock()
+			}
 
 			settle(t, state.ForceTargetDestroyed, "")
 		}
 	}
+}
+
+// destroyTarget destroys the machine of a forced lease this listener does not hold.
+func (l *Listener) destroyTarget(ctx context.Context, t *state.ForceTarget) error {
+	lease, isOpen, err := l.openLease(ctx, t.LeaseID)
+	if err != nil {
+		return fmt.Errorf("server: read forced lease %s: %w", t.LeaseID, err)
+	}
+	if !isOpen {
+		// OVER SINCE IT WAS LISTED, so its node ends what is left of it.
+		return nil
+	}
+
+	err = l.endCompute(ctx, dispatch.Job{RequestID: t.SchedulerRequest}, lease, alloc.PhaseFailed,
+		dispatch.CacheAuthority{})
+	if errors.Is(err, errLeaseOver) {
+		return nil
+	}
+
+	return err
 }
 
 // forceHeldDetail is what an operator is told of a forced lease a node holds.

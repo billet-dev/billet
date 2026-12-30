@@ -464,22 +464,27 @@ func TestAReinstatedMemberWhoseJobNeverNamesItselfIsAskedAgain(t *testing.T) {
 	}
 }
 
-// A CANCELLATION THAT NAMES ITS RUNNER BY ID IS NOT RUNNER-LESS: only a
-// completion naming no runner at all is a job none took, so one naming an id
-// still settles its launch runner as before.
-func TestACancellationNamingOnlyARunnerIDStillSettles(t *testing.T) {
+// AN ID BILLET DOES NOT KNOW AS THE RUNNER'S is no runner's, so a completion with one and no name settles
+// nothing and withdraws nothing: the runner launched for its job may be running another.
+func TestACompletionWithAnIDNoRunnerHasSettlesNothing(t *testing.T) {
 	t.Parallel()
 
-	p := newRunnerlessPool(t, job11)
-	own := p.launchedFor11(t)
+	for _, result := range []string{"Canceled", "Succeeded"} {
+		p := newRunnerlessPool(t, job11)
+		own := p.launchedFor11(t)
 
-	canceled := job11
-	canceled.Result, canceled.RunnerID = "Canceled", 77
-	if err := p.l.handle(t.Context(), &Message{MessageID: 2, Completed: []dispatch.Job{canceled}}); err != nil {
-		t.Fatalf("the cancellation was refused: %v", err)
-	}
-	if !slices.Contains(p.results, recordedResult{own.LeaseID, "Canceled"}) || !slices.Contains(p.destroyed, 11) {
-		t.Errorf("recorded %v and destroyed %v; want the cancellation settled on its runner", p.results, p.destroyed)
+		completed := job11
+		completed.Result, completed.RunnerID = result, own.RunnerID+77
+		if err := p.l.handle(t.Context(), &Message{MessageID: 2, Completed: []dispatch.Job{completed}}); err != nil {
+			t.Fatalf("the completion was refused: %v", err)
+		}
+		if len(p.results) != 0 || len(p.destroyed) != 0 || len(p.registry.names) != 0 {
+			t.Errorf("%s: recorded %v, destroyed %v and removed %v, want nothing done", result, p.results,
+				p.destroyed, p.registry.names)
+		}
+		if _, err := p.a.Lease(t.Context(), own.LeaseID); err != nil {
+			t.Errorf("%s: the runner's lease reads %v, want it open", result, err)
+		}
 	}
 }
 

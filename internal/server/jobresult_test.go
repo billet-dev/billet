@@ -34,6 +34,7 @@ func TestHandlingACompletionRecordsWhatGitHubConcluded(t *testing.T) {
 
 	job := dispatch.Job{RequestID: 21, RunID: 210, Result: "failed"}
 	lease := holdRunning(t, l, a, tiers[0].Label, job.RequestID)
+	job.RunnerName = provider.InstanceName(lease.ID)
 
 	if err := l.handle(t.Context(), &Message{MessageID: 1, Completed: []dispatch.Job{job}}); err != nil {
 		t.Fatalf("handle: %v", err)
@@ -53,6 +54,7 @@ func TestHandlingASucceededCompletionRecordsThat(t *testing.T) {
 
 	job := dispatch.Job{RequestID: 22, RunID: 220, Result: "succeeded"}
 	lease := holdRunning(t, l, a, tiers[0].Label, job.RequestID)
+	job.RunnerName = provider.InstanceName(lease.ID)
 
 	if err := l.handle(t.Context(), &Message{MessageID: 1, Completed: []dispatch.Job{job}}); err != nil {
 		t.Fatalf("handle: %v", err)
@@ -92,6 +94,7 @@ func TestAFailureToRecordTheResultDoesNotStopTheListener(t *testing.T) {
 
 	job := dispatch.Job{RequestID: 23, RunID: 230, Result: "failed"}
 	lease := holdRunning(t, l, a, tiers[0].Label, job.RequestID)
+	job.RunnerName = provider.InstanceName(lease.ID)
 
 	commitments, err := l.resolveCommitments(t.Context())
 	if err != nil {
@@ -152,6 +155,7 @@ func TestAFailedJobOnAForgottenHostIsReported(t *testing.T) {
 
 	job := dispatch.Job{RequestID: 24, RunID: 240, Result: "failed"}
 	lease := holdRunning(t, l, a, tiers[0].Label, job.RequestID)
+	job.RunnerName = provider.InstanceName(lease.ID)
 
 	if err := a.Bind(t.Context(), lease.ID, lease.Epoch, "epyc-1"); err != nil {
 		t.Fatalf("Bind: %v", err)
@@ -229,11 +233,11 @@ func TestARedeliveredSettledCompletionDoesNotRecordAgainstAReplacementLease(t *t
 
 	const requestID = 77
 
-	delivery := &Message{MessageID: 5, Completed: []dispatch.Job{
-		{RequestID: requestID, RunID: 500, Result: "failed"},
-	}}
-
 	first := holdRunning(t, l, a, tiers[0].Label, requestID)
+
+	delivery := &Message{MessageID: 5, Completed: []dispatch.Job{
+		{RequestID: requestID, RunID: 500, Result: "failed", RunnerName: provider.InstanceName(first.ID)},
+	}}
 
 	// The completion settles and its tombstone is written, and only then does the
 	// acknowledgement fail — so handle returns the acknowledgement's error.
@@ -302,6 +306,7 @@ func TestARestoredCompletionRecordsTheResultItsCrashLost(t *testing.T) {
 
 	job := dispatch.Job{RequestID: 91, RunID: 910, Result: "failed", CompletionID: 6}
 	lease := holdRunning(t, original, a, tiers[0].Label, job.RequestID)
+	job.RunnerName = provider.InstanceName(lease.ID)
 
 	// The delivery is made durable. The crash lands here, before the second write.
 	if _, err := db.PutPendingCompletion(t.Context(), state.PendingCompletion{
@@ -405,6 +410,7 @@ func TestARetiredCompletionStillRecoversItsResult(t *testing.T) {
 
 	job := dispatch.Job{RequestID: 93, RunID: 930, Result: "failed", CompletionID: 8}
 	lease := holdRunning(t, original, a, tiers[0].Label, job.RequestID)
+	job.RunnerName = provider.InstanceName(lease.ID)
 
 	if _, err := db.PutPendingCompletion(t.Context(), state.PendingCompletion{
 		Tier: tiers[0].Label, RequestID: job.RequestID, RunID: job.RunID, Result: job.Result,
@@ -416,8 +422,7 @@ func TestARetiredCompletionStillRecoversItsResult(t *testing.T) {
 
 	// The result write failed, and teardown then settled and retired the row. It
 	// survives because the acknowledgement to GitHub never landed.
-	if err := db.RetirePendingCompletion(t.Context(), tiers[0].Label, job.RequestID,
-		job.CompletionID); err != nil {
+	if _, err := db.RetirePendingCompletion(t.Context(), tiers[0].Label, job.RequestID, lease.ID); err != nil {
 		t.Fatalf("RetirePendingCompletion: %v", err)
 	}
 
@@ -448,13 +453,10 @@ func TestARetiredCompletionStillRecoversItsResult(t *testing.T) {
 //
 // After a restart the escrow maps are empty, so a completion arriving for a
 // request this process never held resolves its lease from the runner's name
-// alone. This listener does not hold that lease — `pending_completions.lease_id`
-// is correctly empty for it, because teardown is not this process's to finish —
-// so recovery has nothing to restore from and `complete` is what has to record.
+// alone.
 //
-// DRIVEN THROUGH THE PRODUCER PATH. The other recovery tests insert the lease id
-// into the pending row by hand, which is exactly the state this case does NOT
-// produce; without this one they cover for the gap rather than testing it.
+// DRIVEN THROUGH THE PRODUCER PATH. The other recovery tests insert the pending
+// row by hand.
 func TestACompletionKnownOnlyByItsRunnerNameStillRecordsItsResult(t *testing.T) {
 	tiers := []config.Tier{tier("billet-4vcpu-a")}
 	a := newAllocator(t, alloc.Limits{MaxVCPU: 8, MaxMemory: 32 * config.GiB}, tiers)
@@ -478,20 +480,6 @@ func TestACompletionKnownOnlyByItsRunnerNameStillRecordsItsResult(t *testing.T) 
 	if err := restarted.handle(t.Context(), &Message{MessageID: 9,
 		Completed: []dispatch.Job{job}}); err != nil {
 		t.Fatalf("handle: %v", err)
-	}
-
-	// The producer really did leave the pending row without a lease — otherwise
-	// this is testing the ordinary path with extra steps.
-	pending, err := db.PendingCompletions(t.Context(), tiers[0].Label)
-	if err != nil {
-		t.Fatalf("PendingCompletions: %v", err)
-	}
-
-	for i := range pending {
-		if pending[i].RequestID == requestID && pending[i].LeaseID != "" {
-			t.Fatalf("the pending row carries lease %q, so the runner-name path was not taken",
-				pending[i].LeaseID)
-		}
 	}
 
 	if got, err := a.RecordedJobResult(t.Context(), lease.ID); err != nil {

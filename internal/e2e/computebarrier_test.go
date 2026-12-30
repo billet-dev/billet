@@ -228,7 +228,7 @@ func TestTheBarrierSeesRealComputeWhoseLeaseIsGone(t *testing.T) {
 			}
 
 			s.plane.queue(fakeactions.StatisticsJSON(0, 0),
-				fakeactions.JobJSON("JobCompleted", 4101, "push", testTier))
+				finishedJSON(t, s.alloc, 4101, testTier))
 
 			s.awaitGone(t)
 

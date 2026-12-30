@@ -82,6 +82,7 @@ func newCustodyFixture(t *testing.T) *custodyFixture {
 	f.a = a
 	f.l = f.listener()
 	f.lease = holdRunning(t, f.l, a, f.tier, f.job.RequestID)
+	f.job.RunnerName = provider.InstanceName(f.lease.ID)
 	if err := a.Bind(t.Context(), f.lease.ID, f.lease.Epoch, f.lease.TargetNode); err != nil {
 		t.Fatalf("Bind: %v", err)
 	}
@@ -265,7 +266,7 @@ func TestACompletionInCustodyDeliveredTwiceEndsOnlyItsOwnLease(t *testing.T) {
 // A STOP KEEPS IT TOO: the capacity stays the holder's and the completion the next process's.
 func TestAStopKeepsACompletionItsNodeHolds(t *testing.T) {
 	f := newCustodyFixture(t)
-	f.l.cleanup = map[int64]*pendingCleanup{f.job.RequestID: {job: f.job}}
+	keepAll(f.l, map[int64]*pendingCleanup{f.job.RequestID: {job: f.job}})
 
 	f.l.releaseAll(t.Context(), f.l.destroyAll(t.Context(), false, nil))
 	f.wantAsked(t, 1, "a stop sends the destroy the completion owes")
@@ -351,7 +352,7 @@ func TestAFailedDestroyIsRenewedHereOnlyWhereItsNodeDoesNot(t *testing.T) {
 			if here := f.l.running[f.job.RequestID] != nil; here != tc.here {
 				t.Fatalf("in %s this listener renews the lease: %v, want %v", tc.phase, here, tc.here)
 			}
-			if !f.owed(t) || f.l.cleanup[f.job.RequestID] == nil {
+			if !f.owed(t) || underNumber(f.l, f.job.RequestID) == nil {
 				t.Fatal("a failed destroy gave the completion up")
 			}
 
@@ -378,7 +379,7 @@ func TestACompletionInCustodyIsAskedAtABoundedPace(t *testing.T) {
 
 	for i, want := range []time.Duration{1, 2, 4, 4} {
 		f.l.complete(t.Context(), f.job)
-		if got := f.l.cleanup[f.job.RequestID].wait; got != want*time.Hour {
+		if got := underNumber(f.l, f.job.RequestID).wait; got != want*time.Hour {
 			t.Fatalf("after %d answers the next is in %s, want %s", i+1, got, want*time.Hour)
 		}
 	}
@@ -389,29 +390,30 @@ func TestACompletionInCustodyIsAskedAtABoundedPace(t *testing.T) {
 	f.setPhase(t, alloc.PhaseTeardown)
 	for range 3 {
 		f.l.complete(t.Context(), f.job)
-		if got := f.l.cleanup[f.job.RequestID].wait; got != time.Hour {
+		if got := underNumber(f.l, f.job.RequestID).wait; got != time.Hour {
 			t.Fatalf("a teardown on record is read again in %s, want %s", got, time.Hour)
 		}
 	}
 	f.wantAsked(t, 4, "a teardown on record asks no node")
 }
 
-// NO RESULT OR NO LEASE IS NOTHING TO ASK ABOUT LATER, so custody ends those here as it always did.
+// NO RESULT IS NOTHING TO ASK ABOUT LATER, so custody ends that here as it always did. A lease this
+// listener does not hold is the ledger's to name, and its completion is kept with it.
 func TestACustodyAnswerWithNothingToAskAboutKeepsNoCompletion(t *testing.T) {
 	f := newCustodyFixture(t)
-	f.job.Result = ""
+	f.job.Result, f.job.CompletionID = "", 0
 	f.l.runner = &fakeRunner{onDestroy: func(int64) error { return f.answer }}
 	f.l.complete(t.Context(), f.job)
 	if len(f.l.cleanup) != 0 || len(f.l.running) != 0 {
-		t.Errorf("a completion with no result left cleanup %d and running %d", len(f.l.cleanup), len(f.l.running))
+		t.Errorf("a job GitHub sent no completion for left cleanup %d and running %d", len(f.l.cleanup), len(f.l.running))
 	}
 
 	f = newCustodyFixture(t)
 	delete(f.l.running, f.job.RequestID)
 	f.l.runner = &fakeRunner{onDestroyCompleted: func(int64, string) error { return f.answer }}
 	f.l.complete(t.Context(), f.job)
-	if len(f.l.cleanup) != 0 {
-		t.Errorf("a completion with no lease left %d obligation(s)", len(f.l.cleanup))
+	if entry := underNumber(f.l, f.job.RequestID); entry == nil || !entry.inCustody || leaseIDOf(entry.lease) != f.lease.ID {
+		t.Errorf("a completion whose lease only the ledger has was kept as %+v", entry)
 	}
 }
 
@@ -443,7 +445,7 @@ func TestARedeliveredPoolCompletionLeavesAHeldLeaseToItsNode(t *testing.T) {
 func TestAForceOfAHeldFinishedJobSaysItsNodeHoldsIt(t *testing.T) {
 	f := newCustodyFixture(t)
 	f.l.complete(t.Context(), f.job)
-	if !f.l.askedInCustody(f.job.RequestID) {
+	if !f.l.askedInCustody(workNumbered(f.l, f.job.RequestID)) {
 		t.Fatal("the completion is not kept as held")
 	}
 
@@ -464,17 +466,17 @@ func TestAForceOfAHeldFinishedJobSaysItsNodeHoldsIt(t *testing.T) {
 // answered that it holds it, whichever delivery owns the completion.
 func TestACustodyAnswerOvertakenByALaterDeliveryStopsRenewal(t *testing.T) {
 	f := newCustodyFixture(t)
-	f.l.cleanup = map[int64]*pendingCleanup{f.job.RequestID: {job: f.job}}
+	keepAll(f.l, map[int64]*pendingCleanup{f.job.RequestID: {job: f.job}})
 	f.during = func() {
 		f.l.mu.Lock()
-		f.l.cleanup[f.job.RequestID].job.CompletionID++
+		underNumber(f.l, f.job.RequestID).job.CompletionID++
 		f.l.mu.Unlock()
 	}
 
 	f.l.complete(t.Context(), f.job)
-	if !f.l.askedInCustody(f.job.RequestID) || len(f.l.running) != 0 {
+	if !f.l.askedInCustody(workNumbered(f.l, f.job.RequestID)) || len(f.l.running) != 0 {
 		t.Fatalf("held in custody %v with %d lease(s) still renewed here, want true and none",
-			f.l.askedInCustody(f.job.RequestID), len(f.l.running))
+			f.l.askedInCustody(workNumbered(f.l, f.job.RequestID)), len(f.l.running))
 	}
 }
 
@@ -524,7 +526,7 @@ func TestAHeldCompletionIsTimedOnceAndItsAnswerIsItsLeases(t *testing.T) {
 		t.Fatal("the redelivery was not parked, so this stages nothing")
 	}
 
-	entry := f.l.cleanup[f.job.RequestID]
+	entry := underNumber(f.l, f.job.RequestID)
 	if entry == nil || !entry.parkedAt.IsZero() {
 		t.Fatalf("a redelivery started the teardown's time again: %+v", entry)
 	}
@@ -532,7 +534,7 @@ func TestAHeldCompletionIsTimedOnceAndItsAnswerIsItsLeases(t *testing.T) {
 	next := *f.lease
 	next.ID = "another-lease"
 	f.l.parkUnreachable(f.job, &next, alloc.PhaseDone)
-	if entry.inCustody || entry.nodeAnswered {
+	if own := f.l.work(workID(next.ID)); own == nil || own.inCustody || own.nodeAnswered || !entry.nodeAnswered {
 		t.Error("what a node said of one lease was kept for another")
 	}
 }
@@ -544,10 +546,10 @@ func TestALostAnswerIsAskedAgainInsideTheLeasesLife(t *testing.T) {
 	f.l.retryFirst, f.l.retryMax = firstRetryEvery, maxRetryEvery
 	f.setPhase(t, alloc.PhaseTeardown)
 	f.answer = errors.New("the answer was lost on the way")
-	f.l.cleanup = map[int64]*pendingCleanup{f.job.RequestID: {job: f.job, wait: maxRetryEvery}}
+	keepAll(f.l, map[int64]*pendingCleanup{f.job.RequestID: {job: f.job, wait: maxRetryEvery}})
 
 	f.l.complete(t.Context(), f.job)
-	entry := f.l.cleanup[f.job.RequestID]
+	entry := underNumber(f.l, f.job.RequestID)
 	if entry.wait != firstRetryEvery {
 		t.Fatalf("the next ask waits %s, want %s", entry.wait, firstRetryEvery)
 	}

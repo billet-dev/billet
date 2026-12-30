@@ -895,7 +895,7 @@ func TestARedeliveredHandOverAfterItsTierSettledItIsAcknowledged(t *testing.T) {
 	}
 
 	// A STALE NOTICE OF THE SETTLED ROW: nothing is adopted again.
-	st.after.handedOver(st.runner.LaunchRequestID)
+	st.after.handedOver(st.runner.LeaseID)
 	st.after.retryCleanup(t.Context())
 	st.after.attempts.Wait()
 

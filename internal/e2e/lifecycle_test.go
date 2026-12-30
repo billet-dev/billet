@@ -70,7 +70,7 @@ func TestAJobRunsAndIsCleanedUp(t *testing.T) {
 
 			// The job finishes, and the container goes with it.
 			s.plane.queue(fakeactions.StatisticsJSON(0, 0),
-				fakeactions.JobJSON("JobCompleted", 4001, "push", testTier))
+				finishedJSON(t, s.alloc, 4001, testTier))
 
 			// GONE, not merely stopped: a stopped container still holds its name, its
 			// disk and its anonymous volumes.

@@ -1448,7 +1448,7 @@ func (l *Listener) retireGivenBack(ctx context.Context) {
 
 	for i := range runners {
 		if !l.gap.gaveBack(runners[i].LeaseID) || l.launchInFlight(runners[i].LeaseID) ||
-			l.cleanupOwns(runners[i].LaunchRequestID) {
+			l.cleanupOwns(runners[i].LeaseID) {
 			continue
 		}
 

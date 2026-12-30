@@ -107,6 +107,7 @@ type Job struct {
 	// CompletionID is the scale-set message that delivered the result. A
 	// redelivery keeps it; a later reuse of RequestID receives a different one.
 	CompletionID int64
+	// Each numbers its own.
 	// RunnerName is GitHub's name for the ephemeral runner. Completed messages
 	// can omit RequestID, so the billet-issued name is the durable route back to
 	// the lease and its assigned request.

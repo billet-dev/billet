@@ -8,7 +8,6 @@ import (
 
 	"github.com/billet-dev/billet/internal/alloc"
 	"github.com/billet-dev/billet/internal/config"
-	"github.com/billet-dev/billet/internal/dispatch"
 )
 
 // A CONTROLLER THAT HAS BEEN REPLACED TEARS DOWN WITHOUT ACTING ON ANYTHING.
@@ -80,11 +79,7 @@ func TestOnlyAFencedTeardownActsOnNothing(t *testing.T) {
 			// what separates them.
 			holdRunning(t, l, a, tiers[0].Label, 7)
 
-			l.mu.Lock()
-			l.cleanup = map[int64]*pendingCleanup{
-				9: {job: dispatch.Job{RequestID: 9}, at: time.Now().Add(time.Hour)},
-			}
-			l.mu.Unlock()
+			owesDestroy(t, l, a, tiers[0].Label, 9, time.Now().Add(time.Hour))
 
 			before, err := a.Usage(t.Context())
 			if err != nil {
@@ -131,7 +126,8 @@ func TestOnlyAFencedTeardownActsOnNothing(t *testing.T) {
 				t.Errorf("the message session was closed=%v, want %v", closed, tc.wantClosed)
 			}
 
-			// AND THE CAPACITY IS STILL CHARGED EITHER WAY. A stop leaves running work
+			// AND THE RUNNING JOB'S CAPACITY IS STILL CHARGED EITHER WAY, the finished one's
+			// given back only where its destroy was sent. A stop leaves running work
 			// alive with its lease held, because freeing a slot whose compute is live
 			// is the overcommit the escrow ordering exists to prevent — and a fenced
 			// controller could not have written the release in any case.
@@ -140,7 +136,11 @@ func TestOnlyAFencedTeardownActsOnNothing(t *testing.T) {
 				t.Fatalf("Usage after the teardown: %v", err)
 			}
 
-			if after.Leases != before.Leases || after.VCPU != before.VCPU {
+			wantLeases, wantVCPU := before.Leases, before.VCPU
+			if tc.wantDestroyed {
+				wantLeases, wantVCPU = before.Leases-1, before.VCPU/2
+			}
+			if after.Leases != wantLeases || after.VCPU != wantVCPU {
 				t.Errorf("the teardown changed usage from %+v to %+v", before, after)
 			}
 		})
@@ -191,11 +191,7 @@ func TestAReplacedControllerStartsNoCleanupDestroy(t *testing.T) {
 
 			// DUE NOW, not in an hour: the whole question is what happens to a
 			// retry the loop would actually run.
-			l.mu.Lock()
-			l.cleanup = map[int64]*pendingCleanup{
-				9: {job: dispatch.Job{RequestID: 9}, at: time.Now().Add(-time.Minute)},
-			}
-			l.mu.Unlock()
+			owesDestroy(t, l, a, tiers[0].Label, 9, time.Now().Add(-time.Minute))
 
 			l.retryCleanup(t.Context())
 

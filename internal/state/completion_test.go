@@ -12,7 +12,8 @@ func TestPendingCompletionsAreDurableAndScopedByTier(t *testing.T) {
 		Tier: "linux", RequestID: 17, RunID: 31, Result: "Succeeded",
 		LeaseID: "lease-17", LeaseEpoch: 4, Outcome: "done", ReleaseOnly: true,
 	}
-	other := PendingCompletion{Tier: "macos", RequestID: 17, RunID: 32, Result: "Failed"}
+	other := PendingCompletion{Tier: "macos", RequestID: 17, RunID: 32, Result: "Failed",
+		LeaseID: "lease-18", Outcome: "done"}
 	for _, completion := range []PendingCompletion{first, other} {
 		if _, err := db.PutPendingCompletion(ctx, completion); err != nil {
 			t.Fatalf("PutPendingCompletion(%+v): %v", completion, err)
@@ -26,10 +27,10 @@ func TestPendingCompletionsAreDurableAndScopedByTier(t *testing.T) {
 	if !slices.Equal(got, []PendingCompletion{first}) {
 		t.Fatalf("linux pending completions = %+v, want %+v", got, first)
 	}
-	if err := db.AcknowledgePendingCompletion(ctx, "linux", first.RequestID, first.MessageID); err != nil {
+	if err := db.AcknowledgePendingCompletion(ctx, "linux", first.RequestID, first.LeaseID); err != nil {
 		t.Fatalf("AcknowledgePendingCompletion: %v", err)
 	}
-	if err := db.RetirePendingCompletion(ctx, "linux", first.RequestID, first.MessageID); err != nil {
+	if _, err := db.RetirePendingCompletion(ctx, "linux", first.RequestID, first.LeaseID); err != nil {
 		t.Fatalf("RetirePendingCompletion: %v", err)
 	}
 	got, err = db.PendingCompletions(ctx, "linux")
@@ -43,100 +44,84 @@ func TestPendingCompletionsAreDurableAndScopedByTier(t *testing.T) {
 
 func TestPendingCompletionRejectsAnUnusableIdentityOrResult(t *testing.T) {
 	db := open(t)
-	for _, completion := range []PendingCompletion{
-		{Tier: "", RequestID: 1, Result: "Succeeded"},
-		{Tier: "linux", RequestID: 0, Result: "Succeeded"},
-		{Tier: "linux", RequestID: 1, Result: " "},
-		{Tier: "linux", RequestID: 1, RunID: -1, Result: "Succeeded"},
-		{Tier: "linux", RequestID: 1, Result: "Succeeded", LeaseEpoch: -1},
-		{Tier: "linux", RequestID: 1, Result: "Succeeded", Outcome: "done"},
-		{Tier: "linux", RequestID: 1, Result: "Succeeded", LeaseID: "lease-1"},
-		{Tier: "linux", RequestID: 1, Result: "Succeeded", LeaseID: " "},
-		{Tier: "linux", RequestID: 1, Result: "Succeeded", LeaseNode: "holder"},
-		{Tier: "linux", RequestID: 1, Result: "Succeeded", LeaseID: "lease-1", Outcome: "lost"},
-		{Tier: "linux", RequestID: 1, Result: "Succeeded", ReleaseOnly: true},
+	good := PendingCompletion{Tier: "linux", RequestID: 1, Result: "Succeeded", LeaseID: "lease-1", Outcome: "done"}
+	for name, change := range map[string]func(*PendingCompletion){
+		"no tier":                    func(c *PendingCompletion) { c.Tier = "" },
+		"no request":                 func(c *PendingCompletion) { c.RequestID = 0 },
+		"neither result nor message": func(c *PendingCompletion) { c.Result = " " },
+		"a negative run":             func(c *PendingCompletion) { c.RunID = -1 },
+		"a negative message":         func(c *PendingCompletion) { c.MessageID = -1 },
+		"a negative epoch":           func(c *PendingCompletion) { c.LeaseEpoch = -1 },
+		"a blank node":               func(c *PendingCompletion) { c.LeaseNode = " " },
+		"no lease":                   func(c *PendingCompletion) { c.LeaseID = "" },
+		"a blank lease":              func(c *PendingCompletion) { c.LeaseID = " " },
+		"no outcome":                 func(c *PendingCompletion) { c.Outcome = "" },
+		"an unknown outcome":         func(c *PendingCompletion) { c.Outcome = "lost" },
 	} {
-		if _, err := db.PutPendingCompletion(t.Context(), completion); err == nil {
-			t.Fatalf("PutPendingCompletion accepted %+v", completion)
+		bad := good
+		change(&bad)
+		if _, err := db.PutPendingCompletion(t.Context(), bad); err == nil {
+			t.Errorf("%s: PutPendingCompletion accepted %+v", name, bad)
 		}
+	}
+	if _, err := db.PutPendingCompletion(t.Context(), good); err != nil {
+		t.Errorf("the one they are made from is refused too: %v", err)
 	}
 }
 
-func TestPendingCompletionRetirementIsMonotonicPerMessage(t *testing.T) {
+// A LEASE RUNS ONE JOB, so its completion told again never takes back a step of its settlement,
+// whichever message brought it.
+func TestACompletionToldAgainTakesNothingBack(t *testing.T) {
 	db := open(t)
 	ctx := t.Context()
 	completion := PendingCompletion{
 		Tier: "linux", RequestID: 19, RunID: 41, Result: "Succeeded", MessageID: 10,
-		LeaseID: "lease-19", LeaseEpoch: 3, LeaseNode: "holder", Outcome: "done",
+		LeaseID: "lease-19", LeaseEpoch: 3, LeaseNode: "holder", Outcome: "failed", ReleaseOnly: true,
 	}
-	if _, err := db.PutPendingCompletion(ctx, completion); err != nil {
-		t.Fatalf("PutPendingCompletion: %v", err)
+	put := func(c PendingCompletion, want PendingCompletionDisposition) {
+		t.Helper()
+
+		if got, err := db.PutPendingCompletion(ctx, c); err != nil || got != want {
+			t.Fatalf("PutPendingCompletion(%+v): %v, %v; want %v", c, got, err, want)
+		}
 	}
-	releaseOnly := completion
-	releaseOnly.ReleaseOnly = true
-	if _, err := db.PutPendingCompletion(ctx, releaseOnly); err != nil {
-		t.Fatalf("advance completion to release-only: %v", err)
+	kept := func() PendingCompletion {
+		t.Helper()
+
+		got, err := db.PendingCompletions(ctx, "linux")
+		if err != nil || len(got) != 1 {
+			t.Fatalf("PendingCompletions: %+v, %v; want one", got, err)
+		}
+
+		return got[0]
 	}
-	redelivery := PendingCompletion{
-		Tier: completion.Tier, RequestID: completion.RequestID, RunID: completion.RunID,
-		Result: completion.Result, MessageID: completion.MessageID,
-	}
-	if disposition, err := db.PutPendingCompletion(ctx, redelivery); err != nil {
-		t.Fatalf("redeliver initial completion: %v", err)
-	} else if disposition != PendingCompletionActionable {
-		t.Fatalf("active redelivery disposition = %v, want actionable", disposition)
-	}
-	got, err := db.PendingCompletions(ctx, "linux")
-	if err != nil {
-		t.Fatalf("PendingCompletions after release-only redelivery: %v", err)
-	}
-	if len(got) != 1 || !got[0].ReleaseOnly || got[0].LeaseID != completion.LeaseID ||
-		got[0].LeaseNode != completion.LeaseNode {
-		t.Fatalf("release-only completion regressed: %+v", got)
-	}
-	if err := db.RetirePendingCompletion(ctx, "linux", 19, 10); err != nil {
-		t.Fatalf("RetirePendingCompletion: %v", err)
-	}
-	if disposition, err := db.PutPendingCompletion(ctx, completion); err != nil {
-		t.Fatalf("redeliver retired completion: %v", err)
-	} else if disposition != PendingCompletionRetired {
-		t.Fatalf("retired redelivery disposition = %v, want retired", disposition)
-	}
-	older := completion
-	older.MessageID = 9
-	older.Result = "Failed"
-	if disposition, err := db.PutPendingCompletion(ctx, older); err != nil {
-		t.Fatalf("write older completion: %v", err)
-	} else if disposition != PendingCompletionStale {
-		t.Fatalf("older completion disposition = %v, want stale", disposition)
-	}
-	got, err = db.PendingCompletions(ctx, "linux")
-	if err != nil {
-		t.Fatalf("PendingCompletions: %v", err)
-	}
-	if len(got) != 1 || !got[0].Retired || got[0].MessageID != 10 || got[0].Result != "Succeeded" ||
-		got[0].LeaseNode != "holder" {
-		t.Fatalf("retired completion regressed: %+v", got)
+	put(completion, PendingCompletionActionable)
+	if err := db.AcknowledgePendingCompletion(ctx, "linux", 19, "lease-19"); err != nil {
+		t.Fatal(err)
 	}
 
-	newer := completion
-	newer.MessageID = 11
-	newer.RunID = 42
-	newer.Result = "Failed"
-	if disposition, err := db.PutPendingCompletion(ctx, newer); err != nil {
-		t.Fatalf("write reused request completion: %v", err)
-	} else if disposition != PendingCompletionActionable {
-		t.Fatalf("newer completion disposition = %v, want actionable", disposition)
+	again := completion
+	again.ReleaseOnly, again.Outcome, again.LeaseEpoch, again.LeaseNode = false, "done", 0, ""
+	for _, message := range []int64{9, 10, 11} {
+		again.MessageID, again.Result = message, "Failed"
+		put(again, PendingCompletionActionable)
+		if got := kept(); !got.ReleaseOnly || got.Outcome != "failed" || got.LeaseEpoch != 3 || got.LeaseNode != "holder" ||
+			!got.Acknowledged || got.Result != "Succeeded" {
+			t.Errorf("told again by message %d it is %+v", message, got)
+		}
 	}
-	if err := db.AcknowledgePendingCompletion(ctx, "linux", 19, 10); err != nil {
-		t.Fatalf("acknowledge stale completion identity: %v", err)
+
+	db = open(t)
+	put(completion, PendingCompletionActionable)
+	if acknowledged, err := db.RetirePendingCompletion(ctx, "linux", 19, "lease-19"); err != nil || acknowledged {
+		t.Fatalf("settled: acknowledged %t, %v; GitHub was told nothing", acknowledged, err)
 	}
-	got, err = db.PendingCompletions(ctx, "linux")
-	if err != nil {
-		t.Fatalf("PendingCompletions after reuse: %v", err)
-	}
-	if len(got) != 1 || got[0].Retired || got[0].MessageID != 11 || got[0].Result != "Failed" {
-		t.Fatalf("new completion was not isolated from stale retirement: %+v", got)
+	for _, message := range []int64{9, 10, 11} {
+		again.MessageID = message
+		put(again, PendingCompletionRetired)
+		if got := kept(); !got.Retired || got.MessageID != 10 || got.Result != "Succeeded" {
+			t.Errorf("told again by message %d once settled it is %+v", message, got)
+		}
 	}
 }
 
@@ -144,11 +129,12 @@ func TestPendingCompletionDeletionWaitsForSettlementAndAcknowledgement(t *testin
 	db := open(t)
 	completion := PendingCompletion{
 		Tier: "linux", RequestID: 20, RunID: 43, Result: "Succeeded", MessageID: 12,
+		LeaseID: "lease-20", Outcome: "done",
 	}
 	if _, err := db.PutPendingCompletion(t.Context(), completion); err != nil {
 		t.Fatalf("PutPendingCompletion: %v", err)
 	}
-	if err := db.RetirePendingCompletion(t.Context(), "linux", 20, 12); err != nil {
+	if _, err := db.RetirePendingCompletion(t.Context(), "linux", 20, "lease-20"); err != nil {
 		t.Fatalf("retire before acknowledgement: %v", err)
 	}
 	got, err := db.PendingCompletions(t.Context(), "linux")
@@ -158,7 +144,7 @@ func TestPendingCompletionDeletionWaitsForSettlementAndAcknowledgement(t *testin
 	if len(got) != 1 || !got[0].Retired {
 		t.Fatalf("settlement deleted the pre-acknowledgement tombstone: %+v", got)
 	}
-	if err := db.AcknowledgePendingCompletion(t.Context(), "linux", 20, 12); err != nil {
+	if err := db.AcknowledgePendingCompletion(t.Context(), "linux", 20, "lease-20"); err != nil {
 		t.Fatalf("acknowledge retired completion: %v", err)
 	}
 	got, err = db.PendingCompletions(t.Context(), "linux")
@@ -179,6 +165,7 @@ func TestAPendingCompletionKeepsItsJobIdentity(t *testing.T) {
 	ctx := t.Context()
 	completion := PendingCompletion{
 		Tier: "linux", RequestID: 18, RunID: 33, Result: "succeeded", MessageID: 4,
+		LeaseID: "lease-18", Outcome: "done",
 		JobID: "job-18", JobOwner: "acme", JobRepository: "api",
 		JobWorkflowRef: "acme/api/.github/workflows/ci.yml@refs/heads/main", JobEvent: "push",
 	}
@@ -195,10 +182,8 @@ func TestAPendingCompletionKeepsItsJobIdentity(t *testing.T) {
 	}
 }
 
-// A REDELIVERY OF THE SAME MESSAGE CANNOT ERASE OR REPLACE THE IDENTITY IT
-// RECORDED, whether it carries none or another, because that identity is the
-// completion's own evidence after a restart. A later message is a new
-// obligation and replaces it with the rest of the row.
+// A COMPLETION TOLD AGAIN CANNOT ERASE OR REPLACE THE IDENTITY FIRST RECORDED, whether it carries none
+// or another, because that identity is the completion's own evidence after a restart.
 func TestARedeliveredCompletionKeepsTheIdentityItFirstRecorded(t *testing.T) {
 	db := open(t)
 	ctx := t.Context()
@@ -229,18 +214,5 @@ func TestARedeliveredCompletionKeepsTheIdentityItFirstRecorded(t *testing.T) {
 			got[0].JobWorkflowRef != first.JobWorkflowRef {
 			t.Fatalf("after a redelivery carrying %q, identity = %+v, want the first", redelivery.JobID, got)
 		}
-	}
-
-	later := other
-	later.MessageID = 6
-	if _, err := db.PutPendingCompletion(ctx, later); err != nil {
-		t.Fatalf("later PutPendingCompletion: %v", err)
-	}
-	got, err := db.PendingCompletions(ctx, "linux")
-	if err != nil {
-		t.Fatalf("PendingCompletions: %v", err)
-	}
-	if len(got) != 1 || got[0].JobID != "job-20" || got[0].JobEvent != "workflow_dispatch" {
-		t.Fatalf("a later message did not replace the identity: %+v", got)
 	}
 }

@@ -545,6 +545,28 @@ type NodeEnrollment struct {
 	PoolOrder   string
 }
 
+type PendingCompletion struct {
+	Tier                string
+	RequestID           int64
+	LeaseID             string
+	RunID               int64
+	Result              string
+	LeaseEpoch          int64
+	LeaseNode           string
+	Outcome             string
+	ReleaseOnly         int64
+	MessageID           int64
+	Retired             int64
+	Acknowledged        int64
+	JobID               string
+	JobOwner            string
+	JobRepository       string
+	JobWorkflowRef      string
+	JobEvent            string
+	JobRunnerAssignedAt string
+	JobFinishedAt       string
+}
+
 type PoolOrder struct {
 	OrderID             string
 	Source              string

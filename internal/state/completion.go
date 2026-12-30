@@ -1,6 +1,7 @@
 package state
 
 import (
+	"cmp"
 	"context"
 	"database/sql"
 	"errors"
@@ -11,7 +12,8 @@ import (
 )
 
 // PendingCompletion is a GitHub result and capacity obligation the control
-// plane must settle before the source message can be forgotten.
+// plane must settle before the source message can be forgotten. It is kept for the
+// lease its completion named the runner of, and that lease runs one job.
 type PendingCompletion struct {
 	Tier         string
 	RequestID    int64
@@ -44,15 +46,14 @@ type PendingCompletion struct {
 type PendingCompletionDisposition uint8
 
 const (
-	// PendingCompletionActionable is the current delivery and still needs settlement.
+	// PendingCompletionActionable still needs settlement.
 	PendingCompletionActionable PendingCompletionDisposition = iota
 	// PendingCompletionRetired has already settled and exists only to stop replay.
 	PendingCompletionRetired
-	// PendingCompletionStale was superseded by a later delivery for the same request id.
-	PendingCompletionStale
 )
 
-// PutPendingCompletion durably records a result-delivery obligation.
+// PutPendingCompletion durably records a result-delivery obligation. A lease runs one job, so
+// another completion of the same lease is the same one told again, whichever message brought it.
 func (db *DB) PutPendingCompletion(
 	ctx context.Context,
 	completion PendingCompletion,
@@ -64,46 +65,44 @@ func (db *DB) PutPendingCompletion(
 	disposition := PendingCompletionActionable
 	err := db.Tx(ctx, func(tx *sql.Tx) error {
 		q := WriteQueries(tx)
+		next := completion
 
-		stored, err := q.PendingCompletionMessage(ctx, ledgerdb.PendingCompletionMessageParams{
-			Tier:      completion.Tier,
-			RequestID: completion.RequestID,
+		row, err := q.PendingCompletionOfLease(ctx, ledgerdb.PendingCompletionOfLeaseParams{
+			Tier: completion.Tier, RequestID: completion.RequestID, LeaseID: completion.LeaseID,
 		})
-
 		switch {
-		case err == nil && completion.MessageID < stored.MessageID:
-			disposition = PendingCompletionStale
-
-			return nil
-		case err == nil && completion.MessageID == stored.MessageID && intBool(stored.Retired):
+		case err == nil && intBool(row.Retired):
 			disposition = PendingCompletionRetired
 
 			return nil
-		case err != nil && !errors.Is(err, sql.ErrNoRows):
+		case err == nil:
+			kept := pendingOf(&row)
+			next.toldAgain(&kept)
+		case !errors.Is(err, sql.ErrNoRows):
 			return fmt.Errorf("state: inspect pending completion for %s request %d: %w",
 				completion.Tier, completion.RequestID, err)
 		}
 
 		if err := q.UpsertPendingCompletion(ctx, ledgerdb.UpsertPendingCompletionParams{
-			Tier:                completion.Tier,
-			RequestID:           completion.RequestID,
-			RunID:               completion.RunID,
-			Result:              completion.Result,
-			LeaseID:             completion.LeaseID,
-			LeaseEpoch:          completion.LeaseEpoch,
-			LeaseNode:           completion.LeaseNode,
-			Outcome:             completion.Outcome,
-			ReleaseOnly:         boolInt(completion.ReleaseOnly),
-			MessageID:           completion.MessageID,
-			Retired:             boolInt(completion.Retired),
-			Acknowledged:        boolInt(completion.Acknowledged),
-			JobID:               completion.JobID,
-			JobOwner:            completion.JobOwner,
-			JobRepository:       completion.JobRepository,
-			JobWorkflowRef:      completion.JobWorkflowRef,
-			JobEvent:            completion.JobEvent,
-			JobRunnerAssignedAt: completion.JobRunnerAssignedAt,
-			JobFinishedAt:       completion.JobFinishedAt,
+			Tier:                next.Tier,
+			RequestID:           next.RequestID,
+			LeaseID:             next.LeaseID,
+			RunID:               next.RunID,
+			Result:              next.Result,
+			LeaseEpoch:          next.LeaseEpoch,
+			LeaseNode:           next.LeaseNode,
+			Outcome:             next.Outcome,
+			ReleaseOnly:         boolInt(next.ReleaseOnly),
+			MessageID:           next.MessageID,
+			Retired:             boolInt(next.Retired),
+			Acknowledged:        boolInt(next.Acknowledged),
+			JobID:               next.JobID,
+			JobOwner:            next.JobOwner,
+			JobRepository:       next.JobRepository,
+			JobWorkflowRef:      next.JobWorkflowRef,
+			JobEvent:            next.JobEvent,
+			JobRunnerAssignedAt: next.JobRunnerAssignedAt,
+			JobFinishedAt:       next.JobFinishedAt,
 		}); err != nil {
 			return fmt.Errorf("state: record pending completion for %s request %d: %w",
 				completion.Tier, completion.RequestID, err)
@@ -115,74 +114,95 @@ func (db *DB) PutPendingCompletion(
 	return disposition, err
 }
 
-// RetirePendingCompletion durably makes replay a no-op before deletion is tried.
-func (db *DB) RetirePendingCompletion(
-	ctx context.Context,
-	tier string,
-	requestID, messageID int64,
-) error {
-	if strings.TrimSpace(tier) == "" || requestID == 0 || messageID < 0 {
-		return errors.New("state: a pending completion retirement needs a tier, non-zero request id, and non-negative message id")
+// toldAgain keeps what is on file of a completion told again: what it said first, and every step of
+// its settlement already taken. A later copy only fills in what the first did not say, and one that
+// contradicts its job says nothing.
+func (completion *PendingCompletion) toldAgain(kept *PendingCompletion) {
+	if completion.JobID != "" && kept.JobID != "" && completion.JobID != kept.JobID {
+		*completion = *kept
+
+		return
 	}
+	if kept.ReleaseOnly && !completion.ReleaseOnly {
+		completion.ReleaseOnly, completion.Outcome = true, kept.Outcome
+		completion.LeaseEpoch, completion.LeaseNode = kept.LeaseEpoch, kept.LeaseNode
+	}
+	completion.Acknowledged = completion.Acknowledged || kept.Acknowledged
 
-	return db.Tx(ctx, func(tx *sql.Tx) error {
-		q := WriteQueries(tx)
-
-		if err := q.RetirePendingCompletion(ctx, ledgerdb.RetirePendingCompletionParams{
-			Tier:      tier,
-			RequestID: requestID,
-			MessageID: messageID,
-		}); err != nil {
-			return fmt.Errorf("state: retire pending completion for %s request %d: %w",
-				tier, requestID, err)
-		}
-
-		if err := q.DeleteAcknowledgedCompletion(ctx, ledgerdb.DeleteAcknowledgedCompletionParams{
-			Tier:      tier,
-			RequestID: requestID,
-			MessageID: messageID,
-		}); err != nil {
-			return fmt.Errorf("state: remove acknowledged completion for %s request %d: %w",
-				tier, requestID, err)
-		}
-
-		return nil
-	})
+	completion.RunID = cmp.Or(kept.RunID, completion.RunID)
+	completion.Result = cmp.Or(kept.Result, completion.Result)
+	completion.JobID = cmp.Or(kept.JobID, completion.JobID)
+	completion.JobOwner = cmp.Or(kept.JobOwner, completion.JobOwner)
+	completion.JobRepository = cmp.Or(kept.JobRepository, completion.JobRepository)
+	completion.JobWorkflowRef = cmp.Or(kept.JobWorkflowRef, completion.JobWorkflowRef)
+	completion.JobEvent = cmp.Or(kept.JobEvent, completion.JobEvent)
+	completion.JobRunnerAssignedAt = cmp.Or(kept.JobRunnerAssignedAt, completion.JobRunnerAssignedAt)
+	completion.JobFinishedAt = cmp.Or(kept.JobFinishedAt, completion.JobFinishedAt)
 }
 
-// AcknowledgePendingCompletion records that GitHub will not redeliver a message.
-func (db *DB) AcknowledgePendingCompletion(
-	ctx context.Context,
-	tier string,
-	requestID, messageID int64,
-) error {
-	if strings.TrimSpace(tier) == "" || requestID == 0 || messageID < 0 {
-		return errors.New("state: a pending completion identity needs a tier, non-zero request id, and non-negative message id")
+// RetirePendingCompletion durably makes replay a no-op before deletion is tried, and says whether
+// GitHub had already been told the message is dealt with. One with no row left was.
+func (db *DB) RetirePendingCompletion(ctx context.Context, tier string, requestID int64, leaseID string,
+) (bool, error) {
+	if strings.TrimSpace(tier) == "" || requestID == 0 || leaseID == "" {
+		return false, errors.New("state: a pending completion retirement needs a tier, a non-zero request id and a lease")
+	}
+
+	acknowledged := true
+	err := db.Tx(ctx, func(tx *sql.Tx) error {
+		q := WriteQueries(tx)
+		acknowledged = true
+
+		row, err := q.PendingCompletionOfLease(ctx, ledgerdb.PendingCompletionOfLeaseParams{
+			Tier: tier, RequestID: requestID, LeaseID: leaseID,
+		})
+		if errors.Is(err, sql.ErrNoRows) {
+			return nil
+		}
+		if err != nil {
+			return fmt.Errorf("state: inspect pending completion for %s request %d: %w", tier, requestID, err)
+		}
+		acknowledged = intBool(row.Acknowledged)
+
+		if err := q.RetirePendingCompletion(ctx, ledgerdb.RetirePendingCompletionParams{
+			Tier: tier, RequestID: requestID, LeaseID: leaseID,
+		}); err != nil {
+			return fmt.Errorf("state: retire pending completion for %s request %d: %w", tier, requestID, err)
+		}
+
+		return deleteSettled(ctx, q, tier, requestID, leaseID)
+	})
+
+	return acknowledged, err
+}
+
+// AcknowledgePendingCompletion records that GitHub will not redeliver the completion of a lease.
+func (db *DB) AcknowledgePendingCompletion(ctx context.Context, tier string, requestID int64, leaseID string) error {
+	if strings.TrimSpace(tier) == "" || requestID == 0 || leaseID == "" {
+		return errors.New("state: a pending completion identity needs a tier, a non-zero request id and a lease")
 	}
 
 	return db.Tx(ctx, func(tx *sql.Tx) error {
 		q := WriteQueries(tx)
 
 		if err := q.AcknowledgePendingCompletion(ctx, ledgerdb.AcknowledgePendingCompletionParams{
-			Tier:      tier,
-			RequestID: requestID,
-			MessageID: messageID,
+			Tier: tier, RequestID: requestID, LeaseID: leaseID,
 		}); err != nil {
-			return fmt.Errorf("state: acknowledge pending completion for %s request %d: %w",
-				tier, requestID, err)
+			return fmt.Errorf("state: acknowledge pending completion for %s request %d: %w", tier, requestID, err)
 		}
 
-		if err := q.DeleteRetiredCompletion(ctx, ledgerdb.DeleteRetiredCompletionParams{
-			Tier:      tier,
-			RequestID: requestID,
-			MessageID: messageID,
-		}); err != nil {
-			return fmt.Errorf("state: remove retired completion for %s request %d: %w",
-				tier, requestID, err)
-		}
-
-		return nil
+		return deleteSettled(ctx, q, tier, requestID, leaseID)
 	})
+}
+
+func deleteSettled(ctx context.Context, q WriteOps, tier string, requestID int64, leaseID string) error {
+	if err := q.DeleteSettledCompletion(ctx, ledgerdb.DeleteSettledCompletionParams{
+		Tier: tier, RequestID: requestID, LeaseID: leaseID,
+	}); err != nil {
+		return fmt.Errorf("state: remove settled completion for %s request %d: %w", tier, requestID, err)
+	}
+
+	return nil
 }
 
 // PendingCompletions returns one tier's obligations from the read-only pool.
@@ -199,32 +219,8 @@ func (db *DB) PendingCompletions(ctx context.Context, tier string) ([]PendingCom
 			return fmt.Errorf("state: read pending completions for %s: %w", tier, err)
 		}
 
-		// Indexed rather than ranged by value: the generated row is 136 bytes and
-		// this runs over every outstanding obligation on a tier.
 		for i := range rows {
-			r := &rows[i]
-
-			completions = append(completions, PendingCompletion{
-				Tier:                r.Tier,
-				RequestID:           r.RequestID,
-				RunID:               r.RunID,
-				Result:              r.Result,
-				LeaseID:             r.LeaseID,
-				LeaseEpoch:          r.LeaseEpoch,
-				LeaseNode:           r.LeaseNode,
-				Outcome:             r.Outcome,
-				ReleaseOnly:         intBool(r.ReleaseOnly),
-				MessageID:           r.MessageID,
-				Retired:             intBool(r.Retired),
-				Acknowledged:        intBool(r.Acknowledged),
-				JobID:               r.JobID,
-				JobOwner:            r.JobOwner,
-				JobRepository:       r.JobRepository,
-				JobWorkflowRef:      r.JobWorkflowRef,
-				JobEvent:            r.JobEvent,
-				JobRunnerAssignedAt: r.JobRunnerAssignedAt,
-				JobFinishedAt:       r.JobFinishedAt,
-			})
+			completions = append(completions, pendingOf(&rows[i]))
 		}
 
 		return nil
@@ -233,10 +229,58 @@ func (db *DB) PendingCompletions(ctx context.Context, tier string) ([]PendingCom
 	return completions, err
 }
 
-func (completion PendingCompletion) valid() error {
-	if strings.TrimSpace(completion.Tier) == "" || completion.RequestID == 0 ||
-		strings.TrimSpace(completion.Result) == "" {
-		return errors.New("state: a pending completion needs a tier, non-zero request id, and result")
+// OwedCompletions returns every tier's completions that are not settled yet.
+func (db *DB) OwedCompletions(ctx context.Context) ([]PendingCompletion, error) {
+	var owed []PendingCompletion
+
+	err := db.View(ctx, func(q Querier) error {
+		rows, err := ReadQueries(q).ListOwedCompletions(ctx)
+		if err != nil {
+			return fmt.Errorf("state: read the completions still owed: %w", err)
+		}
+
+		owed = make([]PendingCompletion, 0, len(rows))
+		for i := range rows {
+			owed = append(owed, pendingOf(&rows[i]))
+		}
+
+		return nil
+	})
+
+	return owed, err
+}
+
+func pendingOf(r *ledgerdb.PendingCompletion) PendingCompletion {
+	return PendingCompletion{
+		Tier:                r.Tier,
+		RequestID:           r.RequestID,
+		RunID:               r.RunID,
+		Result:              r.Result,
+		LeaseID:             r.LeaseID,
+		LeaseEpoch:          r.LeaseEpoch,
+		LeaseNode:           r.LeaseNode,
+		Outcome:             r.Outcome,
+		ReleaseOnly:         intBool(r.ReleaseOnly),
+		MessageID:           r.MessageID,
+		Retired:             intBool(r.Retired),
+		Acknowledged:        intBool(r.Acknowledged),
+		JobID:               r.JobID,
+		JobOwner:            r.JobOwner,
+		JobRepository:       r.JobRepository,
+		JobWorkflowRef:      r.JobWorkflowRef,
+		JobEvent:            r.JobEvent,
+		JobRunnerAssignedAt: r.JobRunnerAssignedAt,
+		JobFinishedAt:       r.JobFinishedAt,
+	}
+}
+
+func (completion *PendingCompletion) valid() error {
+	if strings.TrimSpace(completion.Tier) == "" || completion.RequestID == 0 {
+		return errors.New("state: a pending completion needs a tier and a non-zero request id")
+	}
+	// GITHUB CAN SEND A COMPLETION WITH NO RESULT, whose lease is still to end.
+	if strings.TrimSpace(completion.Result) == "" && completion.MessageID == 0 {
+		return errors.New("state: a pending completion needs a result or the message that brought it")
 	}
 	if completion.RunID < 0 {
 		return errors.New("state: a pending completion cannot have a negative run id")
@@ -253,15 +297,10 @@ func (completion PendingCompletion) valid() error {
 	if completion.Outcome != "" && completion.Outcome != "done" && completion.Outcome != "failed" {
 		return errors.New("state: a pending completion outcome must be done or failed")
 	}
-	if completion.LeaseID != "" && strings.TrimSpace(completion.LeaseID) == "" {
-		return errors.New("state: a pending completion lease id cannot be whitespace")
-	}
 	if strings.TrimSpace(completion.LeaseID) == "" {
-		if completion.LeaseEpoch != 0 || completion.LeaseNode != "" || completion.Outcome != "" ||
-			completion.ReleaseOnly {
-			return errors.New("state: pending completion release state needs a lease id")
-		}
-	} else if completion.Outcome == "" {
+		return errors.New("state: a pending completion needs the lease it ends")
+	}
+	if completion.Outcome == "" {
 		return errors.New("state: a pending completion lease needs an outcome")
 	}
 

@@ -42,9 +42,7 @@ func TestACompletionProvesOnlyTheRunnerItNamesIsOver(t *testing.T) {
 	}{
 		"its own lease's": {func(own, _ string) string { return provider.InstanceName(own) },
 			alloc.RunnerCompleted, ""},
-		"none":                 {func(string, string) string { return "" }, "", ""},
-		"another lease's":      {func(_, other string) string { return provider.InstanceName(other) }, "", alloc.RunnerCompleted},
-		"one that is no lease": {func(string, string) string { return "somebody-elses" }, "", ""},
+		"another lease's": {func(_, other string) string { return provider.InstanceName(other) }, "", alloc.RunnerCompleted},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()

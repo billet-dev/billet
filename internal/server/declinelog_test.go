@@ -238,7 +238,7 @@ func TestADeclineAfterAReleaseDroppedThePromiseIsAnError(t *testing.T) {
 	entry := &pendingCleanup{
 		job: dispatch.Job{RequestID: 5}, lease: lease, outcome: alloc.PhaseDone, releaseOnly: true,
 	}
-	l.cleanup[5] = entry
+	keepUnder(l, 5, entry)
 	l.draining = true
 	l.mu.Unlock()
 
@@ -252,7 +252,7 @@ func TestADeclineAfterAReleaseDroppedThePromiseIsAnError(t *testing.T) {
 	}
 	l.mu.Unlock()
 
-	if handled, released := l.releaseParked(t.Context(), 5); !handled || !released {
+	if handled, released := l.releaseParked(t.Context(), workNumbered(l, 5)); !handled || !released {
 		t.Fatalf("releaseParked = %v, %v; want the parked release handled and settled", handled, released)
 	}
 	l.mu.Lock()
@@ -261,7 +261,7 @@ func TestADeclineAfterAReleaseDroppedThePromiseIsAnError(t *testing.T) {
 	if promised {
 		t.Fatal("the settled release left its promise behind")
 	}
-	l.settledRelease(t.Context(), entry)
+	l.settledRelease(t.Context(), workID(lease.ID), entry)
 
 	assertDeclinedAsAnError(t, l, lines, 5)
 }
@@ -315,7 +315,7 @@ func TestADropDuringBackAssignmentIsAnError(t *testing.T) {
 		l.mu.Lock()
 		defer l.mu.Unlock()
 		l.acquiring[77] = &promise{lease: &alloc.Lease{ID: "dropped"}, at: time.Now()}
-		l.forgetBacking(77)
+		l.forgetBacking(workID("dropped"), 77)
 		dropped = true
 	}
 

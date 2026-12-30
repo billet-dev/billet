@@ -199,67 +199,67 @@ func (l *Listener) wakeLoop() {
 //
 // IT REPORTS WHETHER IT PARKED, and it does not for a completion this listener holds
 // nothing for, by complete's own rule: an entry whose retry can accomplish nothing would
-// only grow the map. Nor with no registry, where only the release ends the count. Nor for
-// a job only promised: the promise's lease stays where the next pool pass can take it for
-// another job, so a destroy out beside that pass could release a lease with new compute
-// on it. Such a job's destroy stays on the caller.
+// only grow the map. Nor with no registry, where only the release ends the count.
 func (l *Listener) parkCompletion(ctx context.Context, job dispatch.Job) bool {
 	if l.registry == nil {
 		return false
 	}
 
+	id := workID(namedLease(job))
+
 	l.mu.Lock()
-	entry, parked := l.cleanup[job.RequestID]
-	lease, held := l.running[job.RequestID]
-	_, promised := l.acquiring[job.RequestID]
-	// PAST THE REMOVAL ALREADY, or a redelivery that repeats it could address a runner a
-	// reused request id has since been given. complete takes these paths for the same reason.
-	pastRemoval := l.destroying[job.RequestID] || (parked && (entry.retireOnly || entry.releaseOnly ||
-		entry.lease != nil || (entry.deregistered && entry.job.CompletionID == job.CompletionID)))
+	entry := l.work(id)
+	parked := entry != nil
+	lease := l.runningFor(id, job.RequestID)
+	held := lease != nil
+	// PAST THE REMOVAL ALREADY, so a redelivery does not repeat it. complete takes these paths for the
+	// same reason.
+	pastRemoval := l.destroyUnderWay(id) || (parked && (entry.retireOnly || entry.releaseOnly ||
+		entry.lease != nil || entry.deregistered))
+	// TAKEN AS IT IS FOUND, since an attempt can end while GitHub is asked below, and one that did not
+	// know of the completion would drop what it says is owed.
+	if parked {
+		l.toldOf(entry, job)
+	}
 	l.mu.Unlock()
 
-	if promised || (!parked && !held && (l.completionStore == nil || job.Result == "")) {
+	if !parked && !held && (l.completionStore == nil || !delivered(job)) {
 		return false
 	}
 
 	deregistered := false
 
 	if !pastRemoval {
-		deregistered = l.deregisterBeforeParking(ctx, job)
+		deregistered = l.deregisterBeforeParking(ctx, id, job)
 	}
 
 	l.mu.Lock()
 	defer l.mu.Unlock()
 
-	if entry, ok := l.cleanup[job.RequestID]; ok {
-		// An earlier delivery can have left the obligation before GitHub's completion arrives,
-		// and its retry must take the same result-dependent path this one would.
-		if job.Result != "" {
-			entry.job = job
-		}
+	// ENDED WHILE GITHUB WAS ASKED, by the attempt that had it, which knew of the completion. Kept again
+	// it would be owed twice.
+	if parked && l.work(id) == nil {
+		return true
+	}
+
+	if entry := l.work(id); entry != nil {
+		// A failed launch can have left the obligation before GitHub's completion arrives, and its retry
+		// must take the same result-dependent path this one would.
+		l.toldOf(entry, job)
 		if !pastRemoval {
 			entry.deregistered = deregistered
 		}
 		if entry.lease == nil {
 			entry.lease = lease
 		}
-		// A JOB RAN ON WHAT A FAILED LAUNCH STARTED, so its node's word that nothing did no longer
-		// holds, for a retirement of it under way too.
-		if entry.launchUnsettled && entry.lease != nil && (job.RunnerName != "" || job.RunnerID != 0) {
-			delete(l.gone, entry.lease.ID)
-		}
 		// NOT ONE ITS NODE HOLDS, whose teardown was timed when the node took it (parkInCustody).
 		if entry.parkedAt.IsZero() && !entry.inCustody {
 			entry.parkedAt = time.Now()
 		}
 	} else {
-		if l.cleanup == nil {
-			l.cleanup = make(map[int64]*pendingCleanup)
-		}
-
-		l.cleanup[job.RequestID] = &pendingCleanup{
+		l.keepWork(id, &pendingCleanup{
 			job: job, lease: lease, deregistered: deregistered, parkedAt: time.Now(),
-		}
+		})
 	}
 
 	l.wakeCleanup()
@@ -270,20 +270,27 @@ func (l *Listener) parkCompletion(ctx context.Context, job dispatch.Job) bool {
 // deregisterBeforeParking claims a finished runner for retirement and withdraws its
 // registration, and reports whether that is done. A failure is for the cleanup loop,
 // which runs the same two steps again before it destroys anything.
-func (l *Listener) deregisterBeforeParking(ctx context.Context, job dispatch.Job) bool {
-	if job.RunnerName != "" {
-		if leaseID, ok := provider.LeaseOf(job.RunnerName); ok {
-			if err := l.alloc.RetirePoolRunner(ctx, leaseID); err != nil &&
-				!errors.Is(err, alloc.ErrLeaseNotFound) {
-				l.log.Error("could not mark a completed pool runner for retirement; the cleanup loop asks again",
-					"tier", l.tier, "runner", job.RunnerName, "error", err)
+func (l *Listener) deregisterBeforeParking(ctx context.Context, id workID, job dispatch.Job) bool {
+	if err := l.alloc.RetirePoolRunner(ctx, string(id)); err != nil && !errors.Is(err, alloc.ErrLeaseNotFound) {
+		l.log.Error("could not mark a completed pool runner for retirement; the cleanup loop asks again",
+			"tier", l.tier, "runner", job.RunnerName, "error", err)
 
-				return false
-			}
-		}
+		return false
 	}
 
-	lease, _, _ := l.completionRelease(job.RequestID)
+	lease, _, _ := l.completionRelease(id, job.RequestID)
+	if lease == nil {
+		// THE LEASE ITS RUNNER NAMES, which gives the runner's name where no row does, and is
+		// counted until it is marked.
+		found, _, err := l.openLease(ctx, string(id))
+		if err != nil {
+			l.log.Warn("could not read the lease of a finished runner; the cleanup loop asks again",
+				"tier", l.tier, "request", job.RequestID, "runner", job.RunnerName, "error", err)
+
+			return false
+		}
+		lease = found
+	}
 
 	deregistered, err := l.deregisterCompleted(ctx, job, lease)
 	if err != nil {
@@ -296,22 +303,22 @@ func (l *Listener) deregisterBeforeParking(ctx context.Context, job dispatch.Job
 	return deregistered
 }
 
-// deregisteredWhenParked says whether this delivery's registration was already withdrawn
-// on its way to the cleanup loop.
-func (l *Listener) deregisteredWhenParked(job dispatch.Job) bool {
+// deregisteredWhenParked says whether a lease's registration was already withdrawn on its
+// completion's way to the cleanup loop.
+func (l *Listener) deregisteredWhenParked(id workID) bool {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 
-	entry, parked := l.cleanup[job.RequestID]
+	entry := l.work(id)
 
-	return parked && entry.deregistered && entry.job.CompletionID == job.CompletionID
+	return entry != nil && entry.deregistered
 }
 
-// cleanupOwns says whether the cleanup loop is responsible for this request's compute,
+// cleanupOwns says whether the cleanup loop is responsible for a member's compute,
 // so a pool pass on the poll goroutine must not retire it as well. Waiting for every
 // teardown made that impossible, and a second destroy would spend a node command on
 // work already under way.
-func (l *Listener) cleanupOwns(requestID int64) bool {
+func (l *Listener) cleanupOwns(leaseID string) bool {
 	if !l.backgroundLaunches {
 		return false
 	}
@@ -319,9 +326,7 @@ func (l *Listener) cleanupOwns(requestID int64) bool {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 
-	_, parked := l.cleanup[requestID]
-
-	return parked || l.destroying[requestID]
+	return l.work(workID(leaseID)) != nil || l.destroyUnderWay(workID(leaseID))
 }
 
 // launchRoom is how many more launches may start now.

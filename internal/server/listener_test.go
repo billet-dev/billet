@@ -1075,6 +1075,7 @@ func TestAdvertisingNothingStillPreservesAndProcessesCompletions(t *testing.T) {
 		}}))
 	job := dispatch.Job{RequestID: 12, RunID: 102, Result: "Succeeded"}
 	lease := holdRunning(t, l, a, tiers[0].Label, job.RequestID)
+	job.RunnerName = provider.InstanceName(lease.ID)
 	if err := l.handle(t.Context(), &Message{MessageID: 1, Completed: []dispatch.Job{job}}); err != nil {
 		t.Fatalf("handle completed message while advertising nothing: %v", err)
 	}
@@ -1272,9 +1273,9 @@ func TestCompletionReleasesTheLease(t *testing.T) {
 		case 1:
 			return &Message{MessageID: 1, Assigned: []dispatch.Job{{RequestID: 11, RunID: 101}}}, nil
 		case 2:
-			return &Message{MessageID: 2, Completed: []dispatch.Job{{
-				RequestID: 11, RunID: 101, Result: "succeeded",
-			}}}, nil
+			return &Message{MessageID: 2, Completed: []dispatch.Job{
+				finishedOn(t, a, dispatch.Job{RequestID: 11, RunID: 101, Result: "succeeded"}),
+			}}, nil
 		default:
 			return nil, ErrNoMessage
 		}
@@ -1952,7 +1953,8 @@ func TestDirectAssignmentUsesJobIDWhenGitHubSendsRequestIDZero(t *testing.T) {
 		t.Fatalf("launch request id = %d, want a negative durable identity", launched)
 	}
 
-	completed := dispatch.Job{RunID: 101, JobID: "job-guid", Result: "succeeded"}
+	completed := finishedOn(t, a, dispatch.Job{RequestID: launched, RunID: 101, JobID: "job-guid", Result: "succeeded"})
+	completed.RequestID = 0
 	if err := l.handle(t.Context(), &Message{MessageID: 2, Completed: []dispatch.Job{completed}}); err != nil {
 		t.Fatalf("handle direct completion: %v", err)
 	}
@@ -2236,26 +2238,28 @@ type failingRetirementStore struct {
 func (f *failingRetirementStore) RetirePendingCompletion(
 	ctx context.Context,
 	tier string,
-	requestID, messageID int64,
-) error {
+	requestID int64,
+	lease string,
+) (bool, error) {
 	if f.failRetire.Load() {
-		return errors.New("injected completion retirement failure")
+		return false, errors.New("injected completion retirement failure")
 	}
 
-	return f.completionStore.RetirePendingCompletion(ctx, tier, requestID, messageID)
+	return f.completionStore.RetirePendingCompletion(ctx, tier, requestID, lease)
 }
 
 // AcknowledgePendingCompletion delegates unless acknowledgement persistence is failing.
 func (f *failingRetirementStore) AcknowledgePendingCompletion(
 	ctx context.Context,
 	tier string,
-	requestID, messageID int64,
+	requestID int64,
+	lease string,
 ) error {
 	if f.failDelete.Load() {
 		return errors.New("injected completion deletion failure")
 	}
 
-	return f.completionStore.AcknowledgePendingCompletion(ctx, tier, requestID, messageID)
+	return f.completionStore.AcknowledgePendingCompletion(ctx, tier, requestID, lease)
 }
 
 // PutPendingCompletion records its context instead of writing a row.
@@ -2589,7 +2593,7 @@ func TestACompletionFreesTheSlotItsReplacementNeeds(t *testing.T) {
 			return &Message{
 				MessageID: 2,
 				Available: []dispatch.Job{{RequestID: 12, RunID: 102}},
-				Completed: []dispatch.Job{{RequestID: 11, RunID: 101}},
+				Completed: []dispatch.Job{finishedOn(t, a, dispatch.Job{RequestID: 11, RunID: 101})},
 			}, nil
 		case 3:
 			// And the confirmation that the claim on 12 stuck.
@@ -2604,7 +2608,8 @@ func TestACompletionFreesTheSlotItsReplacementNeeds(t *testing.T) {
 		return nil, ErrNoMessage
 	}
 
-	l := NewListener(a, tiers[0].Label, session)
+	l := NewListener(a, tiers[0].Label, session, WithRunner(&fakeRunner{}),
+		WithDrainGrace(notDrainingHere), stopsWithoutWaiting())
 
 	// Acquiring before releasing leaves nothing to back request 12, and this call
 	// returns "assigned request 12 with no escrowed capacity".
@@ -2693,8 +2698,8 @@ func TestARedeliveredCompletionDoesNotConsumeASecondLease(t *testing.T) {
 	if err != nil {
 		t.Fatalf("PendingCompletions after lost acknowledgement: %v", err)
 	}
-	if len(pending) != 1 || !pending[0].Retired || pending[0].Acknowledged {
-		t.Fatalf("lost acknowledgement left completion %+v, want one retired tombstone", pending)
+	if len(pending) != 0 {
+		t.Fatalf("a cancellation that named no runner is on record: %+v", pending)
 	}
 
 	// Restarted the way the control plane restarts it: a NEW listener on the same
@@ -3278,6 +3283,7 @@ func TestAPoisonedCompletionCannotKeepTheListenerDown(t *testing.T) {
 		acked      []int64
 		logged     bytes.Buffer
 		logMu      sync.Mutex
+		settled    dispatch.Job
 	)
 
 	session := &fakeSession{}
@@ -3292,18 +3298,16 @@ func TestAPoisonedCompletionCannotKeepTheListenerDown(t *testing.T) {
 				MessageID: 42,
 				Completed: []dispatch.Job{
 					{RunnerName: "not-a-billet-runner", Result: "succeeded"},
-					{RequestID: 12, RunID: 102, Result: "succeeded"},
+					settled,
 				},
 				Available: []dispatch.Job{{RequestID: 11, RunID: 101}},
 				Assigned:  []dispatch.Job{{RequestID: 11, RunID: 101}},
 			}, nil
 		}
 
-		return &Message{MessageID: 43, Completed: []dispatch.Job{{
-			RequestID: 11,
-			RunID:     101,
-			Result:    "succeeded",
-		}}}, nil
+		return &Message{MessageID: 43, Completed: []dispatch.Job{
+			finishedOn(t, a, dispatch.Job{RequestID: 11, RunID: 101, Result: "succeeded"}),
+		}}, nil
 	}
 	session.onDelete = func(id int64) error {
 		ackMu.Lock()
@@ -3342,6 +3346,7 @@ func TestAPoisonedCompletionCannotKeepTheListenerDown(t *testing.T) {
 	if !needsCompute || lease == nil {
 		t.Fatal("pre-existing job did not receive compute")
 	}
+	settled = finishedOn(t, a, dispatch.Job{RequestID: 12, RunID: 102, Result: "succeeded"})
 	if err := l.launch(ctx, lease, dispatch.Job{RequestID: 12, RunID: 102}); err != nil {
 		t.Fatalf("launch pre-existing job: %v", err)
 	}
@@ -3495,7 +3500,7 @@ func TestACompletionForAnotherTierRemainsFatalAndUnacknowledged(t *testing.T) {
 		t.Errorf("owning listener has %d running leases after the fatal refusal, want the lease visible for teardown", got)
 	}
 
-	owner.complete(t.Context(), dispatch.Job{RequestID: 11, RunID: 101, Result: "succeeded"})
+	owner.complete(t.Context(), finishedOn(t, a, dispatch.Job{RequestID: 11, RunID: 101, Result: "succeeded"}))
 	usage, err := a.Usage(t.Context())
 	if err != nil {
 		t.Fatalf("Usage: %v", err)
@@ -3553,7 +3558,8 @@ func TestComputeIsDestroyedBeforeItsCapacityIsReleased(t *testing.T) {
 				Assigned:  []dispatch.Job{{RequestID: 11, RunID: 101}},
 			}, nil
 		case 2:
-			return &Message{MessageID: 2, Completed: []dispatch.Job{{RequestID: 11, RunID: 101}}}, nil
+			return &Message{MessageID: 2, Completed: []dispatch.Job{
+				finishedOn(t, a, dispatch.Job{RequestID: 11, RunID: 101})}}, nil
 		case 3:
 			cancel()
 		}
@@ -3622,7 +3628,8 @@ func TestCapacityIsHeldWhenTheComputeWillNotDie(t *testing.T) {
 				Assigned:  []dispatch.Job{{RequestID: 11, RunID: 101}},
 			}, nil
 		case 2:
-			return &Message{MessageID: 2, Completed: []dispatch.Job{{RequestID: 11, RunID: 101}}}, nil
+			return &Message{MessageID: 2, Completed: []dispatch.Job{
+				finishedOn(t, a, dispatch.Job{RequestID: 11, RunID: 101})}}, nil
 		}
 
 		cancel()
@@ -3773,6 +3780,7 @@ func (r *journaledFailureRunner) Destroy(_ context.Context, requestID int64) err
 }
 
 type fakeRunnerRegistry struct {
+	mu    sync.Mutex
 	names []string
 	ids   []int64
 	err   error
@@ -3784,8 +3792,10 @@ type fakeRunnerRegistry struct {
 }
 
 func (f *fakeRunnerRegistry) RemoveRunner(_ context.Context, id int64, name string) (int64, error) {
+	f.mu.Lock()
 	f.names = append(f.names, name)
 	f.ids = append(f.ids, id)
+	f.mu.Unlock()
 	if f.busy[name] {
 		return 0, fmt.Errorf("scaleset: remove runner %q (%d): %w: job still running", name, id, ErrRunnerBusy)
 	}
@@ -4068,12 +4078,18 @@ func (f *fakeSession) Close(ctx context.Context) error {
 
 func TestAcknowledgedCompletionRestoresItsExactResultAfterRestart(t *testing.T) {
 	db := openState(t)
-	first := NewListener(nil, "linux", &fakeSession{},
+	a := newAllocator(t, alloc.Limits{MaxVCPU: 8, MaxMemory: 64 * config.GiB}, []config.Tier{tier("linux")})
+	lease := poolLeaseForTier(t, a, "linux")
+	if err := a.Assign(t.Context(), lease.ID, lease.Epoch, 81, 71); err != nil {
+		t.Fatal(err)
+	}
+	first := NewListener(a, "linux", &fakeSession{},
 		WithCompletionStore(db),
 		WithRunner(&fakeRunner{onDestroyCompleted: func(_ int64, _ string) error {
 			return errors.New("node unavailable")
 		}}))
-	job := dispatch.Job{RequestID: 71, RunID: 81, Result: "Succeeded"}
+	job := dispatch.Job{RequestID: 71, RunID: 81, Result: "Succeeded",
+		RunnerName: provider.InstanceName(lease.ID)}
 	if err := first.handle(t.Context(), &Message{MessageID: 1, Completed: []dispatch.Job{job}}); err != nil {
 		t.Fatalf("handle completed message: %v", err)
 	}
@@ -4086,7 +4102,7 @@ func TestAcknowledgedCompletionRestoresItsExactResultAfterRestart(t *testing.T) 
 	}
 
 	var got dispatch.Job
-	restarted := NewListener(nil, "linux", &fakeSession{},
+	restarted := NewListener(a, "linux", &fakeSession{},
 		WithCompletionStore(db), WithCleanupRetryPacing(0, 0),
 		WithRunner(&fakeRunner{onDestroyCompleted: func(requestID int64, result string) error {
 			got = dispatch.Job{RequestID: requestID, Result: result}
@@ -4111,7 +4127,8 @@ func TestAcknowledgedCompletionRestoresItsExactResultAfterRestart(t *testing.T) 
 
 func TestShutdownUsesTheAuthoritativeResultForPendingCompletion(t *testing.T) {
 	db := openState(t)
-	job := state.PendingCompletion{Tier: "linux", RequestID: 72, RunID: 82, Result: "Failed"}
+	job := state.PendingCompletion{Tier: "linux", RequestID: 72, RunID: 82, Result: "Failed",
+		LeaseID: "lease-72", Outcome: "done"}
 	if _, err := db.PutPendingCompletion(t.Context(), job); err != nil {
 		t.Fatalf("PutPendingCompletion: %v", err)
 	}
@@ -4127,7 +4144,7 @@ func TestShutdownUsesTheAuthoritativeResultForPendingCompletion(t *testing.T) {
 		t.Fatalf("restoreCompletions: %v", err)
 	}
 	done := l.destroyAll(t.Context(), true, nil)
-	if !done[job.RequestID] || result != job.Result {
+	if !anyGone(done) || result != job.Result {
 		t.Fatalf("shutdown result = %q done=%v, want %q and done", result, done, job.Result)
 	}
 }
@@ -4144,7 +4161,8 @@ func TestCompletionIsNotAcknowledgedWhenItsResultCannotBeMadeDurable(t *testing.
 		return nil
 	}}
 	l := NewListener(nil, "linux", session, WithCompletionStore(db), WithRunner(&fakeRunner{}))
-	err := l.handle(t.Context(), &Message{MessageID: 1, Completed: []dispatch.Job{{RequestID: 73, Result: "Succeeded"}}})
+	err := l.handle(t.Context(), &Message{MessageID: 1, Completed: []dispatch.Job{{RequestID: 73, Result: "Succeeded",
+		RunnerName: provider.InstanceName("lease-73")}}})
 	if err == nil {
 		t.Fatal("completion was handled without durable result storage")
 	}
@@ -4158,20 +4176,21 @@ func TestReleaseOnlyCompletionKeepsItsDurableResultUntilReleaseSettles(t *testin
 	a := newAllocator(t, alloc.Limits{MaxVCPU: 8, MaxMemory: 32 * config.GiB}, tiers)
 	db := openState(t)
 	job := dispatch.Job{RequestID: 74, RunID: 84, Result: "Succeeded"}
-	if _, err := db.PutPendingCompletion(t.Context(), state.PendingCompletion{
-		Tier: tiers[0].Label, RequestID: job.RequestID, RunID: job.RunID, Result: job.Result,
-	}); err != nil {
-		t.Fatalf("PutPendingCompletion: %v", err)
-	}
-
 	l := NewListener(a, tiers[0].Label, &fakeSession{},
 		WithCompletionStore(db), WithRunner(&fakeRunner{}))
 	lease := holdRunning(t, l, a, tiers[0].Label, job.RequestID)
+	job.RunnerName = provider.InstanceName(lease.ID)
+	if _, err := db.PutPendingCompletion(t.Context(), state.PendingCompletion{
+		Tier: tiers[0].Label, RequestID: job.RequestID, RunID: job.RunID, Result: job.Result,
+		LeaseID: lease.ID, LeaseEpoch: lease.Epoch, Outcome: "done",
+	}); err != nil {
+		t.Fatalf("PutPendingCompletion: %v", err)
+	}
 	l.mu.Lock()
 	delete(l.running, job.RequestID)
-	l.cleanup[job.RequestID] = &pendingCleanup{
+	keepUnder(l, job.RequestID, &pendingCleanup{
 		job: job, lease: lease, outcome: alloc.PhaseDone, releaseOnly: true,
-	}
+	})
 	l.mu.Unlock()
 
 	cancelled, cancel := context.WithCancel(t.Context())
@@ -4204,6 +4223,7 @@ func TestCompletionRestoresItsLeaseWhenReleaseIsInterruptedAfterDestroy(t *testi
 	l := NewListener(a, tiers[0].Label, &fakeSession{}, WithCompletionStore(db),
 		WithRunner(&cancelAfterDestroyRunner{cancel: cancel}))
 	lease := holdRunning(t, l, a, tiers[0].Label, job.RequestID)
+	job.RunnerName = provider.InstanceName(lease.ID)
 	if _, err := l.recordCompletion(interrupted, job); err != nil {
 		t.Fatalf("recordCompletion: %v", err)
 	}
@@ -4259,6 +4279,7 @@ func TestRestoredCompletionRetiresAfterAnIndependentTerminalOutcome(t *testing.T
 	job := dispatch.Job{RequestID: 77, RunID: 87, Result: "Succeeded", CompletionID: 27}
 	original := NewListener(a, tiers[0].Label, &fakeSession{}, WithCompletionStore(db))
 	lease := holdRunning(t, original, a, tiers[0].Label, job.RequestID)
+	job.RunnerName = provider.InstanceName(lease.ID)
 	nodeEpoch, err := a.RegisterNode(t.Context(), alloc.NodeRegistration{
 		Name: lease.TargetNode, Provider: lease.Providers[0],
 		VCPU: 1 << 20, Memory: 1 << 20 * config.GiB,
@@ -4321,6 +4342,7 @@ func TestRestoredCompletionPreservesAForceReleasedOutcome(t *testing.T) {
 	job := dispatch.Job{RequestID: 78, RunID: 88, Result: "Succeeded", CompletionID: 28}
 	original := NewListener(a, tiers[0].Label, &fakeSession{}, WithCompletionStore(db))
 	lease := holdRunning(t, original, a, tiers[0].Label, job.RequestID)
+	job.RunnerName = provider.InstanceName(lease.ID)
 	nodeEpoch, err := a.RegisterNode(t.Context(), alloc.NodeRegistration{
 		Name: lease.TargetNode, Provider: lease.Providers[0],
 		VCPU: 1 << 20, Memory: 1 << 20 * config.GiB,
@@ -4385,6 +4407,7 @@ func TestRestoredCompletionCorrectsProvisionalInventoryOutcome(t *testing.T) {
 	job := dispatch.Job{RequestID: 79, RunID: 89, Result: "Succeeded", CompletionID: 29}
 	original := NewListener(a, tiers[0].Label, &fakeSession{}, WithCompletionStore(db))
 	lease := holdRunning(t, original, a, tiers[0].Label, job.RequestID)
+	job.RunnerName = provider.InstanceName(lease.ID)
 	nodeEpoch, err := a.RegisterNode(t.Context(), alloc.NodeRegistration{
 		Name: lease.TargetNode, Provider: lease.Providers[0],
 		VCPU: 1 << 20, Memory: 1 << 20 * config.GiB,
@@ -4455,7 +4478,7 @@ func TestCompletionDoesNotReleaseUntilReleaseOnlyTransitionIsDurable(t *testing.
 
 			return nil
 		}}))
-	holdRunning(t, l, a, tiers[0].Label, job.RequestID)
+	job.RunnerName = provider.InstanceName(holdRunning(t, l, a, tiers[0].Label, job.RequestID).ID)
 	if _, err := l.recordCompletion(t.Context(), job); err != nil {
 		t.Fatalf("recordCompletion: %v", err)
 	}
@@ -4527,16 +4550,16 @@ func TestParkedCompletionWritesShareTheShutdownDeadline(t *testing.T) {
 	l := NewListener(nil, "linux", &fakeSession{}, withCompletionStore(store))
 	l.releaseGrace = time.Hour
 	for id := int64(81); id <= 83; id++ {
-		l.cleanup[id] = &pendingCleanup{
+		keepUnder(l, id, &pendingCleanup{
 			job:     dispatch.Job{RequestID: id, RunID: id + 10, Result: "Succeeded", CompletionID: id + 20},
 			lease:   &alloc.Lease{ID: fmt.Sprintf("lease-%d", id), Epoch: 1},
 			outcome: alloc.PhaseDone, releaseOnly: true,
-		}
+		})
 	}
 	ctx, cancel := context.WithTimeout(t.Context(), 25*time.Millisecond)
 	defer cancel()
 	shutdown, _ := ctx.Deadline()
-	l.releaseAll(ctx, map[int64]bool{})
+	l.releaseAll(ctx, map[workID]bool{})
 
 	store.mu.Lock()
 	defer store.mu.Unlock()
@@ -4555,10 +4578,11 @@ func TestFailedCompletionRetirementBlocksReuseWithoutRepeatingTeardown(t *testin
 	db := openState(t)
 	store := &failingRetirementStore{completionStore: db}
 	store.failRetire.Store(true)
-	job := dispatch.Job{RequestID: 79, RunID: 89, Result: "Succeeded", CompletionID: 10}
+	job := dispatch.Job{RequestID: 79, RunID: 89, Result: "Succeeded", CompletionID: 10,
+		RunnerName: provider.InstanceName("lease-79")}
 	if _, err := db.PutPendingCompletion(t.Context(), state.PendingCompletion{
 		Tier: "linux", RequestID: job.RequestID, RunID: job.RunID, Result: job.Result,
-		MessageID: job.CompletionID,
+		MessageID: job.CompletionID, LeaseID: "lease-79", Outcome: "done",
 	}); err != nil {
 		t.Fatalf("PutPendingCompletion: %v", err)
 	}
@@ -4571,7 +4595,7 @@ func TestFailedCompletionRetirementBlocksReuseWithoutRepeatingTeardown(t *testin
 		}}))
 	l.complete(t.Context(), job)
 	l.mu.Lock()
-	entry := l.cleanup[job.RequestID]
+	entry := underNumber(l, job.RequestID)
 	l.mu.Unlock()
 	if entry == nil || !entry.retireOnly {
 		t.Fatalf("failed retirement did not block request reuse: %+v", entry)
@@ -4602,10 +4626,11 @@ func TestFailedCompletionDeletionRestoresOnlyATombstone(t *testing.T) {
 	db := openState(t)
 	store := &failingRetirementStore{completionStore: db}
 	store.failDelete.Store(true)
-	job := dispatch.Job{RequestID: 80, RunID: 90, Result: "Succeeded", CompletionID: 20}
+	job := dispatch.Job{RequestID: 80, RunID: 90, Result: "Succeeded", CompletionID: 20,
+		RunnerName: provider.InstanceName("lease-80")}
 	if _, err := db.PutPendingCompletion(t.Context(), state.PendingCompletion{
 		Tier: "linux", RequestID: job.RequestID, RunID: job.RunID, Result: job.Result,
-		MessageID: job.CompletionID,
+		MessageID: job.CompletionID, LeaseID: "lease-80", Outcome: "done",
 	}); err != nil {
 		t.Fatalf("PutPendingCompletion: %v", err)
 	}
@@ -4638,7 +4663,7 @@ func TestFailedCompletionDeletionRestoresOnlyATombstone(t *testing.T) {
 		t.Fatalf("retired completion replayed teardown %d times", repeated.Load())
 	}
 	restarted.mu.Lock()
-	_, blocked := restarted.cleanup[job.RequestID]
+	blocked := underNumber(restarted, job.RequestID) != nil
 	restarted.mu.Unlock()
 	if blocked {
 		t.Fatal("a durable tombstone blocked later request-id reuse")
@@ -4683,15 +4708,16 @@ func TestCompletionAcknowledgementPersistsAfterPollCancellation(t *testing.T) {
 	}); err != nil {
 		t.Fatalf("RegisterPoolRunner: %v", err)
 	}
-	if err := a.SettlePoolRunner(t.Context(), tiers[0].Label, 80); err != nil {
+	if err := a.SettlePoolRunner(t.Context(), lease.ID, false); err != nil {
 		t.Fatalf("SettlePoolRunner: %v", err)
 	}
 	if _, err := db.PutPendingCompletion(t.Context(), state.PendingCompletion{
 		Tier: tiers[0].Label, RequestID: 80, RunID: 90, Result: "Succeeded", MessageID: 20,
+		LeaseID: lease.ID, LeaseEpoch: lease.Epoch, Outcome: "done",
 	}); err != nil {
 		t.Fatalf("PutPendingCompletion: %v", err)
 	}
-	if err := db.RetirePendingCompletion(t.Context(), tiers[0].Label, 80, 20); err != nil {
+	if _, err := db.RetirePendingCompletion(t.Context(), tiers[0].Label, 80, lease.ID); err != nil {
 		t.Fatalf("RetirePendingCompletion: %v", err)
 	}
 
@@ -4701,7 +4727,8 @@ func TestCompletionAcknowledgementPersistsAfterPollCancellation(t *testing.T) {
 	canceled, cancel := context.WithCancel(t.Context())
 	cancel()
 	l.acknowledgeCompletions(canceled, &Message{
-		MessageID: 20, Completed: []dispatch.Job{{RequestID: 80, RunID: 90, Result: "Succeeded"}},
+		MessageID: 20, Completed: []dispatch.Job{{RequestID: 80, RunID: 90, Result: "Succeeded",
+			RunnerName: provider.InstanceName(lease.ID)}},
 	})
 	if pending, err := db.PendingCompletions(t.Context(), tiers[0].Label); err != nil || len(pending) != 0 {
 		t.Fatalf("acknowledged completion tombstones = %+v, err %v", pending, err)
@@ -4752,6 +4779,7 @@ func TestNormalLaunchPersistsItsBoundNodeForCompletionRecovery(t *testing.T) {
 		WithRunner(runner))
 	job := dispatch.Job{RequestID: 82, RunID: 92, Result: "Succeeded", CompletionID: 22}
 	lease := holdRunning(t, l, a, tiers[0].Label, job.RequestID)
+	job.RunnerName = provider.InstanceName(lease.ID)
 	if err := l.launch(t.Context(), lease, job); err != nil {
 		t.Fatalf("launch: %v", err)
 	}
@@ -4775,6 +4803,7 @@ func TestShutdownRetainsACompletionUntilItsCapacityReleaseSettles(t *testing.T) 
 		WithRunner(&fakeRunner{}))
 	job := dispatch.Job{RequestID: 75, RunID: 85, Result: "Succeeded"}
 	lease := holdRunning(t, l, a, tiers[0].Label, job.RequestID)
+	job.RunnerName = provider.InstanceName(lease.ID)
 	if _, err := l.recordCompletion(t.Context(), job); err != nil {
 		t.Fatalf("recordCompletion: %v", err)
 	}
@@ -4839,7 +4868,7 @@ func TestShutdownPreservesARestoredCompletionUntilItsHolderReturns(t *testing.T)
 		t.Fatalf("restoreCompletions: %v", err)
 	}
 	destroyed := restarted.destroyAll(t.Context(), true, nil)
-	if destroyed[completion.RequestID] {
+	if anyGone(destroyed) {
 		t.Fatal("an unavailable persisted holder was treated as completed teardown")
 	}
 	restarted.releaseAll(t.Context(), destroyed)
@@ -4868,7 +4897,7 @@ func TestShutdownDoesNotReleaseUntilReleaseOnlyTransitionIsDurable(t *testing.T)
 	job := dispatch.Job{RequestID: 77, RunID: 87, Result: "Succeeded"}
 	l := NewListener(a, tiers[0].Label, &fakeSession{}, withCompletionStore(store),
 		WithRunner(&fakeRunner{}))
-	holdRunning(t, l, a, tiers[0].Label, job.RequestID)
+	job.RunnerName = provider.InstanceName(holdRunning(t, l, a, tiers[0].Label, job.RequestID).ID)
 	if _, err := l.recordCompletion(t.Context(), job); err != nil {
 		t.Fatalf("recordCompletion: %v", err)
 	}
@@ -4956,13 +4985,13 @@ func TestACompletionWhoseDestroyFailedIsRetried(t *testing.T) {
 	l := NewListener(a, tiers[0].Label, &fakeSession{}, WithRunner(runner),
 		WithCleanupRetryPacing(0, 0))
 
-	holdRunning(t, l, a, tiers[0].Label, 7)
+	lease := holdRunning(t, l, a, tiers[0].Label, 7)
 	l.mu.Lock()
-	l.cleanup = map[int64]*pendingCleanup{7: {job: dispatch.Job{RequestID: 7}}}
+	keepAll(l, map[int64]*pendingCleanup{7: {job: dispatch.Job{RequestID: 7}}})
 	l.mu.Unlock()
 
 	// The first completion cannot destroy, so its capacity is held.
-	l.complete(t.Context(), dispatch.Job{RequestID: 7, Result: "succeeded"})
+	l.complete(t.Context(), dispatch.Job{RequestID: 7, Result: "succeeded", RunnerName: provider.InstanceName(lease.ID)})
 
 	l.mu.Lock()
 	held := len(l.cleanup)
@@ -5051,7 +5080,7 @@ func TestASlowCleanupDoesNotStarveRenewal(t *testing.T) {
 		// A completion whose destroy already failed, so the loop has something to
 		// retry on its first tick.
 		l.mu.Lock()
-		l.cleanup = map[int64]*pendingCleanup{7: {job: dispatch.Job{RequestID: 7}}}
+		keepAll(l, map[int64]*pendingCleanup{7: {job: dispatch.Job{RequestID: 7}}})
 		l.mu.Unlock()
 
 		runDone := make(chan struct{})
@@ -5165,9 +5194,7 @@ func TestRunWaitsForACleanupStillInTheProvider(t *testing.T) {
 
 	l := NewListener(a, tiers[0].Label, &fakeSession{}, WithRunner(runner))
 
-	l.mu.Lock()
-	l.cleanup = map[int64]*pendingCleanup{7: {job: dispatch.Job{RequestID: 7}}}
-	l.mu.Unlock()
+	owesDestroy(t, l, a, tiers[0].Label, 7, time.Time{})
 
 	ctx, cancel := context.WithTimeout(t.Context(), 60*time.Second)
 	defer cancel()
@@ -5357,9 +5384,9 @@ func TestShutdownDestroysEachRequestOnce(t *testing.T) {
 	holdRunning(t, l, a, tiers[0].Label, 7)
 
 	l.mu.Lock()
-	l.cleanup = map[int64]*pendingCleanup{
+	keepAll(l, map[int64]*pendingCleanup{
 		7: {job: dispatch.Job{RequestID: 7}, at: time.Now().Add(time.Hour)},
-	}
+	})
 	l.mu.Unlock()
 
 	ctx, cancel := context.WithTimeout(t.Context(), 60*time.Second)
@@ -5771,7 +5798,7 @@ func TestABlockedRequestIsReportedOnce(t *testing.T) {
 
 	owe := func() {
 		l.mu.Lock()
-		l.cleanup = map[int64]*pendingCleanup{7: {job: dispatch.Job{RequestID: 7}}}
+		keepAll(l, map[int64]*pendingCleanup{7: {job: dispatch.Job{RequestID: 7}}})
 		l.mu.Unlock()
 	}
 
@@ -5793,7 +5820,7 @@ func TestABlockedRequestIsReportedOnce(t *testing.T) {
 	// everything above while silencing every request after the first, which is the
 	// version of this that hides an outage behind one line about an unrelated job.
 	l.mu.Lock()
-	l.cleanup[9] = &pendingCleanup{job: dispatch.Job{RequestID: 9}}
+	keepUnder(l, 9, &pendingCleanup{job: dispatch.Job{RequestID: 9}})
 	l.mu.Unlock()
 
 	if got := l.reserve([]resolvedJob{{job: dispatch.Job{RequestID: 9}}}); len(got) != 0 {
@@ -5808,8 +5835,8 @@ func TestABlockedRequestIsReportedOnce(t *testing.T) {
 	// A NEW OBLIGATION IS NEW NEWS. Suppressing per entry rather than per request
 	// is what makes that true, and silence here would be the opposite failure.
 	l.mu.Lock()
-	delete(l.cleanup, 7)
-	delete(l.cleanup, 9)
+	l.dropWork(workNumbered(l, 7))
+	l.dropWork(workNumbered(l, 9))
 	l.mu.Unlock()
 
 	owe()
@@ -5934,9 +5961,7 @@ func TestAStuckCleanupRetryDoesNotStarveTheDestroys(t *testing.T) {
 	// and the shutdown then has nothing to reach past the stuck retry — so the
 	// test fails for want of material rather than because the budget was starved,
 	// which is the one thing it is meant to detect.
-	l.mu.Lock()
-	l.cleanup[7] = &pendingCleanup{job: dispatch.Job{RequestID: 7}}
-	l.mu.Unlock()
+	owesDestroy(t, l, a, tiers[0].Label, 7, time.Time{})
 
 	ctx, cancel := context.WithTimeout(t.Context(), 60*time.Second)
 	defer cancel()
@@ -6013,9 +6038,9 @@ func TestAFinishedRetryDoesNotBlockTheShutdownDestroy(t *testing.T) {
 		WithCleanupRetryPacing(0, 0),
 		WithDrainGrace(notDrainingHere), stopsWithoutWaiting())
 
-	holdRunning(t, l, a, tiers[0].Label, 7)
+	lease := holdRunning(t, l, a, tiers[0].Label, 7)
 
-	l.complete(t.Context(), dispatch.Job{RequestID: 7})
+	l.complete(t.Context(), dispatch.Job{RequestID: 7, RunnerName: provider.InstanceName(lease.ID)})
 
 	// A retry that runs to completion and leaves the obligation in place.
 	l.retryCleanup(t.Context())
@@ -6166,10 +6191,10 @@ func TestASealedCleanupLoopStartsNothingNew(t *testing.T) {
 
 	// Two obligations, so a snapshot has somewhere to advance TO.
 	l.mu.Lock()
-	l.cleanup = map[int64]*pendingCleanup{
+	keepAll(l, map[int64]*pendingCleanup{
 		7: {job: dispatch.Job{RequestID: 7}},
 		9: {job: dispatch.Job{RequestID: 9}},
-	}
+	})
 	l.mu.Unlock()
 
 	// The teardown has claimed them. Nothing the loop does from here may reach
@@ -6254,12 +6279,8 @@ func TestRunSealsTheCleanupLoop(t *testing.T) {
 			WithCleanupRetryPacing(0, 0))
 
 		// Two obligations, so the loop's snapshot has somewhere to advance to.
-		l.mu.Lock()
-		l.cleanup = map[int64]*pendingCleanup{
-			7: {job: dispatch.Job{RequestID: 7}},
-			9: {job: dispatch.Job{RequestID: 9}},
-		}
-		l.mu.Unlock()
+		owesDestroy(t, l, a, tiers[0].Label, 7, time.Time{})
+		owesDestroy(t, l, a, tiers[0].Label, 9, time.Time{})
 
 		ctx, cancel := context.WithTimeout(t.Context(), 60*time.Second)
 		defer cancel()
@@ -6392,7 +6413,7 @@ func TestAPanickingRetryStillReleasesItsMark(t *testing.T) {
 	holdRunning(t, l, a, tiers[0].Label, 7)
 
 	l.mu.Lock()
-	l.cleanup = map[int64]*pendingCleanup{7: {job: dispatch.Job{RequestID: 7}}}
+	keepAll(l, map[int64]*pendingCleanup{7: {job: dispatch.Job{RequestID: 7}}})
 	l.mu.Unlock()
 
 	// THROUGH retryCleanup, which is what the cleanup loop calls. Driving
@@ -6677,7 +6698,7 @@ func TestARequestWithComputeStillOwedIsNotTakenAgain(t *testing.T) {
 	// The state a failed destroy leaves once its lease is lost: no lease, but a
 	// container this listener still has to destroy.
 	l.mu.Lock()
-	l.cleanup = map[int64]*pendingCleanup{7: {job: dispatch.Job{RequestID: 7}}}
+	keepAll(l, map[int64]*pendingCleanup{7: {job: dispatch.Job{RequestID: 7}}})
 	l.mu.Unlock()
 
 	if got := l.reserve([]resolvedJob{{job: dispatch.Job{RequestID: 7}}}); len(got) != 0 {
@@ -6698,7 +6719,7 @@ func TestARequestWithComputeStillOwedIsNotTakenAgain(t *testing.T) {
 	// AND IT IS TAKEN AGAIN ONCE THE OBLIGATION IS DISCHARGED. Blocking forever
 	// would be its own bug — the id has to come back.
 	l.mu.Lock()
-	delete(l.cleanup, 7)
+	l.dropWork(workNumbered(l, 7))
 	l.mu.Unlock()
 
 	if got := l.reserve([]resolvedJob{{job: dispatch.Job{RequestID: 7}}}); len(got) != 1 {
@@ -6987,9 +7008,9 @@ func TestAFailedRetryWaitsBeforeTheNextOne(t *testing.T) {
 	l := NewListener(a, tiers[0].Label, &fakeSession{}, WithRunner(runner),
 		WithCleanupRetryPacing(time.Hour, time.Hour))
 
-	holdRunning(t, l, a, tiers[0].Label, 7)
+	lease := holdRunning(t, l, a, tiers[0].Label, 7)
 
-	l.complete(t.Context(), dispatch.Job{RequestID: 7})
+	l.complete(t.Context(), dispatch.Job{RequestID: 7, RunnerName: provider.InstanceName(lease.ID)})
 
 	if got := attempts.Load(); got != 1 {
 		t.Fatalf("the completion's own destroy did not run: %d attempts", got)
@@ -7015,7 +7036,7 @@ func TestAFailedRetryWaitsBeforeTheNextOne(t *testing.T) {
 
 	// And when it comes due it runs again — the pacing is a delay, not a give-up.
 	l.mu.Lock()
-	l.cleanup[7].at = time.Now().Add(-time.Second)
+	underNumber(l, 7).at = time.Now().Add(-time.Second)
 	l.mu.Unlock()
 
 	l.retryCleanup(t.Context())
@@ -7049,8 +7070,8 @@ func TestShutdownDestroysCompletionsWhoseLeaseIsGone(t *testing.T) {
 
 	l := NewListener(a, tiers[0].Label, &fakeSession{}, WithRunner(runner))
 
-	// A record with NO lease behind it, which is the whole point: nothing in the
-	// lease maps refers to request 7.
+	// A record whose lease ONLY THE LEDGER HAS, which is the whole point: nothing in
+	// the lease maps refers to request 7.
 	//
 	// NOT DUE FOR AN HOUR, so the retry loop will not touch it however the test is
 	// scheduled. Relying on the default TTL keeping the loop's ticker late was a
@@ -7058,11 +7079,7 @@ func TestShutdownDestroysCompletionsWhoseLeaseIsGone(t *testing.T) {
 	// pass with drainCleanup deleted. The drain ignores the backoff deliberately —
 	// it is the last pass there will ever be — so making the entry ineligible for
 	// the loop leaves the drain as the only possible source of a destroy.
-	l.mu.Lock()
-	l.cleanup = map[int64]*pendingCleanup{
-		7: {job: dispatch.Job{RequestID: 7}, at: time.Now().Add(time.Hour)},
-	}
-	l.mu.Unlock()
+	owesDestroy(t, l, a, tiers[0].Label, 7, time.Now().Add(time.Hour))
 
 	ctx, cancel := context.WithTimeout(t.Context(), 60*time.Second)
 	defer cancel()
@@ -7135,9 +7152,9 @@ func TestASessionThatWillNotCloseStillDestroysItsCompute(t *testing.T) {
 	holdRunning(t, l, a, tiers[0].Label, 7)
 
 	l.mu.Lock()
-	l.cleanup = map[int64]*pendingCleanup{
+	keepAll(l, map[int64]*pendingCleanup{
 		7: {job: dispatch.Job{RequestID: 7}, at: time.Now().Add(time.Hour)},
-	}
+	})
 	l.mu.Unlock()
 
 	ctx, cancel := context.WithTimeout(t.Context(), 60*time.Second)
@@ -7443,7 +7460,12 @@ func TestATransientReleaseFailureKeepsTheRetry(t *testing.T) {
 	t.Parallel()
 
 	tiers := []config.Tier{tier("billet-4vcpu-a")}
-	a := newAllocator(t, alloc.Limits{MaxVCPU: 8, MaxMemory: 64 * config.GiB}, tiers)
+	db := openState(t)
+	a, err := alloc.New(db, alloc.Limits{MaxVCPU: 8, MaxMemory: 64 * config.GiB}, tiers)
+	if err != nil {
+		t.Fatal(err)
+	}
+	registerDefaultHosts(t, a)
 
 	// The destroy fails once so a retry record exists, then succeeds.
 	var attempts atomic.Int32
@@ -7459,9 +7481,9 @@ func TestATransientReleaseFailureKeepsTheRetry(t *testing.T) {
 	l := NewListener(a, tiers[0].Label, &fakeSession{}, WithRunner(runner),
 		WithCleanupRetryPacing(0, 0))
 
-	holdRunning(t, l, a, tiers[0].Label, 7)
+	lease := holdRunning(t, l, a, tiers[0].Label, 7)
 
-	l.complete(t.Context(), dispatch.Job{RequestID: 7})
+	l.complete(t.Context(), dispatch.Job{RequestID: 7, RunnerName: provider.InstanceName(lease.ID)})
 
 	l.mu.Lock()
 	pending := len(l.cleanup)
@@ -7471,17 +7493,18 @@ func TestATransientReleaseFailureKeepsTheRetry(t *testing.T) {
 		t.Fatalf("a completion whose destroy failed was not recorded: %d", pending)
 	}
 
-	// The retry destroys successfully, and the release fails: a cancelled context
-	// is the cheapest transient failure that reaches the allocator.
+	// The retry destroys successfully, and the release fails: the ledger is read
+	// and refuses the write, since where it cannot be read nothing is destroyed.
 	//
 	// DRIVEN THROUGH retryCleanup, not complete. The dispatcher is half of the
 	// property and calling complete directly skipped it, so every test on this
 	// path passed equally against a retryCleanup that deleted the record whatever
 	// error complete handed back.
-	cancelled, cancel := context.WithCancel(t.Context())
-	cancel()
+	if err := refuseWrites(db, "UPDATE", "leases"); err != nil {
+		t.Fatal(err)
+	}
 
-	l.retryCleanup(cancelled)
+	l.retryCleanup(t.Context())
 
 	if got := attempts.Load(); got != 2 {
 		t.Fatalf("the retry never reached the runner: %d destroy attempts, want 2", got)
@@ -7498,6 +7521,9 @@ func TestATransientReleaseFailureKeepsTheRetry(t *testing.T) {
 	}
 
 	// And once the release can run, the job is finally over.
+	if err := allowWrites(db, "leases"); err != nil {
+		t.Fatal(err)
+	}
 	l.retryCleanup(t.Context())
 
 	l.mu.Lock()
@@ -7552,9 +7578,16 @@ func TestALostLeaseKeepsItsPendingRetry(t *testing.T) {
 		l := NewListener(a, tiers[0].Label, &fakeSession{}, WithRunner(runner),
 			WithCleanupRetryPacing(0, 0))
 
-		holdRunning(t, l, a, tiers[0].Label, 7)
+		// LAUNCHING, so its machine may be there, and the reaper sets it aside rather than ending it.
+		lease := holdRunning(t, l, a, tiers[0].Label, 7)
+		if err := a.Bind(t.Context(), lease.ID, lease.Epoch, lease.TargetNode); err != nil {
+			t.Fatal(err)
+		}
+		if err := a.Advance(t.Context(), lease.ID, lease.Epoch, alloc.PhaseLaunching); err != nil {
+			t.Fatal(err)
+		}
 
-		l.complete(t.Context(), dispatch.Job{RequestID: 7})
+		l.complete(t.Context(), dispatch.Job{RequestID: 7, RunnerName: provider.InstanceName(lease.ID)})
 
 		if cleanupCount(l) != 1 {
 			t.Fatalf("a completion whose destroy failed was not recorded: %d", cleanupCount(l))
@@ -7620,7 +7653,7 @@ func TestALostLeaseKeepsItsPendingRetry(t *testing.T) {
 		l.mu.Lock()
 		l.acquiring[9] = &promise{lease: promised, at: time.Now()}
 		l.heldOrder[promised.ID] = 99
-		l.cleanup = map[int64]*pendingCleanup{9: {job: dispatch.Job{RequestID: 9}}}
+		keepAll(l, map[int64]*pendingCleanup{9: {job: dispatch.Job{RequestID: 9}}})
 		l.mu.Unlock()
 
 		time.Sleep(2 * ttl)
@@ -7669,7 +7702,7 @@ func TestACompletionNotHeldIsNotRecorded(t *testing.T) {
 	l := NewListener(a, tiers[0].Label, &fakeSession{}, WithRunner(runner))
 
 	// No holdRunning: this listener knows nothing about request 7.
-	l.complete(t.Context(), dispatch.Job{RequestID: 7})
+	l.complete(t.Context(), dispatch.Job{RequestID: 7, RunnerName: provider.InstanceName("lease-7")})
 
 	l.mu.Lock()
 	pending := len(l.cleanup)
@@ -7733,7 +7766,7 @@ func holdRunningOwedDestroy(t *testing.T, l *Listener, a *alloc.Allocator, tier 
 
 	l.mu.Lock()
 	if l.cleanup == nil {
-		l.cleanup = map[int64]*pendingCleanup{}
+		keepAll(l, map[int64]*pendingCleanup{})
 	}
 	// NO LEASE ON THE RECORD, because production does not put one there. `complete`
 	// creates `&pendingCleanup{job: job}` for a request it still holds in
@@ -7745,15 +7778,32 @@ func holdRunningOwedDestroy(t *testing.T, l *Listener, a *alloc.Allocator, tier 
 	// assertions in the slow-destroy and slow-close tests would then still pass
 	// with the running-release path deleted — a fixture quietly covering for the
 	// code it exists to exercise.
-	l.cleanup[requestID] = &pendingCleanup{
+	keepUnder(l, requestID, &pendingCleanup{
 		job: dispatch.Job{RequestID: requestID},
 		// Far enough out that the retry loop does not race the teardown for it;
 		// what is under test is the shutdown pass, not the retry's pacing.
 		at: time.Now().Add(time.Hour),
-	}
+	})
 	l.mu.Unlock()
 
 	return lease
+}
+
+// owesDestroy parks a finished job's completion whose lease this listener does not hold and the
+// ledger has open, as after a restart: the destroy is owed, and is that lease's.
+func owesDestroy(t *testing.T, l *Listener, a *alloc.Allocator, tier string, requestID int64, at time.Time) {
+	t.Helper()
+
+	lease := holdRunning(t, l, a, tier, requestID)
+
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	delete(l.running, requestID)
+	if l.cleanup == nil {
+		keepAll(l, map[int64]*pendingCleanup{})
+	}
+	l.keepWork(workID(lease.ID), &pendingCleanup{at: at,
+		job: dispatch.Job{RequestID: requestID, RunnerName: provider.InstanceName(lease.ID)}})
 }
 
 // THE WIRING, WHICH IS A DIFFERENT PROPERTY FROM THE BEHAVIOUR.
@@ -7795,7 +7845,7 @@ func TestRunStartsTheCleanupLoop(t *testing.T) {
 	// call Destroy on the way in, and this test would then pass on that call
 	// rather than on anything the loop did.
 	l.mu.Lock()
-	l.cleanup = map[int64]*pendingCleanup{11: {job: dispatch.Job{RequestID: 11}}}
+	keepAll(l, map[int64]*pendingCleanup{11: {job: dispatch.Job{RequestID: 11}}})
 	l.mu.Unlock()
 
 	ctx, cancel := context.WithTimeout(t.Context(), 60*time.Second)
@@ -7918,7 +7968,8 @@ func TestAnUnsettledReleaseAfterAFailedLaunchBecomesARetry(t *testing.T) {
 
 	l.mu.Lock()
 	_, stillRunning := l.running[7]
-	entry, parked := l.cleanup[7]
+	entry := underNumber(l, 7)
+	parked := entry != nil
 	l.mu.Unlock()
 
 	if stillRunning {
@@ -8077,7 +8128,7 @@ func TestAParkedReleaseIsRetriedAndClears(t *testing.T) {
 	l.retryCleanup(t.Context())
 
 	l.mu.Lock()
-	_, stillPending := l.cleanup[7]
+	stillPending := underNumber(l, 7) != nil
 	l.mu.Unlock()
 
 	if stillPending {
@@ -8119,7 +8170,12 @@ func TestAParkedReleaseIsRetriedAndClears(t *testing.T) {
 // obligation for a retry, and the retry runs in the process the error kills.
 func TestACompletionWhoseReleaseFailsDoesNotStopTheListener(t *testing.T) {
 	tiers := []config.Tier{tier("billet-4vcpu-a")}
-	a := newAllocator(t, alloc.Limits{MaxVCPU: 8, MaxMemory: 32 * config.GiB}, tiers)
+	db := openState(t)
+	a, err := alloc.New(db, alloc.Limits{MaxVCPU: 8, MaxMemory: 32 * config.GiB}, tiers)
+	if err != nil {
+		t.Fatal(err)
+	}
+	registerDefaultHosts(t, a)
 
 	var destroys atomic.Int32
 
@@ -8131,22 +8187,24 @@ func TestACompletionWhoseReleaseFailsDoesNotStopTheListener(t *testing.T) {
 
 	l := NewListener(a, tiers[0].Label, &fakeSession{}, WithRunner(runner))
 
-	holdRunning(t, l, a, tiers[0].Label, 7)
+	lease := holdRunning(t, l, a, tiers[0].Label, 7)
 
-	// The ledger cannot answer, which is what a cancelled context produces.
-	ctx, cancel := context.WithCancel(t.Context())
-	cancel()
+	// The ledger is read and refuses the release.
+	if err := refuseWrites(db, "UPDATE", "leases"); err != nil {
+		t.Fatal(err)
+	}
 
 	// NOTHING TO ASSERT ON THE RETURN, and that is the fix: complete has no error
 	// to give. It used to, and on the poll path that error stopped the listener,
 	// cancelled every other listener, and destroyed every job running on this
 	// host. The signature is what keeps that from coming back.
-	l.complete(ctx, dispatch.Job{RequestID: 7})
+	l.complete(t.Context(), dispatch.Job{RequestID: 7, RunnerName: provider.InstanceName(lease.ID)})
 
 	// AND THE OBLIGATION SURVIVES, which is the half that makes returning nil
 	// honest rather than a swallow.
 	l.mu.Lock()
-	entry, parked := l.cleanup[7]
+	entry := underNumber(l, 7)
+	parked := entry != nil
 	_, stillRunning := l.running[7]
 	l.mu.Unlock()
 
@@ -8165,10 +8223,13 @@ func TestACompletionWhoseReleaseFailsDoesNotStopTheListener(t *testing.T) {
 	}
 
 	// And the retry discharges it once the ledger answers again.
+	if err := allowWrites(db, "leases"); err != nil {
+		t.Fatal(err)
+	}
 	l.retryCleanup(t.Context())
 
 	l.mu.Lock()
-	_, stillParked := l.cleanup[7]
+	stillParked := underNumber(l, 7) != nil
 	l.mu.Unlock()
 
 	if stillParked {
@@ -8346,9 +8407,10 @@ func TestShutdownResolvesAReleaseOnlyLeaseFromQuarantine(t *testing.T) {
 		}
 	}
 
+	finished := finishedOn(t, a, dispatch.Job{RequestID: 7})
 	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
-	l.complete(ctx, dispatch.Job{RequestID: 7})
+	l.complete(ctx, finished)
 
 	if err := a.ExpireForTest(t.Context(), lease.ID); err != nil {
 		t.Fatalf("expire: %v", err)
@@ -8437,7 +8499,7 @@ func TestASuccessfulDestroySurvivesTheHeartbeatDroppingItsLease(t *testing.T) {
 		}
 	}
 
-	l.complete(t.Context(), dispatch.Job{RequestID: 7})
+	l.complete(t.Context(), finishedOn(t, a, dispatch.Job{RequestID: 7}))
 
 	// THE CAPACITY IS BACK. Its container is confirmed gone, so nothing should be
 	// holding a slot for it.
@@ -8472,6 +8534,7 @@ func TestAHolderUnavailableCompletionStopsRenewingItsLease(t *testing.T) {
 		WithCleanupRetryPacing(0, 0))
 	job := dispatch.Job{RequestID: 77, RunID: 87, Result: "Succeeded", CompletionID: 27}
 	lease := holdRunning(t, l, a, tiers[0].Label, job.RequestID)
+	job.RunnerName = provider.InstanceName(lease.ID)
 	if _, err := a.RegisterNode(t.Context(), alloc.NodeRegistration{
 		Name: lease.TargetNode, Provider: lease.Providers[0],
 		VCPU: 1 << 20, Memory: 1 << 20 * config.GiB,
@@ -8495,7 +8558,7 @@ func TestAHolderUnavailableCompletionStopsRenewingItsLease(t *testing.T) {
 	// release it on the strength of it.
 	l.mu.Lock()
 	_, running := l.running[job.RequestID]
-	entry := l.cleanup[job.RequestID]
+	entry := underNumber(l, job.RequestID)
 	l.mu.Unlock()
 
 	if running {

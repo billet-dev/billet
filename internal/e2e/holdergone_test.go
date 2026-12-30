@@ -804,7 +804,7 @@ func (w *wiredCodeBuild) runJobToCompletionOnADeadHolder(t *testing.T) string {
 	}
 
 	// GitHub reports the job complete, with the result the runner produced.
-	done := fakeactions.JobJSON("JobCompleted", requestID, "push", testTier)
+	done := finishedJSON(t, w.alloc, requestID, testTier)
 	done["result"] = "Succeeded"
 	w.plane.queue(fakeactions.StatisticsJSON(0, 0), done)
 
@@ -986,7 +986,7 @@ func TestASupersededProcessDrainsTheJobItHoldsWhileTheCompletionWaits(t *testing
 	// GitHub reports the job complete. The plane binds the destroy to the
 	// superseded process, which no longer polls, and the listener parks the
 	// obligation without the lease.
-	done := fakeactions.JobJSON("JobCompleted", requestID, "push", testTier)
+	done := finishedJSON(t, w.alloc, requestID, testTier)
 	done["result"] = "Succeeded"
 	w.plane.queue(fakeactions.StatisticsJSON(0, 0), done)
 	awaitAck(t, w.stack, 3)

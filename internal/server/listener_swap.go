@@ -9,7 +9,6 @@ import (
 
 	"github.com/billet-dev/billet/internal/alloc"
 	"github.com/billet-dev/billet/internal/dispatch"
-	"github.com/billet-dev/billet/internal/provider"
 	"github.com/billet-dev/billet/internal/state"
 )
 
@@ -49,15 +48,15 @@ func (h *handoffs) leave(l *Listener) {
 	}
 }
 
-// notice tells a tier's running listener that a completion of its launch request was handed to it.
+// notice tells a tier's running listener that a completion of its lease was handed to it.
 // It never waits on that listener, so two tiers handing to each other cannot block each other.
-func (h *handoffs) notice(tier string, launchRequest int64) {
+func (h *handoffs) notice(tier, leaseID string) {
 	h.mu.Lock()
 	l := h.byTier[tier]
 	h.mu.Unlock()
 
 	if l != nil {
-		l.handedOver(launchRequest)
+		l.handedOver(leaseID)
 	}
 }
 
@@ -71,6 +70,7 @@ func WithHandoffs(h *handoffs) Option {
 type handedCompletion struct {
 	tier    string
 	request int64
+	lease   string
 }
 
 // runsOnThisSet reports whether the lease of another tier's pool member records this listener's
@@ -135,7 +135,7 @@ func (l *Listener) handOverCompletion(ctx context.Context, job dispatch.Job, mem
 	if errors.Is(err, alloc.ErrLeaseNotFound) {
 		l.mu.Lock()
 		l.handed[job.CompletionID] = append(l.handed[job.CompletionID],
-			handedCompletion{tier: member.Tier, request: member.LaunchRequestID})
+			handedCompletion{tier: member.Tier, request: member.LaunchRequestID, lease: member.LeaseID})
 		l.mu.Unlock()
 
 		return nil
@@ -160,7 +160,7 @@ func (l *Listener) handOverCompletion(ctx context.Context, job dispatch.Job, mem
 
 	l.mu.Lock()
 	l.handed[job.CompletionID] = append(l.handed[job.CompletionID],
-		handedCompletion{tier: member.Tier, request: member.LaunchRequestID})
+		handedCompletion{tier: member.Tier, request: member.LaunchRequestID, lease: member.LeaseID})
 	l.mu.Unlock()
 
 	if disposition != state.PendingCompletionActionable {
@@ -177,7 +177,7 @@ func (l *Listener) handOverCompletion(ctx context.Context, job dispatch.Job, mem
 		"job", job.JobID, "result", job.Result)
 
 	if l.handoffs != nil {
-		l.handoffs.notice(member.Tier, member.LaunchRequestID)
+		l.handoffs.notice(member.Tier, member.LeaseID)
 	}
 
 	return nil
@@ -192,14 +192,14 @@ func (l *Listener) acknowledgeHanded(ctx context.Context, messageID int64) {
 	l.mu.Unlock()
 
 	for _, h := range handed {
-		if err := l.completionStore.AcknowledgePendingCompletion(ctx, h.tier, h.request, messageID); err != nil {
+		if err := l.completionStore.AcknowledgePendingCompletion(ctx, h.tier, h.request, h.lease); err != nil {
 			l.log.Error("a handed completion's acknowledgement could not be made durable; recovery remains "+
 				"conservatively blocked", "tier", l.tier, "owner_tier", h.tier, "request", h.request,
 				"message", messageID, "error", err)
 		}
 
 		if l.alloc != nil {
-			if err := l.alloc.AcknowledgePoolRunner(ctx, h.tier, h.request); err != nil {
+			if err := l.alloc.AcknowledgePoolRunner(ctx, h.lease); err != nil {
 				l.log.Error("a handed pool runner's acknowledgement could not be made durable; its retired "+
 					"identity remains conservatively reserved", "tier", l.tier, "owner_tier", h.tier,
 					"request", h.request, "message", messageID, "error", err)
@@ -228,7 +228,7 @@ func (l *Listener) retireElsewhere(ctx context.Context, runners []alloc.PoolRunn
 
 	for i := range runners {
 		if runners[i].Status != alloc.PoolRunnerIdle || l.launchInFlight(runners[i].LeaseID) ||
-			l.cleanupOwns(runners[i].LaunchRequestID) {
+			l.cleanupOwns(runners[i].LeaseID) {
 			continue
 		}
 
@@ -267,9 +267,9 @@ func (l *Listener) retireElsewhere(ctx context.Context, runners []alloc.PoolRunn
 // handedOver records a completion another tier's listener handed to this one, and wakes the cleanup
 // loop to adopt it. Under adoptMu alone, never the listener's mutex, which a heartbeat pass holds
 // across the ledger: the listener handing it over waits on nothing of this one's.
-func (l *Listener) handedOver(launchRequest int64) {
+func (l *Listener) handedOver(leaseID string) {
 	l.adoptMu.Lock()
-	l.adopt[launchRequest] = true
+	l.adopt[leaseID] = true
 	l.adoptMu.Unlock()
 
 	select {
@@ -283,14 +283,17 @@ func (l *Listener) handedOver(launchRequest int64) {
 // yet stays asked for. The entry names its runner, so its attempt retires the runner's pool row
 // as a completion of this tier's own does, once the entry holds it.
 func (l *Listener) adoptHanded(ctx context.Context) {
-	l.adoptMu.Lock()
-	asked := make([]int64, 0, len(l.adopt))
-	for request := range l.adopt {
-		asked = append(asked, request)
+	if l.completionStore == nil {
+		return
 	}
+
+	// TAKEN BEFORE THE LEDGER IS READ, so a notice of a row written after the read is still there.
+	l.adoptMu.Lock()
+	asked := l.adopt
+	l.adopt = make(map[string]bool)
 	l.adoptMu.Unlock()
 
-	if len(asked) == 0 || l.completionStore == nil {
+	if len(asked) == 0 {
 		return
 	}
 
@@ -299,49 +302,36 @@ func (l *Listener) adoptHanded(ctx context.Context) {
 		l.log.Warn("could not read the completions handed to this tier; asked again on the next pass",
 			"tier", l.tier, "error", err)
 
+		l.adoptMu.Lock()
+		for leaseID := range asked {
+			l.adopt[leaseID] = true
+		}
+		l.adoptMu.Unlock()
+
 		return
 	}
-
-	l.adoptMu.Lock()
-	for _, request := range asked {
-		delete(l.adopt, request)
-	}
-	l.adoptMu.Unlock()
 
 	l.mu.Lock()
 	defer l.mu.Unlock()
 
-	for _, request := range asked {
-		for i := range completions {
-			c := &completions[i]
-			if c.RequestID != request || c.Retired || c.LeaseID == "" {
-				continue
-			}
+	for i := range completions {
+		c := &completions[i]
+		if !asked[c.LeaseID] || c.Retired {
+			continue
+		}
 
-			job := dispatch.Job{RequestID: c.RequestID, RunID: c.RunID, Result: c.Result,
-				CompletionID: c.MessageID, JobID: c.JobID, Owner: c.JobOwner, Repository: c.JobRepository,
-				WorkflowRef: c.JobWorkflowRef, Event: c.JobEvent, RunnerName: provider.InstanceName(c.LeaseID)}
-
-			// AN OBLIGATION ALREADY HELD FOR THE REQUEST, with no result of GitHub's, takes the handed
-			// one's, and its lease where it holds none, so its settle retires the handed row and
-			// destroys by the lease's binding, as restore's merge has it do.
-			if entry := l.cleanup[request]; entry != nil {
-				if entry.job.Result == "" {
-					entry.job = job
-					if entry.lease == nil {
-						entry.lease = &alloc.Lease{ID: c.LeaseID, Epoch: c.LeaseEpoch, Node: c.LeaseNode}
-						entry.outcome = alloc.Phase(c.Outcome)
-					}
-				}
-
-				continue
-			}
-
-			l.cleanup[request] = &pendingCleanup{
-				job:     job,
-				lease:   &alloc.Lease{ID: c.LeaseID, Epoch: c.LeaseEpoch, Node: c.LeaseNode},
-				outcome: alloc.Phase(c.Outcome),
-			}
+		// AN OBLIGATION ALREADY HELD FOR THE LEASE, with no completion of its own, takes the handed
+		// one's, so its settle retires the handed row and destroys by the lease's binding, as restore's
+		// merge has it do.
+		id := workID(c.LeaseID)
+		entry := l.work(id)
+		if entry == nil {
+			entry = &pendingCleanup{}
+			l.keepWork(id, entry)
+		}
+		entry.take(keptJob(c))
+		if entry.lease == nil {
+			entry.lease, entry.outcome = keptLease(c), alloc.Phase(c.Outcome)
 		}
 	}
 }

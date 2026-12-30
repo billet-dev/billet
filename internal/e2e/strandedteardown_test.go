@@ -51,7 +51,7 @@ func TestAFinishedJobWhoseTeardownWasLostIsEndedByTheNextProcess(t *testing.T) {
 
 	w.fake.neverConfirmStops()
 
-	done := fakeactions.JobJSON("JobCompleted", requestID, "push", testTier)
+	done := finishedJSON(t, w.alloc, requestID, testTier)
 	done["result"] = "Succeeded"
 	w.plane.queue(fakeactions.StatisticsJSON(0, 0), done)
 	awaitAck(t, w.stack, 3)
