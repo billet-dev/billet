@@ -208,7 +208,7 @@ func TestALookupASignOvertookSaysNothing(t *testing.T) {
 	for name, sign := range map[string]func(r *Runner, id string){
 		"shown by a list":          func(r *Runner, id string) { r.seen(id) },
 		"it may run":               func(r *Runner, id string) { r.missed(id, errJailGone) },
-		"another process holds it": func(r *Runner, id string) { r.leaveToHolder(id) },
+		"another process holds it": func(r *Runner, id string) { r.toldElsewhere(id) },
 		"a renewal says another process holds it": func(r *Runner, id string) {
 			r.alloc = &refusing{elsewhere: true}
 			r.hold(&alloc.Lease{ID: id}, provider.InstanceName(id), 1)

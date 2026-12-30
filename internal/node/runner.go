@@ -1586,7 +1586,7 @@ func (r *Runner) destroyStray(ctx context.Context, name string) (strayCleanup, e
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), strayCleanupTimeout)
 	defer cancel()
 
-	inst, found, err := r.provider.Find(ctx, name)
+	inst, found, err := r.findMachine(ctx, name)
 	if err != nil {
 		return strayCleanup{}, fmt.Errorf(
 			"could not tell whether a failed launch left %s behind: %w", name, err)
@@ -1603,7 +1603,7 @@ func (r *Runner) destroyStray(ctx context.Context, name string) (strayCleanup, e
 	}
 
 	if inst.Terminal {
-		return strayCleanup{confirmed: true, evidence: custodyEvidence{observed: true}}, nil
+		return strayCleanup{confirmed: true, evidence: custodyEvidence{observed: true, instance: inst.ID}}, nil
 	}
 
 	r.log.Warn("a failed launch had in fact started something; removing it",
@@ -1611,7 +1611,7 @@ func (r *Runner) destroyStray(ctx context.Context, name string) (strayCleanup, e
 
 	state, err := r.stop(ctx, inst)
 	if err != nil {
-		return strayCleanup{evidence: custodyEvidence{observed: true}},
+		return strayCleanup{evidence: custodyEvidence{observed: true, instance: inst.ID}},
 			fmt.Errorf("could not remove %s, which a failed launch had started: %w", name, err)
 	}
 
@@ -1622,12 +1622,12 @@ func (r *Runner) destroyStray(ctx context.Context, name string) (strayCleanup, e
 	// likely to be destroying an instance EC2 launched moments ago, so it is the
 	// one whose "already gone" is least trustworthy.
 	if state != provider.TeardownStopped {
-		return strayCleanup{evidence: custodyEvidence{observed: true}},
+		return strayCleanup{evidence: custodyEvidence{observed: true, instance: inst.ID}},
 			fmt.Errorf("%s was asked to stop but the backend did not confirm it had, "+
 				"so it may still be running", name)
 	}
 
-	return strayCleanup{confirmed: true, evidence: custodyEvidence{observed: true}}, nil
+	return strayCleanup{confirmed: true, evidence: custodyEvidence{observed: true, instance: inst.ID}}, nil
 }
 
 // custodyClaimer is a ledger over the wire, whose proved custody claim moves to this process the
@@ -1986,7 +1986,7 @@ func (r *Runner) recoverLeftovers(ctx context.Context) error {
 	r.lookAgain(&here.account)
 
 	if r.cache != nil && here.read {
-		if err := r.cache.ReconcileInventory(ctx, here.instances); err != nil {
+		if err := r.cache.ReconcileInventory(ctx, here.instances, r.runsMachine); err != nil {
 			r.log.Warn("could not close the cache sessions of compute that is gone; their "+
 				"volumes are discarded once they close", "error", err)
 		}
@@ -2186,7 +2186,7 @@ func (r *Runner) recoverLeftovers(ctx context.Context) error {
 		// it; anything else is destroyed as before.
 		if (open[leaseID] || held[leaseID]) && !inst.MidJob() && r.leaseHeldElsewhere(ctx, leaseID) {
 			// IT MAY RUN AGAIN, so a destroy or a drain is not told there is nothing (#2655).
-			r.leaveToHolder(leaseID)
+			r.toldElsewhere(leaseID)
 			r.log.Info("a stopped instance's lease is held by another process of this node; leaving it to "+
 				"that process", "name", inst.Name, "lease", leaseID)
 

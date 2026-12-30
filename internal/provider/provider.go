@@ -560,6 +560,13 @@ type Provider interface {
 	Destroy(ctx context.Context, id string) (Teardown, error)
 }
 
+// MachineFinder is implemented by a backend whose instances have an id apart from the name they were launched under,
+// where another program can give that name to another.
+type MachineFinder interface {
+	// FindMachine reports the instance with that id, whatever its name is now, and whether there is one.
+	FindMachine(ctx context.Context, id string) (*Instance, bool, error)
+}
+
 // Quota is a ceiling billet does not own, and cannot raise.
 //
 // EXTERNAL, WHICH IS WHY IT IS REPORTED RATHER THAN ENFORCED. A tier's own

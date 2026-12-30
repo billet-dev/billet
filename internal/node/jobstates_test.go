@@ -41,16 +41,6 @@ func stateOf(r *Runner, id string) string {
 	}
 }
 
-func (r *Runner) runsLocked(id string) bool {
-	for _, inst := range r.running {
-		if inst.Name == provider.InstanceName(id) {
-			return true
-		}
-	}
-
-	return false
-}
-
 // moves is the table: by event, and by the state a job is in, the states it may go to.
 type moves map[string]map[string][]string
 

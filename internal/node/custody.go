@@ -1,6 +1,7 @@
 package node
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -189,6 +190,8 @@ type custody struct {
 type custodyEvidence struct {
 	observed    bool
 	absentSince time.Time
+	// instance is the machine that was found, empty for none.
+	instance string
 }
 
 // adopt takes custody of an instance that survived a restart.
@@ -292,8 +295,15 @@ func (r *Runner) adoptWithObservation(
 	entry.measured.Store(owes)
 	entry.keepTeardown(r.custody[lease.ID])
 
+	// THE MACHINE IT WAS HELD WITH, whatever this one was found as.
+	if machine := r.machineLocked(lease.ID); machine != "" {
+		entry.instance = machine
+	}
+
 	r.dropRunningLocked(inst.Name)
 	r.custody[lease.ID] = entry
+	// A QUESTION OUT SINCE BEFORE THIS ASKED BY NAME, and its "not there" says nothing of the machine known by its id now.
+	r.signLocked(lease.ID)
 
 	return entry, owes
 }
@@ -359,7 +369,7 @@ func (r *Runner) holdWithRegistration(
 		leaseID: lease.ID, name: name, requestID: requestID, discard: true,
 		outcome: alloc.PhaseFailed, phase: alloc.PhaseTeardown, since: r.now(),
 		registrationPending: true, runnerID: runnerID, runnerName: runnerName,
-		failureReason: alloc.LaunchFailedReason,
+		failureReason: alloc.LaunchFailedReason, instance: r.machineLocked(lease.ID),
 	}
 	entry.epoch.Store(lease.Epoch)
 	entry.unconfirmed.Store(true)
@@ -403,6 +413,7 @@ func (r *Runner) holdWithOutcomeAndEvidence(
 		since:       r.now(),
 		observed:    evidence.observed,
 		absentSince: evidence.absentSince,
+		instance:    cmp.Or(r.machineLocked(lease.ID), evidence.instance),
 		// The caller reaches this only after exact registration removal succeeded.
 		registrationRemoved: true,
 	}
@@ -917,6 +928,7 @@ func (r *Runner) tendOne(ctx context.Context, c *custody) error {
 	// current inventory.
 	c.absentSince = time.Time{}
 	c.observed = true
+	r.bind(c, inst)
 
 	// THE DECISION WAS ABOUT ANOTHER MACHINE. This one is kept and charged, and only two answers of its
 	// own end it. The phase stays a teardown: the ledger may already say so, and takes nothing back.
@@ -930,7 +942,10 @@ func (r *Runner) tendOne(ctx context.Context, c *custody) error {
 
 		// NOTHING KNOWN OF THE OTHER IS TRUE OF THIS ONE: a late notice naming that instance must not end
 		// it, and a proof that instance stopped would let a failed destroy of this one read as done.
+		// IN A CLOUD ALONE: on a host a job's machine is looked for by its id.
+		r.mu.Lock()
 		c.instance = inst.ID
+		r.mu.Unlock()
 		c.unconfirmed.Store(true)
 
 		return nil
@@ -1617,7 +1632,12 @@ func (r *Runner) Holding() bool {
 
 	// EXCEPT A GUEST TWO SWEEPS HAVE SEEN STOPPED: its compute is gone, and the
 	// Destroy that would remove the entry may never come (see noteStopped).
-	for _, inst := range r.running {
+	// AND ONE WHOSE HOST SAID IT IS NOT THERE (settle), or whose stop was confirmed.
+	for request, inst := range r.running {
+		if lease := r.runningLease[request]; lease != nil && r.unlisted.stopped[lease.ID] {
+			continue
+		}
+
 		if inst == nil || !r.stoppedProved[inst.Name] {
 			return true
 		}

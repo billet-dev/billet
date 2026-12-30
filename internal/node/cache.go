@@ -1081,7 +1081,12 @@ func (s *CacheService) RetryClosed(ctx context.Context) error {
 // successful provider inventory, leaving their volumes to RetryClosed. Only a
 // successful list is evidence: an empty inventory is meaningful, while a list
 // error must leave every session fenced.
-func (s *CacheService) ReconcileInventory(ctx context.Context, instances []*provider.Instance) error {
+//
+// runs says whether this process starts or runs the compute of a name, ASKED ONCE THE SESSIONS WERE READ: one that began
+// after the inventory was taken is not in it, and its launch began before its session did.
+func (s *CacheService) ReconcileInventory(
+	ctx context.Context, instances []*provider.Instance, runs func(name string) bool,
+) error {
 	present := make(map[string]bool, len(instances))
 	for _, instance := range instances {
 		present[instance.Name] = true
@@ -1098,6 +1103,10 @@ func (s *CacheService) ReconcileInventory(ctx context.Context, instances []*prov
 
 	var failures []error
 	for _, session := range missing {
+		if runs(session.instance) {
+			continue
+		}
+
 		if err := s.cleanupSession(ctx, session, true, false); err != nil {
 			failures = append(failures, err)
 		}
