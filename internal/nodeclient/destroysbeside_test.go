@@ -705,6 +705,7 @@ func TestNoSweepBeginsWhileATendWaits(t *testing.T) {
 
 	releaseDestroy()
 	waitFor(t, func() bool { return slices.Contains(compute.eventsNow()[before:], "tend") })
+	taken(t, p, node, 1)
 
 	commands.Go(func() {
 		if err := p.NewRunner().Sweep(t.Context()); err != nil {
@@ -718,6 +719,11 @@ func TestNoSweepBeginsWhileATendWaits(t *testing.T) {
 
 		return events[slices.Index(events, "tend")+1:]
 	}
+
+	// THE PLANE'S IS THE NODE'S before the rounds are counted, or they could pass without it.
+	waitFor(t, func() bool {
+		return p.InflightForTest(node) == 2 && p.QueuedForTest(node) == 0 || len(beside()) != 0
+	})
 
 	n := polls.n.Load()
 	waitFor(t, func() bool { return polls.n.Load() >= n+3 || len(beside()) != 0 })

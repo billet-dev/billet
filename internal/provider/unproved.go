@@ -1,6 +1,7 @@
 package provider
 
 import (
+	"errors"
 	"fmt"
 	"maps"
 	"slices"
@@ -37,6 +38,10 @@ func (e *UnprovedError) Unwrap() []error {
 
 	return all
 }
+
+// ErrMayRun is a backend's word that a machine may still run, where it has no record left to describe it by. Any other
+// error of a Find is no answer at all.
+var ErrMayRun = errors.New("a machine may still run")
 
 // SplitUnproved takes a List's error apart: the instances it could not prove ended, by name, and any
 // other failure, under which the List said nothing.

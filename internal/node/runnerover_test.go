@@ -33,9 +33,12 @@ func TestAnAdoptedMachineIsEndedOnTwoAnswersThatItsRunnerIsOver(t *testing.T) {
 		gone int
 		// replaced is the tend before which the instance is another of the same name.
 		replaced int
+		// paused says somebody paused it, which its runner's end is no less the end of (#2655).
+		paused bool
 	}{
 		"twice":                               {answers: []endAnswer{over, over}, gone: 2},
 		"twice, removed":                      {answers: []endAnswer{removed, removed}, gone: 2},
+		"twice, and it is paused":             {answers: []endAnswer{over, over}, gone: 2, paused: true},
 		"once":                                {answers: []endAnswer{over}},
 		"never":                               {answers: []endAnswer{unknown, unknown, unknown}},
 		"a failure between":                   {answers: []endAnswer{over, failed, over, over}, gone: 4},
@@ -54,6 +57,10 @@ func TestAnAdoptedMachineIsEndedOnTwoAnswersThatItsRunnerIsOver(t *testing.T) {
 			if err := New(a, host, &fakeJIT{setID: 7}, p, nil).Launch(t.Context(), lease, dockerSpec(),
 				Job{RequestID: 11, Event: "push"}); err != nil {
 				t.Fatalf("Launch: %v", err)
+			}
+
+			for _, inst := range p.live {
+				inst.Running, inst.Paused = !tc.paused, tc.paused
 			}
 
 			jit := &fakeJIT{setID: 7, ends: tc.answers}

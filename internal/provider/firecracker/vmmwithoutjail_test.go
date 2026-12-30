@@ -121,7 +121,7 @@ func TestAMissingJailIsAVMMGoneOnlyOnItsCgroupsWord(t *testing.T) {
 					t.Errorf("%s = %v, want it gone", what, err)
 				case tc.says != "" && (err == nil || !strings.Contains(err.Error(), tc.says)):
 					t.Errorf("%s = %v, want an error saying %q", what, err, tc.says)
-				case errors.Is(err, ErrVMMWithoutJail) != tc.without:
+				case errors.Is(err, ErrVMMWithoutJail) != tc.without || errors.Is(err, provider.ErrMayRun) != tc.without:
 					t.Errorf("%s = %v, a VMM without its jail: want %t", what, err, tc.without)
 				}
 			}

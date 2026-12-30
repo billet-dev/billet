@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"testing"
+	"time"
 
 	"github.com/billet-dev/billet/internal/config"
 	"github.com/billet-dev/billet/internal/provider"
@@ -77,13 +78,13 @@ func TestAGuestSeenStoppedIsNotNamedRunning(t *testing.T) {
 	r.mu.Lock()
 	name := r.running[11].Name
 	r.mu.Unlock()
-	r.noteStopped([]*provider.Instance{{ID: name, Name: name, Ended: true}})
+	r.noteStopped([]*provider.Instance{{ID: name, Name: name, Ended: true}}, r.now())
 	if got := r.RunningLeases(); len(got) != 0 {
 		t.Fatalf("a guest a sweep saw stopped was named %v", got)
 	}
 
 	// AND A LATER SWEEP THAT NO LONGER LISTS IT does not bring it back.
-	r.noteStopped(nil)
+	r.noteStopped(nil, r.now())
 	if got := r.RunningLeases(); len(got) != 0 {
 		t.Fatalf("a guest seen stopped and then gone was named %v", got)
 	}
@@ -103,7 +104,7 @@ func TestAStoppedMarkGoesWithItsEntryOnAnInterruption(t *testing.T) {
 	r.mu.Lock()
 	name := r.running[11].Name
 	r.mu.Unlock()
-	r.noteStopped([]*provider.Instance{{ID: name, Name: name, Ended: true}})
+	r.noteStopped([]*provider.Instance{{ID: name, Name: name, Ended: true}}, r.now())
 
 	notice := &provider.InterruptionNotice{InstanceID: "instance-" + provider.InstanceName(lease.ID), Action: "terminate"}
 	if err := r.handleInterruption(t.Context(), notice); err != nil {
@@ -115,5 +116,33 @@ func TestAStoppedMarkGoesWithItsEntryOnAnInterruption(t *testing.T) {
 	r.mu.Unlock()
 	if marks != 0 {
 		t.Fatalf("an interrupted guest left %d stopped marks", marks)
+	}
+}
+
+// TWO LISTS FIVE MINUTES APART, BY WHEN EACH WAS ASKED FOR: a slow answer makes no list newer than it is.
+func TestASlowListIsOfWhenItWasAskedFor(t *testing.T) {
+	t.Parallel()
+
+	a, host := newAllocatorWithHost(t)
+	r := New(a, host, &fakeJIT{setID: 7}, &fakeProvider{kind: config.ProviderDocker}, nil)
+	clock := time.Now()
+	r.now = func() time.Time { return clock }
+	r.running[7] = &provider.Instance{ID: "billet-a", Name: "billet-a"}
+	ended := []*provider.Instance{{ID: "billet-a", Name: "billet-a", Ended: true}}
+
+	r.noteStopped(ended, clock)
+
+	asked := clock.Add(strayGrace - time.Second)
+	clock = clock.Add(strayGrace + time.Minute)
+	r.noteStopped(ended, asked)
+
+	if !r.Holding() {
+		t.Error("a list asked for within five minutes of the first counts as one after them")
+	}
+
+	r.noteStopped(ended, clock)
+
+	if r.Holding() {
+		t.Error("a machine two lists said had ended, five minutes apart, still holds a drain")
 	}
 }

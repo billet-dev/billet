@@ -21,7 +21,7 @@ import (
 	"github.com/billet-dev/billet/internal/workspace"
 )
 
-var errJailGone = errors.New("its jail is gone and its cgroup still holds a process")
+var errJailGone = fmt.Errorf("its jail is gone and its cgroup still holds a process: %w", provider.ErrMayRun)
 
 // jaillessHost is a backend that lists only what fakeProvider holds and answers a find of a name in says
 // with what it says, as Firecracker does of a VMM whose jail was taken from under it.
@@ -129,7 +129,9 @@ type reportingLedger struct {
 	quarantineUnread, computesUnread, leaseUnread error
 	// afterRead runs once the launched or the quarantined leases were read, whichever is read first.
 	afterRead func()
-	computes  map[string]workspace.Kind
+	// beforeLease runs as a lease is asked for, and afterLease once it was read.
+	beforeLease, afterLease func()
+	computes                map[string]workspace.Kind
 	// pair is leases it answers for beside the ledger's, which refuses a request its second.
 	pair map[string]*alloc.Lease
 }
@@ -173,6 +175,10 @@ func (l *reportingLedger) OpenWorkspaceComputeIDs(context.Context, string) (map[
 }
 
 func (l *reportingLedger) Lease(ctx context.Context, leaseID string) (*alloc.Lease, error) {
+	if l.beforeLease != nil {
+		l.beforeLease()
+	}
+
 	if l.leaseUnread != nil {
 		return nil, l.leaseUnread
 	}
@@ -181,7 +187,12 @@ func (l *reportingLedger) Lease(ctx context.Context, leaseID string) (*alloc.Lea
 		return lease, nil
 	}
 
-	return l.Allocator.Lease(ctx, leaseID)
+	lease, err := l.Allocator.Lease(ctx, leaseID)
+	if l.afterLease != nil {
+		l.afterLease()
+	}
+
+	return lease, err
 }
 
 // count is how many reports were taken, so a test reads the one its own look made.
@@ -233,8 +244,8 @@ func leftBehind(t *testing.T, kind config.ProviderKind, opts ...Option) (*jaille
 }
 
 // WHAT THE LEDGER CHARGES THIS HOST AND ITS LIST LEAVES OUT IS REPORTED UNLESS PROVED GONE (#2574): only
-// "not there" leaves it out, whether a sweep, a recovery or a barrier asks. None is
-// taken into custody, which a job is only once a list shows it.
+// "not there" leaves it out, whether a sweep, a recovery or a barrier asks. Only a job that is found by its name is
+// taken into custody (#2655), never a workspace.
 func TestAComputeNoListShowsIsReportedUnlessProvedGone(t *testing.T) {
 	t.Parallel()
 
@@ -285,8 +296,13 @@ func TestAComputeNoListShowsIsReportedUnlessProvedGone(t *testing.T) {
 				t.Errorf("a barrier is told %v, %v, want %v", got, err, want)
 			}
 
-			if got := r.CustodyLeases(); len(got) != 0 {
-				t.Errorf("the node took custody of %v, want none", got)
+			var held []string
+			if tc.finds {
+				held = []string{lease.ID}
+			}
+
+			if got := r.CustodyLeases(); !slices.Equal(got, held) {
+				t.Errorf("the node took custody of %v, want %v", got, held)
 			}
 
 			// WHAT A DRAIN AND THE IDLE POWER POLICY ASK, of one found too, which nothing here holds.
@@ -493,7 +509,16 @@ func TestAHomeOutlivesAListItsGuestIsNotIn(t *testing.T) {
 		t.Errorf("a sweep let go of %v, the home of a guest that may run", detached)
 	}
 
+	// A LIST THAT NAMES IT NO MORE SAYS NOTHING OF IT: its host is asked, and says that it is not there.
 	p.passed = nil
+
+	if err := errors.Join(r.Sweep(t.Context()), r.Tend(t.Context())); err != nil {
+		t.Fatalf("Sweep and Tend: %v", err)
+	}
+
+	if _, detached := homes.seen(); len(detached) != 0 {
+		t.Errorf("a sweep let go of %v before its host said that it is not there", detached)
+	}
 
 	if err := r.Sweep(t.Context()); err != nil {
 		t.Fatalf("Sweep: %v", err)
@@ -518,8 +543,9 @@ func TestARoundOfHangingFindsEnds(t *testing.T) {
 	want := []string{lease.ID}
 	p.hangs = map[string]chan struct{}{provider.InstanceName(lease.ID): hang}
 
-	for _, c := range "abcdef0" {
-		id := strings.Repeat(string(c), workspace.IDLength)
+	// MORE THAN ARE LET OUT AT ONCE, each round's bound long over before the last could be asked.
+	for i := range 4 * maxRoundOut {
+		id := fmt.Sprintf("%0*x", workspace.IDLength, i)
 		ledger.computes[id] = workspace.KindWorkspace
 		p.hangs[provider.InstanceName(id)] = hang
 		want = append(want, id)
@@ -895,13 +921,13 @@ func TestAnAskerOutOfTimeEndsNoQuestion(t *testing.T) {
 		short, cancel := context.WithTimeout(t.Context(), time.Second)
 		defer cancel()
 
-		if _, _, err := r.askUnlisted(short, name); !errors.Is(err, errUnlistedNoAnswer) {
+		if _, err := r.askUnlisted(short, name); !errors.Is(err, errUnlistedNoAnswer) {
 			t.Errorf("an asker out of time was answered %v", err)
 		}
 
 		answered := make(chan error, 1)
 		go func() {
-			_, _, err := r.askUnlisted(t.Context(), name)
+			_, err := r.askUnlisted(t.Context(), name)
 			answered <- err
 		}()
 
@@ -957,7 +983,7 @@ func TestAnAnswerFromBeforeTheListTakesNothing(t *testing.T) {
 
 		answered := make(chan error, 1)
 		go func() {
-			_, _, err := r.askUnlisted(t.Context(), name)
+			_, err := r.askUnlisted(t.Context(), name)
 			answered <- err
 		}()
 		synctest.Wait()
@@ -1057,7 +1083,7 @@ func TestAskersShareOnlyAQuestionBegunSince(t *testing.T) {
 		}
 
 		ask := func(into chan answer) {
-			_, found, err := r.askUnlisted(t.Context(), name)
+			found, err := r.askUnlisted(t.Context(), name)
 			into <- answer{found, err}
 		}
 
@@ -1132,7 +1158,7 @@ func TestAHungQuestionHoldsNoAskerPastItsTime(t *testing.T) {
 
 		ask := func() (time.Duration, error) {
 			began := time.Now()
-			_, _, err := r.askUnlisted(t.Context(), name)
+			_, err := r.askUnlisted(t.Context(), name)
 
 			return time.Since(began), err
 		}
@@ -1273,8 +1299,9 @@ func TestADestroyAsksAboutEveryRecordWithItsNumber(t *testing.T) {
 	}
 }
 
-// A JOB FOUND ONLY BY ITS NAME IS LEFT AS IT IS, waited for and its destroy refused, until a list shows it.
-func TestAJobFoundOnlyByItsNameIsWaitedFor(t *testing.T) {
+// A JOB FOUND ONLY BY ITS NAME IS TAKEN UP (#2655), with nothing in the list beside it, and never one whose lease
+// ended or another node is charged for.
+func TestAJobFoundOnlyByItsNameIsTakenUp(t *testing.T) {
 	t.Parallel()
 
 	p, _, r, lease := lost(t)
@@ -1282,13 +1309,9 @@ func TestAJobFoundOnlyByItsNameIsWaitedFor(t *testing.T) {
 	p.say(name, nil)
 	p.found(name)
 
-	if err := r.Sweep(t.Context()); err != nil || r.HoldsInCustodyForTest(lease.ID) || !r.Holding() || len(p.destroyed) != 0 {
-		t.Errorf("Sweep = %v, in custody %v, holding %v, destroyed %v; want it waited for and left alone", err,
-			r.HoldsInCustodyForTest(lease.ID), r.Holding(), p.destroyed)
-	}
-
-	if err := r.Destroy(t.Context(), lease.RequestID); !errors.Is(err, errUnheld) {
-		t.Errorf("a destroy of it answered %v, want could-not-tell", err)
+	if err := r.Sweep(t.Context()); err != nil || !r.HoldsInCustodyForTest(lease.ID) || len(p.destroyed) != 0 {
+		t.Errorf("Sweep = %v, in custody %v, destroyed %v; want it held and left to run", err,
+			r.HoldsInCustodyForTest(lease.ID), p.destroyed)
 	}
 }
 
@@ -1309,6 +1332,10 @@ func TestAWorkspaceListedAgainIsForgotten(t *testing.T) {
 
 	if r.unlisted.records[compute] == nil {
 		t.Fatal("the workspace was never lost sight of")
+	}
+
+	if err := r.Sweep(t.Context()); err != nil || r.unlisted.records[compute] == nil {
+		t.Errorf("Sweep = %v; a workspace found by its name alone was taken up as a job", err)
 	}
 
 	// THE JOB'S OWN RECORD GOES, so the workspace's alone could refuse.
@@ -1380,22 +1407,26 @@ func TestUnreadChargesNeitherForgetNorHold(t *testing.T) {
 	}
 }
 
-// A LEASE THE LEDGER NO LONGER CHARGES HERE IS FORGOTTEN, but not one lost sight of since the charges were read.
+// A LEASE THE LEDGER NO LONGER CHARGES HERE IS FORGOTTEN, but not one lost sight of since the charges were read, nor one
+// whose machine may still run by its host's own word.
 func TestOnlyWhatTheLedgerWasAskedAboutIsForgotten(t *testing.T) {
 	t.Parallel()
 
 	_, ledger, r, lease := lost(t)
 
-	late := strings.Repeat("d", len(lease.ID))
-	ledger.afterRead = func() { r.missed(late, errJailGone) }
-	r.missed(strings.Repeat("e", len(lease.ID)), errJailGone)
+	late, runs := strings.Repeat("d", len(lease.ID)), strings.Repeat("f", len(lease.ID))
+	ledger.afterRead = func() { r.missed(late, errListBroke) }
+	r.missed(strings.Repeat("e", len(lease.ID)), errListBroke)
+	r.missed(runs, errJailGone)
 
 	if err := r.Sweep(t.Context()); err != nil {
 		t.Fatalf("Sweep: %v", err)
 	}
 
-	if len(r.unlisted.records) != 2 || r.unlisted.records[lease.ID] == nil || r.unlisted.records[late] == nil {
-		t.Errorf("%d records are kept, want the one still charged and the one lost since", len(r.unlisted.records))
+	if len(r.unlisted.records) != 3 || r.unlisted.records[lease.ID] == nil || r.unlisted.records[late] == nil ||
+		r.unlisted.records[runs] == nil {
+		t.Errorf("%d records are kept, want the one still charged, the one lost since and the one that may still run",
+			len(r.unlisted.records))
 	}
 }
 
@@ -1479,7 +1510,7 @@ func TestAnAnswerAtItsBoundIsLate(t *testing.T) {
 
 			time.AfterFunc(unlistedAskTimeout, func() { close(hold) })
 
-			if _, _, err := r.askUnlisted(t.Context(), name); !errors.Is(err, errUnlistedNoAnswer) {
+			if _, err := r.askUnlisted(t.Context(), name); !errors.Is(err, errUnlistedNoAnswer) {
 				t.Fatalf("an answer at its bound was taken: %v", err)
 			}
 
@@ -1633,7 +1664,7 @@ func TestAHeldJobsQuestionIsItsOwn(t *testing.T) {
 		p.hang(name, never)
 
 		for range maxHung {
-			if _, _, err := r.askUnlisted(t.Context(), name); !errors.Is(err, errUnlistedNoAnswer) {
+			if _, err := r.askUnlisted(t.Context(), name); !errors.Is(err, errUnlistedNoAnswer) {
 				t.Fatalf("a question that hangs was answered %v", err)
 			}
 		}
@@ -1726,7 +1757,7 @@ func answeredFromBeforeTheRound(t *testing.T, gone bool) {
 
 		answered := make(chan error, 1)
 		go func() {
-			_, _, err := r.askUnlisted(t.Context(), name)
+			_, err := r.askUnlisted(t.Context(), name)
 			answered <- err
 		}()
 		synctest.Wait()
@@ -1765,7 +1796,7 @@ func TestAnAnswerNobodyWaitsForProvesNothing(t *testing.T) {
 
 		for range 2 {
 			go func() {
-				_, _, err := r.askUnlisted(ctx, name)
+				_, err := r.askUnlisted(ctx, name)
 				answered <- err
 			}()
 			synctest.Wait()
@@ -1791,7 +1822,7 @@ func TestAnAnswerNobodyWaitsForProvesNothing(t *testing.T) {
 		}
 
 		// AND WHO WAITS IS ANSWERED, and believed.
-		if _, found, err := r.askUnlisted(t.Context(), name); err != nil || found || r.Holding() {
+		if found, err := r.askUnlisted(t.Context(), name); err != nil || found || r.Holding() {
 			t.Errorf("the next asker was answered found %v, %v and holding %v, want it proved gone", found, err, r.Holding())
 		}
 
@@ -1799,4 +1830,254 @@ func TestAnAnswerNobodyWaitsForProvesNothing(t *testing.T) {
 			t.Errorf("%d names are kept with nothing asked of them", len(r.unlisted.asking))
 		}
 	})
+}
+
+// NOR DONE WITH A START OF ITS REQUEST UNDER WAY, or its job running, by the time it is answered.
+func TestADestroyIsNotDoneOverAStart(t *testing.T) {
+	t.Parallel()
+
+	_, _, r, lease := leftBehind(t, config.ProviderDocker)
+
+	if err := r.Recover(t.Context()); err != nil {
+		t.Fatalf("Recover: %v", err)
+	}
+
+	if err := r.Destroy(t.Context(), lease.RequestID); err != nil {
+		t.Fatalf("a destroy with nothing here answered %v", err)
+	}
+
+	stop := r.holdWhileLaunching(&alloc.Lease{ID: lease.ID}, provider.InstanceName(lease.ID), lease.RequestID)
+
+	if err := r.Destroy(t.Context(), lease.RequestID); !errors.Is(err, errStartedSince) {
+		t.Errorf("a destroy over a start answered %v, want could-not-tell", err)
+	}
+
+	stop()
+
+	// IT STARTED BETWEEN what the destroy read of this process and its answer.
+	r.running[lease.RequestID] = stillHere(provider.InstanceName(lease.ID))
+
+	if err := r.unlistedRequest(t.Context(), lease.RequestID); !errors.Is(err, errStartedSince) {
+		t.Errorf("a destroy over a job that started meanwhile answered %v, want could-not-tell", err)
+	}
+
+	// OR ITS LAUNCH FAILED BETWEEN THEM, and what it may have left is held.
+	delete(r.running, lease.RequestID)
+	r.hold(lease, provider.InstanceName(lease.ID), lease.RequestID)
+
+	if err := r.unlistedRequest(t.Context(), lease.RequestID); !errors.Is(err, errStartedSince) {
+		t.Errorf("a destroy over what a failed launch may have left answered %v, want could-not-tell", err)
+	}
+}
+
+// A LEASE CHARGED TO ANOTHER NODE IS NOT PROVED GONE BY ITS ABSENCE HERE.
+func TestADestroyProvesNothingOfAnotherNodesLease(t *testing.T) {
+	t.Parallel()
+
+	p, ledger, r, lease := lost(t)
+	other := strings.Repeat("c", len(lease.ID))
+	ledger.pair = map[string]*alloc.Lease{other: {ID: other, RequestID: lease.RequestID, Node: "elsewhere"}}
+	r.missed(other, errJailGone)
+	p.say(provider.InstanceName(lease.ID), nil)
+
+	if err := r.Destroy(t.Context(), lease.RequestID); err == nil || !strings.Contains(err.Error(), `"elsewhere"`) {
+		t.Errorf("a destroy answered %v, want could-not-tell for the lease of another node", err)
+	}
+}
+
+// WHAT IS LEARNT WHILE A DESTROY ASKS COUNTS (#2655): one lease of the request, proved gone, shows again while the
+// other is asked about, or another job is lost sight of.
+func TestADestroyCountsWhatIsLearntMeanwhile(t *testing.T) {
+	t.Parallel()
+
+	for _, shown := range []bool{true, false} {
+		t.Run(fmt.Sprintf("its own is shown %v", shown), func(t *testing.T) {
+			t.Parallel()
+
+			p, ledger, r, lease := lost(t)
+			other := strings.Repeat("c", len(lease.ID))
+			ledger.pair = map[string]*alloc.Lease{other: {ID: other, RequestID: lease.RequestID, Node: r.node}}
+			r.missed(other, errJailGone)
+
+			synctest.Test(t, func(t *testing.T) {
+				ids := []string{lease.ID, other}
+				holds := map[string]chan struct{}{}
+				asked := map[string]int{}
+
+				for _, id := range ids {
+					name := provider.InstanceName(id)
+					holds[id], asked[id] = make(chan struct{}), p.askedOf(name)
+					p.say(name, nil)
+					p.hang(name, holds[id])
+				}
+
+				answered := make(chan error, 1)
+				go func() { answered <- r.unlistedRequest(t.Context(), lease.RequestID) }()
+				synctest.Wait()
+
+				first, second := ids[0], ids[1]
+				if p.askedOf(provider.InstanceName(first)) == asked[first] {
+					first, second = second, first
+				}
+
+				close(holds[first])
+				synctest.Wait()
+
+				if p.askedOf(provider.InstanceName(second)) == asked[second] {
+					t.Fatal("the second is not being asked about, so nothing is learnt meanwhile")
+				}
+
+				if shown {
+					r.seen(first)
+				} else {
+					r.missed(strings.Repeat("d", len(lease.ID)), errJailGone)
+				}
+
+				close(holds[second])
+
+				if err := <-answered; !errors.Is(err, errMoved) {
+					t.Errorf("the destroy answered %v, want could-not-tell", err)
+				}
+			})
+		})
+	}
+}
+
+// A LAUNCH IS KNOWN BY ITS JOB'S REQUEST, which its lease may not carry yet.
+func TestALaunchIsKnownByItsJobsRequest(t *testing.T) {
+	t.Parallel()
+
+	a, host := newAllocatorWithHost(t)
+	p := &fakeProvider{kind: config.ProviderDocker, launchDelay: time.Second, enteredLaunch: make(chan struct{}, 1)}
+	r := New(a, host, &fakeJIT{setID: 7}, p, nil)
+	r.recovered.Store(true)
+
+	lease := assignedLease(t, a)
+	request := lease.RequestID
+	unassigned := *lease
+	unassigned.RequestID = 0
+
+	launched := make(chan error, 1)
+	go func() {
+		launched <- r.Launch(t.Context(), &unassigned, dockerSpec(), Job{RequestID: request, Event: "push"})
+	}()
+
+	<-p.enteredLaunch
+
+	if err := r.Destroy(t.Context(), request); !errors.Is(err, errStartedSince) {
+		t.Errorf("a destroy beside its request's launch answered %v, want could-not-tell", err)
+	}
+
+	if err := <-launched; err != nil {
+		t.Fatalf("Launch: %v", err)
+	}
+}
+
+// A SWEEP PUTS NO NEW ENTRY OVER ONE THERE ALREADY (#2655), which may be a teardown's.
+func TestASweepTakesUpOnlyWhatIsStillUnheld(t *testing.T) {
+	t.Parallel()
+
+	_, ledger, r, lease := lost(t)
+	r.seen(lease.ID)
+
+	// AS ITS LEASE IS READ, after everything the sweep looked at and before it takes the job up.
+	var before *custody
+	ledger.afterLease = sync.OnceFunc(func() {
+		r.hold(lease, provider.InstanceName(lease.ID), lease.RequestID)
+
+		r.mu.Lock()
+		before = r.custody[lease.ID]
+		r.mu.Unlock()
+	})
+
+	if err := r.takeUp(t.Context(), lease.ID, stillHere(provider.InstanceName(lease.ID)), false); err != nil {
+		t.Errorf("takeUp = %v, want it left to its holder", err)
+	}
+
+	if before == nil || r.custody[lease.ID] != before || !before.discard {
+		t.Error("a teardown was replaced by a job left to run")
+	}
+}
+
+// WHERE ITS BACKEND GIVES NO ANSWER A JOB'S LEASE SAYS WHETHER IT IS OVER (#2655), or it would hold a drain for ever on
+// a host that lists nothing either. Not where the backend says that a machine may still run, and a ledger that cannot be
+// read says nothing and is asked once a tend.
+func TestAJobNothingAnswersForEndsWithItsLease(t *testing.T) {
+	t.Parallel()
+
+	for name, tc := range map[string]struct {
+		says error
+		// shown says a list shows it while its lease is read.
+		hangs, open, dumb, shown bool
+		// ran says that the backend said before that a machine may still run.
+		ran, over bool
+	}{
+		"the backend cannot be asked":           {says: errListBroke, over: true},
+		"the backend does not answer":           {hangs: true, over: true},
+		"a machine may still run":               {says: errJailGone},
+		"a machine may still run, and then":     {says: errListBroke, ran: true},
+		"it is shown again meanwhile":           {says: errListBroke, shown: true},
+		"its lease is open":                     {says: errListBroke, open: true},
+		"its lease cannot be read":              {says: errListBroke, dumb: true},
+		"nothing answers and its lease is open": {hangs: true, open: true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			p, ledger, r, lease := lost(t)
+			reads := 0
+
+			ids := []string{strings.Repeat("d", len(lease.ID)), strings.Repeat("e", len(lease.ID))}
+			if tc.open {
+				ids = []string{lease.ID}
+			} else {
+				r.forgetUntold(lease.ID)
+			}
+
+			if tc.dumb {
+				ledger.leaseUnread = errors.New("the control plane did not answer")
+			}
+
+			ledger.beforeLease = func() {
+				reads++
+
+				for _, id := range ids {
+					if tc.shown {
+						r.seen(id)
+					}
+				}
+			}
+
+			synctest.Test(t, func(t *testing.T) {
+				until := make(chan struct{})
+				defer close(until)
+
+				for _, id := range ids {
+					r.missed(id, errNotAsked)
+					p.say(provider.InstanceName(id), tc.says)
+
+					if tc.ran {
+						r.missed(id, errJailGone)
+						r.newRound()
+					}
+
+					if tc.hangs {
+						p.hang(provider.InstanceName(id), until)
+					}
+				}
+
+				r.tendUntold(t.Context())
+			})
+
+			for _, id := range ids {
+				if kept := r.unlisted.records[id] != nil; kept == tc.over {
+					t.Errorf("a job is waited for %v, want %v", kept, !tc.over)
+				}
+			}
+
+			if tc.dumb && reads != 1 {
+				t.Errorf("a ledger that cannot be read was asked %d times in one tend, want once", reads)
+			}
+		})
+	}
 }

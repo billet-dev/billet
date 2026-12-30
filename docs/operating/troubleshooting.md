@@ -76,6 +76,15 @@ The failure mode of this system is a job that queues rather than an error. Start
 | `npm`, `pnpm` or `pnpm/setup` times out reaching `registry.npmjs.org` on some jobs and not their siblings | each job fetches the registry itself, so a stall on the site's way out fails every job that meets it; `billet check` says `NO NPM CACHE` after the tiers | the npm cache is on for every firecracker Linux tier unless it writes `cache.npm.enabled: false` ([ADR-020](../reference/decisions/adr-020-npm-registry-interception.md)); remove that line, or run the tier on firecracker: on a node with `node.cache`, a package one job fetched is then served from the node, and the node retries once a fetch that gets no answer |
 | a step waits minutes where it took seconds, or until its timeout, and its log names nothing it was waiting for | the guest sent on connections nothing answered: a SYN with no reply, or a datagram, a DNS query among them, that drew none | on a firecracker node with `node.monitoring.flows`, `billet jobs show <lease>`: its `unanswered` line names every destination with a connection that got nothing back, the most first, even one too small for the table; a resolver at the node's address is the job's DNS, and an address outside the site is the job's own traffic. `not counted` is a node, or a control plane, older than the count, or a connection tracker that kept no packet counts, and says nothing either way |
 
+### A job's machine is paused
+
+billet never pauses a job. If somebody paused its machine through its backend, the node keeps the machine and its capacity, across a restart too, and a drain of the host waits for it, unless `node.max_custody` is set: a machine the node took up after a restart is ended once that time has passed, paused or not. Once a node holds a paused Firecracker machine after a restart its log says `a job's machine is paused, and billet did not pause it`, with the lease and the machine's name. One of these ends it:
+
+- **Resume it**, and the job goes on if GitHub still counts its runner as connected. On Firecracker, on its host as root, with the name from the log and your `node.firecracker.chroot_base`: `curl --unix-socket /srv/jailer/firecracker/<name>/root/run/firecracker.socket -X PATCH http://localhost/vm -H 'Content-Type: application/json' -d '{"state":"Resumed"}'`. In Docker: `docker unpause <name>`.
+- **Give it up**: cancel the workflow run on GitHub. Once GitHub says the job is over, billet ends the machine and gives its capacity back.
+
+A machine that is paused because its node stopped in the middle of starting it never ran the job, and the node removes it by itself.
+
 ## Capacity that does not come back
 
 | Symptom | Cause | Fix |

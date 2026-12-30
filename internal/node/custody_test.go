@@ -3,6 +3,7 @@ package node
 import (
 	"context"
 	"errors"
+	"fmt"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -192,6 +193,73 @@ func TestRecoverDestroysWhatNothingIsWaitingFor(t *testing.T) {
 
 	if len(p.live) != 0 {
 		t.Fatalf("adopted a container whose lease does not exist: %v", p.live)
+	}
+}
+
+// A JOB SOMEBODY PAUSED IS KEPT (#2655), by a restart and by every tend after it, since it goes on once it is resumed;
+// one that is not running and not paused is ended as before, and so is a paused one whose lease is over.
+func TestAPausedJobIsKept(t *testing.T) {
+	t.Parallel()
+
+	for _, over := range []bool{false, true} {
+		t.Run(fmt.Sprintf("its job is over %v", over), func(t *testing.T) {
+			t.Parallel()
+
+			p := &fakeProvider{kind: config.ProviderDocker}
+			a, host := newAllocatorWithHost(t)
+			lease := assignedLease(t, a)
+
+			if err := New(a, host, &fakeJIT{setID: 7}, p, nil).Launch(t.Context(), lease, dockerSpec(),
+				Job{RequestID: 11, Event: "push"}); err != nil {
+				t.Fatalf("Launch: %v", err)
+			}
+
+			inst := p.live[provider.InstanceName(lease.ID)]
+			inst.Running, inst.Paused = false, true
+
+			restarted := New(a, host, &fakeJIT{setID: 7}, p, nil)
+
+			if err := restarted.Recover(t.Context()); err != nil {
+				t.Fatalf("Recover: %v", err)
+			}
+
+			if over {
+				if err := a.Release(t.Context(), lease.ID, lease.Epoch, alloc.PhaseDone); err != nil {
+					t.Fatalf("Release: %v", err)
+				}
+			}
+
+			for range 2 {
+				if err := restarted.Tend(t.Context()); err != nil {
+					t.Fatalf("Tend: %v", err)
+				}
+			}
+
+			if kept := len(p.live) == 1; kept == over {
+				t.Fatalf("the paused machine was kept %v with its job over %v", kept, over)
+			}
+
+			if restarted.Holding() == over {
+				t.Errorf("a drain waits %v with its job over %v", restarted.Holding(), over)
+			}
+
+			if over {
+				return
+			}
+
+			// RESUMED, IT RUNS TO ITS END, and only then is it cleaned up.
+			inst.Running, inst.Paused = true, false
+
+			if err := restarted.Tend(t.Context()); err != nil || len(p.live) != 1 {
+				t.Fatalf("Tend = %v and it is kept %v once resumed", err, len(p.live) == 1)
+			}
+
+			p.stop(inst.Name)
+
+			if err := restarted.Tend(t.Context()); err != nil || len(p.live) != 0 {
+				t.Errorf("Tend = %v and it is cleaned up %v once over", err, len(p.live) == 0)
+			}
+		})
 	}
 }
 

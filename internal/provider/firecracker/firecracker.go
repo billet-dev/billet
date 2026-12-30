@@ -3948,7 +3948,8 @@ func (p *Provider) Find(ctx context.Context, name string) (*Instance, bool, erro
 		return nil, false, err
 	}
 
-	inst := &Instance{ID: name, Name: name, Running: run.running, RunningObserved: run.observed, Ended: run.ended}
+	inst := &Instance{ID: name, Name: name, Running: run.running, RunningObserved: run.observed, Ended: run.ended,
+		Paused: run.paused}
 	inst.Interface, inst.InterfaceRouted = recordedInterface(j)
 	// ONLY OF A VMM OBSERVED RUNNING (#516): one taken to run because its state could not be read
 	// may be a jail its host rebooted under, whose slot names a device number since given to another.
@@ -4110,7 +4111,7 @@ func (p *Provider) List(ctx context.Context) ([]*Instance, error) {
 			}
 
 			inst := &Instance{ID: name, Name: name, Running: run.running, RunningObserved: run.observed,
-				Ended: run.ended}
+				Ended: run.ended, Paused: run.paused}
 			inst.Interface, inst.InterfaceRouted = recordedInterface(j)
 
 			instances = append(instances, inst)
@@ -4176,9 +4177,20 @@ func (p *Provider) runState(ctx context.Context, j jail) (bool, bool, error) {
 // vmmRun is what observeRun found of a VMM: running's answer, which could-not-tell
 // answers true, whether that answer is observed (its API, under its own id, saying
 // Running, or the kernel's word that its cgroup holds a process), and whether its
-// execution is proved ended.
+// execution is proved ended; and whether it is paused with a guest that was started (startedBefore).
 type vmmRun struct {
-	running, observed, ended bool
+	running, observed, ended, paused bool
+}
+
+// startedBefore says whether a paused VMM's guest had been let run its job, from the record its start left, so that a
+// person paused it, or something else that is not its start: a node that died while it restored a fork leaves one
+// paused too, which will never run anything.
+//
+// A COLD START IS NEVER PAUSED BY BILLET: it answers Not started until its guest runs. A fork is loaded paused,
+// resumed, proved unique, recorded as proved and only then released, so one with no proof on record was never given
+// its job, and one with it was running when it was recorded.
+func startedBefore(res resources) bool {
+	return res.Workspace == nil || res.Unique != nil || res.Released
 }
 
 // observeRun is runState with whether its running answer was observed (#1403): the VMM
@@ -4244,7 +4256,9 @@ func (p *Provider) observeRun(ctx context.Context, j jail) (vmmRun, error) {
 	switch info.State {
 	case stateRunning:
 		return vmmRun{running: true, observed: true}, nil
-	case statePaused, stateNotStarted:
+	case statePaused:
+		return vmmRun{paused: startedBefore(res)}, nil
+	case stateNotStarted:
 		return vmmRun{}, nil
 	}
 

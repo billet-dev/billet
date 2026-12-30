@@ -778,7 +778,7 @@ func (r *Runner) reconcileEgress(ctx context.Context, instances []*provider.Inst
 			continue
 		}
 
-		if _, found, err := r.askUnlisted(round, key); err != nil || found {
+		if found, err := r.askUnlisted(round, key); err != nil || found {
 			running[key] = true
 		}
 	}

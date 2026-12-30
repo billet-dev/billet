@@ -79,6 +79,9 @@ type custody struct {
 	failureReason   string
 	failureRecorded bool
 
+	// pausedSaid says the log named this machine as paused.
+	pausedSaid bool
+
 	// phase is the durable, operator-visible kind of hold this entry reports.
 	// Custody preserves adopted work; teardown is actively trying to remove it.
 	phase alloc.Phase
@@ -637,6 +640,8 @@ func (r *Runner) tendOne(ctx context.Context, c *custody) error {
 			r.mu.Lock()
 			if r.custody[c.leaseID] == c {
 				delete(r.custody, c.leaseID)
+				// IN THE SAME HOLD, so no destroy sees it in neither.
+				r.leaveToHolderLocked(c.leaseID)
 			}
 			r.mu.Unlock()
 
@@ -760,6 +765,22 @@ func (r *Runner) tendOne(ctx context.Context, c *custody) error {
 		}
 	}
 
+	// ITS STOP WAS CONFIRMED, by a destroy beside the recovery that took it up from a list of before (#2655). That is the
+	// proof, and the host, which may answer nothing any more, is not asked for another.
+	if r.stoppedHere(c.leaseID) {
+		if err := r.ensureRegistrationRemoved(ctx, c); err != nil {
+			return fmt.Errorf("node: remove runner held for lease %s before settlement: %w", c.leaseID, err)
+		}
+
+		r.settleHeldUsage(ctx, c, r.heldFinal(c), epochCurrent)
+		c.unconfirmed.Store(false)
+		r.cleanupCache(ctx, c.name)
+
+		return r.finishReleased(ctx, c, "stopped")
+	}
+
+	asked := r.now()
+
 	inst, found, err := r.findHeld(ctx, c.name)
 	if err != nil {
 		// An error says nothing about presence. It breaks a run of negative
@@ -787,16 +808,24 @@ func (r *Runner) tendOne(ctx context.Context, c *custody) error {
 		}
 
 		if grace > 0 {
-			now := r.now()
 			if c.absentSince.IsZero() {
-				c.absentSince = now
+				c.absentSince = r.now()
 
 				return nil
 			}
 
-			if now.Sub(c.absentSince) < grace {
+			// ASKED ONCE ITS TIME WAS UP, not only answered: a question from before may be of before the create
+			// landed (#2655).
+			if asked.Sub(c.absentSince) < grace {
 				return nil
 			}
+		}
+
+		// AS FINAL AS A CONFIRMED STOP (#2655), for a machine seen here that its lease gets no other of: a release
+		// that fails is tried again without asking a host that may answer nothing by then. ONE NEVER SEEN IS ASKED
+		// ABOUT AGAIN, since its create may still land.
+		if grace == 0 {
+			r.stopConfirmed(c.leaseID)
 		}
 
 		// RELEASED AFTER THE CONSERVATIVE ABSENCE WINDOW. A causally observed host
@@ -853,17 +882,28 @@ func (r *Runner) tendOne(ctx context.Context, c *custody) error {
 		return r.finishReleased(ctx, c, "terminal")
 	}
 
+	// IT IS HERE, though its absence may have been believed before and only its release have failed: a stop that fails
+	// now must not be answered done (#2655).
+	c.unconfirmed.Store(true)
+
 	if inst.Running && !c.discard {
 		r.locateMemory(ctx, c.leaseID, inst)
 	}
 
-	// An adopted instance that is still running is left alone. This is the case
+	// SAID ONCE, since nothing but a person resumes it and its room is held until then.
+	if inst.Paused && !c.discard && !c.pausedSaid {
+		r.log.Warn("a job's machine is paused, and billet did not pause it; it is kept, and its capacity held, until "+
+			"it is resumed or its job is over", "name", c.name, "lease", c.leaseID, "instance", inst.ID)
+	}
+	c.pausedSaid = inst.Paused
+
+	// An adopted instance that is still running, or was paused, is left alone. This is the case
 	// destructive recovery got wrong: the runner inside is talking to GitHub on
 	// its own and the job may well succeed.
 	//
 	// UNLESS ITS RUNNER IS PROVED OVER. A completion's destroy is bound to the process that took the
 	// launch, and when that one crashed nothing else ends a guest that does not end itself (#2665).
-	if !c.discard && inst.Running {
+	if !c.discard && inst.MidJob() {
 		end := r.runnerOver(ctx, c, inst)
 		if end == RunnerEndUnknown {
 			return nil
@@ -1507,7 +1547,9 @@ func (r *Runner) renewSnapshot() []*custody {
 // — Heartbeat is idempotent, and a lease already gone answers ErrLeaseNotFound,
 // which renewHeld ignores — so the overlap with the listener's own heartbeat
 // costs nothing and the gap it closes is unbounded.
-func (r *Runner) holdWhileLaunching(lease *alloc.Lease, name string) func() {
+//
+// requestID is the job's, which the lease may not carry yet: a destroy of it is not done while this runs (#2655).
+func (r *Runner) holdWhileLaunching(lease *alloc.Lease, name string, requestID int64) func() {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 
@@ -1515,7 +1557,7 @@ func (r *Runner) holdWhileLaunching(lease *alloc.Lease, name string) func() {
 		r.launching = make(map[string]*custody)
 	}
 
-	entry := &custody{leaseID: lease.ID, name: name}
+	entry := &custody{leaseID: lease.ID, name: name, requestID: requestID}
 	entry.epoch.Store(lease.Epoch)
 
 	r.launching[lease.ID] = entry

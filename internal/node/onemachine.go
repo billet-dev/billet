@@ -163,6 +163,8 @@ func errMayHaveStarted(lease string, cause error) error {
 
 // stop asks the backend to end inst. EVERY STOP OF A JOB'S MACHINE GOES THROUGH HERE, so that no launch of its lease
 // sent again is answered as one whose machine runs.
+//
+// A CONFIRMED STOP IS FINAL FOR ITS LEASE (#2655), which gets no other machine (stopConfirmed).
 func (r *Runner) stop(ctx context.Context, inst *provider.Instance) (provider.Teardown, error) {
 	if lease, ours := provider.LeaseOf(inst.Name); ours {
 		r.mu.Lock()
@@ -172,7 +174,13 @@ func (r *Runner) stop(ctx context.Context, inst *provider.Instance) (provider.Te
 		r.mu.Unlock()
 	}
 
-	return r.provider.Destroy(ctx, inst.ID)
+	state, err := r.provider.Destroy(ctx, inst.ID)
+
+	if lease, ours := provider.LeaseOf(inst.Name); ours && err == nil && state == provider.TeardownStopped {
+		r.stopConfirmed(lease)
+	}
+
+	return state, err
 }
 
 // forgetAtMost is how many launches one sweep asks the ledger about to forget them.
