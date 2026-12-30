@@ -919,3 +919,114 @@ func TestARedeliveredHandOverAfterItsTierSettledItIsAcknowledged(t *testing.T) {
 		t.Fatalf("tier A's runner is %+v, %v; want it forgotten once acknowledged", member, err)
 	}
 }
+
+// settled stages a swap whose runner's completion tier B heard and tier A settled, its row gone, and
+// tells tier B again of the runner under a new message.
+func (st *swapStage) settled(t *testing.T) *Message {
+	t.Helper()
+
+	st.bind(t)
+
+	if err := st.b.handle(t.Context(), st.completion()); err != nil {
+		t.Fatalf("tier B's hand-over: %v", err)
+	}
+
+	st.after.retryCleanup(t.Context())
+	st.after.attempts.Wait()
+
+	if _, err := st.a.PoolRunnerByName(t.Context(), st.runner.RunnerName); !errors.Is(err, alloc.ErrLeaseNotFound) ||
+		!released(t, st.a, st.runner.LeaseID) {
+		t.Fatalf("tier A's runner's row is read as %v; want it gone and its lease over", err)
+	}
+
+	again := st.completion()
+	again.MessageID = 8
+
+	return again
+}
+
+// A COMPLETION TOLD AGAIN AFTER A RUNS_ON SWAP IS ONLY ACKNOWLEDGED (#2753): its runner's row is gone and its
+// lease over, recorded on this tier's own set. It was refused, which stopped the control plane at every
+// start. Nothing is recorded or destroyed for it, and a start told again with it stops nothing either.
+func TestACompletionToldAgainAfterASwapIsOnlyAcknowledged(t *testing.T) {
+	t.Parallel()
+
+	st := stageSwap(t)
+	again := st.settled(t)
+	again.Started = []dispatch.Job{{RunnerID: 4242, RunnerName: st.runner.RunnerName, JobID: "J-x", RunID: 9}}
+
+	var acked []int64
+
+	session, ok := st.b.session.(*fakeSession)
+	if !ok {
+		t.Fatalf("tier B's session is a %T", st.b.session)
+	}
+
+	session.onDelete = func(id int64) error {
+		acked = append(acked, id)
+
+		return nil
+	}
+
+	if err := st.b.handle(t.Context(), again); err != nil || !slices.Equal(acked, []int64{8}) {
+		t.Fatalf("told again, tier B answered %v and acknowledged %v; want message 8 acknowledged", err, acked)
+	}
+
+	for _, l := range []*Listener{st.b, st.after} {
+		l.retryCleanup(t.Context())
+		l.attempts.Wait()
+
+		if rows, err := st.db.PendingCompletions(t.Context(), l.tier); err != nil || len(rows) != 0 {
+			t.Errorf("%s's pending completions are %+v, %v; want none", l.tier, rows, err)
+		}
+	}
+
+	if destroyed := st.nodes.destroys(); len(destroyed) != 1 {
+		t.Errorf("destroyed %v; want tier A's one settle and nothing since", destroyed)
+	}
+}
+
+// AND ONLY THAT IS TAKEN: a runner recorded on another set or none, or under another owner, and one whose
+// lease is still open with no row, are refused as before, for a completion and a start alike.
+func TestARunnerToldAgainAfterASwapIsRefusedWithoutTheProof(t *testing.T) {
+	t.Parallel()
+
+	for name, tc := range map[string]struct {
+		set   int
+		owner string
+		open  bool
+	}{
+		"another set":          {set: setY},
+		"no set of this one's": {},
+		"another owner":        {set: setX, owner: "widgets"},
+		"a lease still open":   {set: setX, open: true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			st := stageSwap(t)
+			again := st.completion()
+
+			if tc.open {
+				if err := st.a.ForgetPoolRunner(t.Context(), st.runner.LeaseID); err != nil {
+					t.Fatal(err)
+				}
+			} else {
+				again = st.settled(t)
+			}
+
+			l := NewListener(st.a, swapB, &fakeSession{}, append(st.srv.listenerOpts(nil), WithScaleSetID(tc.set),
+				WithGitHubTarget(tc.owner), WithBackgroundLaunches())...)
+
+			if err := l.handle(t.Context(), again); !errors.Is(err, ErrUntrustworthySession) {
+				t.Errorf("its completion was answered %v; want it refused", err)
+			}
+
+			start := &Message{MessageID: 9, Started: []dispatch.Job{{RunnerID: 4242, RunnerName: st.runner.RunnerName,
+				JobID: "J-x", RunID: 9}}}
+			if err := l.handle(t.Context(), start); !errors.Is(err, ErrUntrustworthySession) {
+				t.Errorf("its start was answered %v; want it refused", err)
+			}
+		})
+	}
+}

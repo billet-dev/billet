@@ -8,7 +8,7 @@ type ViewMode string
 
 // The live view's modes.
 const (
-	// ViewWatch shows the session's frames, and nothing a viewer sends is taken.
+	// ViewWatch shows the session's frames, and of what a viewer sends takes only how many it has.
 	ViewWatch ViewMode = "view"
 	// ViewInput shows them and takes the pointer, keys and text of the viewer holding
 	// input, as a person signing in needs.

@@ -144,6 +144,14 @@ func (l *Listener) handle(ctx context.Context, msg *Message) error {
 				"result", entry.job.Result)
 			continue
 		}
+		if entry.settledElsewhere {
+			l.log.Info("GitHub told again of a job whose runner another tier held on this tier's scale set; its "+
+				"tier has settled it, and the message is only acknowledged", "tier", l.tier,
+				"runner", entry.job.RunnerName, "job", entry.job.JobID, "result", entry.job.Result)
+			finished = append(finished, entry.actual)
+
+			continue
+		}
 		if entry.foreign != nil {
 			job := entry.cleanup
 			job.CompletionID = msg.MessageID
@@ -468,6 +476,18 @@ func (l *Listener) identifyStarted(ctx context.Context, job dispatch.Job) (dispa
 			}
 			return dispatch.Job{}, fmt.Errorf("server: read lease identity for started runner %q: %w",
 				job.RunnerName, leaseErr)
+		}
+		if legacy.Tier != l.tier {
+			// A START TOLD AGAIN of another tier's runner on this set, whose lease is over (#2753), is
+			// answered as one of this tier's own is: its lease cannot be adopted, and only it is refused.
+			over, overErr := l.overOnThisSet(ctx, leaseID)
+			if overErr != nil {
+				return dispatch.Job{}, overErr
+			}
+			if over {
+				return dispatch.Job{}, fmt.Errorf("%w: started runner %q is of tier %q, which has settled it",
+					errQuarantinableStarted, job.RunnerName, legacy.Tier)
+			}
 		}
 		if legacy.Tier != l.tier || legacy.RequestID == 0 {
 			return dispatch.Job{}, fmt.Errorf("%w: started runner %q resolves outside tier %q",

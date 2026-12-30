@@ -27,6 +27,8 @@ export const KIND = Object.freeze({
   // The page's script's open dialog, from the engine, and a person's answer to it (#2452).
   dialog: "d",
   answer: "a",
+  // How many pictures it has, to an engine whose pictures say that it counts them.
+  has: "g",
   // From the edge alone, the first frame of every view: {"records_hosts": bool} (#1587).
   session: "n",
 });

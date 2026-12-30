@@ -11,7 +11,7 @@
 // pack, which answers a launch id; stop that launch with or without a pack; status.
 // CDPPort is HTTP and WebSocket bytes, proxied to Chrome's DevTools endpoint on the
 // guest's loopback. ViewPort is the live view, frames out and nothing it is sent acted
-// on; InputPort is the same view taking input and the choice of page, from the viewer
+// on but how many of them its viewer has; InputPort is the same view taking input and the choice of page, from the viewer
 // that joined last. The relay that
 // carries a stream to one of them reads none of it (#511), so a view that may not type
 // is a view opened on ViewPort, and the guest, not the stream, enforces it.
