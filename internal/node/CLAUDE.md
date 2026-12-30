@@ -10,6 +10,7 @@ The node runtime: it turns leases into compute, renews them, serves the caches, 
 - A teardown decided about one machine ends that instance alone (`endInstance`): compute is looked up by name, so the answers that its runner is over (#2665) and a provider's reclaim notice (#2688) each keep another machine found under it.
 - A lease gets one machine, ever: a launch sent again starts, ends and registers nothing, and is answered with what the first did, or as one that may have started (`onemachine.go`). Every stop of a job's machine goes through `Runner.stop`, which that answer reads.
 - A drain waits for compute, not for entries: a running entry whose instance is proved ended stops counting.
+- What a node knows of one job, and every move between those states, is the table in `testdata/jobstates.md`, which the test of every order reads: a change to either changes both.
 - An adopted job goes on being measured, and the custody that ends it reports its usage before the lease is released; a handoff keeps what was measured for the next process (#384).
 - Non-test files in this package and `internal/nodeclient` directly import neither `server`, `state` nor `nodeplane`, nor any package below them (the depguard rule `noderuntime`): the dispatch vocabulary comes from `internal/dispatch`, a lease's words from `internal/lease`. Tests are exempt and may stand a real plane up. `alloc` is still imported, for the in-process mode, and through it the node still reaches the ledger.
 

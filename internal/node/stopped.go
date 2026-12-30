@@ -26,7 +26,9 @@ import (
 // gone since a boot, or, for a VMM it made none for, a refused connection or an
 // absent socket with its process proved exited; docker only for exited and dead, ec2
 // only for stopped and terminated.
-func (r *Runner) noteStopped(instances []*provider.Instance) {
+//
+// asked is when the list was asked for: what it says may be of then.
+func (r *Runner) noteStopped(instances []*provider.Instance, asked time.Time) {
 	stopped := make(map[string]bool, len(instances))
 
 	// ENDED, NOT MERELY NOT RUNNING: a paused guest is not running and is still
@@ -70,7 +72,7 @@ func (r *Runner) noteStopped(instances []*provider.Instance) {
 		// PROVED BY THIS SWEEP'S OBSERVATION, not by the clock at the moment
 		// Holding is asked: two listings strayGrace apart, which rules out one
 		// racing the launch that created the instance.
-		if now.Sub(since) >= strayGrace && !r.stoppedProved[inst.Name] {
+		if asked.Sub(since) >= strayGrace && !r.stoppedProved[inst.Name] {
 			r.stoppedProved[inst.Name] = true
 			r.log.Warn("a running guest's compute has stopped and no destroy has come for it; "+
 				"a drain no longer waits on it, and its entry is kept for the destroy",

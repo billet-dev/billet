@@ -381,7 +381,8 @@ func cmdLeasesRelease(ctx context.Context, env cli.Env, args []string) error {
 			fmt.Fprintf(env.Stdout, "held by %s.\n\n", describeHolder(held[i].Holder))
 			fmt.Fprintf(env.Stdout, "Nothing has confirmed that its container is gone. If that machine is\n")
 			fmt.Fprintf(env.Stdout, "coming back it will free this by itself, and releasing it now means the\n")
-			fmt.Fprintf(env.Stdout, "capacity can be sold to a second job while the first is still running.\n\n")
+			fmt.Fprintf(env.Stdout, "capacity can be sold to a second job while the first is still running.\n")
+			fmt.Fprintf(env.Stdout, "Its node may stop waiting for it too, so a drain of that node can end while it runs.\n\n")
 			fmt.Fprintf(env.Stdout, "Re-run with --force when you know the compute is gone.\n")
 
 			// NON-ZERO, because nothing was released. Automation that reads an exit

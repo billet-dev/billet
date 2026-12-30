@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/billet-dev/billet/internal/alloc"
+	"github.com/billet-dev/billet/internal/config"
 	"github.com/billet-dev/billet/internal/deadline"
 	"github.com/billet-dev/billet/internal/provider"
 )
@@ -47,8 +48,12 @@ type record struct {
 	number uint64
 	// why is what kept it from being proved gone, while it is missing.
 	why error
+	// mayRun is that its host said that the machine may still run, until a list shows it or its host says it is gone.
+	mayRun bool
 	// since is when it was first lost sight of.
 	since time.Time
+	// workspace says it is a workspace's, which no drain waits for, though the ledger charges it no more.
+	workspace bool
 }
 
 // unlistedComputes is what this node knows of computes the ledger charges it and its backend's list
@@ -59,15 +64,20 @@ type record struct {
 type unlistedComputes struct {
 	// charged is what the ledger last said it charges this node, true for a workspace's; nil until it has said.
 	charged map[string]bool
-	// records is what this node lost sight of, by lease. One goes only when a look shows the job and this process
-	// holds it, another process of this node holds it, or the ledger, read since, no longer charges it here.
+	// records is what this node lost sight of, by lease, and what another process of it holds. One goes only when a
+	// look shows the job and this process holds it, or the ledger, read since, no longer charges it here.
 	records map[string]*record
+	// stopped is every lease whose machine is proved over for good, by a confirmed stop or by its absence once it had
+	// been seen here, until the ledger charges it here no more and custody has let it go.
+	stopped map[string]bool
 	// number is the last one given to a record.
 	number uint64
 	// replaced says another process has this node's name: nothing is recorded from then on.
 	replaced bool
 	// asking is each name's questions.
 	asking map[string]*questions
+	// freed is told whenever a question returns, for a round that waits for a place.
+	freed chan struct{}
 	// heldOut is how many questions about each compute held here have not returned (findHeld).
 	heldOut map[string]int
 	// unreported counts the sweeps and recoveries in a row whose inventory the control plane did not take.
@@ -191,6 +201,14 @@ func (r *Runner) accounted(
 		}
 	}
 
+	// AND WHAT IT NAMES AS UNPROVED, so no answer to a question asked before is taken over it.
+	since := make(map[string]time.Time, len(unproved))
+	for name, why := range unproved {
+		if id, ours := provider.LeaseOf(name); ours && !named[name] {
+			since[id] = r.missed(id, why)
+		}
+	}
+
 	// WHAT IS LEARNT AFTER THIS IS NEWER THAN THE CHARGES: a job launched and lost since is not in them.
 	r.mu.Lock()
 	asOf := r.unlisted.number
@@ -198,21 +216,44 @@ func (r *Runner) accounted(
 
 	charged, readErr := r.chargedHere(ctx)
 
+	// over is each job whose lease is over and whose machine may be here.
+	var over []string
+
 	r.mu.Lock()
 	if readErr == nil {
+		before := r.unlisted.charged
 		r.unlisted.charged = charged
 
 		for id, rec := range r.unlisted.records {
 			workspace, still := charged[id]
 			_, may := unproved[provider.InstanceName(id)]
+			shown := named[provider.InstanceName(id)]
+
+			rec.workspace = rec.workspace || workspace || before[id]
+
+			// A MACHINE THAT IS HERE, OR MAY BE, IS NOT OVER WITH ITS LEASE, though this list leaves it out: only its
+			// host's saying that it is not there ends that. One the list shows is the sweep's to end.
+			if !still && !shown && !rec.workspace && (may || rec.mayRun || rec.state == recordHere) {
+				if !may {
+					over = append(over, id)
+				}
+
+				continue
+			}
 
 			// A WORKSPACE THE LIST SHOWS IS LOST SIGHT OF NO MORE: no custody ever holds one.
-			back := workspace && named[provider.InstanceName(id)]
-
-			if back || !still && !may && rec.number <= asOf {
+			if workspace && shown || !still && !may && rec.number <= asOf {
 				delete(r.unlisted.records, id)
 			}
 		}
+
+		maps.DeleteFunc(r.unlisted.stopped, func(id string, _ bool) bool {
+			_, still := charged[id]
+			_, may := unproved[provider.InstanceName(id)]
+
+			// CUSTODY SETTLES ON IT, whatever became of the lease, and a list of before the stop is not believed over it.
+			return !still && !may && r.custody[id] == nil
+		})
 	} else {
 		charged = r.unlisted.charged
 	}
@@ -232,18 +273,26 @@ func (r *Runner) accounted(
 	for name, why := range unproved {
 		if id, ours := provider.LeaseOf(name); ours && !named[name] {
 			named[name] = true
-			keep(id, name, why, r.missed(id, why))
+			keep(id, name, why, since[id])
 		}
 	}
 
-	round, cancel := context.WithTimeout(ctx, r.unlistedRound())
-	defer cancel()
+	for _, id := range over {
+		name := provider.InstanceName(id)
+		acct.unseen = append(acct.unseen, stillHere(name))
+		acct.instances = append(acct.instances, stillHere(name))
+	}
 
-	// IN NO ORDER, which is a map's, so computes whose questions hang do not use up every round ahead of
-	// the same others.
+	// asked is since when each this round asks about is lost sight of.
+	asked := make(map[string]time.Time)
+
 	for id := range charged {
 		name := provider.InstanceName(id)
 		if named[name] {
+			continue
+		}
+
+		if r.stoppedHere(id) {
 			continue
 		}
 
@@ -255,15 +304,16 @@ func (r *Runner) accounted(
 
 		// RECORDED BEFORE IT IS ASKED ABOUT, so its first "gone" is kept too: a create an earlier process sent may
 		// still be on its way. What it answers is recorded as it comes, and only there (settle).
-		since := r.lose(id)
+		asked[id] = r.lose(id)
+	}
 
-		inst, found, err := r.askUnlisted(round, name)
-
+	for id, said := range r.askRound(ctx, slices.Collect(maps.Keys(asked))) {
 		switch {
-		case err != nil:
-			keep(id, name, err, since)
-		case found:
-			acct.instances = append(acct.instances, inst)
+		case said.err != nil:
+			keep(id, provider.InstanceName(id), said.err, asked[id])
+		case said.found:
+			acct.instances = append(acct.instances, said.inst)
+			acct.found = append(acct.found, said.inst)
 		}
 	}
 
@@ -285,11 +335,14 @@ type account struct {
 	instances []*provider.Instance
 	// unseen is which of them the backend does not show, and could not prove gone.
 	unseen []*provider.Instance
+	// found is which of them the list left out and the backend has when it is asked by name, held here or not.
+	found []*provider.Instance
 }
 
 // learntLocked records state of id, and answers since when it is lost sight of.
 func (r *Runner) learntLocked(id string, state recordState, why error) time.Time {
-	if r.unlisted.replaced {
+	// ONE WHOSE STOP WAS CONFIRMED IS NEVER LOST SIGHT OF AGAIN, by a sweep or a recovery that began before it (#2655).
+	if r.unlisted.replaced || r.unlisted.stopped[id] {
 		return time.Time{}
 	}
 
@@ -299,14 +352,35 @@ func (r *Runner) learntLocked(id string, state recordState, why error) time.Time
 
 	rec := r.unlisted.records[id]
 	if rec == nil {
-		rec = &record{since: r.now()}
+		rec = &record{since: r.now(), workspace: r.unlisted.charged[id]}
 		r.unlisted.records[id] = rec
+	}
+
+	// THAT IT MAY STILL RUN STANDS UNTIL A LIST SHOWS IT OR IT IS SAID GONE: a lookup that failed since says nothing of
+	// it, and one that found it is no reason to forget it sooner.
+	switch {
+	case errors.Is(why, provider.ErrMayRun):
+		rec.mayRun = true
+	case state == recordGone:
+		rec.mayRun = false
+	case state == recordMissing && rec.mayRun:
+		why = errStillMayRun
 	}
 
 	r.unlisted.number++
 	rec.state, rec.why, rec.number = state, why, r.unlisted.number
 
 	return rec.since
+}
+
+// errStillMayRun is a job whose host has not been heard of it since it said that the machine may still run.
+var errStillMayRun = fmt.Errorf("its host has said nothing of it since: %w", provider.ErrMayRun)
+
+// workspaceLocked says whether id is a workspace's, as far as the ledger ever said here.
+func (r *Runner) workspaceLocked(id string) bool {
+	rec := r.unlisted.records[id]
+
+	return r.unlisted.charged[id] || rec != nil && rec.workspace
 }
 
 // missed is id neither shown nor proved gone.
@@ -356,9 +430,17 @@ func (r *Runner) seen(id string) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 
-	if r.unlisted.records[id] == nil {
+	r.seenLocked(id)
+}
+
+func (r *Runner) seenLocked(id string) {
+	rec := r.unlisted.records[id]
+	if rec == nil {
 		return
 	}
+
+	// WHAT WAS SAID BEFORE IS OVER: from here its list shows it, or its host is asked again.
+	rec.mayRun = false
 
 	if r.holdsLocked(id) {
 		delete(r.unlisted.records, id)
@@ -369,8 +451,8 @@ func (r *Runner) seen(id string) {
 	r.learntLocked(id, recordHere, nil)
 }
 
-// errUnheld is a job no list showed, which is here again and which this process does not hold yet.
-var errUnheld = errors.New("it is here again and this process does not hold it yet")
+// errUnheld is a job that is here and that this process does not hold.
+var errUnheld = errors.New("it is here, and this process does not hold it")
 
 // holds says whether this process answers for lease id: running, launching or in custody here.
 func (r *Runner) holds(id string) bool {
@@ -404,7 +486,29 @@ func (r *Runner) unheld(id string) bool {
 	return rec != nil && rec.state == recordHere
 }
 
-// forgetUntold is id answered for by what its lease says: over, held by this process, or another's.
+// errHeldByAnother is a job another process of this node holds, which nothing here ends or answers for.
+var errHeldByAnother = errors.New("another process of this node holds it")
+
+// leaveToHolder records id as here where another process of this node holds its lease and this one does not: that
+// process ends it, but a destroy or a drain that asks this one is not told there is nothing (#2655). ONLY ON A HOST,
+// whose backend's word that it is gone can be believed.
+func (r *Runner) leaveToHolder(id string) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+
+	r.leaveToHolderLocked(id)
+}
+
+func (r *Runner) leaveToHolderLocked(id string) {
+	if !r.provider.Kind().RunsOnHost() || r.holdsLocked(id) {
+		return
+	}
+
+	// WHATEVER WAS LEARNT BEFORE, one said gone too: that another process holds it is newer.
+	r.learntLocked(id, recordHere, errHeldByAnother)
+}
+
+// forgetUntold is id held by this process, whose custody says what becomes of it.
 func (r *Runner) forgetUntold(id string) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -450,7 +554,7 @@ func (r *Runner) holdsUntoldLocked() bool {
 // lostLocked says whether a job this node lost sight of may still run here.
 func (r *Runner) lostLocked() bool {
 	for id, rec := range r.unlisted.records {
-		if rec.state != recordGone && !r.unlisted.charged[id] {
+		if rec.state != recordGone && !r.workspaceLocked(id) {
 			return true
 		}
 	}
@@ -464,7 +568,7 @@ func (r *Runner) tendUntold(ctx context.Context) {
 	r.mu.Lock()
 	lost := make(map[string]record)
 	for id, rec := range r.unlisted.records {
-		if rec.state != recordGone && !r.unlisted.charged[id] {
+		if rec.state != recordGone && !r.workspaceLocked(id) {
 			lost[id] = *rec
 		}
 	}
@@ -475,37 +579,72 @@ func (r *Runner) tendUntold(ctx context.Context) {
 	}
 	r.mu.Unlock()
 
-	round, cancel := context.WithTimeout(ctx, r.unlistedRound())
-	defer cancel()
-
 	for id, rec := range lost {
 		// HELD NOW, SO CUSTODY'S TO END. One this process holds whose jail is still gone stays counted.
 		if rec.state == recordHere && r.holds(id) {
 			r.forgetUntold(id)
+			delete(lost, id)
+		}
+	}
 
+	unread := false
+
+	// WHAT EACH ANSWERS IS RECORDED as it comes (settle).
+	for id, answer := range r.askRound(ctx, slices.Collect(maps.Keys(lost))) {
+		rec := lost[id]
+
+		if answer.err == nil && !answer.found {
 			continue
 		}
 
-		name := provider.InstanceName(id)
+		// THE FIRST LEASE THAT CANNOT BE READ IS THE LAST ASKED FOR, for a control plane that is away would hold up the
+		// tend once for each.
+		if answer.err != nil && !unread {
+			over, err := r.forgetOver(ctx, id)
+			if over {
+				continue
+			}
 
-		// WHAT IT ANSWERS IS RECORDED as it comes (settle).
-		_, found, err := r.askUnlisted(round, name)
-		if err == nil && !found {
-			continue
+			unread = err != nil
 		}
 
-		why := err
+		why := answer.err
 		if why == nil {
 			why = errUnheld
 		}
 
 		// SAID HERE TOO, for a drain an upgrade began may wait on it with nobody watching.
 		if say {
-			r.log.Warn("a compute this host's list does not show may still run here, and a stop or an upgrade of "+
-				"this node that drains waits until it ends", "name", name, "lease", id, "missing_since", rec.since,
-				"missing_for", r.now().Sub(rec.since).Round(time.Second), "error", why)
+			r.log.Warn("a compute that this process does not hold may still run here, and a stop or an upgrade of "+
+				"this node that drains waits until it ends", "name", provider.InstanceName(id), "lease", id,
+				"missing_since", rec.since, "missing_for", r.now().Sub(rec.since).Round(time.Second), "error", why)
 		}
 	}
+}
+
+// forgetOver forgets a job that its backend gives no answer about once its lease is over, and says whether it did.
+// ASKED OF THE LEDGER, for a host that answers nothing: no sweep reads its charges then, so a job that ended, here or in
+// another process of this node, would hold a drain for ever.
+//
+// NOT ONE WHOSE BACKEND SAYS THAT IT MAY STILL RUN: that is an answer, whatever became of its lease.
+func (r *Runner) forgetOver(ctx context.Context, id string) (bool, error) {
+	if _, err := r.alloc.Lease(ctx, id); err == nil {
+		return false, nil
+	} else if !errors.Is(err, alloc.ErrLeaseNotFound) {
+		return false, err
+	}
+
+	r.mu.Lock()
+	defer r.mu.Unlock()
+
+	rec := r.unlisted.records[id]
+	if rec != nil && (rec.state != recordMissing || rec.mayRun) {
+		return false, nil
+	}
+
+	delete(r.unlisted.records, id)
+
+	return true, nil
 }
 
 // letUntoldGo forgets them, for a process another has replaced, which records no other.
@@ -579,9 +718,106 @@ type question struct {
 // NEVER ANSWERED BY A QUESTION BEGUN BEFORE IT ASKED (#2655), whose answer may be of before what it asks about:
 // it waits for the next, which everyone who asked meanwhile shares. ONE UNDER WAY AT A TIME FOR EACH NAME,
 // apart from any whose time is up, which may never return and which the next does not wait for.
-func (r *Runner) askUnlisted(ctx context.Context, name string) (*provider.Instance, bool, error) {
+func (r *Runner) askUnlisted(ctx context.Context, name string) (bool, error) {
+	said := r.ask(ctx, name)()
+
+	return said.found, said.err
+}
+
+// answer is what a backend said of one compute.
+type answer struct {
+	inst  *provider.Instance
+	found bool
+	err   error
+}
+
+// maxRoundOut is how many questions a round lets be out at once, those left from earlier rounds among them.
+const maxRoundOut = 8
+
+// roundOut is maxRoundOut, and one for Tart, whose lookup is its whole list behind a lock of its own: several would
+// spend their time waiting for each other.
+func (r *Runner) roundOut() int {
+	if r.provider.Kind() == config.ProviderTart {
+		return 1
+	}
+
+	return maxRoundOut
+}
+
+// askRound asks after the compute of each lease of ids, within a round's time, and answers what was said of each.
+//
+// SEVERAL AT ONCE, since the next round believes none of these answers: asked one after the other, more jobs than a
+// round has time for would never all be said gone in one (#2655). ONE IS ALWAYS LET OUT, though questions that hang
+// take up all the others' places: each costs its own compute's capacity and no other's.
+//
+// IN THE ORDER GIVEN, which is a map's and so none, or computes whose questions hang would use up every round ahead
+// of the same others.
+func (r *Runner) askRound(ctx context.Context, ids []string) map[string]answer {
+	round, cancel := context.WithTimeout(ctx, r.unlistedRound())
+	defer cancel()
+
+	type said struct {
+		id string
+		answer
+	}
+
+	all, answers, mine := make(map[string]answer, len(ids)), make(chan said, len(ids)), 0
+
+	r.mu.Lock()
+	if r.unlisted.freed == nil {
+		r.unlisted.freed = make(chan struct{}, 1)
+	}
+	freed := r.unlisted.freed
+	r.mu.Unlock()
+
+	take := func(s said) {
+		all[s.id] = s.answer
+		mine--
+	}
+
+	for _, id := range ids {
+		// FOR A PLACE, WHOEVER LEAVES IT: an earlier round's question that returns is no answer of this one's.
+		for mine > 0 && r.questionsOut() >= r.roundOut() {
+			select {
+			case s := <-answers:
+				take(s)
+			case <-freed:
+			}
+		}
+
+		wait := r.ask(round, provider.InstanceName(id))
+		mine++
+
+		go func() { answers <- said{id, wait()} }()
+	}
+
+	for mine > 0 {
+		take(<-answers)
+	}
+
+	return all
+}
+
+// questionsOut is how many questions have not returned, those past their time too.
+func (r *Runner) questionsOut() int {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+
+	out := 0
+	for _, qs := range r.unlisted.asking {
+		out += qs.hung
+		if qs.now != nil {
+			out++
+		}
+	}
+
+	return out
+}
+
+// ask begins to ask after name, or joins the question that will be, and answers what waits for it.
+func (r *Runner) ask(ctx context.Context, name string) func() answer {
 	if ctx.Err() != nil {
-		return nil, false, errUnlistedNoAnswer
+		return func() answer { return answer{err: errUnlistedNoAnswer} }
 	}
 
 	r.mu.Lock()
@@ -606,21 +842,23 @@ func (r *Runner) askUnlisted(ctx context.Context, name string) (*provider.Instan
 	r.askNextLocked(context.WithoutCancel(ctx), name, qs)
 	r.mu.Unlock()
 
-	select {
-	case <-q.done:
-	case <-ctx.Done():
-		r.mu.Lock()
-		over := q.over
-		q.waiting--
-		r.mu.Unlock()
+	return func() answer {
+		select {
+		case <-q.done:
+		case <-ctx.Done():
+			r.mu.Lock()
+			over := q.over
+			q.waiting--
+			r.mu.Unlock()
 
-		// AN ANSWER THAT IS HERE IS TAKEN, whichever of them was seen first.
-		if !over {
-			return nil, false, errUnlistedNoAnswer
+			// AN ANSWER THAT IS HERE IS TAKEN, whichever of them was seen first.
+			if !over {
+				return answer{err: errUnlistedNoAnswer}
+			}
 		}
-	}
 
-	return q.inst, q.found, q.err
+		return answer{q.inst, q.found, q.err}
+	}
 }
 
 // askNextLocked begins name's next question, if there is one, somebody waits for it, and none is under way.
@@ -701,6 +939,7 @@ func (r *Runner) settle(ctx context.Context, name string, qs *questions, q *ques
 		// THE HUNG ONE RETURNED. One whose answer came first was never counted.
 		if !late {
 			qs.hung--
+			r.freedLocked()
 			r.askNextLocked(ctx, name, qs)
 		}
 
@@ -727,13 +966,25 @@ func (r *Runner) settle(ctx context.Context, name string, qs *questions, q *ques
 		r.learntLocked(id, recordHere, nil)
 	}
 
+	qs.now = nil
+
+	// ONE THAT IS LATE KEEPS ITS PLACE until it returns.
 	if late {
 		qs.hung++
+	} else {
+		r.freedLocked()
 	}
 
-	qs.now = nil
 	close(q.done)
 	r.askNextLocked(ctx, name, qs)
+}
+
+// freedLocked tells a round that waits for a place that one is free.
+func (r *Runner) freedLocked() {
+	select {
+	case r.unlisted.freed <- struct{}{}:
+	default:
+	}
 }
 
 func (r *Runner) unlistedAsk() time.Duration {
@@ -779,12 +1030,6 @@ func (r *Runner) findHeld(ctx context.Context, name string) (*provider.Instance,
 		return nil, false, fmt.Errorf("%w, and %d earlier questions have not returned", errUnlistedNoAnswer, out)
 	}
 
-	type answer struct {
-		inst  *provider.Instance
-		found bool
-		err   error
-	}
-
 	bounded, cancel := context.WithTimeout(ctx, r.heldAsk())
 	defer cancel()
 
@@ -828,18 +1073,56 @@ func (r *Runner) launchingHere(leaseID string) bool {
 	return ok
 }
 
+// stopConfirmed records that the machine of lease id was confirmed stopped, and forgets what was known of it. THE LEASE
+// GETS NO OTHER, so nothing is asked about it again: no destroy waits for a lookup, and no later sweep loses sight of it.
+//
+// ONLY ON A HOST, as the records are.
+func (r *Runner) stopConfirmed(id string) {
+	if !r.provider.Kind().RunsOnHost() {
+		return
+	}
+
+	r.mu.Lock()
+	defer r.mu.Unlock()
+
+	delete(r.unlisted.records, id)
+
+	if r.unlisted.stopped == nil {
+		r.unlisted.stopped = make(map[string]bool)
+	}
+
+	r.unlisted.stopped[id] = true
+}
+
+func (r *Runner) stoppedHere(id string) bool {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+
+	return r.unlisted.stopped[id]
+}
+
+// errStartedSince is a request that has a start or a job here by the time its destroy is to be answered.
+var errStartedSince = errors.New("node: a start or a job of the request is here now")
+
 // unlistedRequest is an error while a compute this process does not hold, and could not prove gone, is
 // requestID's (#2574). Its lease is reported as this node's, so "nothing here" would be the plane's
-// evidence to release it with its guest still running. Asked again here, one said gone before too, so the first
-// destroy after the guest ended is answered.
+// evidence to release it with its guest still running. EACH IS ASKED ABOUT AGAIN, one said gone before
+// too: only a question begun since the destroy came is its proof (#2655). It is done once
+// every record with its number is proved gone. ONE WHOSE STOP WAS CONFIRMED HAS NO
+// RECORD (Runner.stop), and nothing is asked about it.
 func (r *Runner) unlistedRequest(ctx context.Context, requestID int64) error {
 	r.mu.Lock()
 	lost := slices.Collect(maps.Keys(r.unlisted.records))
 	// NO WORKSPACE IS A REQUEST'S, so one that cannot be read refuses no destroy.
-	lost = slices.DeleteFunc(lost, func(id string) bool { return r.unlisted.charged[id] })
+	lost = slices.DeleteFunc(lost, func(id string) bool { return r.workspaceLocked(id) })
 	r.mu.Unlock()
 
+	// proved is each looked at, and whether it is the request's.
+	proved := make(map[string]bool, len(lost))
+
 	for _, id := range lost {
+		proved[id] = false
+
 		lease, err := r.alloc.Lease(ctx, id)
 		if errors.Is(err, alloc.ErrLeaseNotFound) {
 			continue
@@ -854,9 +1137,15 @@ func (r *Runner) unlistedRequest(ctx context.Context, requestID int64) error {
 			continue
 		}
 
+		// ANOTHER NODE'S, as on a host that was renamed: its absence here proves nothing of that one.
+		if lease.Node != r.node {
+			return fmt.Errorf("node: request %d's lease %s is charged to node %q, not to %q, so whether its compute "+
+				"is gone cannot be told here", requestID, id, lease.Node, r.node)
+		}
+
 		name := provider.InstanceName(id)
 
-		_, found, err := r.askUnlisted(ctx, name)
+		found, err := r.askUnlisted(ctx, name)
 		if err == nil && found {
 			err = errUnheld
 		}
@@ -864,6 +1153,41 @@ func (r *Runner) unlistedRequest(ctx context.Context, requestID int64) error {
 		if err != nil {
 			return fmt.Errorf("node: request %d's compute %s is not proved gone, so its lease is kept: %w",
 				requestID, name, err)
+		}
+
+		proved[id] = true
+	}
+
+	// ALL OF IT AT ONCE, under the one lock: a job a sweep takes up goes from a record to custody, and a launch that
+	// fails from one of these to another, so what is read of them one after the other can miss it in both.
+	r.mu.Lock()
+	defer r.mu.Unlock()
+
+	// WHAT WAS LEARNT WHILE THE OTHERS WERE ASKED ABOUT COUNTS TOO: one shown since, or lost since and not looked at.
+	for id, rec := range r.unlisted.records {
+		if r.workspaceLocked(id) {
+			continue
+		}
+
+		if its, looked := proved[id]; !looked || its && rec.state != recordGone {
+			return fmt.Errorf("node: request %d, lease %s: %w", requestID, id, errMoved)
+		}
+	}
+
+	for id, c := range r.custody {
+		// A RECOVERY MAY HAVE TAKEN UP, from a list of before, the machine that this destroy stopped.
+		if c.requestID == requestID && c.unconfirmed.Load() && !r.unlisted.stopped[id] {
+			return fmt.Errorf("node: request %d, lease %s: %w", requestID, id, errStartedSince)
+		}
+	}
+
+	if r.running[requestID] != nil {
+		return fmt.Errorf("node: request %d: %w", requestID, errStartedSince)
+	}
+
+	for id, c := range r.launching {
+		if c.requestID == requestID {
+			return fmt.Errorf("node: request %d, lease %s: %w", requestID, id, errStartedSince)
 		}
 	}
 
