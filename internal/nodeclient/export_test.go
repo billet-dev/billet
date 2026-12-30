@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"io"
+	"log/slog"
 	"net"
 	"net/netip"
 	"time"
@@ -98,3 +99,10 @@ func SetWaitsBehindHookForTest(opts *LoopOptions, f func(request int64)) { opts.
 // SetChannelDecidedHookForTest has the loop tell f, at each registration's serve, whether
 // it dials a relay channel: the decision a test reads a count of dials after.
 func SetChannelDecidedHookForTest(opts *LoopOptions, f func(dials bool)) { opts.channelDecided = f }
+
+// WaitForHoldingForTest is a drain's wait, said to run long after reportAfter.
+func WaitForHoldingForTest(
+	ctx context.Context, compute Compute, log *slog.Logger, opts LoopOptions, reportAfter time.Duration,
+) bool {
+	return waitForHolding(ctx, compute, log, opts, reportAfter, "")
+}

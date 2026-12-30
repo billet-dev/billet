@@ -10,6 +10,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -37,15 +38,38 @@ type jaillessHost struct {
 	asked []string
 	// passed is what its List answers for beside what it could not prove ended.
 	passed map[string]error
+	// lists runs before its List answers.
+	lists func() error
 }
 
 func (h *jaillessHost) List(ctx context.Context) ([]*provider.Instance, error) {
+	h.mu.Lock()
+	lists := h.lists
+	h.mu.Unlock()
+
+	if lists != nil {
+		if err := lists(); err != nil {
+			return nil, err
+		}
+
+		// ANSWERED HOWEVER LATE, as a backend that heeds no context does.
+		ctx = context.WithoutCancel(ctx)
+	}
+
 	instances, err := h.fakeProvider.List(ctx)
 	if err == nil && len(h.passed) > 0 {
 		err = &provider.UnprovedError{Why: h.passed}
 	}
 
 	return instances, err
+}
+
+// listing has the backend run what it is given before it lists.
+func (h *jaillessHost) listing(run func() error) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+
+	h.lists = run
 }
 
 func (h *jaillessHost) Find(ctx context.Context, name string) (*provider.Instance, bool, error) {
@@ -1195,10 +1219,10 @@ func TestAHungQuestionHoldsNoAskerPastItsTime(t *testing.T) {
 }
 
 // lost is a job this node has lost sight of, by a recovery of leftBehind's.
-func lost(t *testing.T) (*jaillessHost, *reportingLedger, *Runner, *alloc.Lease) {
+func lost(t *testing.T, opts ...Option) (*jaillessHost, *reportingLedger, *Runner, *alloc.Lease) {
 	t.Helper()
 
-	p, ledger, r, lease := leftBehind(t, config.ProviderDocker)
+	p, ledger, r, lease := leftBehind(t, config.ProviderDocker, opts...)
 	p.say(provider.InstanceName(lease.ID), errJailGone)
 
 	if err := r.Recover(t.Context()); err != nil {
@@ -2081,3 +2105,274 @@ func TestAJobNothingAnswersForEndsWithItsLease(t *testing.T) {
 		})
 	}
 }
+
+// A LIST THAT NEVER RETURNS HOLDS NO DRAIN PAST ITS TIME (#2655): the reading has failed and says so, the next is
+// asked anew, and what the late one answers changes nothing.
+func TestAListThatNeverReturnsHoldsNoDrain(t *testing.T) {
+	t.Parallel()
+
+	p, ledger, r, lease := leftBehind(t, config.ProviderDocker)
+	name := provider.InstanceName(lease.ID)
+
+	if err := r.Recover(t.Context()); err != nil || r.Holding() {
+		t.Fatalf("Recover = %v and holding %v, want nothing here", err, r.Holding())
+	}
+
+	synctest.Test(t, func(t *testing.T) {
+		never := make(chan struct{})
+		asked := 0
+		p.listing(func() error { asked++; <-never; return nil })
+
+		reports := ledger.count()
+
+		for i := range maxLists {
+			swept := make(chan error, 1)
+			began := time.Now()
+			go func() { swept <- r.Sweep(t.Context()) }()
+			synctest.Wait()
+
+			if err := <-swept; !errors.Is(err, errListNoAnswer) || time.Since(began) != listTimeout {
+				t.Fatalf("Sweep = %v after %s, want it failed after %s", err, time.Since(began), listTimeout)
+			}
+
+			// ITS ROUND PROVED NOTHING, and the time that passed did not either: the job is asked for by name, which needs no
+			// list, and only that answer ends the wait.
+			held := r.Holding()
+			p.say(name, errListBroke)
+
+			if err := r.Tend(t.Context()); err != nil || !held || !r.Holding() {
+				t.Fatalf("Tend = %v, holding %v and then %v, want the job waited for until its host answers", err, held, r.Holding())
+			}
+
+			p.say(name, nil)
+
+			if err := r.Tend(t.Context()); err != nil || r.Holding() || asked != i+1 {
+				t.Fatalf("Tend = %v, holding %v with %d lists asked, want no wait and a list of its own", err, r.Holding(), asked)
+			}
+		}
+
+		if err := r.Sweep(t.Context()); !errors.Is(err, errListsOut) || asked != maxLists {
+			t.Errorf("Sweep = %v with %d asked, want none past %d", err, asked, maxLists)
+		}
+
+		if ledger.count() != reports {
+			t.Error("a reading that failed was reported to the control plane")
+		}
+
+		p.listing(nil)
+		p.live = map[string]*provider.Instance{name: stillHere(name)}
+		close(never)
+		synctest.Wait()
+
+		if r.unheld(lease.ID) || ledger.count() != reports {
+			t.Error("a list that came late changed something")
+		}
+
+		if err := r.Sweep(t.Context()); err != nil || ledger.count() != reports+1 {
+			t.Errorf("the next Sweep = %v, want it read and reported", err)
+		}
+	})
+}
+
+// A LIST THAT FAILS ENDS ITS READING, and the next one runs.
+func TestAFailedListLeavesNoReadingOpen(t *testing.T) {
+	t.Parallel()
+
+	p, _, r, _ := leftBehind(t, config.ProviderDocker)
+
+	if err := r.Recover(t.Context()); err != nil {
+		t.Fatalf("Recover: %v", err)
+	}
+
+	broke := errors.New("the backend broke")
+	p.listing(func() error { return broke })
+
+	if err := r.Sweep(t.Context()); !errors.Is(err, broke) {
+		t.Errorf("Sweep = %v, want it failed", err)
+	}
+
+	if err := r.Tend(t.Context()); err != nil || r.Holding() {
+		t.Errorf("Tend = %v and holding %v, want nothing waited for", err, r.Holding())
+	}
+
+	p.listing(nil)
+
+	if err := r.Sweep(t.Context()); err != nil {
+		t.Errorf("the next Sweep = %v", err)
+	}
+}
+
+// WHAT A DRAIN WAITS FOR IS NAMED, with what is known of each and since when it is so.
+func TestADrainNamesWhatItWaitsFor(t *testing.T) {
+	t.Parallel()
+
+	now := time.Date(2026, 12, 28, 9, 0, 0, 0, time.UTC)
+	p, ledger, r, lease := lost(t, clockOf(func() time.Time { return now }))
+	name := provider.InstanceName(lease.ID)
+
+	now = now.Add(time.Hour)
+
+	if got, want := r.Awaited(), lease.ID+" missing since 2026-12-28T09:00:00Z"; len(got) != 1 || got[0] != want {
+		t.Errorf("a drain waits for %q, want %q", got, want)
+	}
+
+	p.say(name, nil)
+	p.live = map[string]*provider.Instance{name: stillHere(name)}
+	ledger.leaseUnread = errors.New("the control plane did not answer")
+
+	if err := r.Sweep(t.Context()); err != nil {
+		t.Fatalf("Sweep: %v", err)
+	}
+
+	want := lease.ID + " here again and not held yet, lost sight of at 2026-12-28T09:00:00Z"
+	if got := r.Awaited(); len(got) != 1 || got[0] != want {
+		t.Errorf("a drain waits for %q, want %q", got, want)
+	}
+
+	ledger.leaseUnread = nil
+
+	if err := r.Sweep(t.Context()); err != nil {
+		t.Fatalf("Sweep: %v", err)
+	}
+
+	if got := r.Awaited(); len(got) != 1 || got[0] != fmt.Sprintf("%s (request %d) held here", lease.ID, lease.RequestID) {
+		t.Errorf("a drain waits for %q, want the job it holds", got)
+	}
+}
+
+// NOTHING IS RECOVERED WITHOUT ONE GOOD LIST, ONE GOOD READING OF THE CHARGES AND THE LIST ACCEPTED (#2655), so a
+// stop before then is no drain; and a machine the list shows is named meanwhile, though it holds nothing.
+func TestARecoveryNeedsAListAndItsCharges(t *testing.T) {
+	t.Parallel()
+
+	broke := errors.New("no answer")
+
+	for name, tc := range map[string]struct {
+		breaks func(*jaillessHost, *reportingLedger)
+		mends  func(*jaillessHost, *reportingLedger)
+		named  bool
+	}{
+		"no list": {
+			breaks: func(p *jaillessHost, _ *reportingLedger) { p.listing(func() error { return broke }) },
+			mends:  func(p *jaillessHost, _ *reportingLedger) { p.listing(nil) },
+		},
+		"no charges": {
+			breaks: func(_ *jaillessHost, l *reportingLedger) { l.unread = broke },
+			mends:  func(_ *jaillessHost, l *reportingLedger) { l.unread = nil },
+			named:  true,
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			p, ledger, r, lease := leftBehind(t, config.ProviderDocker)
+			machine := provider.InstanceName(lease.ID)
+			p.live = map[string]*provider.Instance{machine: stillHere(machine)}
+
+			// A WORKSPACE'S IS NEVER HELD, so only the list's acceptance says that it is placed.
+			compute := strings.Repeat("a", workspace.IDLength)
+			shown := provider.InstanceName(compute)
+			ledger.computes = map[string]workspace.Kind{compute: workspace.KindWorkspace}
+			p.live[shown] = stillHere(shown)
+			tc.breaks(p, ledger)
+
+			if err := r.Recover(t.Context()); !errors.Is(err, broke) || r.Holding() {
+				t.Fatalf("Recover = %v and holding %v, want it failed and nothing waited for", err, r.Holding())
+			}
+
+			if waits := r.Awaited(); len(waits) != 0 {
+				t.Errorf("it waits for %q, which holds nothing", waits)
+			}
+
+			got := strings.Join(r.Unplaced(), "\n")
+			for _, name := range []string{machine, shown} {
+				if strings.Contains(got, name+" is or may be here") != tc.named {
+					t.Errorf("a stop then names %q, want %s in it: %v", got, name, tc.named)
+				}
+			}
+
+			tc.mends(p, ledger)
+
+			if err := r.Recover(t.Context()); err != nil {
+				t.Fatalf("Recover: %v", err)
+			}
+
+			got = strings.Join(append(r.Awaited(), r.Unplaced()...), "\n")
+			if want := fmt.Sprintf("%s (request %d) held here", lease.ID, lease.RequestID); got != want {
+				t.Errorf("once it recovered it names %q, want the job it holds alone", got)
+			}
+		})
+	}
+}
+
+// A RENAMED HOST REFUSED FOR ITS LIST NAMES WHAT IT RUNS, at its registration and at a recovery, and holds none of what
+// it shows; one it could not prove ended is waited for once the charges were read, as any that may still run is.
+func TestARefusedHostNamesWhatItRuns(t *testing.T) {
+	t.Parallel()
+
+	p, ledger, _, lease := leftBehind(t, config.ProviderDocker)
+	name := provider.InstanceName(lease.ID)
+	p.live = map[string]*provider.Instance{name: stillHere(name)}
+
+	// ONE ITS HOST COULD NOT PROVE ENDED IS NAMED TOO, which the list itself does not show.
+	unproved := provider.InstanceName(strings.Repeat("e", 32))
+	p.passed = map[string]error{unproved: errJailGone}
+
+	named := func(r *Runner) bool {
+		got := r.Unplaced()
+
+		return len(got) == 2 && strings.Contains(strings.Join(got, "\n"), name+" is or may be here") &&
+			strings.Contains(strings.Join(got, "\n"), unproved+" is or may be here") && !r.holds(lease.ID)
+	}
+
+	registering := New(ledger, "renamed", &fakeJIT{setID: 7}, p, nil)
+	if _, err := registering.Instances(t.Context()); err != nil || !named(registering) {
+		t.Errorf("after its registration's list (%v) it names %q", err, registering.Unplaced())
+	}
+
+	recovering := New(ledger, "renamed", &fakeJIT{setID: 7}, p, nil)
+	if err := recovering.Recover(t.Context()); err == nil || !named(recovering) {
+		t.Errorf("after a recovery that ended %v it names %q", err, recovering.Unplaced())
+	}
+}
+
+// NO MORE LISTS ARE OUT THAN maxLists, asked for at once too.
+func TestListsAskedAtOnceAreBounded(t *testing.T) {
+	t.Parallel()
+
+	p, _, r, _ := leftBehind(t, config.ProviderDocker)
+
+	synctest.Test(t, func(t *testing.T) {
+		var asked, refused atomic.Int32
+
+		never := make(chan struct{})
+		p.listing(func() error { asked.Add(1); <-never; return nil })
+
+		var wg sync.WaitGroup
+		for range maxLists + 3 {
+			wg.Go(func() {
+				_, err := r.listInTime(t.Context())
+				if errors.Is(err, errListsOut) {
+					refused.Add(1)
+				} else if !errors.Is(err, errListNoAnswer) {
+					t.Errorf("a list was answered %v", err)
+				}
+			})
+		}
+
+		wg.Wait()
+
+		if n, no := asked.Load(), refused.Load(); n != maxLists || no != 3 {
+			t.Errorf("%d lists are out and %d were refused, want %d and 3", n, no, maxLists)
+		}
+
+		close(never)
+		synctest.Wait()
+
+		if r.unlisted.listing != 0 {
+			t.Errorf("%d are counted once each has returned", r.unlisted.listing)
+		}
+	})
+}
+
+func clockOf(now func() time.Time) Option { return func(r *Runner) { r.now = now } }

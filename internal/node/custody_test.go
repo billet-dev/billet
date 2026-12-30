@@ -2109,3 +2109,59 @@ func TestEveryCustodyEntryCarriesItsLeasesEpoch(t *testing.T) {
 		})
 	}
 }
+
+// watchedEgress says whether its node holds nothing at any moment that a job is forgotten.
+type watchedEgress struct {
+	EgressHost
+
+	r      *Runner
+	empty  bool
+	forgot int
+}
+
+func (w *watchedEgress) Forget(string) {
+	w.forgot++
+
+	// UNDER THE NODE'S LOCK, nobody else sees what it holds.
+	if !w.r.mu.TryLock() {
+		return
+	}
+	w.r.mu.Unlock()
+
+	w.empty = w.empty || !w.r.Holding()
+}
+
+// A JOB WHOSE STOP IS NOT CONFIRMED IS HELD AT EVERY MOMENT (#2655): let go of before custody has it, a drain that asks
+// between the two ends while its machine runs.
+func TestAJobIsHeldWhileItsTeardownGoesToCustody(t *testing.T) {
+	t.Parallel()
+
+	a, host := newAllocatorWithHost(t)
+	r := New(a, host, &fakeJIT{setID: 7}, &fakeProvider{kind: config.ProviderDocker}, nil)
+	lease := assignedLease(t, a)
+	name := provider.InstanceName(lease.ID)
+
+	if err := r.Launch(t.Context(), lease, dockerSpec(), Job{RequestID: 11, Event: "push"}); err != nil {
+		t.Fatalf("Launch: %v", err)
+	}
+
+	watched := &watchedEgress{r: r}
+	r.egress = watched
+
+	if err := r.holdTeardown(t.Context(), lease, name, 11); !errors.Is(err, dispatch.ErrCustody) {
+		t.Fatalf("holdTeardown = %v, want custody", err)
+	}
+
+	if watched.empty || !r.Holding() {
+		t.Error("the node held nothing while a job's teardown went to custody")
+	}
+
+	if watched.forgot != 1 || len(r.running) != 0 || len(r.runningLease) != 0 {
+		t.Errorf("its measuring was ended %d times, and %d running and %d leases are left; want one, none and none",
+			watched.forgot, len(r.running), len(r.runningLease))
+	}
+
+	if c := r.custody[lease.ID]; c == nil || c.requestID != 11 || !c.discard {
+		t.Errorf("custody has %+v, want the stop of request 11", c)
+	}
+}
