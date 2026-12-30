@@ -29,8 +29,8 @@ if [ "${1:-}" = -m ] && [ "${2:-}" = venv ]; then
   mkdir -p "$3/bin"
   printf '#!/bin/sh\nexit 0\n' >"$3/bin/python"
   printf '#!/bin/sh\n%[2]s' >"$3/bin/ansible"
-  printf '#!/bin/sh\nexit 0\n' >"$3/bin/ansible-galaxy"
-  chmod +x "$3/bin/python" "$3/bin/ansible" "$3/bin/ansible-galaxy"
+  chmod +x "$3/bin/python" "$3/bin/ansible"
+  cp "$BILLET_FAKE_GALAXY" "$3/bin/ansible-galaxy"
   exit 0
 fi
 exit 2
@@ -53,7 +53,7 @@ func runInstallAnsible(t *testing.T, bin string) (string, string, error) {
 		t.Fatal(err)
 	}
 
-	for _, tool := range []string{"tr", "head", "mkdir", "rm", "chmod"} {
+	for _, tool := range []string{"tr", "head", "mkdir", "rm", "chmod", "cat", "awk", "dirname", "mktemp", "ls", "cp", "bash"} {
 		path, err := exec.LookPath(tool)
 		if err != nil {
 			t.Skipf("no %s on PATH", tool)
@@ -72,6 +72,8 @@ func runInstallAnsible(t *testing.T, bin string) (string, string, error) {
 		"RUNNER_TEMP=" + runnerTemp,
 		"GITHUB_PATH=" + ghPath,
 		"GITHUB_ACTION_PATH=" + actionDir(t),
+		"BILLET_FAKE_GALAXY=" + fakeCollectionTools(t, bin),
+		"BILLET_FAKE_CALLS=" + filepath.Join(runnerTemp, "collection-calls"),
 	}
 	out, err := cmd.CombinedOutput()
 

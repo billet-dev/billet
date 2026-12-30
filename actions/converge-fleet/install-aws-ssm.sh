@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
-# What reach aws-ssm needs on the runner (#2359), each at the version aws-ssm.pins names:
-# boto3 and botocore in the action's venv, the amazon.aws collection beside ansible.posix,
-# and AWS's Session Manager plugin, which the aws_ssm connection runs for every session.
+# What reach aws-ssm needs on the runner (#2359), each at the version aws-ssm.pins names,
+# but for the amazon.aws collection, which the collection's own collections.pins names:
+# boto3 and botocore in the action's venv, amazon.aws beside ansible.posix, and AWS's
+# Session Manager plugin, which the aws_ssm connection runs for every session.
 #
 # THE PLUGIN IS NEVER JUST DOWNLOADED. Its Debian package for this runner's architecture
 # is fetched from its versioned path, and kept only when gpg, in a keyring of this run's
@@ -32,7 +33,7 @@ while IFS= read -r line || [[ -n $line ]]; do
     exit 1
   fi
   case "${BASH_REMATCH[1]}" in
-    amazon_aws | boto3 | botocore | session_manager_plugin | session_manager_plugin_signer | \
+    boto3 | botocore | session_manager_plugin | session_manager_plugin_signer | \
       session_manager_plugin_sha256_amd64 | session_manager_plugin_sha256_arm64) ;;
     *)
       echo "::error::aws-ssm.pins line $n names ${BASH_REMATCH[1]}, which is not a pin this installer reads"
@@ -46,16 +47,15 @@ while IFS= read -r line || [[ -n $line ]]; do
   seen="$seen${BASH_REMATCH[1]} "
 done <"$pins"
 pin() { awk -F= -v name="$1" '$1 == name { print $2 }' "$pins"; }
-for name in amazon_aws boto3 botocore session_manager_plugin session_manager_plugin_signer \
+for name in boto3 botocore session_manager_plugin session_manager_plugin_signer \
   session_manager_plugin_sha256_amd64 session_manager_plugin_sha256_arm64; do
   [[ -n $(pin "$name") ]] || { echo "::error::aws-ssm.pins names no $name"; exit 1; }
 done
-amazon_aws=$(pin amazon_aws)
 boto3=$(pin boto3)
 botocore=$(pin botocore)
 plugin_version=$(pin session_manager_plugin)
 signer=$(pin session_manager_plugin_signer)
-readonly amazon_aws boto3 botocore plugin_version signer
+readonly boto3 botocore plugin_version signer
 
 case "$(uname -m)" in
   x86_64 | amd64) arch=amd64 dir=ubuntu_64bit ;;
@@ -74,17 +74,12 @@ done
 "$venv/bin/python" -m pip install --disable-pip-version-check --quiet \
   "boto3==$boto3" "botocore==$botocore"
 
-# --- amazon.aws, beside ansible.posix, with the same retries -------------------------
-attempt=1
-until "$venv/bin/ansible-galaxy" collection install --collections-path "$collections" "amazon.aws:$amazon_aws"; do
-  if [[ $attempt -ge 5 ]]; then
-    echo "::error::installing amazon.aws $amazon_aws from Galaxy failed ${attempt} times; nothing has touched a host"
-    exit 1
-  fi
-  attempt=$((attempt + 1))
-  echo "amazon.aws install failed; retrying (${attempt}/5) in 15s"
-  sleep 15
-done
+# --- amazon.aws, beside ansible.posix and by the same installer ----------------------
+if ! "$here/../../ansible_collections/billet_dev/billet/tests/install-collection.sh" \
+  amazon.aws "$collections" "$venv/bin/ansible-galaxy"; then
+  echo "::error::amazon.aws could not be installed; nothing has touched a host"
+  exit 1
+fi
 
 # --- the Session Manager plugin, verified twice ----------------------------------------
 stage="$runner_temp/billet-ssm-plugin-stage"
@@ -138,4 +133,4 @@ if [[ $said != "$plugin_version" ]]; then
 fi
 rm -rf "$stage"
 echo "$bin" >>"$GITHUB_PATH"
-echo "reach aws-ssm: boto3 $boto3, amazon.aws $amazon_aws, and the Session Manager plugin $plugin_version for $arch, signed by $signer and matching its pinned digest"
+echo "reach aws-ssm: boto3 $boto3, amazon.aws, and the Session Manager plugin $plugin_version for $arch, signed by $signer and matching its pinned digest"

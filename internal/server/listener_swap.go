@@ -95,6 +95,28 @@ func (l *Listener) runsOnThisSet(ctx context.Context, leaseID string) (bool, err
 	return reg.ScaleSetID == l.scaleSetID && strings.EqualFold(reg.Owner, l.githubTarget), nil
 }
 
+// overOnThisSet reports whether another tier's lease is over and records this listener's own scale set
+// under its owner, for a runner whose pool row has gone. A row goes only once its tier has settled the
+// runner and GitHub has its completion's acknowledgement, so a message naming it since is one told
+// again (#2753). A lease still open with no row is not that, and its caller refuses as before.
+func (l *Listener) overOnThisSet(ctx context.Context, leaseID string) (bool, error) {
+	ours, err := l.runsOnThisSet(ctx, leaseID)
+	if err != nil || !ours {
+		return false, err
+	}
+
+	_, err = l.alloc.Lease(ctx, leaseID)
+	if errors.Is(err, alloc.ErrLeaseNotFound) {
+		return true, nil
+	}
+
+	if err != nil {
+		return false, fmt.Errorf("server: read whether lease %s is over: %w", leaseID, err)
+	}
+
+	return false, nil
+}
+
 // handOverCompletion makes a completion of another tier's runner on this set that tier's obligation:
 // recorded under its tier and its runner's own launch request, which is that tier's key and none of
 // this set's, with the lease it releases, then noticed to its listener. Its acknowledgement is

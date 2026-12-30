@@ -1279,9 +1279,8 @@ jobs:
           # The host role's guest-network tasks use ansible.posix.sysctl, and
           # the fresh-check parses the WHOLE role (static imports resolve
           # modules even for tasks a controller-only run skips), so bare
-          # ansible-core is not enough. From Galaxy, or from its repository at
-          # the pinned release's commit when Galaxy does not serve it.
-          scripts/install-ansible-posix.sh
+          # ansible-core is not enough. By the installer the action runs.
+          ansible_collections/billet_dev/billet/tests/install-collection.sh ansible.posix "$HOME/.ansible/collections"
 
       # THE ROLE'S apt TASKS NEED PACKAGE LISTS, AND THE FLEET'S RUNNER SHIPS NONE:
       # the guest image build empties /var/lib/apt/lists. This update used to run

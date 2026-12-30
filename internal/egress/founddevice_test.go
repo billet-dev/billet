@@ -434,3 +434,87 @@ func TestAGuestKeptForItsDeviceIsSaidOnce(t *testing.T) {
 		t.Errorf("said %d times in 5 sweeps", n)
 	}
 }
+
+// RULES THAT WOULD NOT COME OFF ON A DEVICE'S ABSENCE COME OFF LATER ONLY ON THE SAME PROOF, for the device can be back by
+// then: of a guest this process only found, and of one it lost.
+func TestAFailedRemovalLooksForTheDeviceAgain(t *testing.T) {
+	t.Parallel()
+
+	const removal = "delete chain bridge billet_egress job_" + guestKey
+
+	for name, leave := range map[string]func(t *testing.T, f *fakeNft, h *Host){
+		"found": func(t *testing.T, f *fakeNft, h *Host) {
+			t.Helper()
+
+			aFoundGuest(f, 0xb1e70009)
+			keepFile(t, h, aGuest(), listed(t, "example.com"))
+			h.Prepare(t.Context())
+		},
+		"lost": leftOfAGuest["its drop, for it is lost"],
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			f := newFakeNft()
+			present := true
+			h := aHost(t, f, WithLinkProbe(func(string) (bool, error) { return present, nil }))
+			leave(t, f, h)
+
+			before, tried, fails := f.refuse, 0, true
+			refuse := func(script string, args []string) error {
+				if strings.Contains(script, removal) {
+					tried++
+
+					if fails {
+						return errors.New("signal: killed")
+					}
+				}
+
+				if before != nil {
+					return before(script, args)
+				}
+
+				return nil
+			}
+
+			// asked is how many removals a sweep that does not show it asks for.
+			asked := func() int {
+				tried = 0
+				h.Reconcile(t.Context(), map[string]bool{})
+
+				return tried
+			}
+
+			f.mu.Lock()
+			f.refuse = refuse
+			f.mu.Unlock()
+
+			present = false
+
+			if asked() == 0 || h.foundOnStart[guestKey] == nil {
+				t.Fatalf("its removal was not tried and kept for later, so this proves nothing: %+v", h.foundOnStart)
+			}
+
+			// IT FAILS A SECOND TIME, and is still for later.
+			if asked() == 0 {
+				t.Error("its removal was not tried again")
+			}
+
+			present = true
+
+			if n := asked(); n != 0 {
+				t.Errorf("%d removals were asked for though its device is back", n)
+			}
+
+			if own, err := h.recordOf(guestKey); err != nil || !own {
+				t.Errorf("its record went though its device is back: %v, %v", own, err)
+			}
+
+			present, fails = false, false
+
+			if asked() == 0 || h.foundOnStart[guestKey] != nil {
+				t.Error("its rules stayed once no device held its interface")
+			}
+		})
+	}
+}

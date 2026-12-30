@@ -51,11 +51,13 @@ Add `--max-vcpu`/`--max-memory` if you are generating from a machine other than 
 ## 3. Converge
 
 ```bash
-ansible-galaxy collection install -r requirements.yml
+ansible-galaxy collection install --offline --force -p ./collections -r requirements.yml &&
 ansible-playbook -i inventory.yml site.yml \
   -e billet_binary_src=/path/to/billet \
   -e billet_github_private_key_src=/path/to/app-private-key.pem
 ```
+
+Both collections come from their own repositories, and `--offline` keeps the command from asking Ansible Galaxy for anything. They go into `./collections`, where `ansible-playbook` looks before anywhere else for a playbook in this directory, so an older copy elsewhere is not the one that runs (`ansible-galaxy` warns that the path is not a configured one; that is about playbooks in other directories). `--force` replaces a copy already there, which it would otherwise keep, and `&&` keeps a failed install from converging with one.
 
 Both `-e` inputs are needed only on the first converge; afterwards the role uses what is installed. The key is required whenever the config names a `github.private_key_path`, whichever services are enabled — `billet check` reads it on every host the role touches.
 

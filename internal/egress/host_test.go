@@ -2629,6 +2629,9 @@ func TestAnOlderInventoryDoesNotBringBackAGuestProvedGone(t *testing.T) {
 	f.refuse = nil
 	f.mu.Unlock()
 
+	// ITS DEVICE WENT WITH IT: a removal tried again looks for it first.
+	deviceGone(h)
+
 	before := len(f.allScripts())
 
 	h.Reconcile(t.Context(), map[string]bool{guestKey: true})

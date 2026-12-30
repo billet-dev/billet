@@ -178,7 +178,8 @@ type Journal struct {
 	StartedAt string `json:"started_at"`
 	UpdatedAt string `json:"updated_at"`
 
-	// Failure is why this upgrade stopped, when it did.
+	// Failure is why this upgrade stopped, when it did. The disk keeps a long one's
+	// beginning and end (journalfit.go).
 	Failure string `json:"failure,omitempty"`
 
 	// Untouched says the upgrade that failed had stopped and replaced nothing.
@@ -282,8 +283,9 @@ const JournalName = "journal.json"
 // SnapshotName is the ledger snapshot inside the recovery directory.
 const SnapshotName = "ledger.db"
 
-// maxJournalBytes bounds what will be parsed. A journal is a few hundred bytes;
-// the bound refuses a file something else wrote into the recovery directory.
+// maxJournalBytes bounds what will be parsed, and what Write writes. A journal is a few
+// hundred bytes and its failure's text; the bound refuses a file something else wrote
+// into the recovery directory.
 const maxJournalBytes = 64 << 10
 
 // ErrNoJournal means there is no upgrade in progress.
@@ -373,15 +375,15 @@ func KnownStep(s Step) bool {
 func (j *Journal) Write() error {
 	j.UpdatedAt = time.Now().UTC().Format(time.RFC3339Nano)
 
-	body, err := json.MarshalIndent(j, "", "  ")
+	body, err := j.render()
 	if err != nil {
-		return fmt.Errorf("hostupgrade: render the recovery journal: %w", err)
+		return err
 	}
 
 	path := filepath.Join(j.Dir, JournalName)
 	staging := path + ".new"
 
-	if err := os.WriteFile(staging, append(body, '\n'), 0o600); err != nil {
+	if err := os.WriteFile(staging, body, 0o600); err != nil {
 		return fmt.Errorf("hostupgrade: stage the recovery journal: %w", err)
 	}
 
