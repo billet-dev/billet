@@ -112,6 +112,11 @@ func TestAStrandedJobIsDecidedThenItsRunCancelledAndRerun(t *testing.T) {
 		t.Fatalf("decided stranded: %+v, want run %d's %q", stranded, run, name)
 	}
 
+	// CONCLUDED AS WITHDRAWN, and found stranded all the same (#2775).
+	if outcome, err := s.alloc.HistoryOutcome(t.Context(), stranded.LeaseID); err != nil || outcome != alloc.ConclusionWithdrawn {
+		t.Errorf("its launch is concluded as %q (%v), want %q", outcome, err, alloc.ConclusionWithdrawn)
+	}
+
 	// TAKEN BACK, not only answered: a launch left in the queue would still be
 	// handed to the host the next time it polled.
 	if s.wire.QueuedLaunchForTest(silent, request) {

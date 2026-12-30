@@ -1230,6 +1230,63 @@ func TestTheReaderReleasesAHeldFrameOnItsPagesFirstPaint(t *testing.T) {
 	waitFor("a restored document's held frame waited for a first paint it never says", firstFrameCap/2, shown)
 }
 
+// WHAT CHROME SAYS OF A LOAD REACHES THE PAGE'S SIGN-INS from the reader itself: one that starts, unless it stays
+// within its document; its end; its commit; and a restore from history, whose loader is not the one that started and which ends no newer load.
+func TestALoadIsReadForItsPagesSignIns(t *testing.T) {
+	f := newFakeChrome(t)
+	b := &browser{cdp: f.conn, hub: newHub(&fakeCaller{}, quiet()), attached: map[string]string{},
+		ready: map[string]bool{}, waiting: map[string]chan string{}, info: map[string]targetInfo{},
+		order: map[string]uint64{}}
+	b.hub.addPage("S1", "T1", "https://a.example/", "")
+
+	if err := b.hub.joinSignIns(t.Context(), "S1", "T1"); err != nil {
+		// THE CALLER HERE ANSWERS NO SESSION, and the page's sign-ins are kept all the same.
+		t.Logf("joined none: %v", err)
+	}
+
+	b.watchCommits(t.Context())
+
+	start := func(loader, kind string) string {
+		return fmt.Sprintf(`{"method":"Page.frameStartedNavigating","sessionId":"S1","params":{"frameId":"F","url":"https://a.example/","loaderId":%q,"navigationType":%q}}`, loader, kind)
+	}
+	commit := func(loader, kind string) string {
+		return fmt.Sprintf(`{"method":"Page.frameNavigated","sessionId":"S1","params":{"frame":{"id":"F","loaderId":%q,"url":"https://a.example/"},"type":%q}}`, loader, kind)
+	}
+
+	for _, c := range []struct{ name, said, want string }{
+		{"a load", start("L1", "differentDocument"), "L1"},
+		{"one within its document", start("L2", "sameDocument"), "L1"},
+		{"back within its document", start("L3", "historySameDocument"), "L1"},
+		{"an older document's commit", commit("L0", "Navigation"), "L1"},
+		{"its commit", commit("L1", "Navigation"), ""},
+		{"back to a page", start("L4", "historyDifferentDocument"), "L4"},
+		{"its load stopped", `{"method":"Page.frameStoppedLoading","sessionId":"S1","params":{"frameId":"F"}}`, ""},
+		{"restored", commit("L5", "BackForwardCacheRestore"), ""},
+		{"back again", start("L6", "historyDifferentDocument"), "L6"},
+		{"that stopped", `{"method":"Page.frameStoppedLoading","sessionId":"S1","params":{"frameId":"F"}}`, ""},
+		{"a newer load", start("L7", "reload"), "L7"},
+		{"restored late", commit("L8", "BackForwardCacheRestore"), "L7"},
+	} {
+		f.write(t, c.said)
+		// THE READER HAS TAKEN IT once it has taken one more after it.
+		f.write(t, `{"method":"Page.frameStartedNavigating","sessionId":"S1","params":{"frameId":"`+c.name+`","loaderId":"X","navigationType":"differentDocument"}}`)
+
+		got, read := "", false
+
+		for deadline := time.Now().Add(10 * time.Second); !read && time.Now().Before(deadline); time.Sleep(time.Millisecond) {
+			b.hub.mu.Lock()
+			s := b.hub.signIns["T1"]
+			_, read = s.moves[c.name]
+			got = s.moves["F"].loader
+			b.hub.mu.Unlock()
+		}
+
+		if !read || got != c.want {
+			t.Errorf("after %s (read %t) the frame moves to %q, want %q", c.name, read, got, c.want)
+		}
+	}
+}
+
 // A FRAME CHROME WROTE BEFORE A COMMIT IS STAMPED WITH THE LAST DOCUMENT AS IT IS READ:
 // the engine's own events loop, reaching it after the commit, hands the hub that stamp,
 // and the frame is acknowledged and never counted as showing the new document. A frame

@@ -444,6 +444,8 @@ type cdpLedger interface {
 	// record of its open once the edge upgraded its viewer (#1028).
 	AdmitBrowserView(ctx context.Context, applicationID, id, sessionID, computeID string) (browser.Session, error)
 	MarkBrowserViewOpened(ctx context.Context, applicationID, id, sessionID string) error
+	// BrowserViewStands is an open view's judgement, as its admission's but for its token's time.
+	BrowserViewStands(ctx context.Context, applicationID, id, sessionID, computeID string) (browser.Session, error)
 	// SessionHostRecordOf says whether a session records its hosts (#1587), which its viewer is
 	// told.
 	SessionHostRecordOf(ctx context.Context, sessionID string) (alloc.SessionHostRecord, bool, error)
@@ -603,6 +605,62 @@ func (e *edgeBrowserCDP) OpenView(ctx context.Context, ref edge.ViewRef) (*edge.
 
 			return err
 		}}, nil
+}
+
+// ConfirmView opens a stream of its own to the session's engine, has the ledger judge the view last, and
+// writes word on it only while still holds.
+func (e *edgeBrowserCDP) ConfirmView(ctx context.Context, ref edge.ViewRef, word []byte, still func() bool) error {
+	// JUDGED ONCE THE STREAM IS OPEN, so a revocation committed while it opened is seen.
+	o, refused := e.openStream(ctx, ref.ApplicationID, ref.SessionID, nodeapi.StreamBrowserInput, true,
+		func(open context.Context, computeID string) (browser.Session, *api.Refusal) {
+			s, err := e.a.BrowserViewStands(open, ref.ApplicationID, ref.ViewID, ref.SessionID, computeID)
+
+			switch {
+			case errors.Is(err, alloc.ErrBrowserLiveViewNotFound):
+				return browser.Session{}, refuseViewNotFound
+			case errors.Is(err, alloc.ErrBrowserViewNotRunning):
+				return browser.Session{}, refuseCDPNotRunning
+			case err != nil:
+				return browser.Session{}, refuseCDPUnread
+			}
+
+			return s, nil
+		})
+
+	switch {
+	case refused == refuseViewNotFound:
+		return edge.ErrViewEnded
+	case refused == refuseCDPNotRunning:
+		return edge.ErrViewMoved
+	case refused != nil:
+		return errors.New(refused.Message)
+	}
+	defer o.end()
+
+	// RESET AT EVERY END, so a word written late, or not read, goes no further than its time.
+	defer o.abort()
+
+	stop := context.AfterFunc(ctx, o.abort)
+	defer stop()
+
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+
+	if !still() {
+		return edge.ErrViewEnded
+	}
+
+	if _, err := o.stream.Write(word); err != nil {
+		return err
+	}
+
+	// UNTIL THE ENGINE LET GO OF IT, having read it: the reset would take back what is still on its way.
+	if _, err := io.Copy(io.Discard, o.stream); err != nil {
+		return err
+	}
+
+	return ctx.Err()
 }
 
 // liveView is the token whose SHA-256 is hash, and the key that minted it, when it may

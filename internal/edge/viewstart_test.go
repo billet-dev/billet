@@ -116,7 +116,7 @@ func TestAViewOfAStartingSessionWaitsForItsBrowser(t *testing.T) {
 		t.Fatalf("send: %v", err)
 	}
 
-	want := slices.Concat([]byte{kindJoin, 0, 0, 0, 0}, typed)
+	want := slices.Concat(joinFrame, typed)
 	got := make([]byte, len(want))
 
 	if _, err := io.ReadFull(engine, got); err != nil || !bytes.Equal(got, want) {

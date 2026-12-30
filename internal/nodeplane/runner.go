@@ -997,6 +997,13 @@ func (p *Plane) holderReplacedLocked(nodeName string, owner leaseOwner) bool {
 //
 // ONLY A LAUNCH TAKES IT. A destroy, sweep, tend or inventory cannot create
 // compute, and charging them would void proofs for nothing.
+//
+// ONE MACHINE A LEASE (#2655): a lease's launch is queued once, and handed out once whatever happens afterwards.
+// Sending one again must be that same launch, answered with what the first did (#2738); the node holds to it too
+// (internal/node/onemachine.go). THE NODE'S HALF IS NOT ENOUGH FOR THAT ACROSS TWO PROCESSES: takeLocked makes the
+// process that takes a launch its owner, so a repeat taken by a replacement would let it answer the destroy of a
+// machine only the first process knows; and Advance answers a lease already launching as moved, so it does not say
+// which of two began it.
 func (p *Plane) queueLocked(ctx context.Context, n *node, pend *pending) error {
 	// A LAUNCH WITHDRAWN BEFORE IT ARRIVED is refused here, queued nowhere and fenced
 	// nowhere: nothing started (withdrawQueuedLaunch).

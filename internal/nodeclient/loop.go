@@ -31,6 +31,8 @@ const (
 	// homeEmptiesAtOnce is how many homes a node empties at once (#1465): one, since a
 	// removal is an operator's rare act and each holds a mount of its own.
 	homeEmptiesAtOnce = 1
+	// answersAtOnce is how many of the plane's turns are answered as not run at once.
+	answersAtOnce = 4
 )
 
 // UsageReader is a Compute that can say what it has measured so far of a running
@@ -88,6 +90,12 @@ type Compute interface {
 	// answers what it charges only once it is accepted, and frees nothing on that list.
 	Inventory(ctx context.Context) ([]string, error)
 	Sweep(ctx context.Context) error
+	// SweepWithin is Sweep whose list has limit to answer (zero for the runtime's own) and is given up once giveUp
+	// closes. It calls listed once the list is in and BEFORE IT CHANGES ANYTHING, and changes nothing if that fails: what
+	// a sweep must not run beside is held from there on, so nothing waits for it while a list hangs (#2762).
+	SweepWithin(ctx context.Context, limit time.Duration, giveUp <-chan struct{}, listed func() error) error
+	// ListHoldsStarts says that no job starts on this host while it lists what runs there.
+	ListHoldsStarts() bool
 
 	// KeepAlive renews held leases on its own clock until the context ends.
 	KeepAlive(ctx context.Context)
@@ -108,6 +116,44 @@ type Compute interface {
 	Superseded()
 }
 
+// awaitedCompute names what a drain waits for, each lease and what is known of it (#2655). Optional: a drain waits the
+// same without it, and says less. What it saw and could not place, no drain waits for.
+type awaitedCompute interface {
+	Awaited() []string
+	Unplaced() []string
+}
+
+func awaitedOf(compute Compute) []string {
+	if named, ok := compute.(awaitedCompute); ok {
+		return named.Awaited()
+	}
+
+	return nil
+}
+
+// seenOf is what a stop that could not tell saw: what it answers for and what it could not place.
+func seenOf(compute Compute) []string {
+	if named, ok := compute.(awaitedCompute); ok {
+		return append(named.Awaited(), named.Unplaced()...)
+	}
+
+	return nil
+}
+
+// knownGone is what an operator may do for a machine named as waited for that no host will ever say is gone. NEVER OF A
+// LEASE THAT IS ONLINE, which the command refuses; and it asks nobody to start this process again, which a superseded one
+// would do in its successor's place.
+const knownGone = "only where you know that a machine named here is gone: `billet leases release <lease> --force`, once its " +
+	"lease is held or quarantined. If this goes on waiting for it once that lease is over, end the wait as stop_waiting says; " +
+	"the next process here is told nothing of a job whose lease is over"
+
+// sayUntold is a stop of a process that never had one good list of its host, one good reading of what the control plane
+// charges it, and that list accepted. It ends, and is no drain.
+func sayUntold(log *slog.Logger, compute Compute) {
+	log.Warn("stopping, and this is not a drain: this process never learned what its host runs, so jobs of an "+
+		"earlier one may still run here; the next node process adopts what it finds", "seen", seenOf(compute))
+}
+
 type completionAwareCompute interface {
 	DestroyCompleted(ctx context.Context, requestID int64, result string,
 		authority dispatch.CacheAuthority) error
@@ -118,6 +164,13 @@ type completionAwareCompute interface {
 type GoldenAwareCompute interface {
 	LaunchFrom(ctx context.Context, lease *alloc.Lease, tier *nodeapi.TierSpec, job dispatch.Job,
 		golden *nodeapi.RunnerGolden) (*nodeapi.StartReport, error)
+}
+
+// RefusingLaunches refuses a launch for good, starting nothing, and says whether it had begun already: a lease gets
+// one machine, and a repeat of its launch is answered with what the first did. Optional: compute without it is
+// never sent one twice.
+type RefusingLaunches interface {
+	RefuseLaunch(ctx context.Context, lease string) (*nodeapi.StartReport, bool, error)
 }
 
 // HandingOver keeps, for the next node process, what this one knows of the
@@ -228,6 +281,9 @@ type LoopOptions struct {
 	GainWait time.Duration
 	// images is what every registration of this process says of its guest images.
 	images *guestImages
+
+	// wholes is when a list of the host last had its whole time. Set by Run.
+	wholes *wholeLists
 	// recoverDue, set only by recoverWhileDraining, says a failed recovery is due to be tried
 	// again, which ends serve between polls (#1172); unansweredPolls is the count of polls in
 	// a row no controller answered, kept across its serves.
@@ -343,12 +399,14 @@ type LoopOptions struct {
 	// turns is told when the node's own sweep is queued in the destroys' line ("node sweep
 	// queued"), as a turn queued there begins to wait for the starts in flight ("node sweep
 	// waits" for the node's own, "plane's " and the command's kind and " waits" for the
-	// plane's), and as the node's own queued turn ends ("node sweep ran"). Set only by
+	// plane's), as a destroy's turn comes there ("destroy waits"), and as the node's own queued turn ends ("node sweep ran"). Set only by
 	// SetTurnsHookForTest.
 	turns func(string)
 	// waitsBehind is told of each launch, by request, as it begins to wait for a
 	// destroy of its request this node holds. Set only by SetWaitsBehindHookForTest.
 	waitsBehind func(request int64)
+	// patience is listPatience where a test shortens it. Set only by SetListPatienceForTest.
+	patience time.Duration
 	// channelDecided is told, at each registration's serve, whether it started the worker
 	// that dials a relay channel. Set only by SetChannelDecidedHookForTest.
 	channelDecided func(dials bool)
@@ -503,6 +561,11 @@ func Run(ctx context.Context, c *Client, compute Compute, opts LoopOptions) erro
 	// ONE RECORD OF WHAT IS PUBLISHED, shared by every copy of opts below.
 	opts.workspaces = newWorkspaceCapability(opts.Workspaces)
 	opts.images = &guestImages{}
+
+	opts.wholes = &wholeLists{}
+	if compute.ListHoldsStarts() {
+		opts.wholes.apart = wholeListsApart
+	}
 
 	if opts.ImagesEvery <= 0 {
 		opts.ImagesEvery = DefaultImagesEvery
@@ -1357,8 +1420,10 @@ func stopGracefully(
 		case supersededBefore:
 			opts.ended(nodeending.Superseded, drainRequested)
 		case !c.EverRegistered():
+			sayUntold(log, compute)
 			opts.ended(nodeending.Idle, drainRequested)
 		default:
+			sayUntold(log, compute)
 			opts.ended(nodeending.LeftRunning, drainRequested)
 		}
 
@@ -1555,11 +1620,20 @@ func stopGracefully(
 	case superseded.Load():
 		opts.ended(nodeending.Superseded, drainRequested)
 	default:
+		if !recovered {
+			sayUntold(log, compute)
+		}
+
 		opts.ended(nodeending.LeftRunning, drainRequested)
 	}
 
 	if drained {
-		log.Info("everything running here has finished; stopping")
+		switch {
+		case recovered:
+			log.Info("everything running here has finished; stopping")
+		case superseded.Load():
+			log.Info("everything this process held has finished; stopping")
+		}
 
 		// NIL, NOT ctx.Err(). A cancelled context is how this stops ON PURPOSE, and
 		// returning it makes the process exit 1 for a shutdown that did exactly what
@@ -1843,7 +1917,7 @@ func waitForHolding(
 				"time out: a node waits for as long as the work runs. Nothing is "+
 				"destroyed by waiting",
 				"waited", waited.Truncate(time.Second), "report_after", reportAfter,
-				"stop_waiting", stopHint)
+				"waits_for", awaitedOf(compute), "stop_waiting", stopHint, "machine_known_gone", knownGone)
 		}
 
 		if !sleep(ctx, check) {
@@ -1919,7 +1993,14 @@ func renewIfDue(ctx context.Context, c *Client, log *slog.Logger, opts LoopOptio
 
 // serve polls for commands until something needs the caller to re-register.
 func serve(ctx context.Context, c *Client, compute Compute, log *slog.Logger, opts LoopOptions, draining bool) error {
-	sweepAt := time.Now().Add(opts.SweepEvery)
+	// THE NODE'S OWN SWEEP IS NEVER ON THIS LOOP (#2762): a list that hangs would hold the poll, and a plane forgets a
+	// node it does not hear from. sweepAt is when the next is due, counted from the end of the last, and sweeping that one
+	// is queued or runs.
+	var sweepAt atomic.Int64
+	var sweeping atomic.Bool
+	sweepAt.Store(time.Now().Add(opts.SweepEvery).UnixNano())
+
+	listing := newLists(opts.listPatience(), opts.wholes)
 
 	// A LAUNCH ALREADY EXECUTING FINISHES; THE STOP DOES NOT CANCEL IT (#393). A
 	// stop cut the first live handover's launch off while it sized its root disk,
@@ -1963,11 +2044,29 @@ func serve(ctx context.Context, c *Client, compute Compute, log *slog.Logger, op
 	// its slot and waits for those and the turn's own run.
 	var turnGate sync.RWMutex
 	// DESTROYS RUN BESIDE THE LOOP where launches may overlap (destroyQueue), and on
-	// it where the provider runs one command at a time, as a node always did.
+	// it where the provider runs one command at a time, as a node always did, but
+	// while something is in that line already (#2762).
 	destroys := newDestroyQueue(opts.Hurry)
 	// ONLY WHERE THE PLANE IS TOLD WHICH IT HOLDS (VersionDestroysBeside): an older
 	// plane gives back a destroy polled past as lost, on every poll.
-	destroysBeside := opts.LaunchConcurrency > 1 && c.WireVersion() >= nodeapi.VersionDestroysBeside
+	destroysBeside := c.WireVersion() >= nodeapi.VersionDestroysBeside
+	// WHERE LAUNCHES DO NOT OVERLAP, NOTHING RUNS BESIDE ONE BUT A LIST: a launch, a destroy and what a sweep or a tend
+	// changes each hold oneAtATime, as they once held the loop. A launch and a destroy leave the loop there only while
+	// something is in the destroys' line, so that a list in it holds up neither a start nor the poll (#2762).
+	overlaps := opts.LaunchConcurrency > 1
+	var oneAtATime sync.Mutex
+	alone := func(work func() error) func() error {
+		if overlaps {
+			return work
+		}
+
+		return func() error {
+			oneAtATime.Lock()
+			defer oneAtATime.Unlock()
+
+			return work()
+		}
+	}
 	// A SESSION ENDS WITH THIS serve, not only with ctx: a node superseded or unregistered returns
 	// from here with ctx still live, and an idle terminal must not hold up what its caller does
 	// next. Cancelled before the join, once the reads that start sessions have finished.
@@ -1986,7 +2085,13 @@ func serve(ctx context.Context, c *Client, compute Compute, log *slog.Logger, op
 	empties := newLaunchSet(homeEmptiesAtOnce)
 	defer empties.wait()
 
+	// answers says that a tend or a sweep of the plane's is not run, beside the line it waits in.
+	answers := newLaunchSet(answersAtOnce)
+	defer answers.wait()
+
 	defer func() {
+		// NO LIST HOLDS UP THE NEXT REGISTRATION.
+		listing.stop()
 		launches.wait()
 		starts.wait()
 		destroys.wait()
@@ -2059,20 +2164,78 @@ func serve(ctx context.Context, c *Client, compute Compute, log *slog.Logger, op
 		imagesReads.Wait()
 	}()
 
-	tend := func() error {
+	// changing is held by whatever changes what this node holds, a sweep's list apart. oneAtATime BEFORE custody, as a
+	// launch that lost its report takes them.
+	changing := func() func() {
+		if !overlaps {
+			oneAtATime.Lock()
+		}
 		custody.Lock()
-		defer custody.Unlock()
+
+		return func() {
+			custody.Unlock()
+			if !overlaps {
+				oneAtATime.Unlock()
+			}
+		}
+	}
+
+	tend := func() error {
+		release := changing()
+		defer release()
 
 		return compute.Tend(ctx)
 	}
 
+	// sweepHost is one sweep, the node's own or its plane's. CUSTODY ONLY ONCE THE LIST IS IN: a launch whose report was
+	// lost takes custody of its lease, which nothing renews until it has.
+	sweepHost := func(ctx context.Context, limit time.Duration) error {
+		turn := listing.begin(limit > 0)
+		defer turn.ended()
+
+		if turn.whole {
+			waits := "the end of a job, a browser session's start or a command that needs this node to itself"
+			if compute.ListHoldsStarts() {
+				waits = "NEW JOBS ON THIS HOST, " + waits
+			}
+
+			log.Warn("the last lists of what runs on this host were given up because something waited for them, so this "+
+				"one has its whole time: "+waits+" may wait for it that long", "given_up", givenUpInARow, "given", limit)
+		}
+
+		var release func()
+		defer func() {
+			if release != nil {
+				release()
+			}
+		}()
+
+		return compute.SweepWithin(ctx, limit, turn.giveUp, func() error {
+			turn.came()
+
+			release = changing()
+
+			// THE SECOND SIGNAL MAY HAVE COME while it waited: then it does not start, as nothing queued does.
+			if destroys.stopped() {
+				return errTurnStopped
+			}
+
+			return nil
+		})
+	}
+
 	maintain := func() {
+		if listing.stopped() {
+			return
+		}
+
 		turnGate.Lock()
 		defer turnGate.Unlock()
 
-		custody.Lock()
-		err := compute.Sweep(ctx)
-		custody.Unlock()
+		err := sweepHost(ctx, ownListTime)
+		if listing.stopped() || errors.Is(err, errTurnStopped) {
+			return
+		}
 		// NOT FATAL. A sweep that fails leaves orphans for the next one; a node
 		// that stopped serving because of it would leave every job queued
 		// instead. AND NOT A FAILURE WHEN THE NODE IS STOPPING: a sweep or a
@@ -2135,34 +2298,31 @@ func serve(ctx context.Context, c *Client, compute Compute, log *slog.Logger, op
 		}
 
 		// NOT BESIDE A DESTROY: a sweep reads the host's compute against the leases,
-		// and one mid-teardown is neither. While destroys run beside the loop the
-		// sweep takes its turn in their line, behind those queued now and ahead of
-		// any that come after, so a node always tearing down still sweeps. Only this
-		// goroutine queues destroys, so none starts beside a sweep run here.
-		if opts.SweepEvery > 0 && time.Now().After(sweepAt) {
-			// NOR BESIDE A SESSION'S START (#1132), which turnGate holds it from: with a start in
-			// flight it takes a turn in the destroys' line too, so the loop never waits for one.
-			if destroys.busy() || starts.busy() {
-				destroys.turn(func() {
-					if opts.turns != nil {
-						opts.turns("node sweep waits")
-					}
-
-					maintain()
-
-					if opts.turns != nil {
-						opts.turns("node sweep ran")
-					}
-				})
+		// and one mid-teardown is neither. It takes its turn in the destroys' line,
+		// behind those queued now and ahead of any that come after, so a node always
+		// tearing down still sweeps. NOR BESIDE A SESSION'S START (#1132), which
+		// turnGate holds it from. ONE AT A TIME, and the next counted from its end.
+		if opts.SweepEvery > 0 && time.Now().UnixNano() > sweepAt.Load() && sweeping.CompareAndSwap(false, true) {
+			destroys.turn(func() {
+				defer func() {
+					sweepAt.Store(time.Now().Add(opts.SweepEvery).UnixNano())
+					sweeping.Store(false)
+				}()
 
 				if opts.turns != nil {
-					opts.turns("node sweep queued")
+					opts.turns("node sweep waits")
 				}
-			} else {
-				maintain()
-			}
 
-			sweepAt = time.Now().Add(opts.SweepEvery)
+				maintain()
+
+				if opts.turns != nil {
+					opts.turns("node sweep ran")
+				}
+			})
+
+			if opts.turns != nil {
+				opts.turns("node sweep queued")
+			}
 		}
 
 		// A GUEST IMAGE ASKED ABOUT IS READ FOR UNTIL IT IS SAID (#1544): a host that
@@ -2231,6 +2391,7 @@ func serve(ctx context.Context, c *Client, compute Compute, log *slog.Logger, op
 				log.Info("this node says more than it registered; registering again once what it holds "+
 					"ends", "workspaces", opts.workspaces.get(), "images", held, "idle", idle)
 
+				listing.stop()
 				launches.wait()
 				destroys.wait()
 
@@ -2248,6 +2409,7 @@ func serve(ctx context.Context, c *Client, compute Compute, log *slog.Logger, op
 		// A FAILED RECOVERY DUE AGAIN IS TRIED BETWEEN POLLS (#1172), once what this serve
 		// began is reported, so a recovery never runs beside a destroy of this loop's.
 		if opts.recoverDue != nil && opts.recoverDue() {
+			listing.stop()
 			launches.wait()
 			destroys.wait()
 
@@ -2317,7 +2479,8 @@ func serve(ctx context.Context, c *Client, compute Compute, log *slog.Logger, op
 			// already gone.
 			// AND NOT BESIDE A DESTROY, for the same reason as the sweep: the next idle
 			// poll after it tends.
-			if compute.Holding() && !destroys.busy() && !starts.busy() {
+			// NOR BESIDE A LAUNCH where launches do not overlap: it would hold the loop until that ended.
+			if compute.Holding() && !destroys.busy() && !starts.busy() && (overlaps || !launches.busy()) {
 				if err := tend(); err != nil && ctx.Err() == nil {
 					log.Error("could not advance custody after the command poll; leases for "+
 						"compute that may already be gone will keep being renewed until this succeeds",
@@ -2422,19 +2585,25 @@ func serve(ctx context.Context, c *Client, compute Compute, log *slog.Logger, op
 		// DESTROY OF ITS OWN REQUEST waits for it, read here, on the goroutine that
 		// queues destroys, so it names only those queued before it; it holds no slot
 		// while it waits, and counts as in flight for the destroys queued after it.
-		if cmd.Kind == nodeapi.CommandLaunch && opts.LaunchConcurrency > 1 && !draining {
-			if earlier := destroys.pending(cmd.RequestIDOf()); len(earlier) > 0 {
-				launches.startBehind(earlier, run)
-				if opts.waitsBehind != nil {
-					opts.waitsBehind(cmd.RequestIDOf())
-				}
+		// WHERE LAUNCHES DO NOT OVERLAP, the same while something is in the destroys' line, or a list there would hold it.
+		if cmd.Kind == nodeapi.CommandLaunch && (overlaps || destroys.busy()) && !draining {
+			// IT WAITS FOR A LIST AS A DESTROY DOES: Firecracker lists under the lock each launch takes a share of.
+			waited := listing.waits()
+			launch := func() error {
+				defer waited()
 
-				continue
+				return alone(run)()
 			}
 
-			if launches.start(ctx, run) {
-				continue
+			earlier := destroys.pending(cmd.RequestIDOf())
+			// THE LOOP WAITS FOR NO SLOT, or launches that wait for a list would hold the poll too.
+			launches.startBehind(earlier, launch)
+
+			if len(earlier) > 0 && opts.waitsBehind != nil {
+				opts.waitsBehind(cmd.RequestIDOf())
 			}
+
+			continue
 		}
 
 		// A BROWSER SESSION'S START THE SAME (#1132), where launches may overlap and the node is
@@ -2455,7 +2624,9 @@ func serve(ctx context.Context, c *Client, compute Compute, log *slog.Logger, op
 					// destroys' line holds nothing up until its turn comes. HELD FOR THE START
 					// ALONE, and its compute no longer starting, before its report: a report
 					// slow to reach the plane holds no sweep and no later start of it back.
+					waited := listing.waits()
 					turnGate.RLock()
+					waited()
 					res := executePolled(ctx, launchCtx, &executing, compute, cmd, draining, c.reqTimeout,
 						c.WireVersion())
 					turnGate.RUnlock()
@@ -2483,9 +2654,29 @@ func serve(ctx context.Context, c *Client, compute Compute, log *slog.Logger, op
 		// taken. A draining node keeps it on the loop, where a stop's ordering was
 		// measured. One past the most a poll names, which a plane counting what this
 		// node names never gives, waits for a place, so its poll can name it.
-		if cmd.Kind == nodeapi.CommandDestroy && destroysBeside && !draining {
+		if cmd.Kind == nodeapi.CommandDestroy && destroysBeside && (overlaps || destroys.busy()) && !draining {
+			waited := listing.waits()
+
 			destroys.waitRoom()
-			destroys.submit(cmd.ID, cmd.RequestIDOf(), launches.inFlight(), run)
+
+			if !destroys.submit(cmd.ID, cmd.RequestIDOf(), launches.inFlight(), func() error {
+				waited()
+
+				if opts.turns != nil {
+					opts.turns("destroy waits")
+				}
+
+				return alone(func() error {
+					// THE SECOND SIGNAL MAY HAVE COME while it waited for a launch, where they run one at a time.
+					if destroys.stopped() {
+						return nil
+					}
+
+					return run()
+				})()
+			}) {
+				waited()
+			}
 
 			continue
 		}
@@ -2499,8 +2690,34 @@ func serve(ctx context.Context, c *Client, compute Compute, log *slog.Logger, op
 		// UNDER THE CUSTODY MUTEX, as the node's own sweep and tend run: a launch taken
 		// since may be taking custody of its own lost report, and in line neither could
 		// overlap the other. Released before the report, which may take it.
-		if (cmd.Kind == nodeapi.CommandTend || cmd.Kind == nodeapi.CommandSweep) && destroysBeside && !draining {
+		// WHILE DRAINING TOO (#2762), or each would give up the node's own list, which a drain needs.
+		if (cmd.Kind == nodeapi.CommandTend || cmd.Kind == nodeapi.CommandSweep) && destroysBeside {
+			// ANSWERED AS NOT RUN ONCE A LIST BEFORE IT IS SLOW: the plane's reaper waits for every node's answer, so one
+			// slow host would hold up what the reaper does for all of them. The node's own turn does what this asked for.
+			var taken atomic.Bool
+			// handed closes once the answer of one not run is among those this serve waits for.
+			handed := make(chan struct{})
+			notSlow := listing.onSlow(func() {
+				if taken.CompareAndSwap(false, true) {
+					answers.startBehind(nil, func() error {
+						return reportOutcome(ctx, launchCtx, c, compute, log, &custody, cmd, nodeapi.CommandResult{
+							ID: cmd.ID, Error: "this node still lists what runs on its host, which has taken longer than " +
+								listing.patience.String() + "; it goes on by itself",
+						})
+					})
+					close(handed)
+				}
+			})
+
 			destroys.after(launches.inFlight(), func() error {
+				notSlow()
+
+				if !taken.CompareAndSwap(false, true) {
+					<-handed
+
+					return nil
+				}
+
 				// NEVER BESIDE A SESSION'S START (turnGate), taken before custody, as the node's own
 				// turn takes them.
 				if opts.turns != nil {
@@ -2513,18 +2730,33 @@ func serve(ctx context.Context, c *Client, compute Compute, log *slog.Logger, op
 					opts.inLine(cmd.Kind)
 				}
 
-				custody.Lock()
-				// THE SECOND SIGNAL MAY HAVE COME while it waited for custody: then it
-				// does not start, as nothing queued does.
-				if destroys.stopped() {
-					custody.Unlock()
-					turnGate.Unlock()
+				var res nodeapi.CommandResult
 
+				stopped := false
+
+				if cmd.Kind == nodeapi.CommandSweep {
+					swept := sweptBy{Compute: compute, sweep: func(ctx context.Context) error {
+						err := sweepHost(ctx, 0)
+						stopped = errors.Is(err, errTurnStopped)
+
+						return err
+					}}
+					res = executePolled(ctx, launchCtx, &executing, swept, cmd, draining, c.reqTimeout, c.WireVersion())
+				} else {
+					release := changing()
+					// THE SECOND SIGNAL MAY HAVE COME while it waited for custody: then it
+					// does not start, as nothing queued does.
+					if stopped = destroys.stopped(); !stopped {
+						res = executePolled(ctx, launchCtx, &executing, compute, cmd, draining, c.reqTimeout, c.WireVersion())
+					}
+					release()
+				}
+
+				turnGate.Unlock()
+
+				if stopped {
 					return nil
 				}
-				res := executePolled(ctx, launchCtx, &executing, compute, cmd, draining, c.reqTimeout, c.WireVersion())
-				custody.Unlock()
-				turnGate.Unlock()
 
 				return reportOutcome(ctx, launchCtx, c, compute, log, &custody, cmd, res)
 			})
@@ -2539,9 +2771,11 @@ func serve(ctx context.Context, c *Client, compute Compute, log *slog.Logger, op
 		if opts.inLine != nil {
 			opts.inLine(cmd.Kind)
 		}
+		waited := listing.waits()
 		launches.wait()
 		starts.wait()
 		destroys.wait()
+		waited()
 
 		// A SAVE'S BOUND RUNS FROM WHEN THIS PROCESS TOOK IT, not from when it runs: what it
 		// waited behind the launches and destroys in flight is taken off it, so the stop its
@@ -2780,6 +3014,24 @@ func finishedOnceBegun(kind nodeapi.CommandKind) bool {
 	default:
 		return false
 	}
+}
+
+// launchAnswer is res saying what a launch that ended with err did.
+//
+// CUSTODY IS CARRIED ACROSS AS A FLAG, not left in the message. The server
+// branches on it to decide whether the lease may be released, and matching
+// that out of prose is how a reworded error re-advertises capacity that a
+// container is still using.
+func launchAnswer(res nodeapi.CommandResult, err error) nodeapi.CommandResult {
+	if err == nil {
+		res.OK = true
+
+		return res
+	}
+
+	res.Error, res.Custody = err.Error(), errors.Is(err, dispatch.ErrCustody)
+
+	return res
 }
 
 // execute runs one command and describes what happened.
@@ -3138,6 +3390,17 @@ func execute(
 		// how to handle a launch that failed — it hands the capacity back and
 		// GitHub reassigns — and no custody is claimed, because nothing started.
 		if draining {
+			// UNLESS IT HAD ALREADY BEGUN, for "nothing started" would give back the room of a job that runs.
+			if refusing, ok := compute.(RefusingLaunches); ok && cmd.Lease != nil {
+				if start, begun, err := refusing.RefuseLaunch(ctx, cmd.Lease.ID); begun {
+					if cmd.Golden != nil && negotiated >= nodeapi.VersionRunnerGolden {
+						res.Start = start
+					}
+
+					return launchAnswer(res, err)
+				}
+			}
+
 			res.Error = "this node is draining and will not start new work"
 			// Only where the wire has the field: the plane decodes a result strictly.
 			res.Draining = negotiated >= nodeapi.VersionNodeDraining
@@ -3176,21 +3439,7 @@ func execute(
 			err = compute.Launch(ctx, cmd.Lease, cmd.Tier, job)
 		}
 
-		if err == nil {
-			res.OK = true
-
-			return res
-		}
-
-		res.Error = err.Error()
-
-		// CUSTODY IS CARRIED ACROSS AS A FLAG, not left in the message. The server
-		// branches on it to decide whether the lease may be released, and matching
-		// that out of prose is how a reworded error re-advertises capacity that a
-		// container is still using.
-		res.Custody = errors.Is(err, dispatch.ErrCustody)
-
-		return res
+		return launchAnswer(res, err)
 
 	case nodeapi.CommandDestroy:
 		var err error
@@ -3540,4 +3789,13 @@ func cephHomeOf(cmd *nodeapi.WorkspaceCommand) bool {
 	}
 
 	return false
+}
+
+// listPatience is how long anything waits for a list of the host before the list is given up.
+func (o LoopOptions) listPatience() time.Duration {
+	if o.patience > 0 {
+		return o.patience
+	}
+
+	return listPatience
 }

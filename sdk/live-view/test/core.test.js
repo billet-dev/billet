@@ -40,6 +40,7 @@ import {
   touchFrame,
   validToken,
   viewSocketURL,
+  Typed,
 } from "../viewer/core.js";
 
 const meta = { page: "T1", doc: 7, width: 400, height: 800 };
@@ -614,4 +615,26 @@ test("a field is made anew only for one the platform fills or with no keyboard u
   assert.equal(replacesField(yes, plain), false);
   assert.equal(replacesField({ ...yes, keys: false }, plain), true);
   assert.equal(replacesField({ ...yes, keys: false }, null), false);
+});
+
+test("a long paste is numbered piece by piece, and stays within what an engine reads", () => {
+  const typed = new Typed();
+  typed.hears({ keys: 0 });
+  const frames = typed.number(textFrames(meta, "\u0001".repeat(9000)), { secret: true });
+  assert.deepEqual(frames.map((f) => readJSON(decodeFrame(f).payload).n), [1, 2]);
+  assert.ok(frames.every((f) => f.length <= MAX_VIEWER_FRAME && readJSON(decodeFrame(f).payload).hidden === true));
+});
+
+test("a count that is no count is an engine that counts nothing, and what it said was lost no more", () => {
+  const typed = new Typed();
+  for (const keys of [undefined, -1, 1.5, "1", NaN]) {
+    assert.equal(typed.hears({ keys: 0, refused: 2 }), true);
+    assert.equal(typed.asks(), true);
+    assert.equal(typed.hears({ keys, refused: 3 }), false);
+    assert.equal(typed.asks(), false);
+    const [f] = typed.number(textFrames(meta, "a"), { secret: true });
+    assert.ok(!("n" in readJSON(decodeFrame(f).payload)));
+  }
+  assert.equal(typed.hears(null), false);
+  assert.deepEqual(typed.number(null), []);
 });

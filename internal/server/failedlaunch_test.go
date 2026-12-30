@@ -34,6 +34,8 @@ type failedLaunch struct {
 	holder error
 	// bound is each destroy asked of the node that holds the lease.
 	bound []string
+	// failure is what the launch answers where broken set it, and otherwise no space left.
+	failure error
 	// asked runs while the node is asked, and clocked whenever the allocator reads its clock.
 	asked   func()
 	clocked func()
@@ -118,6 +120,9 @@ func (r *failingLaunch) Launch(ctx context.Context, lease *alloc.Lease, job disp
 
 	if err := r.then(); err != nil {
 		return errors.Join(dispatch.ErrCustody, err)
+	}
+	if r.f.failure != nil {
+		return r.f.failure
 	}
 
 	return failed
@@ -300,6 +305,39 @@ func TestAFailedLaunchThatRegisteredNothingIsReleasedOnceTheLedgerAnswers(t *tes
 	}); err != nil || reason != alloc.LaunchFailedReason || job != "job-11" {
 		t.Errorf("the failure is explained as %q for job %q, %v, want %q for job-11", reason, job, err,
 			alloc.LaunchFailedReason)
+	}
+}
+
+// A LAUNCH TAKEN BACK BEFORE ANY HOST TOOK IT IS STILL CONCLUDED AS WITHDRAWN (#2775) when the
+// ledger could not say at first what it had registered, whether its question ends on a retry
+// or with the completion of the cancelled job.
+func TestAWithdrawnLaunchParkedUnsettledIsConcludedAsWithdrawn(t *testing.T) {
+	t.Parallel()
+
+	for name, completed := range map[string]bool{"a retry": false, "a completion": true} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			f := newFailedLaunch(t, false, func(f *failedLaunch) error {
+				f.failure = dispatch.ErrWithdrawn
+
+				return f.unread()
+			})
+			f.readable(t)
+			if completed {
+				f.completes(t, "job-11", "canceled")
+			}
+			f.settle(t)
+
+			if outcome, err := f.a.HistoryOutcome(t.Context(), f.lease.ID); err != nil ||
+				outcome != alloc.ConclusionWithdrawn {
+				t.Errorf("history outcome = %q, %v; want withdrawn", outcome, err)
+			}
+			if reason, err := f.a.HistoryFailureReason(t.Context(), f.lease.ID); err != nil ||
+				reason != alloc.LaunchFailedReason {
+				t.Errorf("history reason = %q, %v; want %q", reason, err, alloc.LaunchFailedReason)
+			}
+		})
 	}
 }
 
@@ -1726,7 +1764,7 @@ func TestAFailedLaunchDoesNotReplaceAnotherLeasesOwedRelease(t *testing.T) {
 	f.l.cleanup[failedLaunchRequest] = owed
 	f.l.mu.Unlock()
 
-	f.l.parkFailedLaunch(dispatch.Job{RequestID: failedLaunchRequest}, f.lease)
+	f.l.parkFailedLaunch(dispatch.Job{RequestID: failedLaunchRequest}, f.lease, false)
 
 	f.l.mu.Lock()
 	defer f.l.mu.Unlock()
@@ -1816,7 +1854,7 @@ func TestAFailedLaunchIsNotParkedOverTheRequestsNewerLease(t *testing.T) {
 			delete(f.l.cleanup, failedLaunchRequest)
 			f.l.mu.Unlock()
 
-			f.l.parkFailedLaunch(dispatch.Job{RequestID: failedLaunchRequest}, &older)
+			f.l.parkFailedLaunch(dispatch.Job{RequestID: failedLaunchRequest}, &older, false)
 
 			f.l.mu.Lock()
 			defer f.l.mu.Unlock()

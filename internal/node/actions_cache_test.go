@@ -714,7 +714,7 @@ func TestPendingActionsArchiveCustodySurvivesANodeRestart(t *testing.T) {
 		t.Fatalf("restart NewCacheService: %v", err)
 	}
 	restarted.actionIO = &fakeActionsVolumeManager{}
-	if err := restarted.ReconcileInventory(t.Context(), nil); err != nil {
+	if err := restarted.ReconcileInventory(t.Context(), nil, func(string) bool { return false }); err != nil {
 		t.Fatalf("reconcile after restart: %v", err)
 	}
 	if storage.discarded != 0 {

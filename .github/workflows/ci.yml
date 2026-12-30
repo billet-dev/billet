@@ -316,6 +316,14 @@ jobs:
             done
           ) >/dev/null 2>&1 &
 
+      # EVERY ORDER OF WHAT CAN HAPPEN TO ONE JOB ON A NODE (#2655), without -race: under the
+      # race detector, below, the same test takes only some orders of each case, because
+      # the detector's own memory grows with every order (13.8 GB for all of them on
+      # billet-testenv, 2026-12-29). The script fails where the test did not run whole.
+      - name: Take every order of a job
+        if: matrix.shard == 'rest'
+        run: scripts/gates/orders.sh
+
       # -race matters more than usual here: the control plane is a capacity
       # allocator with concurrent scale-set listeners, and a data race in that
       # code double-admits jobs onto a machine that cannot hold them.

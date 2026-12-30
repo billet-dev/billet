@@ -19,6 +19,7 @@ Each invariant below is one line here and stated in full, with the incident or m
 - **A test that walks every package's source runs, by name, for any Go change (#2355).**
 - **Before an admin merge, every session runs the one pre-merge gate, `scripts/gates/premerge.sh <base>`, on billet-testenv, in a gate slot.**
 - **Premerge races the packages whose own non-test Go changed, under the heavy lock, and tests a changed ledger against a throwaway PostgreSQL of CI's image (#2068).**
+- **Every order of what can happen to a job on a node is taken by `scripts/gates/orders.sh`, in CI and in premerge, without `-race`.**
 - **A green `scripts/gates/check.sh` is necessary, not sufficient.**
 - **Lint runs twice, and the second pass is the one that speaks for production.**
 - **Coverage instrumentation is part of the gate.**

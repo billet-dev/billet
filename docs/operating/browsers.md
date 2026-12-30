@@ -220,13 +220,22 @@ A dialog nobody answers stays open, as it would on a person's own screen, until 
 
 Have one or the other answer, not both: if an application's client answers a dialog at the same moment as the person, the person's answer can reach the next dialog the page opens.
 
+### Typing a password in the live view
+
+What a person types or pastes into a password field is written there in one step. If some of it could not be written, the live view says so and takes no more typing until the person clicks, taps or presses Tab. The field may then hold part of the password, or hold it twice, so they should clear it before typing again.
+
+- **If a page moves on by itself while you are still in a password field, what you type next is not sent**, and the live view says so. Click or tap where you want to type, or press Tab. After you press Enter, or click elsewhere yourself, you can type on as usual. If the page takes long to answer, typing stops until it does. If the page then asks for a code, wait until you see the field. A field that sends itself off once it is full, such as a code shown as dots, may need one click on the next page before you type.
+- **It needs a golden built with this billet.** It is done in the browser's own guest, so build the golden again to get it.
+- **The page hears of it by its `input` event**, and not by `beforeinput` or `textInput`. That is so for password fields alone.
+
 ### HTTP sign-in
 
 Some sites ask for a user name and a password over HTTP itself, and Chrome opens a window of its own for it.
 
 - **A page's own sign-in** never holds up a navigation. The site's 401 page loads at once, and the live view asks for the user name and password over it. Signing in loads the page again with them. Cancelling leaves the 401 page. Someone who joins later is still asked, until the page moves on.
 - **A frame's sign-in** keeps that frame waiting until it is answered, as it does in Chrome.
-- **An application can answer instead**, over CDP with `Fetch.enable` and `handleAuthRequests` on the page: Chrome then asks the application and not the person. Allow a second after attaching to a page before navigating it to such a site. In that second the person may be asked instead.
+- **An application can answer instead**, over CDP with `Fetch.enable` and `handleAuthRequests` on the page: Chrome then asks the application and not the person. Allow a second after attaching to a page before navigating it to such a site. In that second the person may be asked instead. If the page is loading as you attach, allow two seconds after it has loaded; a sign-in in a frame that a person is already being asked for has to be answered first.
+- **A sign-in can be stopped before its password is given.** billet checks that the view still has access just before each password goes to the site. If its access has ended, or billet cannot check in time, the site is not given the password, and the sign-in is asked again of whoever holds the input. The page may still load again, without the password. It needs a golden built with this billet.
 
 The live view names the site that asks, says when the connection to it is not private, and says when the last answer was refused. What is typed goes to that site alone. billet neither stores nor logs it, but Chrome remembers it until the browser closes, as it always does.
 

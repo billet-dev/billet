@@ -30,6 +30,7 @@ type agentManager interface {
 	StopAndProve(ctx context.Context, label string) (lifeops.StopResult, error)
 	StartAndProve(ctx context.Context, label string) (string, error)
 	ProveStable(ctx context.Context, label string) error
+	startsRead
 }
 
 // launchdHost is the Mac.
@@ -202,7 +203,15 @@ func (h *launchdHost) StartServices(ctx context.Context) error {
 			continue
 		}
 
+		if label == server {
+			h.refusal.mark(ctx, h.agents, label)
+		}
+
 		proof, err := h.agents.StartAndProve(ctx, label)
+		if err != nil && label == server && h.refusal.excuses(ctx, h.agents, label) {
+			continue
+		}
+
 		if err != nil {
 			return fmt.Errorf("starting %s: %w", label, err)
 		}
@@ -215,6 +224,8 @@ func (h *launchdHost) StartServices(ctx context.Context) error {
 
 // ProveStable asks again, after a pause, whether each agent held its process.
 func (h *launchdHost) ProveStable(ctx context.Context) error {
+	h.refusal.found = false
+
 	pause := time.NewTimer(stabilityWait)
 
 	select {
@@ -232,7 +243,12 @@ func (h *launchdHost) ProveStable(ctx context.Context) error {
 			continue
 		}
 
-		if err := h.agents.ProveStable(ctx, label); err != nil {
+		err := h.agents.ProveStable(ctx, label)
+		if err != nil && label == server && h.refusal.excuses(ctx, h.agents, label) {
+			continue
+		}
+
+		if err != nil {
 			return fmt.Errorf("%s did not stay up: %w", label, err)
 		}
 	}

@@ -38,6 +38,8 @@ type fakeCompute struct {
 	launchErr  error
 	destroyErr error
 	recoverErr error
+	// listHoldsStarts is set before the loop runs.
+	listHoldsStarts bool
 	// rejectCanceledDestroy makes the fake enforce the same context contract as
 	// a real provider call, for shutdown-boundary tests.
 	rejectCanceledDestroy bool
@@ -61,6 +63,8 @@ type fakeCompute struct {
 	onTend func(context.Context) error
 	// onSweep does the same for Sweep.
 	onSweep func(context.Context) error
+	// onList is a sweep's list, told its limit and what gives it up.
+	onList func(limit time.Duration, giveUp <-chan struct{}) error
 
 	keptAlive   int
 	tendedCount int
@@ -77,6 +81,10 @@ type fakeCompute struct {
 
 	// holding reports compute this node is still responsible for.
 	holding bool
+	// awaited is what it names as waited for.
+	awaited []string
+	// unplaced is what it names as seen and not placed.
+	unplaced []string
 
 	// instances is what this host reports running at registration.
 	instances []string
@@ -180,6 +188,20 @@ func (f *fakeCompute) Holding() bool {
 	defer f.mu.Unlock()
 
 	return f.holding
+}
+
+func (f *fakeCompute) Awaited() []string {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+
+	return f.awaited
+}
+
+func (f *fakeCompute) Unplaced() []string {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+
+	return f.unplaced
 }
 
 // Superseded records that the loop converted running work into custody, which
@@ -331,6 +353,36 @@ func (f *fakeCompute) recoverCount() int {
 	defer f.mu.Unlock()
 
 	return f.recovered
+}
+
+// ListHoldsStarts is whether a test said that no job starts while this host lists.
+func (f *fakeCompute) ListHoldsStarts() bool { return f.listHoldsStarts }
+
+// SweepWithin is a sweep whose list hangs while onList does, given up as the runtime's is.
+func (f *fakeCompute) SweepWithin(
+	ctx context.Context, limit time.Duration, giveUp <-chan struct{}, listed func() error,
+) error {
+	if err := f.list(limit, giveUp); err != nil {
+		return err
+	}
+
+	if err := listed(); err != nil {
+		return err
+	}
+
+	return f.Sweep(ctx)
+}
+
+func (f *fakeCompute) list(limit time.Duration, giveUp <-chan struct{}) error {
+	f.mu.Lock()
+	hook := f.onList
+	f.mu.Unlock()
+
+	if hook == nil {
+		return nil
+	}
+
+	return hook(limit, giveUp)
 }
 
 func (f *fakeCompute) Sweep(ctx context.Context) error {

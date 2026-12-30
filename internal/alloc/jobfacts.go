@@ -30,7 +30,7 @@ type JobFact struct {
 	// of it the job was; zero is unknown, never a first attempt.
 	RunID      int64
 	RunAttempt int64
-	// Result is GitHub's word, Conclusion the lease's terminal phase and
+	// Result is GitHub's word, Conclusion the lease's terminal phase (or withdrawn) and
 	// Disruption what billet's own infrastructure did to the job.
 	Result     string
 	Conclusion string
@@ -71,7 +71,8 @@ func (f *JobFact) Duration() (time.Duration, bool) {
 func (f *JobFact) Succeeded() bool { return f.Result == ResultSucceeded }
 
 // Attributed says the job did not succeed and billet's own lifecycle has
-// something to say about it: a disruption was recorded, or its lease failed. Two
+// something to say about it: a disruption was recorded, or its lease failed, which
+// one whose launch was withdrawn before any host took it did not (#2775). Two
 // facts, as `billet leases failures` reads them, and not a verdict that one
 // caused the other.
 func (f *JobFact) Attributed() bool {

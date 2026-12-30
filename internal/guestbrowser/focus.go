@@ -102,6 +102,8 @@ type Focus struct {
 	Autocomplete string `json:"autocomplete"`
 	Page         string `json:"page,omitempty"`
 	Doc          uint64 `json:"doc,omitempty"`
+	// Made is the number that document keeps for as long as it is loaded, as a frame's meta has it.
+	Made uint64 `json:"made,omitempty"`
 	// Boxes is where the field and its labels are, and Touches how many of the input holder's touches
 	// had ended, and what they focused settled, before this was read (#1347): with them a viewer
 	// matches its person's tap to the field it landed on. Touches is always there, so its absence
@@ -111,6 +113,7 @@ type Focus struct {
 	// Dropped is the last of those touches, by its place, that the page never had the end of (#2504):
 	// it answers no tap at or before it.
 	Dropped uint64 `json:"dropped,omitempty"`
+	Typed
 	// Unheard says presses sent to the watched page do not reach it (#2452).
 	Unheard bool `json:"unheard,omitempty"`
 }

@@ -536,7 +536,7 @@ func (l *Listener) releaseAll(ctx context.Context, destroyed map[int64]bool) {
 			continue
 		}
 
-		err := l.releaseAbsent(ctx, requestID, lease, alloc.PhaseDone, "")
+		err := l.releaseAbsent(ctx, requestID, lease, alloc.PhaseDone, explained{})
 		if !releaseSettled(err) {
 			l.log.Warn("could not release completed capacity after compute was confirmed absent",
 				"tier", l.tier, "request", requestID, "lease", lease.ID, "error", err)
@@ -600,7 +600,7 @@ func (l *Listener) releaseAll(ctx context.Context, destroyed map[int64]bool) {
 
 			continue
 		}
-		err := l.releaseAbsent(ctx, id, entry.lease, outcome, entry.failureReason)
+		err := l.releaseAbsent(ctx, id, entry.lease, outcome, entry.explained())
 		if err != nil {
 			l.log.Warn("could not release cleanup capacity after compute was confirmed absent",
 				"tier", l.tier, "request", id, "lease", entry.lease.ID, "error", err)

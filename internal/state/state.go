@@ -1528,6 +1528,14 @@ func (db *DB) Tx(ctx context.Context, fn func(*sql.Tx) error) error {
 		return db.asCancellation(ctx, err)
 	}
 	if err := tx.Commit(); err != nil {
+		// A STOP THAT LANDS ON THE COMMIT: database/sql rolls the transaction back on a goroutine of its own once ctx
+		// ends, and a Commit that comes after it says only that the transaction is over. ONLY HERE, and only with ctx
+		// ended: anywhere else it is a transaction used after its end. No COMMIT was sent, since a callback ends no
+		// transaction itself (the linter holds that) and only database/sql says this, never a driver.
+		if ctxErr := ctx.Err(); ctxErr != nil && err == sql.ErrTxDone { //nolint:errorlint // never one a driver wrapped
+			return fmt.Errorf("commit write tx: %s: %w", err.Error(), ctxErr)
+		}
+
 		return fmt.Errorf("commit write tx: %w", db.asCancellation(ctx, err))
 	}
 

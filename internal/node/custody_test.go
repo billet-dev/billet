@@ -3,6 +3,7 @@ package node
 import (
 	"context"
 	"errors"
+	"fmt"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -192,6 +193,73 @@ func TestRecoverDestroysWhatNothingIsWaitingFor(t *testing.T) {
 
 	if len(p.live) != 0 {
 		t.Fatalf("adopted a container whose lease does not exist: %v", p.live)
+	}
+}
+
+// A JOB SOMEBODY PAUSED IS KEPT (#2655), by a restart and by every tend after it, since it goes on once it is resumed;
+// one that is not running and not paused is ended as before, and so is a paused one whose lease is over.
+func TestAPausedJobIsKept(t *testing.T) {
+	t.Parallel()
+
+	for _, over := range []bool{false, true} {
+		t.Run(fmt.Sprintf("its job is over %v", over), func(t *testing.T) {
+			t.Parallel()
+
+			p := &fakeProvider{kind: config.ProviderDocker}
+			a, host := newAllocatorWithHost(t)
+			lease := assignedLease(t, a)
+
+			if err := New(a, host, &fakeJIT{setID: 7}, p, nil).Launch(t.Context(), lease, dockerSpec(),
+				Job{RequestID: 11, Event: "push"}); err != nil {
+				t.Fatalf("Launch: %v", err)
+			}
+
+			inst := p.live[provider.InstanceName(lease.ID)]
+			inst.Running, inst.Paused = false, true
+
+			restarted := New(a, host, &fakeJIT{setID: 7}, p, nil)
+
+			if err := restarted.Recover(t.Context()); err != nil {
+				t.Fatalf("Recover: %v", err)
+			}
+
+			if over {
+				if err := a.Release(t.Context(), lease.ID, lease.Epoch, alloc.PhaseDone); err != nil {
+					t.Fatalf("Release: %v", err)
+				}
+			}
+
+			for range 2 {
+				if err := restarted.Tend(t.Context()); err != nil {
+					t.Fatalf("Tend: %v", err)
+				}
+			}
+
+			if kept := len(p.live) == 1; kept == over {
+				t.Fatalf("the paused machine was kept %v with its job over %v", kept, over)
+			}
+
+			if restarted.Holding() == over {
+				t.Errorf("a drain waits %v with its job over %v", restarted.Holding(), over)
+			}
+
+			if over {
+				return
+			}
+
+			// RESUMED, IT RUNS TO ITS END, and only then is it cleaned up.
+			inst.Running, inst.Paused = true, false
+
+			if err := restarted.Tend(t.Context()); err != nil || len(p.live) != 1 {
+				t.Fatalf("Tend = %v and it is kept %v once resumed", err, len(p.live) == 1)
+			}
+
+			p.stop(inst.Name)
+
+			if err := restarted.Tend(t.Context()); err != nil || len(p.live) != 0 {
+				t.Errorf("Tend = %v and it is cleaned up %v once over", err, len(p.live) == 0)
+			}
+		})
 	}
 }
 
@@ -2039,5 +2107,61 @@ func TestEveryCustodyEntryCarriesItsLeasesEpoch(t *testing.T) {
 					"destroys the compute it was holding", got, bound.Epoch)
 			}
 		})
+	}
+}
+
+// watchedEgress says whether its node holds nothing at any moment that a job is forgotten.
+type watchedEgress struct {
+	EgressHost
+
+	r      *Runner
+	empty  bool
+	forgot int
+}
+
+func (w *watchedEgress) Forget(string) {
+	w.forgot++
+
+	// UNDER THE NODE'S LOCK, nobody else sees what it holds.
+	if !w.r.mu.TryLock() {
+		return
+	}
+	w.r.mu.Unlock()
+
+	w.empty = w.empty || !w.r.Holding()
+}
+
+// A JOB WHOSE STOP IS NOT CONFIRMED IS HELD AT EVERY MOMENT (#2655): let go of before custody has it, a drain that asks
+// between the two ends while its machine runs.
+func TestAJobIsHeldWhileItsTeardownGoesToCustody(t *testing.T) {
+	t.Parallel()
+
+	a, host := newAllocatorWithHost(t)
+	r := New(a, host, &fakeJIT{setID: 7}, &fakeProvider{kind: config.ProviderDocker}, nil)
+	lease := assignedLease(t, a)
+	name := provider.InstanceName(lease.ID)
+
+	if err := r.Launch(t.Context(), lease, dockerSpec(), Job{RequestID: 11, Event: "push"}); err != nil {
+		t.Fatalf("Launch: %v", err)
+	}
+
+	watched := &watchedEgress{r: r}
+	r.egress = watched
+
+	if err := r.holdTeardown(t.Context(), lease, name, 11); !errors.Is(err, dispatch.ErrCustody) {
+		t.Fatalf("holdTeardown = %v, want custody", err)
+	}
+
+	if watched.empty || !r.Holding() {
+		t.Error("the node held nothing while a job's teardown went to custody")
+	}
+
+	if watched.forgot != 1 || len(r.running) != 0 || len(r.runningLease) != 0 {
+		t.Errorf("its measuring was ended %d times, and %d running and %d leases are left; want one, none and none",
+			watched.forgot, len(r.running), len(r.runningLease))
+	}
+
+	if c := r.custody[lease.ID]; c == nil || c.requestID != 11 || !c.discard {
+		t.Errorf("custody has %+v, want the stop of request 11", c)
 	}
 }

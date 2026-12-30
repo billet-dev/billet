@@ -1641,13 +1641,31 @@ func (b *browser) watchCommits(ctx context.Context) {
 			b.answerSignInRead(ctx, b.hub.challenged, ev)
 
 			return
-		case "Page.frameDetached":
+		case "Page.frameStartedNavigating":
+			var p struct {
+				FrameID  string `json:"frameId"`
+				LoaderID string `json:"loaderId"`
+				Type     string `json:"navigationType"`
+			}
+
+			// ONE WITHIN A DOCUMENT, back in its history or not, asks for none and commits none.
+			if json.Unmarshal(ev.Params, &p) == nil && p.FrameID != "" && p.Type != "sameDocument" &&
+				p.Type != "historySameDocument" {
+				b.hub.navigating(ev.Session, p.FrameID, p.LoaderID)
+			}
+
+			return
+		case "Page.frameDetached", "Page.frameStoppedLoading":
 			var p struct {
 				FrameID string `json:"frameId"`
 			}
 
 			if json.Unmarshal(ev.Params, &p) == nil && p.FrameID != "" {
-				b.hub.frameCommitted(ev.Session, p.FrameID, false, "", "")
+				if ev.Method == "Page.frameStoppedLoading" {
+					b.hub.loadStopped(ev.Session, p.FrameID)
+				} else {
+					b.hub.frameCommitted(ev.Session, p.FrameID, false, "", "")
+				}
 			}
 
 			return
@@ -1699,7 +1717,9 @@ func (b *browser) watchCommits(ctx context.Context) {
 		}
 
 		// AFTER ITS PAGE IS THE NEW DOCUMENT'S: a sign-in it shows is answered by reloading that one.
-		// ONE RESTORED FROM HISTORY is no 401 page, whatever its address.
+		// ONE RESTORED FROM HISTORY is no 401 page, whatever its address. It names another loader than its start did,
+		// and comes after its load was said to have stopped (measured 2026-12-29, Chrome 159), so it ends no load
+		// begun since.
 		if p.Type == "BackForwardCacheRestore" {
 			p.Frame.URL = ""
 		}
@@ -1749,10 +1769,6 @@ func (b *browser) signInsGone(ctx context.Context, page string) {
 		b.loops.Go(func() { b.hub.leaveSignIns(ctx, page, left) })
 	}
 }
-
-// signInRejoin is how often the engine's sign-in sessions are made the newest again while an
-// application is connected.
-const signInRejoin = time.Second
 
 // keepSignInsNewest joins every page's sign-ins again while an application is connected, so an
 // application that answers them, whose session is then the older, is told of them and the engine is
@@ -3546,4 +3562,11 @@ func closedChan(ch <-chan struct{}) bool {
 	default:
 		return false
 	}
+}
+
+func callResult(ctx context.Context, c cdpCaller, session, method string, params, result any) error {
+	ctx, cancel := context.WithTimeout(ctx, castCallBound)
+	defer cancel()
+
+	return c.Call(ctx, session, method, params, result)
 }

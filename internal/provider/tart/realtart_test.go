@@ -2,6 +2,7 @@ package tart
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"os/exec"
@@ -460,4 +461,91 @@ func TestRealTartIgnoresBilletsStoreLock(t *testing.T) {
 	}
 
 	again()
+}
+
+// A RUNNING VM THAT SOMEBODY RENAMES, on a tart that does it, still reads as running under its new name, and billet's
+// file goes with it, so it is not said to be gone. Once it is stopped it holds nothing.
+func TestRealTartARenamedVMIsNotGone(t *testing.T) {
+	if _, err := exec.LookPath("tart"); err != nil {
+		t.Skip("tart is not installed")
+	}
+
+	p, err := New(testOwner, WithHome(realHome(t)))
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+
+	const name, now = "billet-realrename", "realrename-kept"
+
+	createEmptyVM(t, p, name)
+
+	t.Cleanup(func() {
+		// ONLY WHAT THIS TEST MADE, in its own store, whichever step it ended at.
+		for _, args := range [][]string{{"stop", name}, {"stop", now}, {"delete", now}} {
+			out, err := exec.CommandContext(context.WithoutCancel(t.Context()), "tart", args...).CombinedOutput()
+			if err != nil {
+				t.Logf("cleanup: tart %v: %v: %s", args, err, out)
+			}
+		}
+	})
+
+	if err := p.writeLease(name, name); err != nil {
+		t.Fatalf("writeLease: %v", err)
+	}
+
+	if err := p.startDetached(name); err != nil {
+		t.Fatalf("startDetached: %v", err)
+	}
+
+	deadline := time.Now().Add(30 * time.Second)
+
+	for {
+		inst, ok, err := p.Find(t.Context(), name)
+		if err != nil || !ok {
+			t.Fatalf("Find while it starts = %v, %v", ok, err)
+		}
+
+		if inst.Running {
+			break
+		}
+
+		if time.Now().After(deadline) {
+			t.Fatal("the VM was never seen running")
+		}
+
+		time.Sleep(20 * time.Millisecond)
+	}
+
+	if out, err := exec.CommandContext(t.Context(), "tart", "rename", name, now).CombinedOutput(); err != nil {
+		// 2.42.0 AND LATER REFUSE ONE THAT RUNS, in these words; anything else is a failure.
+		if strings.Contains(string(out), "is running") {
+			t.Skipf("this tart does not rename a VM that runs, so there is nothing to find: %s", out)
+		}
+
+		t.Fatalf("tart rename: %v: %s", err, out)
+	}
+
+	vms, err := p.list(t.Context())
+	if err != nil {
+		t.Fatalf("list: %v", err)
+	}
+
+	t.Logf("after the rename: %+v", vms)
+
+	_, ok, err := p.Find(t.Context(), name)
+	if ok || !errors.Is(err, provider.ErrMayRun) {
+		t.Errorf("Find = %v, %v, want that it may run", ok, err)
+	}
+
+	if got, err := p.Destroy(t.Context(), name); got != provider.TeardownRequested || !errors.Is(err, provider.ErrMayRun) {
+		t.Errorf("Destroy = %v, %v, want no proof", got, err)
+	}
+
+	if out, err := exec.CommandContext(t.Context(), "tart", "stop", now).CombinedOutput(); err != nil {
+		t.Fatalf("tart stop: %v: %s", err, out)
+	}
+
+	if got, err := p.Destroy(t.Context(), name); err != nil || got != provider.TeardownStopped {
+		t.Errorf("Destroy once it is stopped = %v, %v, want stopped", got, err)
+	}
 }

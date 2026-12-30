@@ -351,3 +351,130 @@ func TestRealDockerContainerNetworkIsMeasured(t *testing.T) {
 		t.Errorf("rx %d tx %d after five 1000-byte pings each way; not the interface that carried them", s.NetRx, s.NetTx)
 	}
 }
+
+// A RENAMED CONTAINER IS STILL FOUND BY ITS ID, and another that takes its old name is not it.
+func TestRealDockerFindsARenamedContainerByItsID(t *testing.T) {
+	if _, err := exec.LookPath("docker"); err != nil {
+		t.Skip("docker is not installed")
+	}
+
+	p := New(fmt.Sprintf("billet-idtest-%d", os.Getpid()))
+	name := fmt.Sprintf("billet-id-%d", os.Getpid())
+	renamed := name + "-by-hand"
+
+	start := func() *provider.Instance {
+		inst, err := p.Launch(t.Context(), provider.Spec{
+			Name: name, Image: "busybox:latest", Command: []string{"sleep", "300"}, VCPU: 1, Memory: 256 * config.MiB,
+			Trust: provider.TrustTrusted, JITConfig: "not-a-real-registration",
+		})
+		if err != nil {
+			t.Fatalf("Launch: %v", err)
+		}
+
+		t.Cleanup(func() {
+			//nolint:errcheck // best-effort
+			_ = exec.CommandContext(context.WithoutCancel(t.Context()), "docker", "rm", "-f", inst.ID).Run()
+		})
+
+		return inst
+	}
+
+	first := start()
+	if out, err := exec.CommandContext(t.Context(), "docker", "rename", name, renamed).CombinedOutput(); err != nil {
+		t.Fatalf("docker rename: %v: %s", err, out)
+	}
+
+	// BY ITS OLD NAME IT CANNOT BE TOLD, as a process that never saw its id asks.
+	if _, found, err := p.Find(t.Context(), name); err == nil || found || !strings.Contains(err.Error(), renamed) {
+		t.Errorf("Find of the old name = %v, %v, want that it cannot be told, by the name it has now", found, err)
+	}
+
+	second := start()
+
+	if out, err := exec.CommandContext(t.Context(), "docker", "run", "--detach", "--name", name+"-linker",
+		"--link", name+":x", "busybox:latest", "sleep", "300").CombinedOutput(); err != nil {
+		t.Fatalf("docker run --link: %v: %s", err, out)
+	}
+
+	t.Cleanup(func() {
+		//nolint:errcheck // best-effort
+		_ = exec.CommandContext(context.WithoutCancel(t.Context()), "docker", "rm", "-f", name+"-linker").Run()
+	})
+
+	if inst, found, err := p.Find(t.Context(), name); err != nil || !found || inst.ID != second.ID || inst.Name != name {
+		t.Errorf("Find of a container that another links to = %+v, %v, %v, want it under its own name", inst, found, err)
+	}
+
+	for id, want := range map[string]string{first.ID: renamed, second.ID: name} {
+		if inst, found, err := p.FindMachine(t.Context(), id); err != nil || !found || inst.ID != id || inst.Name != want {
+			t.Errorf("FindMachine = %+v, %v, %v, want it as %s", inst, found, err, want)
+		}
+	}
+
+	if _, err := p.Destroy(t.Context(), first.ID); err != nil {
+		t.Fatalf("Destroy: %v", err)
+	}
+
+	if _, found, err := p.FindMachine(t.Context(), first.ID); err != nil || found {
+		t.Errorf("FindMachine after its stop = %v, %v, want that it is not there", found, err)
+	}
+
+	if _, err := p.Destroy(t.Context(), second.ID); err != nil {
+		t.Fatalf("Destroy: %v", err)
+	}
+
+	if _, found, err := p.Find(t.Context(), name); err != nil || found {
+		t.Errorf("Find once both are gone = %v, %v, want that it is not there", found, err)
+	}
+}
+
+// A CONTAINER OF AN OLDER BILLET HAS NO LABEL OF ITS NAME, and is this node's all the same: listed, found and stopped by
+// its name and its id. Only once it is renamed does its old name find nothing, as it always did.
+func TestRealDockerFindsAContainerStartedWithoutTheNameLabel(t *testing.T) {
+	if _, err := exec.LookPath("docker"); err != nil {
+		t.Skip("docker is not installed")
+	}
+
+	owner := fmt.Sprintf("billet-oldtest-%d", os.Getpid())
+	p := New(owner)
+	name := fmt.Sprintf("billet-old-%d", os.Getpid())
+
+	// AS AN OLDER BILLET STARTS ONE.
+	out, err := exec.CommandContext(t.Context(), "docker", "run", "--detach", "--name", name,
+		"--label", ownerLabel+"="+owner, "busybox:latest", "sleep", "300").Output()
+	if err != nil {
+		t.Fatalf("docker run: %v", err)
+	}
+
+	id := strings.TrimSpace(string(out))
+
+	t.Cleanup(func() {
+		//nolint:errcheck // best-effort
+		_ = exec.CommandContext(context.WithoutCancel(t.Context()), "docker", "rm", "-f", id).Run()
+	})
+
+	listed, err := p.List(t.Context())
+	if err != nil || len(listed) != 1 || listed[0].ID != id || listed[0].Name != name || !listed[0].Running {
+		t.Errorf("List = %+v, %v, want the container, running", listed, err)
+	}
+
+	if inst, found, err := p.Find(t.Context(), name); err != nil || !found || inst.ID != id {
+		t.Errorf("Find = %+v, %v, %v, want the container", inst, found, err)
+	}
+
+	if inst, found, err := p.FindMachine(t.Context(), id); err != nil || !found || inst.Name != name {
+		t.Errorf("FindMachine = %+v, %v, %v, want the container", inst, found, err)
+	}
+
+	if out, err := exec.CommandContext(t.Context(), "docker", "rename", name, name+"-by-hand").CombinedOutput(); err != nil {
+		t.Fatalf("docker rename: %v: %s", err, out)
+	}
+
+	if _, found, err := p.Find(t.Context(), name); err != nil || found {
+		t.Errorf("Find of its old name = %v, %v, want nothing, as before the label", found, err)
+	}
+
+	if stopped, err := p.Destroy(t.Context(), id); err != nil || stopped != provider.TeardownStopped {
+		t.Errorf("Destroy = %v, %v, want it stopped", stopped, err)
+	}
+}

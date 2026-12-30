@@ -494,3 +494,55 @@ func TestTheOwnerLabelMatchesWhatOperatorsAreTold(t *testing.T) {
 			"somebody reads during an incident", ownerLabel, told)
 	}
 }
+
+// A CONTAINER IS FOUND BY ITS WHOLE ID, whatever its name is now, and what is no whole id says nothing of one.
+func TestFindMachineTakesAWholeIDAlone(t *testing.T) {
+	id := strings.Repeat("ab", 32)
+	p := New("billet-test", WithBinary(stubPrinting(t, id+"\tby-hand\trunning")))
+
+	if inst, found, err := p.FindMachine(t.Context(), id); err != nil || !found || inst.ID != id || inst.Name != "by-hand" {
+		t.Errorf("FindMachine = %+v, %v, %v, want the container under its name now", inst, found, err)
+	}
+
+	if _, found, err := New("billet-test", WithBinary(stubPrinting(t, ""))).FindMachine(t.Context(), id); err != nil || found {
+		t.Errorf("FindMachine of an id nothing has = %v, %v, want that it is not there", found, err)
+	}
+
+	// A ROW OF ANOTHER ID, as of a wrapper that cuts them short, says that something is there.
+	for _, row := range []string{strings.Repeat("cd", 32), id[:12]} {
+		p := New("billet-test", WithBinary(stubPrinting(t, row+"\tby-hand\trunning")))
+		if _, _, err := p.FindMachine(t.Context(), id); err == nil {
+			t.Errorf("FindMachine answered on a row of %q, want that it cannot be told", row)
+		}
+	}
+
+	for _, not := range []string{"", id[:12], "a warning\n" + id, strings.ToUpper(id)} {
+		if _, _, err := p.FindMachine(t.Context(), not); err == nil {
+			t.Errorf("FindMachine(%q) answered, want that it cannot be told", not)
+		}
+	}
+}
+
+// A CONTAINER THAT IS LINKED TO KEEPS ITS OWN NAME, whatever alias stands beside it and in whichever order.
+func TestALinkedContainersNameIsItsOwn(t *testing.T) {
+	t.Parallel()
+
+	for _, tc := range []struct {
+		names, want string
+	}{
+		{names: "billet-a", want: "billet-a"},
+		{names: "billet-a,other/x", want: "billet-a"},
+		{names: "other/x,billet-a,third/y", want: "billet-a"},
+		{names: "other/x"},
+		{names: "billet-a,billet-b"},
+	} {
+		listed, err := New("billet-test", WithBinary(stubPrinting(t, "0123456789ab\t"+tc.names+"\trunning"))).List(t.Context())
+
+		switch {
+		case tc.want == "" && err == nil:
+			t.Errorf("%q was read as %q, want that it cannot be told", tc.names, listed[0].Name)
+		case tc.want != "" && (err != nil || len(listed) != 1 || listed[0].Name != tc.want):
+			t.Errorf("%q was read as %+v, %v, want %q", tc.names, listed, err, tc.want)
+		}
+	}
+}

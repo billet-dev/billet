@@ -157,6 +157,8 @@ systemctl start billet-upgrade.timer billet-backup.timer        # on a control p
 
 This is for a deployment with two control planes on one PostgreSQL ledger, where the other one already runs the newer release. When this one's upgrade fails, billet puts its old release back, but the ledger now refuses that release. Its server can't start, so billet never finishes and keeps its claim on the host ([#2621](https://github.com/billet-dev/billet/issues/2621)).
 
+**If the old release is v0.94.0 or newer, don't use these steps.** From that release on, billet lets go by itself when the ledger's refusal is all that is left. A claim it still keeps has another reason, for example a node that did not come back, and removing it would hide that. Fix what `billet host-upgrade --resume --config /etc/billet/billet.yaml` reports and run it again.
+
 The way out is to remove the claim by hand. **In any other case that is dangerous: it lets a new upgrade start over one that was never finished.** The steps below check each thing that has to be true, and the last one removes nothing unless all of it still is. Do only these steps here, not the ones for the other cases, and don't abort the rollout. Use one root shell for all of them.
 
 1. **On the other control plane's host,** ask what its server is doing and which release it runs:
@@ -181,8 +183,9 @@ The way out is to remove the claim by hand. **In any other case that is dangerou
    A=/var/lib/billet/upgrades/active
    R=$(readlink $A)
    pgbillet() { systemd-run --quiet --wait --pipe --collect -p EnvironmentFile=/etc/billet/server.env "$@"; }
+   before094() { [ "$OLD" != v0.94.0 ] && [ "$(printf '%s\n' "$OLD" v0.94.0 | sort -V | head -n 1)" = "$OLD" ]; }
    stuck() {
-     [ -n "$R" ] && [ "$(readlink $A)" = "$R" ] &&
+     before094 && [ -n "$R" ] && [ "$(readlink $A)" = "$R" ] &&
      grep -q '"step": *"rolled_back"' "$R/journal.json" &&
      grep -q '"ledger": *"external"' "$R/journal.json" &&
      ! grep -q '"untouched": *true' "$R/journal.json" &&

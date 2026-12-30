@@ -398,6 +398,18 @@ func TestALiveViewsOpenIsToldOnlyOnceItOpened(t *testing.T) {
 			t.Errorf("%s: %v", name, err)
 		}
 
+		// AN OPEN VIEW IS REFUSED FOR THE SAME, but for its token's time to open one.
+		if c.open == nil {
+			want := c.want
+			if name == "the token expired" {
+				want = nil
+			}
+
+			if _, err := r.a.BrowserViewStands(t.Context(), r.app.ID, v.ID, r.session.ID, r.compute.ID); !errors.Is(err, want) {
+				t.Errorf("%s: an open view stands: %v, want %v", name, err, want)
+			}
+		}
+
 		if got := eventsOf(t, r.a, r.app.ID); len(got) != before {
 			t.Errorf("%s: a refused open told %v", name, typesOf(got[before:]))
 		}

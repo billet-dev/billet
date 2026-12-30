@@ -117,7 +117,7 @@ Layering is enforced by `depguard` in `.golangci.yml`, not by convention: `confi
 
 ```bash
 scripts/gates/verify.sh         # THE CHECK WHILE WORKING: gofmt, go build ./..., then vet and golangci-lint for this platform and each of darwin/arm64 and linux/amd64 it is not, tests (no -race) and billetlint's forksafe (darwin and linux) on the changed packages only, a changed non-Go file selecting what embeds it, their importers and what scripts/verify-readers.tsv says reads it, cmd/billet's CLI-reference tests by name when internal/ops or internal/cli changed, and the tree's inventories (tests that walk every package's source, `scripts/verify_inventories_test.go`) by name for any Go change; says what it ran and why; one run at a time per machine (the shared check lock)
-scripts/gates/premerge.sh BASE  # THE GATE BEFORE A MERGE, on billet-testenv (never on the Mac): a tree rsync'd there without .git, checked against BASE (git merge-base origin/main HEAD) in one of the host's gate slots: build, cross, vet and golangci-lint for linux and darwin, billetlint -defaulthttp -forksafe -parallelshared -rawsql ./..., sqlc diff, verify-changed.sh's checks of the change, the skills, reader-map and CLI-reference tests, the docs when docs/ changed, and the app's gate with its pinned Node when app/ or the API's document changed (billet-git-flow's references/premerge.md)
+scripts/gates/premerge.sh BASE  # THE GATE BEFORE A MERGE, on billet-testenv (never on the Mac): a tree rsync'd there without .git, checked against BASE (git merge-base origin/main HEAD) in one of the host's gate slots: build, cross, vet and golangci-lint for linux and darwin, billetlint -defaulthttp -forksafe -parallelshared -rawsql ./..., sqlc diff, verify-changed.sh's checks of the change, every order of a job (orders.sh), the skills, reader-map and CLI-reference tests, the docs when docs/ changed, and the app's gate with its pinned Node when app/ or the API's document changed (billet-git-flow's references/premerge.md)
 scripts/gates/build.sh          # ./bin/billet
 scripts/gates/docs.sh           # Sphinx with -W, as CI and Read the Docs run it (15 s); verify.sh runs it when docs/ changed and sphinx-build is installed
 sqlc generate                   # regenerate internal/state/ledgerdb after editing queries/ or adding a migration (the pinned sqlc)
@@ -126,6 +126,7 @@ scripts/gates/terraform.sh fmt validate test classify lint scan   # the terrafor
 scripts/gates/scenario.sh NAME  # one of the Ansible collection's scenario tests, as CI's host-lifecycle groups run it
 scripts/gates/dist.sh           # the release artifacts in dist/, as a tag builds them; the package rehearsals (scripts/test-*.sh, scripts/*-rehearsal.sh) install them
 scripts/gates/bench.sh          # the allocator's and the node wire's benchmarks; a change to escrow, placement or renewal shows benchstat before and after
+scripts/gates/orders.sh          # every order of what can happen to one job on a node, without -race, which takes only some of them; CI and premerge run it
 scripts/gates/fuzz.sh           # search past every fuzz target's seeds, FUZZTIME each (default 1m); the seeds already run in the suite
 scripts/gates/tools.sh          # install the pinned golangci-lint, goreleaser, sqlc, tflint, trivy (.github/tool-versions.env)
 

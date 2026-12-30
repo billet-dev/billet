@@ -645,6 +645,12 @@ func (p *Provider) deleteOwnedVM(ctx context.Context, name string) error {
 		if owner != p.owner {
 			return fmt.Errorf("%s carries the marker of another deployment", name)
 		}
+
+		// A JOB'S VM THAT SOMEBODY RENAMED TO THIS is no base and no probe.
+		if lease, err := p.leaseIn(name); err != nil || lease != "" {
+			return fmt.Errorf("%s was launched for lease %q, so it is not billet's to delete here: %w", name, lease,
+				errors.Join(errRenamedGuest, err))
+		}
 	} else if !errors.Is(err, fs.ErrNotExist) && !errors.Is(err, io.EOF) {
 		return fmt.Errorf("read %s's marker: %w", name, err)
 	}

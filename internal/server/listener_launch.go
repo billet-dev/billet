@@ -309,7 +309,7 @@ func (l *Listener) launchSettled(ctx context.Context, lease *alloc.Lease, job di
 		l.log.Error("the ledger could not say what a failed launch registered; its capacity stays held until "+
 			"this is retried",
 			"tier", l.tier, "request", job.RequestID, "lease", lease.ID, "launch_error", err, "error", askErr)
-		l.parkFailedLaunch(job, lease)
+		l.parkFailedLaunch(job, lease, errors.Is(err, dispatch.ErrWithdrawn))
 
 		return false, nil
 	}
@@ -320,7 +320,8 @@ func (l *Listener) launchSettled(ctx context.Context, lease *alloc.Lease, job di
 	// as a running job's.
 	defer l.forgetRetired(lease.ID)
 
-	if errors.Is(err, dispatch.ErrWithdrawn) {
+	withdrawn := errors.Is(err, dispatch.ErrWithdrawn)
+	if withdrawn {
 		l.log.Info("handing back the capacity of a launch withdrawn before any node took it",
 			"tier", l.tier, "request", job.RequestID, "run", job.RunID, "lease", lease.ID)
 	} else {
@@ -346,7 +347,8 @@ func (l *Listener) launchSettled(ctx context.Context, lease *alloc.Lease, job di
 	if job.JobID != "" {
 		l.recordJobIdentity(ctx, lease.ID, job, job.RunID)
 	}
-	relErr := l.alloc.ReleaseFailed(ctx, lease.ID, lease.Epoch, alloc.LaunchFailedReason)
+	why := explained{reason: alloc.LaunchFailedReason, withdrawn: withdrawn}
+	relErr := l.release(ctx, lease, alloc.PhaseFailed, why)
 	if relErr != nil {
 		l.log.Warn("could not release the lease of a job that failed to start",
 			"tier", l.tier, "lease", lease.ID, "error", relErr)
@@ -392,7 +394,7 @@ func (l *Listener) launchSettled(ctx context.Context, lease *alloc.Lease, job di
 		if _, pending := l.cleanup[job.RequestID]; !pending {
 			l.cleanup[job.RequestID] = &pendingCleanup{
 				job: job, lease: lease, outcome: alloc.PhaseFailed, releaseOnly: true,
-				failureReason: alloc.LaunchFailedReason, registeredNone: true,
+				failureReason: why.reason, withdrawn: why.withdrawn, registeredNone: true,
 			}
 		}
 	}
@@ -553,7 +555,7 @@ func renewableHere(phase alloc.Phase) bool {
 //
 // THE LEASE STAYS IN `running` MEANWHILE, which is what renews it: a runner may be
 // registered on it, and only the answer says whether its room can go.
-func (l *Listener) parkFailedLaunch(job dispatch.Job, lease *alloc.Lease) {
+func (l *Listener) parkFailedLaunch(job dispatch.Job, lease *alloc.Lease, withdrawn bool) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 
@@ -590,7 +592,7 @@ func (l *Listener) parkFailedLaunch(job dispatch.Job, lease *alloc.Lease) {
 	}
 	entry.lease = lease
 	entry.launchUnsettled, entry.releaseOnly, entry.retireOnly = true, false, false
-	entry.outcome, entry.failureReason = alloc.PhaseFailed, alloc.LaunchFailedReason
+	entry.outcome, entry.failureReason, entry.withdrawn = alloc.PhaseFailed, alloc.LaunchFailedReason, withdrawn
 
 	l.wakeCleanup()
 }
@@ -711,7 +713,7 @@ func (l *Listener) completesFailedLaunch(ctx context.Context, job dispatch.Job) 
 	defer l.mu.Unlock()
 
 	entry.launchUnsettled, entry.lease = false, lease
-	entry.outcome, entry.failureReason = alloc.PhaseDone, ""
+	entry.outcome, entry.failureReason, entry.withdrawn = alloc.PhaseDone, "", false
 
 	return false
 }

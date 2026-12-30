@@ -2227,7 +2227,17 @@ func TestSuccessfulEmptyInventoryClosesPersistedCacheSessions(t *testing.T) {
 		t.Fatalf("attach status = %d: %s", attached.Code, attached.Body.String())
 	}
 
-	if err := service.ReconcileInventory(t.Context(), nil); err != nil {
+	// ONE THAT STARTED AFTER THE INVENTORY WAS TAKEN is not in it, and its launch says so.
+	if err := service.ReconcileInventory(t.Context(), nil, func(name string) bool { return name == "billet-gone" }); err != nil {
+		t.Fatalf("ReconcileInventory: %v", err)
+	}
+	select {
+	case <-service.ClosedSessions():
+		t.Fatal("the session of compute that this process starts was closed")
+	default:
+	}
+
+	if err := service.ReconcileInventory(t.Context(), nil, func(string) bool { return false }); err != nil {
 		t.Fatalf("ReconcileInventory: %v", err)
 	}
 	// CLOSED, NOT DISCARDED: the discard belongs to the retry loop, off the path

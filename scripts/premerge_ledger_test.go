@@ -97,7 +97,7 @@ func TestThePreMergeGateTestsTheLedgerOnPostgreSQLWhenItChanged(t *testing.T) {
 			want := []string{
 				"docker" + argv("run", "-d", "--rm", "--name", name, "--label", "billet-premerge=ledger", "-e", "POSTGRES_USER=billet",
 					"-e", "POSTGRES_PASSWORD=billet", "-e", "POSTGRES_DB=billet", "-p", "127.0.0.1::5432", "postgres:18-alpine",
-					"-c", "max_locks_per_transaction=1024", "-c", "vacuum_truncate=off"),
+					"-c", "max_locks_per_transaction=1024", "-c", "vacuum_truncate=off", "-c", "max_connections=300"),
 				"docker" + argv("exec", name, "pg_isready", "-q", "-h", "127.0.0.1", "-U", "billet", "-d", "billet"),
 				"docker" + argv("port", name, "5432/tcp"),
 				"go dsn=" + dsn + " ledger=" + argv("test", "-count=1", "-timeout", "35m", "./internal/state/"),

@@ -330,6 +330,12 @@ type Instance struct {
 	// destroy live work, and treating it as running only delays a cleanup.
 	Running bool
 
+	// Paused reports compute that is not executing now and was started: its job is where it was when somebody
+	// paused it, and goes on once it is resumed (#2655). NOT COMPUTE THAT NEVER RAN, which a start that died left
+	// behind. A backend that cannot tell the two apart says Paused, since what is neither running nor paused is
+	// destroyed; one whose paused compute answers Running (docker's does) says nothing here.
+	Paused bool
+
 	// RunningObserved reports that Running is the backend's positive observation, not
 	// its could-not-tell (#1403): the instance's own answer that it executes, the
 	// kernel's word that a process of it runs, or the backend's authoritative record of a
@@ -353,6 +359,10 @@ type Instance struct {
 	// zero value is not proof.
 	Ended bool
 }
+
+// MidJob says whether a job may still be done on this compute: it executes, or it is paused and can be resumed.
+// Nothing but its job's end, or a person, ends one that is.
+func (i *Instance) MidJob() bool { return i.Running || i.Paused }
 
 // InterruptionNotice is an external warning that a provider will take compute
 // away. Receipt is opaque acknowledgement state and must never be logged.
@@ -548,6 +558,19 @@ type Provider interface {
 	// must not report it on the strength of an absence its own service is allowed
 	// to be wrong about.
 	Destroy(ctx context.Context, id string) (Teardown, error)
+}
+
+// MachineFinder is implemented by a backend whose instances have an id apart from the name they were launched under,
+// where another program can give that name to another.
+type MachineFinder interface {
+	// FindMachine reports the instance with that id, whatever its name is now, and whether there is one.
+	FindMachine(ctx context.Context, id string) (*Instance, bool, error)
+}
+
+// StartHoldingLister is implemented by a backend whose Launch waits while its List runs. It says only how long a list may
+// be given (#2762), never that anything is safe beside one.
+type StartHoldingLister interface {
+	ListHoldsStarts()
 }
 
 // Quota is a ceiling billet does not own, and cannot raise.

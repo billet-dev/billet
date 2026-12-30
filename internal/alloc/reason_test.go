@@ -387,3 +387,77 @@ func TestAPooledRunnersJobStartIsRecorded(t *testing.T) {
 			marked.Disruption, DisruptionReclaimed)
 	}
 }
+
+// A WITHDRAWN LAUNCH IS CONCLUDED AS ONE ONLY WHERE NOTHING ELSE EXPLAINS ITS ROW (#2775),
+// and an ordinary failure beside it stays failed.
+func TestAWithdrawnLaunchIsConcludedOnlyWhereNothingSaysOtherwise(t *testing.T) {
+	tiers := []config.Tier{tier("billet-4vcpu-a", 4, 8*config.GiB)}
+	a := newAllocator(t, Limits{MaxVCPU: 32, MaxMemory: 64 * config.GiB}, tiers)
+
+	concluded := func(what string, lease *Lease, want string) {
+		t.Helper()
+
+		if outcome, err := a.HistoryOutcome(t.Context(), lease.ID); err != nil || outcome != want {
+			t.Errorf("%s is concluded as %q (%v), want %q", what, outcome, err, want)
+		}
+	}
+
+	failed := launchingLease(t, a, tiers[0].Label)
+	if err := a.ReleaseFailed(t.Context(), failed.ID, failed.Epoch, LaunchFailedReason); err != nil {
+		t.Fatalf("ReleaseFailed: %v", err)
+	}
+	withdrawn := launchingLease(t, a, tiers[0].Label)
+	if err := a.ReleaseWithdrawn(t.Context(), withdrawn.ID, withdrawn.Epoch); err != nil {
+		t.Fatalf("ReleaseWithdrawn: %v", err)
+	}
+	if err := a.ReleaseWithdrawn(t.Context(), withdrawn.ID, withdrawn.Epoch); err != nil {
+		t.Fatalf("a second ReleaseWithdrawn: %v", err)
+	}
+	concluded("a launch that failed", failed, string(PhaseFailed))
+	concluded("a launch taken back", withdrawn, ConclusionWithdrawn)
+
+	started := runningLease(t, a, tiers[0].Label)
+	if err := a.ReleaseWithdrawn(t.Context(), started.ID, started.Epoch); err != nil {
+		t.Fatalf("ReleaseWithdrawn of a started job: %v", err)
+	}
+	concluded("a job the ledger saw start", started, string(PhaseFailed))
+
+	// A ROW CLOSED BEFORE ITS REASON WAS KNOWN is held to what it says itself, each fact alone.
+	for what, column := range map[string]string{
+		"a closed job heard to start": "started_at", "a closed job billet disrupted": "disruption",
+	} {
+		closed := launchingLease(t, a, tiers[0].Label)
+		if err := a.Release(t.Context(), closed.ID, closed.Epoch, PhaseFailed); err != nil {
+			t.Fatalf("Release: %v", err)
+		}
+		if err := a.db.Tx(t.Context(), func(tx *sql.Tx) error {
+			_, err := tx.ExecContext(t.Context(), `UPDATE job_history SET `+column+` = queued_at WHERE lease_id = $1`, closed.ID)
+
+			return err
+		}); err != nil {
+			t.Fatalf("record %s: %v", column, err)
+		}
+		if err := a.ReleaseWithdrawn(t.Context(), closed.ID, closed.Epoch); err != nil {
+			t.Fatalf("ReleaseWithdrawn of %s: %v", what, err)
+		}
+		concluded(what, closed, string(PhaseFailed))
+	}
+
+	explained := launchingLease(t, a, tiers[0].Label)
+	if err := a.MarkFailure(t.Context(), explained.ID, explained.Epoch, RunnerRetiredReason); err != nil {
+		t.Fatalf("MarkFailure: %v", err)
+	}
+	if err := a.ReleaseWithdrawn(t.Context(), explained.ID, explained.Epoch); err != nil {
+		t.Fatalf("ReleaseWithdrawn after another reason: %v", err)
+	}
+	concluded("a failure another reason explains", explained, string(PhaseFailed))
+}
+
+// A WITHDRAWN LAUNCH IS NOT BILLET'S FAILURE in what is counted of jobs, and an ordinary one is (#2775).
+func TestAWithdrawnLaunchIsNotCountedAsBilletsFailure(t *testing.T) {
+	for conclusion, want := range map[string]bool{string(PhaseFailed): true, ConclusionWithdrawn: false} {
+		if got := (&JobFact{Conclusion: conclusion}).Attributed(); got != want {
+			t.Errorf("a job concluded as %q is attributed to billet: %t, want %t", conclusion, got, want)
+		}
+	}
+}

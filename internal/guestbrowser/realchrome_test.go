@@ -770,6 +770,7 @@ func TestRealChromeServesCDPAndALiveView(t *testing.T) {
 		gotFrame bool
 		page     string
 		doc      uint64
+		made     uint64
 		focus    Focus
 	)
 
@@ -797,7 +798,7 @@ func TestRealChromeServesCDPAndALiveView(t *testing.T) {
 			}
 
 			if img := payload[4+n:]; len(img) > 2 && img[0] == 0xff && img[1] == 0xd8 && meta.Page != "" {
-				gotFrame, page, doc = true, meta.Page, meta.Doc
+				gotFrame, page, doc, made = true, meta.Page, meta.Doc, meta.Made
 			}
 		case kindFocus:
 			if err := json.Unmarshal(payload, &focus); err != nil {
@@ -811,16 +812,16 @@ func TestRealChromeServesCDPAndALiveView(t *testing.T) {
 	}
 
 	// THE FIELD NAMES THE DOCUMENT ITS FRAMES SHOW.
-	if focus.Page != page || focus.Doc != doc {
-		t.Errorf("the view was told the focus of page %q document %d, while its frames show %q document %d",
-			focus.Page, focus.Doc, page, doc)
+	if focus.Page != page || focus.Doc != doc || focus.Made != made || made == 0 {
+		t.Errorf("the view was told the focus of page %q document %d (made %d), while its frames show %q document %d (made %d)",
+			focus.Page, focus.Doc, focus.Made, page, doc, made)
 	}
 
 	if focus.Boxes == "" {
 		t.Error("the view was told no place for the field it was told of")
 	}
 
-	focus.Page, focus.Doc, focus.Boxes = "", 0, ""
+	focus.Page, focus.Doc, focus.Made, focus.Boxes = "", 0, 0, ""
 
 	if want := (Focus{Tag: "input", Type: "email", InputMode: "email", Autocomplete: "username"}); focus != want {
 		t.Errorf("the view was told the focus %+v, want %+v", focus, want)
