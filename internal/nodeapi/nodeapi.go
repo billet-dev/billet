@@ -2298,6 +2298,10 @@ const HeaderChannelDial = "Billet-Channel-Dial"
 // Comma-separated; absent means none.
 const HeaderDestroysRunning = "Billet-Destroys-Running"
 
+// CommandTimeout is how long a control plane waits for a command's answer unless it is told otherwise. A node that
+// waits on a launch it already began waits no longer: whoever asked has stopped waiting by then.
+const CommandTimeout = 10 * time.Minute
+
 // MaxDestroysRunning is the most destroys a node holds beside its loop, and so the
 // most HeaderDestroysRunning names: a node at it runs the next destroy in line, and
 // a plane reads no more. ONE BOUND FOR BOTH SIDES, because a destroy a node holds

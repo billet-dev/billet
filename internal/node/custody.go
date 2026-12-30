@@ -898,7 +898,7 @@ func (r *Runner) tendOne(ctx context.Context, c *custody) error {
 	// cgroup and the VMM's threads it reads go with the compute.
 	last := r.heldFinal(c)
 
-	state, err := r.provider.Destroy(ctx, inst.ID)
+	state, err := r.stop(ctx, inst)
 	if err != nil {
 		return fmt.Errorf("node: destroy %s held for lease %s: %w", c.name, c.leaseID, err)
 	}

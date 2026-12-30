@@ -120,6 +120,13 @@ type GoldenAwareCompute interface {
 		golden *nodeapi.RunnerGolden) (*nodeapi.StartReport, error)
 }
 
+// RefusingLaunches refuses a launch for good, starting nothing, and says whether it had begun already: a lease gets
+// one machine, and a repeat of its launch is answered with what the first did. Optional: compute without it is
+// never sent one twice.
+type RefusingLaunches interface {
+	RefuseLaunch(ctx context.Context, lease string) (*nodeapi.StartReport, bool, error)
+}
+
 // HandingOver keeps, for the next node process, what this one knows of the
 // jobs a handoff leaves running. Optional: compute that keeps nothing hands
 // its jobs over unmeasured, which costs a measurement and nothing else.
@@ -2782,6 +2789,24 @@ func finishedOnceBegun(kind nodeapi.CommandKind) bool {
 	}
 }
 
+// launchAnswer is res saying what a launch that ended with err did.
+//
+// CUSTODY IS CARRIED ACROSS AS A FLAG, not left in the message. The server
+// branches on it to decide whether the lease may be released, and matching
+// that out of prose is how a reworded error re-advertises capacity that a
+// container is still using.
+func launchAnswer(res nodeapi.CommandResult, err error) nodeapi.CommandResult {
+	if err == nil {
+		res.OK = true
+
+		return res
+	}
+
+	res.Error, res.Custody = err.Error(), errors.Is(err, dispatch.ErrCustody)
+
+	return res
+}
+
 // execute runs one command and describes what happened.
 //
 // negotiated is the wire version this node's registration settled on. It is
@@ -3138,6 +3163,17 @@ func execute(
 		// how to handle a launch that failed — it hands the capacity back and
 		// GitHub reassigns — and no custody is claimed, because nothing started.
 		if draining {
+			// UNLESS IT HAD ALREADY BEGUN, for "nothing started" would give back the room of a job that runs.
+			if refusing, ok := compute.(RefusingLaunches); ok && cmd.Lease != nil {
+				if start, begun, err := refusing.RefuseLaunch(ctx, cmd.Lease.ID); begun {
+					if cmd.Golden != nil && negotiated >= nodeapi.VersionRunnerGolden {
+						res.Start = start
+					}
+
+					return launchAnswer(res, err)
+				}
+			}
+
 			res.Error = "this node is draining and will not start new work"
 			// Only where the wire has the field: the plane decodes a result strictly.
 			res.Draining = negotiated >= nodeapi.VersionNodeDraining
@@ -3176,21 +3212,7 @@ func execute(
 			err = compute.Launch(ctx, cmd.Lease, cmd.Tier, job)
 		}
 
-		if err == nil {
-			res.OK = true
-
-			return res
-		}
-
-		res.Error = err.Error()
-
-		// CUSTODY IS CARRIED ACROSS AS A FLAG, not left in the message. The server
-		// branches on it to decide whether the lease may be released, and matching
-		// that out of prose is how a reworded error re-advertises capacity that a
-		// container is still using.
-		res.Custody = errors.Is(err, dispatch.ErrCustody)
-
-		return res
+		return launchAnswer(res, err)
 
 	case nodeapi.CommandDestroy:
 		var err error

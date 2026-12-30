@@ -62,7 +62,7 @@ var ErrTakeCustody = errors.New("nodeplane: this launch's lease is now the node'
 // It is NOT a statement that nothing started. A command already handed to a node
 // may be executing while this expires, so the caller is told the outcome is
 // unknown and the lease is kept — see Runner.Launch.
-const defaultCommandTimeout = 10 * time.Minute
+const defaultCommandTimeout = nodeapi.CommandTimeout
 
 // custodyClaimWindow is how long after a plane's first registration a completion's
 // destroy is held back from a process that holds a lease only by adoption and has not
