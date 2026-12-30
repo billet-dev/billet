@@ -955,6 +955,8 @@ func (r *Runner) launch(
 	// once — when this process is superseded and everything it is running becomes
 	// compute nobody else can account for.
 	r.runningLease[job.RequestID] = lease
+	// WHAT A LOOKUP OF BEFORE THE START SAYS is nothing of the machine that started (#2655).
+	r.seenLocked(lease.ID)
 	r.mu.Unlock()
 
 	r.startMonitoring(ctx, lease, inst, launchedAt)
@@ -1951,6 +1953,10 @@ func (r *Runner) recoverLeftovers(ctx context.Context) error {
 	// THE MARK BEFORE THE LIST, so the list is known to be taken after it (#1163).
 	mark := r.alloc.InventoryMark()
 
+	// WHAT THIS PROCESS LAUNCHES BESIDE THE LIST, which may show a container that was made and not started yet.
+	watch := r.watchSigns()
+	defer r.signed(watch)
+
 	instances, unproved, err := r.list(ctx)
 	if err != nil {
 		return fmt.Errorf("node: list what is already running: %w", err)
@@ -1977,6 +1983,8 @@ func (r *Runner) recoverLeftovers(ctx context.Context) error {
 	// list just proved absent, and the compute accounting below does not depend
 	// on it; a node that refused work over it stopped the host for as long as its
 	// storage cluster refused `rbd rm`.
+	r.lookAgain(&here.account)
+
 	if r.cache != nil && here.read {
 		if err := r.cache.ReconcileInventory(ctx, here.instances); err != nil {
 			r.log.Warn("could not close the cache sessions of compute that is gone; their "+
@@ -1986,12 +1994,15 @@ func (r *Runner) recoverLeftovers(ctx context.Context) error {
 
 	// A HANDOVER'S CHECKPOINTS ARE FOR WHAT THE LIST STILL SHOWS; the rest
 	// describe compute that is gone, which no adoption will read.
+	r.lookAgain(&here.account)
+
 	if here.read {
 		r.pruneCheckpoints(here.instances)
 	}
 
 	// AND SO ARE THE NETWORK RULES OF COMPUTE THE LIST NO LONGER SHOWS, while the
 	// ones it does show get a resolver again, and a workspace its DHCP.
+	r.lookAgain(&here.account)
 	r.reconcileEgress(ctx, here.instances)
 	r.keepWorkspaces(ctx, slices.Concat(instances, here.unseen))
 
@@ -2125,6 +2136,8 @@ func (r *Runner) recoverLeftovers(ctx context.Context) error {
 				a, err = take()
 				// ITS CLAIMANT ENDED (#2347): taken again once this process holds the lease on the proof.
 				if errors.Is(err, dispatch.ErrHeldElsewhere) {
+					r.toldElsewhere(leaseID)
+
 					// AN UNREAD ANSWER LEAVES IT for a later take to ask again, as one held elsewhere is.
 					if moved, claimErr := r.claimFromEndedHolder(ctx, leaseID); moved && claimErr == nil {
 						a, err = take()
@@ -2161,6 +2174,11 @@ func (r *Runner) recoverLeftovers(ctx context.Context) error {
 
 				continue
 			}
+		}
+
+		// ITS LAUNCH WAS UNDER WAY AS IT WAS LISTED, so what is listed as not running may run by now. It is that launch's.
+		if r.launchedSince(watch, leaseID) {
+			continue
 		}
 
 		// A STOPPED INSTANCE OF AN OPEN LEASE ANOTHER PROCESS OF THIS NODE HOLDS IS ITS (#2340): asked
@@ -2490,6 +2508,7 @@ func (r *Runner) Sweep(ctx context.Context) error {
 	// A HEALTHY NODE MAY NOT REGISTER AGAIN FOR THE LENGTH OF A JOB, and something that
 	// took a list's rules away has left that job open until something looks. A
 	// workspace whose DHCP stopped is served again on the same look.
+	r.lookAgain(&here.account)
 	r.reconcileEgress(ctx, here.instances)
 	r.keepWorkspaces(ctx, slices.Concat(instances, here.unseen))
 	r.reportWorkspaceEgress(ctx)
@@ -2545,11 +2564,33 @@ func (r *Runner) Sweep(ctx context.Context) error {
 
 	var orphans, failed, unaccepted int
 
-	// AND EACH JOB FOUND ONLY BY ITS NAME (#2655), which no list may ever show again. It is taken up and nothing
-	// else: what ends an orphan is a list the plane accepted.
+	// ended is each job found only by its name whose lease is over.
+	var ended []*provider.Instance
+
+	// AND EACH JOB FOUND ONLY BY ITS NAME (#2655), which no list may ever show again. It is taken up, or ended as any
+	// other orphan is where its lease is over: only once the plane accepted a report that names it.
 	for _, inst := range here.found {
 		leaseID, _ := provider.LeaseOf(inst.Name)
-		if held[leaseID] || !r.unheld(leaseID) || !open[leaseID] && !quarantined[leaseID] {
+		if _, ws := workspaces[leaseID]; ws || held[leaseID] {
+			continue
+		}
+
+		// ONE STARTED HERE TOO, as where a list shows it. RECORDED UNTIL ITS STOP IS CONFIRMED, or nothing would ask for
+		// it again.
+		if !open[leaseID] && !quarantined[leaseID] {
+			r.mu.Lock()
+			r.learntLocked(leaseID, recordHere, nil)
+			if rec := r.unlisted.records[leaseID]; rec != nil {
+				rec.ending = true
+			}
+			r.mu.Unlock()
+
+			ended = append(ended, inst)
+
+			continue
+		}
+
+		if !r.unheld(leaseID) {
 			continue
 		}
 
@@ -2559,7 +2600,7 @@ func (r *Runner) Sweep(ctx context.Context) error {
 		}
 	}
 
-	for _, inst := range instances {
+	for _, inst := range slices.Concat(instances, ended) {
 		leaseID, ours := provider.LeaseOf(inst.Name)
 		if !ours {
 			r.log.Warn("ignoring an instance whose name billet did not assign",
@@ -2570,7 +2611,8 @@ func (r *Runner) Sweep(ctx context.Context) error {
 
 		// A JOB NO LIST SHOWED THAT IS IN THIS ONE IS HELD BY NOBODY HERE (#2574), its lease open or not, for a
 		// recovery adopts only what its own list showed.
-		back := r.unheld(leaseID)
+		// ONE WHOSE LEASE IS OVER IS AN ORPHAN LIKE ANY OTHER.
+		back := r.unheld(leaseID) && (open[leaseID] || quarantined[leaseID])
 
 		if _, ws := workspaces[leaseID]; ws || open[leaseID] && !back || held[leaseID] {
 			continue
@@ -2727,6 +2769,8 @@ func (r *Runner) takeUp(ctx context.Context, leaseID string, inst *provider.Inst
 
 	// ITS CLAIMANT ENDED (#2347): taken again once this process holds the lease on the proof.
 	if errors.Is(err, dispatch.ErrHeldElsewhere) {
+		r.toldElsewhere(leaseID)
+
 		// AN UNREAD ANSWER LEAVES IT for the next sweep to ask again.
 		if moved, claimErr := r.claimFromEndedHolder(ctx, leaseID); moved && claimErr == nil {
 			a, err = take()
@@ -2740,10 +2784,13 @@ func (r *Runner) takeUp(ctx context.Context, leaseID string, inst *provider.Inst
 		return nil
 	}
 
-	// HELD HERE NOW, a failed renewal's too, so its end is custody's to say.
-	if r.holds(leaseID) {
-		r.forgetUntold(leaseID)
+	// HELD HERE NOW, a failed renewal's too, so its end is custody's to say. IN ONE HOLD: a tend may let it go to another
+	// process meanwhile, and what it records then stays.
+	r.mu.Lock()
+	if r.holdsLocked(leaseID) {
+		delete(r.unlisted.records, leaseID)
 	}
+	r.mu.Unlock()
 
 	return errors.Join(err, r.completeAdoption(ctx, a, lease, inst))
 }

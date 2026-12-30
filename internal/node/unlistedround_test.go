@@ -64,7 +64,7 @@ func TestARoundAsksSeveralAtOnce(t *testing.T) {
 					fakeProvider: &fakeProvider{kind: config.ProviderDocker}, takes: time.Second,
 					hangs: map[string]bool{}, until: make(chan struct{}),
 				}
-				r := New(&orderWorld{lease: &alloc.Lease{}}, "host", &fakeJIT{setID: 7}, p, nil)
+				r := New(orderWorldOf(&alloc.Lease{}), "host", &fakeJIT{setID: 7}, p, nil)
 				r.unlisted.charged = map[string]bool{}
 
 				lose := func(prefix string, n int) (ids []string) {
@@ -406,13 +406,17 @@ func TestWhatAHostSaidOutlivesTheLease(t *testing.T) {
 		meanwhile func(r *Runner, id string)
 		want      recordState
 	}{
-		"found by name": {want: recordHere, learn: func(r *Runner, id string) { r.learntLocked(id, recordHere, nil) }},
+		"found by name": {want: recordMissing, learn: func(r *Runner, id string) { r.learntLocked(id, recordHere, nil) }},
+		"another process holds it, and then no answer": {learn: func(r *Runner, id string) {
+			r.leaveToHolderLocked(id)
+			r.learntLocked(id, recordMissing, errListBroke)
+		}},
 		"it may run, found, and then no answer": {want: recordMissing, learn: func(r *Runner, id string) {
 			r.learntLocked(id, recordMissing, errJailGone)
 			r.learntLocked(id, recordHere, nil)
 			r.learntLocked(id, recordMissing, errListBroke)
 		}},
-		"it may run, a list shows it, and then no answer": {learn: func(r *Runner, id string) {
+		"a list shows it, and then no answer": {want: recordMissing, learn: func(r *Runner, id string) {
 			r.learntLocked(id, recordMissing, errJailGone)
 			r.seenLocked(id)
 			r.learntLocked(id, recordMissing, errListBroke)
@@ -439,10 +443,14 @@ func TestWhatAHostSaidOutlivesTheLease(t *testing.T) {
 
 			// BEFORE THE SWEEP, which asks again and says it anew.
 			locked(func(r *Runner, id string) {
-				if rec := r.unlisted.records[id]; tc.want == recordMissing && !errors.Is(rec.why, provider.ErrMayRun) {
+				if rec := r.unlisted.records[id]; tc.want == recordMissing && rec.state == recordMissing &&
+					!errors.Is(rec.why, provider.ErrMayRun) {
 					t.Errorf("its record says %v, want that it may still run", rec.why)
 				}
 			})
+
+			// ITS HOST IS ASKED FOR IT, and gives no answer.
+			p.say(provider.InstanceName(id), errListBroke)
 
 			if tc.named {
 				p.passed = map[string]error{provider.InstanceName(id): errJailGone}
@@ -520,7 +528,7 @@ func adoptStale(r *Runner, lease *alloc.Lease) {
 func TestACloudsStopIsNotKept(t *testing.T) {
 	t.Parallel()
 
-	r := New(&orderWorld{lease: &alloc.Lease{}}, "host", &fakeJIT{setID: 7}, &fakeProvider{kind: config.ProviderEC2}, nil)
+	r := New(orderWorldOf(&alloc.Lease{}), "host", &fakeJIT{setID: 7}, &fakeProvider{kind: config.ProviderEC2}, nil)
 
 	if _, err := r.stop(t.Context(), stillHere(provider.InstanceName(strings.Repeat("a", 32)))); err != nil {
 		t.Fatalf("stop: %v", err)
@@ -587,7 +595,7 @@ func TestARoundTakesAPlaceAsItIsLeft(t *testing.T) {
 					fakeProvider: &fakeProvider{kind: tc.kind}, takes: 9 * time.Second,
 					hangs: map[string]bool{}, until: make(chan struct{}),
 				}
-				r := New(&orderWorld{lease: &alloc.Lease{}}, "host", &fakeJIT{setID: 7}, p, nil)
+				r := New(orderWorldOf(&alloc.Lease{}), "host", &fakeJIT{setID: 7}, p, nil)
 
 				var old, ids []string
 				for i := range maxRoundOut {

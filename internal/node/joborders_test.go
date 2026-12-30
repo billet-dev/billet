@@ -7,6 +7,7 @@ import (
 	"log/slog"
 	"maps"
 	"math/rand/v2"
+	"runtime"
 	"slices"
 	"strings"
 	"sync"
@@ -22,16 +23,45 @@ import (
 	"github.com/billet-dev/billet/internal/workspace"
 )
 
-// orderWorld is one job, its host and its ledger, where every answer the node asks for waits until the order under
+// orderWorld is a host, its ledger and one job or two, where every answer the node asks for waits until the order under
 // test lets it be taken, and then until it lets it be returned.
 type orderWorld struct {
 	provider.Provider
 	LeaseStore
 
+	jobs []*orderJob
+
 	mu sync.Mutex
-	// open says the calls wait; until then each is answered at once.
+	// gated says the calls wait; until then each is answered at once.
 	gated   bool
 	waiting []*orderGate
+	// working is how many operations are under way: an answer that comes when none is was given to nobody.
+	working int
+}
+
+// orderWorldOf is a world of a job for each lease.
+func orderWorldOf(leases ...*alloc.Lease) *orderWorld {
+	w := &orderWorld{}
+
+	for i, lease := range leases {
+		of := ""
+		if i > 0 {
+			of = "the other's "
+		}
+
+		w.jobs = append(w.jobs, &orderJob{world: w, of: of, lease: lease})
+	}
+
+	return w
+}
+
+// orderJob is one job, and what its host and its ledger say of it.
+type orderJob struct {
+	world *orderWorld
+	// of is whose a step is, for a world of two.
+	of string
+
+	mu sync.Mutex
 
 	lease   *alloc.Lease
 	running bool
@@ -40,11 +70,14 @@ type orderWorld struct {
 	shown, found bool
 	closed       bool
 
-	// looks numbers the looks at the host, and known is the newest whose answer the node was given.
-	looks, known int
+	// order numbers the questions asked and the signs given, and signed is the newest sign's: that the machine is here,
+	// or may be.
+	order, signed int
+	// custodyAsked is the newest of custody's own questions.
+	custodyAsked int
 	// round is how many lists were begun.
 	round int
-	// mayRun is what that look says: anything but "it is not there".
+	// mayRun is that no "not there" which counts was given to the node since the newest sign, in this round.
 	mayRun bool
 	// listFails says the next list does.
 	listFails bool
@@ -75,14 +108,13 @@ type orderWorld struct {
 	releaseFails, stopFails bool
 	// finding is how many lookups are out.
 	finding int
-	// working is how many operations are under way: an answer that comes when none is was given to nobody.
-	working int
 	// asked says a destroy of the job was begun, which is what lets its machine be ended while it runs.
 	asked bool
-	// failed is how many sweeps and tends answered an error.
-	failed int
 	// given is what the node was told since the last step, as the table of moves names it (testdata/jobstates.md).
 	given []string
+	// launched and pending are the case's, and state is what the node last knew of it.
+	launched, pending bool
+	state             string
 	// unnamed says no list names a machine it cannot show any more.
 	unnamed bool
 	// broken is each rule this order broke.
@@ -90,7 +122,7 @@ type orderWorld struct {
 }
 
 // movedLocked judges a move by the table, on what the node was told since the last, in that order.
-func (w *orderWorld) movedLocked(t *testing.T, was, state string) {
+func (w *orderJob) movedLocked(t *testing.T, was, state string) {
 	t.Helper()
 
 	if !jobMoves(t).allow(was, state, w.given) {
@@ -100,14 +132,14 @@ func (w *orderWorld) movedLocked(t *testing.T, was, state string) {
 	w.given = nil
 }
 
-func (w *orderWorld) tell(what string) {
+func (w *orderJob) tell(what string) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
 
 	w.tellLocked(what)
 }
 
-func (w *orderWorld) tellLocked(what string) {
+func (w *orderJob) tellLocked(what string) {
 	w.given = append(w.given, what)
 }
 
@@ -120,7 +152,7 @@ type orderGate struct {
 type orderOp struct{}
 
 // wait holds ctx's operation at what until the order lets it on.
-func (w *orderWorld) wait(ctx context.Context, what string) {
+func (w *orderWorld) wait(ctx context.Context, of, what string) {
 	w.mu.Lock()
 	if !w.gated {
 		w.mu.Unlock()
@@ -128,46 +160,80 @@ func (w *orderWorld) wait(ctx context.Context, what string) {
 		return
 	}
 
-	g := &orderGate{key: fmt.Sprint(ctx.Value(orderOp{}), " ", what), pass: make(chan struct{})}
+	g := &orderGate{key: fmt.Sprint(of, ctx.Value(orderOp{}), " ", what), pass: make(chan struct{})}
 	w.waiting = append(w.waiting, g)
 	w.mu.Unlock()
 
 	<-g.pass
 }
 
-// look is what the host says of the job now, whose number learnt is told once the node has it.
-func (w *orderWorld) look(byName bool) (inst *provider.Instance, n int, err error) {
+func (w *orderJob) wait(ctx context.Context, what string) { w.world.wait(ctx, w.of, what) }
+
+// heeded says whether somebody waits for an answer.
+func (w *orderWorld) heeded() bool {
 	w.mu.Lock()
 	defer w.mu.Unlock()
 
-	w.looks++
+	return w.working > 0 || !w.gated
+}
+
+// add counts an operation begun, or ended.
+func (w *orderWorld) add(n int) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+
+	w.working += n
+}
+
+func (w *orderWorld) gate(on bool) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+
+	w.gated = on
+}
+
+// of is the job a lease or a machine's name is.
+func (w *orderWorld) of(id string) *orderJob {
+	for _, j := range w.jobs {
+		if len(w.jobs) == 1 || id == j.lease.ID || id == provider.InstanceName(j.lease.ID) {
+			return j
+		}
+	}
+
+	panic("no job of " + id)
+}
+
+// look is what the host says of the job now.
+func (w *orderJob) look(byName bool) (*provider.Instance, error) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
 
 	if byName && (w.mute || w.silent || w.down) {
 		w.mute = false
 		w.unanswered++
 
-		return nil, w.looks, errNoAnswer
+		return nil, errNoAnswer
 	}
 
 	if !byName && (w.listFails || w.down) {
 		w.listFails = false
 
-		return nil, w.looks, errListBroke
+		return nil, errListBroke
 	}
 
 	if !w.running {
-		return nil, w.looks, nil
+		return nil, nil
 	}
 
 	if w.shown || byName && w.found {
-		return w.instanceLocked(), w.looks, nil
+		return w.instanceLocked(), nil
 	}
 
-	return nil, w.looks, errJailGone
+	return nil, errJailGone
 }
 
 // instanceLocked is the job's machine.
-func (w *orderWorld) instanceLocked() *provider.Instance {
+func (w *orderJob) instanceLocked() *provider.Instance {
 	name := provider.InstanceName(w.lease.ID)
 
 	return &provider.Instance{ID: name, Name: name, Running: true}
@@ -180,56 +246,42 @@ var errNoAnswer = fmt.Errorf("the backend is slow: %w", errUnlistedNoAnswer)
 var errListBroke = errors.New("the backend broke")
 
 // begunRound is what no look before it says anything about: each round proves again what it takes for gone.
-func (w *orderWorld) begunRound() {
+func (w *orderJob) begunRound() {
 	w.mu.Lock()
 	defer w.mu.Unlock()
 
 	w.round++
-	w.known, w.mayRun = w.looks, true
+	w.mayRun = true
 	w.tellLocked("a new round")
 }
 
-func (w *orderWorld) learnt(n int, mayRun bool) {
-	w.mu.Lock()
-	defer w.mu.Unlock()
-
-	if n > w.known {
-		w.known, w.mayRun = n, mayRun
-	}
+// signLocked is the node given a sign that the machine is here, or may be, HOWEVER LATE: from here only a question asked
+// later can say that it is not there. said is that no list showed it, which would leave one whose lease is over to the
+// sweep, or to the next process.
+func (w *orderJob) signLocked(said bool) {
+	w.order++
+	w.signed, w.mayRun, w.said = w.order, true, said
+	w.firstGone = time.Time{}
 }
 
-// heard is what the host answered, given to the node: that the machine may still run stands until it is shown or said
-// gone, and no answer changes nothing.
-func (w *orderWorld) heard(shown bool, err error) {
-	w.mu.Lock()
-	defer w.mu.Unlock()
-
-	if err == nil || errors.Is(err, provider.ErrMayRun) {
-		w.said = err != nil || shown
-	}
-}
-
-// custodyHeard is what a lookup asked at asked answered custody.
-func (w *orderWorld) custodyHeard(gone bool, asked time.Time) {
-	w.mu.Lock()
-	defer w.mu.Unlock()
-
-	if !gone {
+// custodyHeard is what a lookup that is no sign answered custody, asked at asked, and whether it counts. NO ANSWER
+// BREAKS THE RUN of those that say it is not there.
+func (w *orderJob) custodyHeardLocked(gone, counts bool, asked time.Time) {
+	switch {
+	case !gone:
 		w.firstGone = time.Time{}
+	case counts:
+		if w.firstGone.IsZero() {
+			w.firstGone = time.Now()
+		}
 
-		return
+		w.goneAsked = asked
 	}
-
-	if w.firstGone.IsZero() {
-		w.firstGone = time.Now()
-	}
-
-	w.goneAsked = asked
 }
 
-// judge records a rule broken where the job runs and the node's newest look did not say it is gone. A job that
-// started after that look is one no node could know of.
-func (w *orderWorld) judge(rule string) {
+// judge records a rule broken where the job runs and the node was not told that it is not there, in an answer that
+// counts. A job that started after that answer's look, with no sign since, is one no node could know of.
+func (w *orderJob) judge(rule string) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
 
@@ -239,35 +291,25 @@ func (w *orderWorld) judge(rule string) {
 }
 
 // judgeStart is judge, and that a failed launch's machine is not believed never to start before its time is up.
-func (w *orderWorld) judgeStart(rule string) {
+func (w *orderJob) judgeStart(rule string) {
 	w.judge(rule)
 
 	w.mu.Lock()
 	defer w.mu.Unlock()
 
-	if w.waits && w.running && w.goneAsked.Sub(w.firstGone) < strayGrace {
+	if w.waits && w.running && !w.closed && (w.firstGone.IsZero() || w.goneAsked.Sub(w.firstGone) < strayGrace) {
 		w.breaksLocked(rule + ", on a question asked before its time was up")
 	}
 }
 
-// ran counts what a pass answered, which is not judged: one that failed learnt less, and what it did is.
-func (w *orderWorld) ran(err error) {
-	w.mu.Lock()
-	defer w.mu.Unlock()
-
-	if err != nil {
-		w.failed++
-	}
-}
-
-func (w *orderWorld) breaks(rule string) {
+func (w *orderJob) breaks(rule string) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
 
 	w.breaksLocked(rule)
 }
 
-func (w *orderWorld) breaksLocked(rule string) {
+func (w *orderJob) breaksLocked(rule string) {
 	if !slices.Contains(w.broken, rule) {
 		w.broken = append(w.broken, rule)
 	}
@@ -277,93 +319,227 @@ func (w *orderWorld) Kind() config.ProviderKind         { return config.Provider
 func (w *orderWorld) Accepts(provider.TrustClass) error { return nil }
 
 func (w *orderWorld) List(ctx context.Context) ([]*provider.Instance, error) {
-	w.begunRound()
-	w.wait(ctx, "list")
-	inst, n, err := w.look(false)
-	w.wait(ctx, "list answered")
-
-	if ctx.Err() != nil {
-		return nil, ctx.Err()
+	for _, j := range w.jobs {
+		j.begunRound()
 	}
 
-	if errors.Is(err, errListBroke) {
-		return nil, err
+	w.wait(ctx, "", "list")
+
+	// ONE LOOK AT ALL OF THEM, whatever happens before it is answered.
+	seen := make([]listLook, len(w.jobs))
+	for i, j := range w.jobs {
+		seen[i].inst, seen[i].err = j.look(false)
 	}
 
+	// AN ANSWER COMES HOWEVER LATE, and what it shows is a sign.
+	w.wait(ctx, "", "list answered")
+
+	heeded := w.heeded()
+
+	for _, l := range seen {
+		if errors.Is(l.err, errListBroke) {
+			return nil, l.err
+		}
+	}
+
+	var instances []*provider.Instance
+
+	unproved := make(map[string]error)
+
+	for i, j := range w.jobs {
+		inst, why := j.listed(seen[i], heeded)
+		if inst != nil {
+			instances = append(instances, inst)
+		}
+
+		if why != nil {
+			unproved[provider.InstanceName(j.lease.ID)] = why
+		}
+	}
+
+	if len(unproved) > 0 {
+		return instances, &provider.UnprovedError{Why: unproved}
+	}
+
+	return instances, nil
+}
+
+// listLook is what a list saw of one job.
+type listLook struct {
+	inst *provider.Instance
+	err  error
+}
+
+// listed is what a list that saw l tells the node of the job, and why it could not prove it ended. ONE NOBODY WAITS FOR
+// ANY MORE leaves the job to no sweep.
+func (w *orderJob) listed(l listLook, heeded bool) (*provider.Instance, error) {
 	w.mu.Lock()
-	named := w.ends && !w.unnamed
-	w.left = inst == nil
-	w.mu.Unlock()
+	defer w.mu.Unlock()
 
-	if named && errors.Is(err, errJailGone) {
-		w.learnt(n, true)
-		w.heard(false, err)
-		w.tell("may run")
+	w.left = l.inst == nil
 
-		return nil, &provider.UnprovedError{Why: map[string]error{provider.InstanceName(w.lease.ID): err}}
+	if w.ends && !w.unnamed && errors.Is(l.err, errJailGone) {
+		w.signLocked(true)
+		w.tellLocked("may run")
+
+		return nil, l.err
 	}
 
 	// A LIST THAT LEAVES IT OUT SAYS NOTHING OF IT, so only one that has it is learnt from.
-	if inst == nil || errors.Is(err, errJailGone) {
+	if l.inst == nil {
 		return nil, nil
 	}
 
-	w.learnt(n, true)
-	w.heard(false, nil)
-	w.tell("shown by a list")
+	w.signLocked(!heeded)
+	w.tellLocked("shown by a list")
 
-	return []*provider.Instance{inst}, nil
+	return l.inst, nil
 }
 
-func (w *orderWorld) Find(ctx context.Context, _ string) (*provider.Instance, bool, error) {
+func (w *orderWorld) Find(ctx context.Context, name string) (*provider.Instance, bool, error) {
+	return w.of(name).find(ctx)
+}
+
+func (w *orderWorld) Destroy(_ context.Context, id string) (provider.Teardown, error) {
+	return w.of(id).destroy()
+}
+
+func (w *orderWorld) Lease(ctx context.Context, id string) (*alloc.Lease, error) {
+	return w.of(id).read(ctx)
+}
+
+func (w *orderWorld) LaunchedLeaseIDs(ctx context.Context, _ string) (map[string]bool, error) {
+	w.wait(ctx, "", "charges")
+
+	charged := make(map[string]bool)
+
+	for _, j := range w.jobs {
+		if j.charged() {
+			charged[j.lease.ID] = true
+		}
+	}
+
+	return charged, nil
+}
+
+func (w *orderWorld) QuarantinedLeaseIDs(ctx context.Context, _ string) (map[string]bool, error) {
+	quarantined := make(map[string]bool)
+
+	if !slices.ContainsFunc(w.jobs, func(j *orderJob) bool { return j.losable }) {
+		return quarantined, nil
+	}
+
+	w.wait(ctx, "", "quarantined")
+
+	for _, j := range w.jobs {
+		if j.quarantined() {
+			quarantined[j.lease.ID] = true
+		}
+	}
+
+	return quarantined, nil
+}
+
+func (w *orderWorld) Reconcile(_ context.Context, _ string, running []string, _ time.Time) (int, error) {
+	for _, j := range w.jobs {
+		j.reported(running)
+	}
+
+	return 0, nil
+}
+
+func (w *orderWorld) Release(_ context.Context, id string, _ int64, _ alloc.Phase) error {
+	return w.of(id).release()
+}
+
+func (w *orderWorld) Heartbeat(_ context.Context, id string, _ int64) error {
+	return w.of(id).heartbeat()
+}
+
+func (w *orderWorld) OpenWorkspaceComputeIDs(context.Context, string) (map[string]workspace.Kind, error) {
+	return map[string]workspace.Kind{}, nil
+}
+
+func (w *orderWorld) Advance(context.Context, string, int64, alloc.Phase) error { return nil }
+
+func (w *orderWorld) MarkFailure(context.Context, string, int64, string) error { return nil }
+
+func (w *orderWorld) InventoryMark() time.Time { return time.Time{} }
+
+func (w *orderWorld) LeaseTTL() time.Duration { return time.Hour }
+
+func (w *orderJob) find(ctx context.Context) (*provider.Instance, bool, error) {
+	custodys := askedByCustody()
+
 	w.mu.Lock()
-	round, asked := w.round, time.Now()
+	w.order++
+	round, asked, at := w.round, w.order, time.Now()
 	w.finding++
+	if custodys {
+		w.custodyAsked = asked
+	}
 	w.mu.Unlock()
 
 	w.wait(ctx, "find")
-	inst, n, err := w.look(true)
+	inst, err := w.look(true)
 	w.wait(ctx, "find answered")
 
+	heeded := w.world.heeded()
+
 	w.mu.Lock()
+	defer w.mu.Unlock()
+
 	w.finding--
-	inRound := ctx.Err() == nil && round == w.round
-	// AN ANSWER OLDER THAN WHAT THE NODE WAS TOLD SINCE comes too late as well.
-	inRound = inRound && n > w.known
-	current := inRound && (w.working > 0 || !w.gated)
-	w.mu.Unlock()
-
-	// ONE THAT CAME TOO LATE IS NO ANSWER, whatever it says, nor is one asked for before this round, or with nobody left.
-	if current {
-		w.learnt(n, inst != nil || err != nil)
-		w.heard(inst != nil, err)
-	}
-
-	op := fmt.Sprint(ctx.Value(orderOp{}))
-	if ctx.Err() == nil && (strings.HasSuffix(op, "tend") || strings.HasSuffix(op, "destroy")) {
-		w.custodyHeard(inst == nil && err == nil, asked)
-	}
 
 	switch gone := inst == nil && err == nil; {
-	case gone && current:
-		w.tell("not there")
-	case gone:
-		w.tell("not there, too late")
-	case !inRound:
-		w.tell("any other answer, too late")
 	case inst != nil:
-		w.tell("found by name")
+		w.signLocked(true)
+		w.tellLocked("found by name")
 	case errors.Is(err, provider.ErrMayRun):
-		w.tell("may run")
+		w.signLocked(true)
+		w.tellLocked("may run")
 	default:
-		w.tell("no answer")
+		// "NOT THERE" COUNTS ONLY WHERE IT WAS ASKED AFTER THE LAST SIGN, and in time.
+		counts := gone && ctx.Err() == nil && asked > w.signed
+
+		if custodys {
+			w.custodyHeardLocked(gone && ctx.Err() == nil, counts, at)
+		}
+
+		switch {
+		case !gone:
+			w.tellLocked("no answer")
+		// CUSTODY'S IS OF NO ROUND.
+		case counts && (custodys || round == w.round && heeded):
+			w.mayRun, w.said = false, false
+			w.tellLocked("not there")
+		default:
+			w.tellLocked("not there, too late")
+		}
 	}
 
 	return inst, inst != nil, err
 }
 
-// Destroy ends the job's machine, which no other is ever named for.
-func (w *orderWorld) Destroy(context.Context, string) (provider.Teardown, error) {
+// askedByCustody says whether a lookup is custody's own (findHeld), whose answers alone its five minutes count.
+func askedByCustody() bool {
+	pcs := make([]uintptr, 16)
+	frames := runtime.CallersFrames(pcs[:runtime.Callers(1, pcs)])
+
+	for {
+		f, more := frames.Next()
+		if strings.Contains(f.Function, "findHeld") {
+			return true
+		}
+
+		if !more {
+			return false
+		}
+	}
+}
+
+// destroy ends the job's machine, which no other is ever named for.
+func (w *orderJob) destroy() (provider.Teardown, error) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
 
@@ -379,15 +555,13 @@ func (w *orderWorld) Destroy(context.Context, string) (provider.Teardown, error)
 		return provider.TeardownRequested, errListBroke
 	}
 
-	w.running = false
-	w.looks++
-	w.known, w.mayRun = w.looks, false
+	w.running, w.mayRun = false, false
 	w.tellLocked("stop confirmed")
 
 	return provider.TeardownStopped, nil
 }
 
-func (w *orderWorld) Lease(ctx context.Context, id string) (*alloc.Lease, error) {
+func (w *orderJob) read(ctx context.Context) (*alloc.Lease, error) {
 	w.wait(ctx, "lease")
 
 	w.mu.Lock()
@@ -409,16 +583,15 @@ func (w *orderWorld) Lease(ctx context.Context, id string) (*alloc.Lease, error)
 		w.tell("taken up")
 	}
 
-	if closed || id != lease.ID {
+	if closed {
 		return nil, alloc.ErrLeaseNotFound
 	}
 
 	return &lease, nil
 }
 
-func (w *orderWorld) LaunchedLeaseIDs(ctx context.Context, _ string) (map[string]bool, error) {
-	w.wait(ctx, "charges")
-
+// charged says whether the ledger charges it to this node.
+func (w *orderJob) charged() bool {
 	w.mu.Lock()
 	defer w.mu.Unlock()
 
@@ -428,14 +601,18 @@ func (w *orderWorld) LaunchedLeaseIDs(ctx context.Context, _ string) (map[string
 		w.tellLocked("charged here and not listed")
 	}
 
-	if w.closed || w.lost {
-		return map[string]bool{}, nil
-	}
-
-	return map[string]bool{w.lease.ID: true}, nil
+	return !w.closed && !w.lost
 }
 
-func (w *orderWorld) Reconcile(_ context.Context, _ string, running []string, _ time.Time) (int, error) {
+func (w *orderJob) quarantined() bool {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+
+	return !w.closed && w.lost
+}
+
+// reported is a list of running given to the control plane.
+func (w *orderJob) reported(running []string) {
 	w.mu.Lock()
 	closed := w.closed
 	w.mu.Unlock()
@@ -445,10 +622,13 @@ func (w *orderWorld) Reconcile(_ context.Context, _ string, running []string, _ 
 		w.judge("a list was reported without it")
 	}
 
-	return 0, nil
+	// TOLD TWICE, it is one machine or two to whoever reads it.
+	if n := len(slices.DeleteFunc(slices.Clone(running), func(id string) bool { return id != w.lease.ID })); n > 1 {
+		w.breaks("a list was reported with it twice")
+	}
 }
 
-func (w *orderWorld) Release(context.Context, string, int64, alloc.Phase) error {
+func (w *orderJob) release() error {
 	w.judgeStart("its lease was released")
 
 	w.mu.Lock()
@@ -460,41 +640,24 @@ func (w *orderWorld) Release(context.Context, string, int64, alloc.Phase) error 
 		return errListBroke
 	}
 
+	// ITS MACHINE MAY STILL LAND, though it is not here yet, so nothing but this look can tell that it was too soon.
+	if w.waits && !w.started && (w.firstGone.IsZero() || w.goneAsked.Sub(w.firstGone) < strayGrace) {
+		w.breaksLocked("a failed launch's lease was released before its time was up")
+	}
+
 	w.closed = true
 
 	return nil
 }
 
-func (w *orderWorld) QuarantinedLeaseIDs(ctx context.Context, _ string) (map[string]bool, error) {
-	if !w.losable {
-		return map[string]bool{}, nil
-	}
-
-	w.wait(ctx, "quarantined")
-
-	w.mu.Lock()
-	defer w.mu.Unlock()
-
-	if w.closed || !w.lost {
-		return map[string]bool{}, nil
-	}
-
-	return map[string]bool{w.lease.ID: true}, nil
-}
-
-func (w *orderWorld) OpenWorkspaceComputeIDs(context.Context, string) (map[string]workspace.Kind, error) {
-	return map[string]workspace.Kind{}, nil
-}
-
-func (w *orderWorld) Heartbeat(context.Context, string, int64) error {
+func (w *orderJob) heartbeat() error {
 	w.mu.Lock()
 	defer w.mu.Unlock()
 
 	// THAT ANOTHER PROCESS HOLDS IT SAYS IT MAY RUN, whatever a look said before.
 	if w.elsewhere {
 		w.tellLocked("another process holds it")
-		w.looks++
-		w.known, w.mayRun = w.looks, true
+		w.signLocked(w.said)
 
 		return dispatch.ErrHeldElsewhere
 	}
@@ -507,14 +670,6 @@ func (w *orderWorld) Heartbeat(context.Context, string, int64) error {
 
 	return nil
 }
-
-func (w *orderWorld) Advance(context.Context, string, int64, alloc.Phase) error { return nil }
-
-func (w *orderWorld) MarkFailure(context.Context, string, int64, string) error { return nil }
-
-func (w *orderWorld) InventoryMark() time.Time { return time.Time{} }
-
-func (w *orderWorld) LeaseTTL() time.Duration { return time.Hour }
 
 // orderCase is what runs beside what, and what happens to the job meanwhile.
 type orderCase struct {
@@ -531,27 +686,55 @@ type orderCase struct {
 	launched bool
 	// pending says this process holds a launch of it that failed, whose create may still land.
 	pending bool
+	// byChance says there are too many orders to take each, so many are taken by chance.
+	byChance bool
+	// other is a second job of the host's: how it is before the node's recovery, and after. What happens to it is among
+	// events, as "the other's: " and the event, and "destroy the other" is an operation.
+	other *orderOther
 }
 
+type orderOther struct {
+	begins            string
+	launched, pending bool
+}
+
+const ofTheOther = "the other's: "
+
+// event is something that happens to a job, or to the host of both.
 func (w *orderWorld) event(name string) {
-	if name == "almost five minutes pass" {
-		time.Sleep(strayGrace - time.Second)
-
-		return
-	}
-
-	if name == "time passes" {
-		// EACH QUESTION OUT HAS HAD ITS TIME.
-		w.mu.Lock()
-		if w.finding > 0 {
-			w.tellLocked("no answer")
+	switch name {
+	case "its host stops answering", "its next list fails", "its lookups give no answer":
+		for _, j := range w.jobs {
+			j.event(name)
 		}
-		w.mu.Unlock()
+	case "almost five minutes pass":
+		time.Sleep(strayGrace - time.Second)
+	case "time passes":
+		// EACH QUESTION OUT HAS HAD ITS TIME.
+		for _, j := range w.jobs {
+			j.outOfTime()
+		}
+
 		time.Sleep(unlistedAskTimeout + time.Second)
-
-		return
+	default:
+		if of, ok := strings.CutPrefix(name, ofTheOther); ok {
+			w.jobs[1].event(of)
+		} else {
+			w.jobs[0].event(name)
+		}
 	}
+}
 
+func (w *orderJob) outOfTime() {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+
+	if w.finding > 0 {
+		w.tellLocked("no answer")
+	}
+}
+
+func (w *orderJob) event(name string) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
 
@@ -601,50 +784,59 @@ func (w *orderWorld) event(name string) {
 
 // run takes one order: at each step the choice'th of what can happen next, and the first where choices has none. It
 // answers how many there were at each step, and the steps taken.
+//
+// WITH chance, each choice past those given is that one's.
 func (tc *orderCase) run(t *testing.T, choices []int, chance *rand.Rand) (counts []int, steps, broken []string) {
 	t.Helper()
 
-	id := strings.Repeat("a", 32)
-	w := &orderWorld{lease: &alloc.Lease{
-		ID: id, Node: "host", RequestID: 7, Epoch: 1, Tier: "tier", Phase: alloc.PhaseOnline,
+	leases := []*alloc.Lease{{
+		ID: strings.Repeat("a", 32), Node: "host", RequestID: 7, Epoch: 1, Tier: "tier", Phase: alloc.PhaseOnline,
 	}}
-	w.losable = slices.Contains(tc.events, "its lease is lost")
-	w.ends = slices.Contains(tc.events, "its lease is over") || slices.Contains(tc.events, "it runs with its files gone")
+	begins, launched, pending := []string{tc.begins}, []bool{tc.launched}, []bool{tc.pending}
+
+	if tc.other != nil {
+		leases = append(leases, &alloc.Lease{
+			ID: strings.Repeat("b", 32), Node: "host", RequestID: 8, Epoch: 1, Tier: "tier", Phase: alloc.PhaseOnline,
+		})
+		begins, launched = append(begins, tc.other.begins), append(launched, tc.other.launched)
+		pending = append(pending, tc.other.pending)
+	}
+
+	w := orderWorldOf(leases...)
+	for i, j := range w.jobs {
+		of := ""
+		if i > 0 {
+			of = ofTheOther
+		}
+
+		j.losable = slices.Contains(tc.events, of+"its lease is lost")
+		j.ends = slices.Contains(tc.events, of+"its lease is over") || slices.Contains(tc.events, of+"it runs with its files gone")
+		j.launched, j.pending = launched[i], pending[i]
+	}
+
 	r := New(w, "host", &fakeJIT{setID: 7}, w, slog.New(slog.DiscardHandler))
 	ctx := t.Context()
 
-	if tc.begins != "" {
-		w.event(tc.begins)
+	for i, j := range w.jobs {
+		if begins[i] != "" {
+			j.event(begins[i])
+		}
 	}
 
 	if err := r.Recover(ctx); err != nil {
 		t.Fatalf("Recover: %v", err)
 	}
 
-	if tc.launched {
-		w.event("it starts")
-
-		w.mu.Lock()
-		inst := w.instanceLocked()
-		w.mayRun = true
-		w.mu.Unlock()
-
-		r.mu.Lock()
-		r.running[w.lease.RequestID] = inst
-		r.runningLease[w.lease.RequestID] = w.lease
-		r.mu.Unlock()
+	for _, j := range w.jobs {
+		j.given = nil
+		j.begin(r)
 	}
 
-	if tc.pending {
-		// ITS LAUNCH FAILED, so its machine is to be ended whenever it lands.
-		w.asked, w.waits = true, true
-		// AFTER THE NODE HAD RECOVERED, whose list was of before the job.
-		r.forgetUntold(id)
-		r.hold(w.lease, provider.InstanceName(id), w.lease.RequestID)
-	}
+	w.gate(true)
 
-	w.gated = true
-	state := stateOf(r, id)
+	for _, j := range w.jobs {
+		j.state = stateOf(r, j.lease.ID)
+	}
 
 	ops, events, begun := slices.Clone(tc.ops), slices.Clone(tc.events), 0
 
@@ -665,51 +857,39 @@ func (tc *orderCase) run(t *testing.T, choices []int, chance *rand.Rand) (counts
 			parent = first
 		}
 
+		job := w.jobs[0]
+		if op == "destroy the other" {
+			job, op = w.jobs[1], "destroy"
+		}
+
 		if op == "destroy" {
-			w.mu.Lock()
-			w.asked = true
-			w.tellLocked("a destroy is asked")
-			w.mu.Unlock()
+			job.mu.Lock()
+			job.asked = true
+			job.tellLocked("a destroy is asked")
+			job.mu.Unlock()
 		}
 
 		ctx := context.WithValue(parent, orderOp{}, fmt.Sprintf("%d:%s", begun, op))
 
-		w.mu.Lock()
-		w.working++
-		w.mu.Unlock()
+		w.add(1)
 
+		// WHAT A PASS ANSWERS IS NOT JUDGED: one that failed learnt less, and what it did is.
 		wg.Go(func() {
-			defer func() {
-				w.mu.Lock()
-				w.working--
-				w.mu.Unlock()
-			}()
+			defer w.add(-1)
 
 			switch op {
 			case "sweep":
-				w.ran(r.Sweep(ctx))
+				r.Sweep(ctx) //nolint:errcheck // what it did is judged, not what it answers
 			case "recover":
-				w.ran(r.Recover(ctx))
+				r.Recover(ctx) //nolint:errcheck // what it did is judged, not what it answers
 			case "tend":
-				// ONE BEGUN ONCE A HELD JOB IS OVER ENDS ITS HOLD, whatever is asked beside it.
-				w.mu.Lock()
-				over, unanswered := !w.running && !tc.pending && !w.releaseFails, w.unanswered
-				w.mu.Unlock()
-				over = over && r.HoldsInCustodyForTest(w.lease.ID)
-
-				w.ran(r.Tend(ctx))
-
-				w.mu.Lock()
-				over = over && w.unanswered == unanswered
-				w.mu.Unlock()
-
-				if over && r.HoldsInCustodyForTest(w.lease.ID) {
-					w.breaks("a job that ended was kept")
-				}
+				w.tend(ctx, r)
 			case "destroy":
-				if err := r.Destroy(ctx, w.lease.RequestID); err == nil {
-					w.judgeStart("a destroy was answered done")
+				if err := r.Destroy(ctx, job.lease.RequestID); err == nil {
+					job.judgeStart("a destroy was answered done")
 				}
+			default:
+				panic("no operation " + op)
 			}
 		})
 	}
@@ -717,16 +897,8 @@ func (tc *orderCase) run(t *testing.T, choices []int, chance *rand.Rand) (counts
 	for {
 		synctest.Wait()
 
-		if !r.Holding() {
-			w.judgeStart("a drain ended")
-		}
-
-		was := state
-		state = stateOf(r, id)
-
-		w.mu.Lock()
-		w.movedLocked(t, was, state)
-		w.mu.Unlock()
+		w.judgeHolding(r, "")
+		w.moved(t, r)
 
 		w.mu.Lock()
 		slices.SortStableFunc(w.waiting, func(a, b *orderGate) int { return strings.Compare(a.key, b.key) })
@@ -752,7 +924,7 @@ func (tc *orderCase) run(t *testing.T, choices []int, chance *rand.Rand) (counts
 
 		var ready []string
 		for _, op := range ops {
-			if (free || op == "sweep" || op == "recover") && (alone || op != "destroy") && !slices.Contains(ready, op) {
+			if (free || op == "sweep" || op == "recover") && (alone || !strings.HasPrefix(op, "destroy")) && !slices.Contains(ready, op) {
 				ready = append(ready, op)
 			}
 
@@ -800,7 +972,9 @@ func (tc *orderCase) run(t *testing.T, choices []int, chance *rand.Rand) (counts
 			ops = slices.Delete(ops, i, i+1)
 		case events[0] == "the first gives up":
 			steps = append(steps, events[0])
-			w.tell("no answer")
+			for _, j := range w.jobs {
+				j.tell("no answer")
+			}
 			giveUp()
 			events = events[1:]
 		default:
@@ -812,13 +986,98 @@ func (tc *orderCase) run(t *testing.T, choices []int, chance *rand.Rand) (counts
 
 	wg.Wait()
 
-	w.mu.Lock()
-	w.gated = false
-	w.mu.Unlock()
-
+	w.gate(false)
 	tc.settle(t, ctx, w, r)
 
-	return counts, steps, w.broken
+	for _, j := range w.jobs {
+		for _, rule := range j.broken {
+			broken = append(broken, j.of+rule)
+		}
+	}
+
+	return counts, steps, broken
+}
+
+// begin is a job this process started once it had recovered, or a launch of it that failed.
+func (w *orderJob) begin(r *Runner) {
+	if w.launched {
+		w.event("it starts")
+
+		w.mu.Lock()
+		inst := w.instanceLocked()
+		w.signLocked(false)
+		w.mu.Unlock()
+
+		r.mu.Lock()
+		r.running[w.lease.RequestID] = inst
+		r.runningLease[w.lease.RequestID] = w.lease
+		r.mu.Unlock()
+	}
+
+	if w.pending {
+		// ITS LAUNCH FAILED, so its machine is to be ended whenever it lands.
+		w.asked, w.waits = true, true
+		// AFTER THE NODE HAD RECOVERED, whose list was of before the job.
+		r.forgetUntold(w.lease.ID)
+		r.hold(w.lease, provider.InstanceName(w.lease.ID), w.lease.RequestID)
+	}
+}
+
+// tend is a tend, and that ONE BEGUN ONCE A HELD JOB IS OVER ENDS ITS HOLD, whatever is asked beside it.
+func (w *orderWorld) tend(ctx context.Context, r *Runner) {
+	over, unanswered := make([]bool, len(w.jobs)), make([]int, len(w.jobs))
+
+	for i, j := range w.jobs {
+		j.mu.Lock()
+		over[i], unanswered[i] = !j.running && !j.pending && !j.releaseFails, j.unanswered
+		j.custodyAsked = j.order
+		j.mu.Unlock()
+
+		over[i] = over[i] && r.HoldsInCustodyForTest(j.lease.ID)
+	}
+
+	r.Tend(ctx) //nolint:errcheck // what it did is judged, not what it answers
+
+	for i, j := range w.jobs {
+		j.mu.Lock()
+		// NOR WHERE A SIGN CAME WHILE IT WAS ASKED ABOUT, of a look from before its end: it is asked about again.
+		over[i] = over[i] && j.unanswered == unanswered[i] && j.signed <= j.custodyAsked
+		j.mu.Unlock()
+
+		if over[i] && r.HoldsInCustodyForTest(j.lease.ID) {
+			j.breaks("a job that ended was kept")
+		}
+	}
+}
+
+// judgeHolding is that no drain ends while a job may run, and with two of them that neither is let go behind the other,
+// which alone would hold the drain.
+func (w *orderWorld) judgeHolding(r *Runner, when string) {
+	holding := r.Holding()
+
+	for _, j := range w.jobs {
+		if !holding {
+			j.judgeStart("a drain ended" + when)
+		}
+
+		if len(w.jobs) > 1 && slices.Contains([]string{"None", "Gone", "Over"}, stateOf(r, j.lease.ID)) {
+			j.judgeStart("it holds no drain" + when)
+		}
+	}
+}
+
+// moved judges what each job's state has become.
+func (w *orderWorld) moved(t *testing.T, r *Runner) {
+	t.Helper()
+
+	for _, j := range w.jobs {
+		state := stateOf(r, j.lease.ID)
+
+		j.mu.Lock()
+		j.movedLocked(t, j.state, state)
+		j.state = state
+		j.mu.Unlock()
+	}
 }
 
 // settle is what holds once nothing is under way: one more sweep and a job that runs is held, and once it ended its
@@ -826,64 +1085,60 @@ func (tc *orderCase) run(t *testing.T, choices []int, chance *rand.Rand) (counts
 func (tc *orderCase) settle(t *testing.T, ctx context.Context, w *orderWorld, r *Runner) {
 	t.Helper()
 
-	w.mu.Lock()
-	w.listFails, w.mute, w.releaseFails, w.stopFails = false, false, false, false
-	down, silent := w.down, w.silent
-	w.mu.Unlock()
+	for _, j := range w.jobs {
+		j.mu.Lock()
+		j.listFails, j.mute, j.releaseFails, j.stopFails = false, false, false, false
+		j.mu.Unlock()
+	}
+
+	// BOTH ARE THE HOST'S, so either job says it.
+	down, silent := w.jobs[0].down, w.jobs[0].silent
 
 	sweep := context.WithValue(ctx, orderOp{}, "sweep")
 	tend := context.WithValue(ctx, orderOp{}, "tend")
 	destroy := context.WithValue(ctx, orderOp{}, "destroy")
 
-	state := stateOf(r, w.lease.ID)
-	moved := func() {
-		was := state
-		state = stateOf(r, w.lease.ID)
-
-		w.mu.Lock()
-		w.movedLocked(t, was, state)
-		w.mu.Unlock()
-	}
-
-	err := r.Sweep(sweep)
-	if err != nil && !down {
+	if err := r.Sweep(sweep); err != nil && !down {
 		t.Fatalf("Sweep: %v", err)
 	}
 
-	moved()
+	w.moved(t, r)
+	w.judgeHolding(r, " after a whole sweep")
 
-	if !r.Holding() {
-		w.judgeStart("a drain ended after a whole sweep")
-	}
-
-	w.mu.Lock()
-	if !down && w.running && w.shown && w.closed && !w.elsewhere {
-		w.breaksLocked("a machine that is listed and whose lease is over was not ended")
-	}
-
-	listed := !down && w.running && w.shown && !w.closed && !w.elsewhere
-	w.mu.Unlock()
-
-	if listed && !r.HoldsInCustodyForTest(w.lease.ID) {
-		w.breaks("a job that is listed is held by nobody")
-	}
-
-	w.event("it ends")
-
-	// WITH NO LOOKUP TO PROVE IT GONE, only its lease's end says that nothing waits for it.
-	w.mu.Lock()
-	w.closed = w.closed || silent || down
-	w.mu.Unlock()
-
-	// ITS COMPLETION'S DESTROY COMES, as for every job started here, whatever became of its lease.
-	if tc.launched {
-		w.tell("a destroy is asked")
-
-		if err := r.Destroy(destroy, w.lease.RequestID); err != nil && !down && !silent {
-			w.breaks("a destroy of a job that ended is not answered done")
+	for _, j := range w.jobs {
+		j.mu.Lock()
+		if !down && j.running && j.shown && j.closed && !j.elsewhere {
+			j.breaksLocked("a machine that is listed and whose lease is over was not ended")
 		}
 
-		moved()
+		listed := !down && j.running && j.shown && !j.closed && !j.elsewhere
+		j.mu.Unlock()
+
+		if listed && !r.HoldsInCustodyForTest(j.lease.ID) {
+			j.breaks("a job that is listed is held by nobody")
+		}
+
+		j.event("it ends")
+
+		// WITH NO LOOKUP TO PROVE IT GONE, only its lease's end says that nothing waits for it.
+		j.mu.Lock()
+		j.closed = j.closed || silent || down
+		j.mu.Unlock()
+	}
+
+	// ITS COMPLETION'S DESTROY COMES, as for every job started here, whatever became of its lease.
+	for _, j := range w.jobs {
+		if !j.launched {
+			continue
+		}
+
+		j.tell("a destroy is asked")
+
+		if err := r.Destroy(destroy, j.lease.RequestID); err != nil && !down && !silent {
+			j.breaks("a destroy of a job that ended is not answered done")
+		}
+
+		w.moved(t, r)
 	}
 
 	for range 3 {
@@ -894,20 +1149,23 @@ func (tc *orderCase) settle(t *testing.T, ctx context.Context, w *orderWorld, r 
 			t.Fatalf("Sweep and Tend: %v", err)
 		}
 
-		moved()
+		w.moved(t, r)
 	}
 
 	// ONE IN CUSTODY WAITS FOR ITS BACKEND'S ANSWER, whatever its lease says.
-	waits := (silent || down) && r.HoldsInCustodyForTest(w.lease.ID)
+	waits := (silent || down) && slices.ContainsFunc(w.jobs, func(j *orderJob) bool {
+		return r.HoldsInCustodyForTest(j.lease.ID)
+	})
 
 	if r.Holding() && !waits {
-		w.breaks("a job that ended is held for ever")
+		w.jobs[0].breaks("a job that ended is held for ever")
 	}
 }
 
-// everyOrder is how many orders the cases below have together. The test takes that many or fails, and
-// scripts/gates/orders.sh fails where the test does not say so, so no case and no order is ever left out unseen.
-const everyOrder = 783_927
+// everyOrder is how many orders the cases below have together, with the 20,000 of each that is taken by
+// chance. The test takes that many or fails, and scripts/gates/orders.sh fails where the test does not say so, so no
+// case and no order is ever left out unseen.
+const everyOrder = 1_052_479
 
 // THE RACE DETECTOR TAKES racedOrders OF EACH CASE, chosen by chance from orderSeed: its own memory grows with every
 // order, by about 75 kB (2026-12-29), and what it looks for is in the same few places of each. Every order is taken
@@ -917,7 +1175,7 @@ const (
 	orderSeed   = 1
 )
 
-// THE ORDERS IN WHICH A NODE ASKS, IS ANSWERED AND ACTS ABOUT ONE JOB (#2655), beside what happens to it. While its
+// THE ORDERS IN WHICH A NODE ASKS, IS ANSWERED AND ACTS ABOUT ONE JOB, or two (#2655), beside what happens to it. While its
 // newest look of the round does not say that the job is gone, a node gives none of its room back and ends no drain, and
 // where its host says that the machine may still run, none though its lease is over; it ends no machine at work that no
 // destroy asked for; it holds a job its host lists, and lets go of one that ended; and what it knows of the job moves
@@ -925,8 +1183,9 @@ const (
 //
 // ITS LEASE GETS ONE MACHINE (onemachine.go), so none ever takes the name of one that ended.
 //
-// EVERY ORDER OF EACH CASE BELOW, AND OF NOTHING ELSE. Left out: a second job; a launch while it is under
-// way; another node, and whatever another process of this one does but hold the job and end it; a workspace; a ledger
+// EVERY ORDER OF EACH CASE BELOW, AND OF NOTHING ELSE; of a case with two jobs, or taken byChance, only 20,000 orders,
+// chosen by chance and not the same ones in every run, so one of those that passes proves less. Left out: a third job; a
+// launch while it is under way; another node, and whatever another process of this one does but hold the job and end it; a workspace; a ledger
 // that fails or changes hands; a paused machine and a teardown not confirmed; how long an answer takes, but that it is
 // late or never comes; what happens between two steps of the node that ask nothing, as inside a destroy; and orders a
 // case does not name, as events in another sequence, or operations' where the case says inOrder. IT ALSO RUNS WHAT THE
@@ -1049,6 +1308,63 @@ func TestEveryOrderOfOneJobsAnswers(t *testing.T) {
 			name: "an unknown job ends", begins: "it starts unlisted",
 			ops: []string{"sweep", "tend"}, events: []string{"its files go", "it ends"},
 		},
+		{
+			name: "a lookup past its time finds it as the next says it is gone", inOrder: true,
+			ops: []string{"recover", "destroy"}, events: []string{"time passes", "it starts unlisted"}, byChance: true,
+		},
+		{
+			name: "a failed launch is found past its lookup's time", pending: true, inOrder: true,
+			ops: []string{"sweep", "tend"}, events: []string{"time passes", "it starts unlisted"},
+		},
+		{
+			name: "a list shows a failed launch as its time is up", pending: true, inOrder: true, byChance: true,
+			ops:    []string{"tend", "tend", "sweep"},
+			events: []string{"almost five minutes pass", "time passes", "it starts"},
+		},
+		{
+			name: "a list shows a failed launch between two lookups", pending: true, inOrder: true, byChance: true,
+			ops:    []string{"tend", "sweep", "tend"},
+			events: []string{"almost five minutes pass", "it starts", "time passes"},
+		},
+		// TWO JOBS, where what is said of one must say nothing of the other.
+		{
+			name: "two jobs: one lands as the other is said gone", other: &orderOther{},
+			ops: []string{"sweep"}, events: []string{"it starts unlisted"},
+		},
+		{
+			name: "two jobs: one ends as the other lands", begins: "it starts unlisted", other: &orderOther{},
+			ops: []string{"sweep"}, events: []string{"it ends", "the other's: it starts unlisted"},
+		},
+		{
+			name: "two jobs: one is destroyed beside a sweep that asks about the other", launched: true,
+			other: &orderOther{begins: "it starts unlisted"}, inOrder: true,
+			ops: []string{"sweep", "destroy"}, events: []string{"the other's: its files go"},
+		},
+		{
+			name: "two jobs: a held one ends while the other's lookup gives no answer", begins: "it starts",
+			other: &orderOther{begins: "it starts"}, inOrder: true,
+			ops: []string{"tend", "sweep"}, events: []string{"it ends", "the other's: its next lookup gives no answer"},
+		},
+		{
+			name: "two jobs: a failed launch lands beside a sweep that asks about the other", pending: true,
+			other: &orderOther{}, inOrder: true,
+			ops: []string{"tend", "sweep"}, events: []string{"it starts unlisted"},
+		},
+		{
+			name: "two jobs: a list fails between the end of one and the start of the other", begins: "it starts",
+			other: &orderOther{}, inOrder: true,
+			ops: []string{"sweep", "sweep"}, events: []string{"its next list fails", "it ends", "the other's: it starts unlisted"},
+		},
+		{
+			name: "two jobs: another process holds one of them", begins: "it starts",
+			other: &orderOther{begins: "it starts unlisted"},
+			ops:   []string{"sweep", "tend"}, events: []string{"another process holds it", "the other's: its files go"},
+		},
+		{
+			name: "two jobs: the lease of one that may run is over beside the other's", begins: "it runs with its files gone",
+			other: &orderOther{begins: "it runs with its files gone"}, inOrder: true,
+			ops: []string{"sweep", "tend"}, events: []string{"its lease is over", "the other's: its files are back"},
+		},
 	}
 
 	var ran, taken atomic.Int64
@@ -1086,16 +1402,30 @@ func TestEveryOrderOfOneJobsAnswers(t *testing.T) {
 				}
 			}
 
-			for i := uint64(0); raceBuild && i < racedOrders; i++ {
-				synctest.Test(t, func(t *testing.T) {
-					_, steps, broken := tc.run(t, nil, rand.New(rand.NewPCG(orderSeed, i)))
-					judged(steps, broken)
-				})
-
-				orders++
+			// TWO JOBS ARE WALKED IN A MAP'S ORDER, so no order of theirs can be taken again: many are taken by chance.
+			sampled := uint64(20_000)
+			if raceBuild {
+				sampled = racedOrders
 			}
 
-			for ; !raceBuild && orders < most; orders++ {
+			byChance := raceBuild || tc.byChance || tc.other != nil
+			if byChance {
+				different := make(map[string]bool)
+
+				for i := range sampled {
+					synctest.Test(t, func(t *testing.T) {
+						_, steps, broken := tc.run(t, nil, rand.New(rand.NewPCG(orderSeed, i)))
+						different[strings.Join(steps, "\n")] = true
+						judged(steps, broken)
+					})
+
+					orders++
+				}
+
+				t.Logf("%d of the orders are different", len(different))
+			}
+
+			for ; !byChance && orders < most; orders++ {
 				var counts []int
 
 				synctest.Test(t, func(t *testing.T) {

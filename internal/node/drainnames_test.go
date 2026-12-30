@@ -162,7 +162,7 @@ func TestAListThatNeverEndsHoldsNoRenewal(t *testing.T) {
 
 	synctest.Test(t, func(t *testing.T) {
 		lease := &alloc.Lease{ID: strings.Repeat("a", 32), Node: "host", RequestID: 7, Epoch: 1, Phase: alloc.PhaseCustody}
-		w := &renewedWorld{orderWorld: &orderWorld{lease: lease}, never: make(chan struct{})}
+		w := &renewedWorld{orderWorld: orderWorldOf(lease), never: make(chan struct{})}
 		r := New(w, "host", &fakeJIT{setID: 7}, w, slog.New(slog.DiscardHandler))
 		r.hold(lease, provider.InstanceName(lease.ID), lease.RequestID)
 
