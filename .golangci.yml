@@ -1953,6 +1953,11 @@ linters:
         # billet's, and the operator's release inspector are excluded below.
         - pattern: '^unix\.Openat2$'
           msg: "Open beneath the root following no link through regularfile.OpenDirBeneathRoot: billet's units answer openat2 ENOSYS (RestrictSUIDSGID=)."
+        # DB.Tx reads "the transaction is over" from its commit, with the caller's context
+        # ended, as a stop (#2768). A callback that had committed or rolled back itself
+        # would be told the same, so none may: DB.Tx alone ends a transaction it began.
+        - pattern: '^sql\.Tx\.(Commit|Rollback)$'
+          msg: "DB.Tx ends the transaction it began: return an error to roll it back, nil to commit it."
         - pattern: '^errors\.As$'
           msg: "Use errors.AsType[T](err) (Go 1.26+): it returns the value with the bool, so a target cannot be used outside the branch that proved it was found."
         # sqlc's constructor hands back the FULL generated method set, which is
@@ -2105,6 +2110,12 @@ linters:
         linters:
           - forbidigo
         text: ledgerdb\.New
+
+      # The ledger's package is where transactions are begun and ended.
+      - path: (^|/)internal/state/[^/]+\.go$
+        linters:
+          - forbidigo
+        text: 'forbidden because "DB.Tx ends the transaction it began'
 
       # openat2's one wrapper, and the packages that run in a guest or as the operator,
       # under no unit of billet's, where nothing answers it ENOSYS (#2071).
