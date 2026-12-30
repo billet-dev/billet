@@ -108,7 +108,7 @@ func (r *Runner) answerOf(ctx context.Context, lease string, begun *begunLaunch)
 	r.mu.Lock()
 	defer r.mu.Unlock()
 
-	if !begun.stopping {
+	if !begun.stopping && !r.unlisted.stopped[lease] {
 		for request, running := range r.runningLease {
 			// NOT ONE A SWEEP HAS SEEN STOPPED, whose entry waits for its destroy.
 			if inst := r.running[request]; running.ID == lease && inst != nil && !r.everStopped[inst.Name] {

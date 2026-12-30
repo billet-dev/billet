@@ -115,6 +115,11 @@ type orderJob struct {
 	// launched and pending are the case's, and state is what the node last knew of it.
 	launched, pending bool
 	state             string
+	// renamed says its machine was given another name by hand, and another that a machine that is not the job's has its
+	// name since.
+	renamed, another bool
+	// known says this process started or took over the job, and so knows its machine's id.
+	known bool
 	// unnamed says no list names a machine it cannot show any more.
 	unnamed bool
 	// broken is each rule this order broke.
@@ -195,7 +200,7 @@ func (w *orderWorld) gate(on bool) {
 // of is the job a lease or a machine's name is.
 func (w *orderWorld) of(id string) *orderJob {
 	for _, j := range w.jobs {
-		if len(w.jobs) == 1 || id == j.lease.ID || id == provider.InstanceName(j.lease.ID) {
+		if len(w.jobs) == 1 || id == j.lease.ID || id == provider.InstanceName(j.lease.ID) || id == j.machine() {
 			return j
 		}
 	}
@@ -204,18 +209,18 @@ func (w *orderWorld) of(id string) *orderJob {
 }
 
 // look is what the host says of the job now.
-func (w *orderJob) look(byName bool) (*provider.Instance, error) {
+func (w *orderJob) look(asked bool) (*provider.Instance, error) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
 
-	if byName && (w.mute || w.silent || w.down) {
+	if asked && (w.mute || w.silent || w.down) {
 		w.mute = false
 		w.unanswered++
 
 		return nil, errNoAnswer
 	}
 
-	if !byName && (w.listFails || w.down) {
+	if !asked && (w.listFails || w.down) {
 		w.listFails = false
 
 		return nil, errListBroke
@@ -225,7 +230,7 @@ func (w *orderJob) look(byName bool) (*provider.Instance, error) {
 		return nil, nil
 	}
 
-	if w.shown || byName && w.found {
+	if w.shown || asked && w.found {
 		return w.instanceLocked(), nil
 	}
 
@@ -235,9 +240,18 @@ func (w *orderJob) look(byName bool) (*provider.Instance, error) {
 // instanceLocked is the job's machine.
 func (w *orderJob) instanceLocked() *provider.Instance {
 	name := provider.InstanceName(w.lease.ID)
+	if w.renamed {
+		name = "by-hand"
+	}
 
-	return &provider.Instance{ID: name, Name: name, Running: true}
+	return &provider.Instance{ID: w.machine(), Name: name, Running: true}
 }
+
+// machine is the id of the job's machine, which no other has.
+func (w *orderJob) machine() string { return "id-" + w.lease.ID }
+
+// otherID is that of the machine that was given the job's name.
+const otherID = "id-of-another"
 
 // errNoAnswer is a lookup that ended with no answer, which says nothing of the job. How long it took is not modelled:
 // one that is late is asked for in one round and answered in another.
@@ -329,6 +343,10 @@ func (w *orderWorld) List(ctx context.Context) ([]*provider.Instance, error) {
 	seen := make([]listLook, len(w.jobs))
 	for i, j := range w.jobs {
 		seen[i].inst, seen[i].err = j.look(false)
+
+		j.mu.Lock()
+		seen[i].another = j.another
+		j.mu.Unlock()
 	}
 
 	// AN ANSWER COMES HOWEVER LATE, and what it shows is a sign.
@@ -357,6 +375,12 @@ func (w *orderWorld) List(ctx context.Context) ([]*provider.Instance, error) {
 		}
 	}
 
+	for i, j := range w.jobs {
+		if seen[i].another {
+			instances = append(instances, &provider.Instance{ID: otherID, Name: provider.InstanceName(j.lease.ID), Running: true})
+		}
+	}
+
 	if len(unproved) > 0 {
 		return instances, &provider.UnprovedError{Why: unproved}
 	}
@@ -368,6 +392,8 @@ func (w *orderWorld) List(ctx context.Context) ([]*provider.Instance, error) {
 type listLook struct {
 	inst *provider.Instance
 	err  error
+	// another is that a machine that is not the job's has its name.
+	another bool
 }
 
 // listed is what a list that saw l tells the node of the job, and why it could not prove it ended. ONE NOBODY WAITS FOR
@@ -397,10 +423,26 @@ func (w *orderJob) listed(l listLook, heeded bool) (*provider.Instance, error) {
 }
 
 func (w *orderWorld) Find(ctx context.Context, name string) (*provider.Instance, bool, error) {
-	return w.of(name).find(ctx)
+	j := w.of(name)
+
+	j.mu.Lock()
+	if j.known && j.running && !j.elsewhere {
+		j.breaksLocked("it was asked about by its name, though its machine's id is known")
+	}
+	j.mu.Unlock()
+
+	return j.find(ctx)
+}
+
+func (w *orderWorld) FindMachine(ctx context.Context, id string) (*provider.Instance, bool, error) {
+	return w.of(id).find(ctx)
 }
 
 func (w *orderWorld) Destroy(_ context.Context, id string) (provider.Teardown, error) {
+	if id == otherID {
+		return w.jobs[0].destroyOther()
+	}
+
 	return w.of(id).destroy()
 }
 
@@ -538,6 +580,22 @@ func askedByCustody() bool {
 	}
 }
 
+// destroyOther ends the machine that has the job's name and is not the job's: an orphan once the job's lease is over and
+// this node holds the job no more.
+func (w *orderJob) destroyOther() (provider.Teardown, error) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+
+	if !w.closed || slices.Contains([]string{"Starting", "Running", "Held", "Ending"}, w.state) {
+		w.breaksLocked("another machine was ended for it")
+	}
+
+	w.another = false
+	w.tellLocked("stop confirmed")
+
+	return provider.TeardownStopped, nil
+}
+
 // destroy ends the job's machine, which no other is ever named for.
 func (w *orderJob) destroy() (provider.Teardown, error) {
 	w.mu.Lock()
@@ -607,6 +665,10 @@ func (w *orderJob) charged() bool {
 func (w *orderJob) quarantined() bool {
 	w.mu.Lock()
 	defer w.mu.Unlock()
+
+	if w.closed {
+		w.tellLocked("its lease is over")
+	}
 
 	return !w.closed && w.lost
 }
@@ -755,6 +817,10 @@ func (w *orderJob) event(name string) {
 		w.found = true
 	case "its next release fails":
 		w.releaseFails = true
+	case "it is renamed by hand":
+		w.renamed = true
+	case "another machine has its name":
+		w.renamed, w.another = true, true
 	case "no list names it":
 		w.unnamed = true
 	case "its files go":
@@ -812,6 +878,7 @@ func (tc *orderCase) run(t *testing.T, choices []int, chance *rand.Rand) (counts
 		j.losable = slices.Contains(tc.events, of+"its lease is lost")
 		j.ends = slices.Contains(tc.events, of+"its lease is over") || slices.Contains(tc.events, of+"it runs with its files gone")
 		j.launched, j.pending = launched[i], pending[i]
+		j.known = launched[i] || begins[i] == "it starts"
 	}
 
 	r := New(w, "host", &fakeJIT{setID: 7}, w, slog.New(slog.DiscardHandler))
@@ -1165,7 +1232,7 @@ func (tc *orderCase) settle(t *testing.T, ctx context.Context, w *orderWorld, r 
 // everyOrder is how many orders the cases below have together, with the 20,000 of each that is taken by
 // chance. The test takes that many or fails, and scripts/gates/orders.sh fails where the test does not say so, so no
 // case and no order is ever left out unseen.
-const everyOrder = 1_052_479
+const everyOrder = 1_071_071
 
 // THE RACE DETECTOR TAKES racedOrders OF EACH CASE, chosen by chance from orderSeed: its own memory grows with every
 // order, by about 75 kB (2026-12-29), and what it looks for is in the same few places of each. Every order is taken
@@ -1284,6 +1351,30 @@ func TestEveryOrderOfOneJobsAnswers(t *testing.T) {
 		{
 			name: "a held job ends and its release fails", begins: "it starts",
 			ops: []string{"tend", "sweep", "tend"}, inOrder: true, events: []string{"its next release fails", "it ends"},
+		},
+		{
+			name: "a job started here is renamed by hand", launched: true,
+			ops: []string{"sweep", "tend"}, events: []string{"it is renamed by hand", "it ends"},
+		},
+		{
+			name: "a job renamed by hand is destroyed", launched: true,
+			ops: []string{"sweep", "destroy"}, events: []string{"it is renamed by hand"},
+		},
+		{
+			name: "a held job is renamed by hand", begins: "it starts",
+			ops: []string{"sweep", "tend"}, events: []string{"it is renamed by hand", "it ends"},
+		},
+		{
+			name: "another machine has the name of a job started here", launched: true,
+			ops: []string{"sweep", "destroy"}, events: []string{"another machine has its name"},
+		},
+		{
+			name: "another machine has the name of a held job", begins: "it starts", inOrder: true,
+			ops: []string{"recover", "tend", "destroy"}, events: []string{"another machine has its name"},
+		},
+		{
+			name: "a job started here ends and its lease is over", launched: true,
+			ops: []string{"sweep", "tend"}, events: []string{"it ends", "its lease is over"},
 		},
 		{name: "all three", ops: []string{"sweep", "tend", "destroy"}, events: []string{"it starts"}, inOrder: true},
 		{name: "a held job ends", begins: "it starts", ops: []string{"sweep", "tend", "tend"}, events: []string{"it ends"}},

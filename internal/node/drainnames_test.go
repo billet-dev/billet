@@ -109,7 +109,7 @@ func TestADrainNamesAnotherHolderOfAJobItsHostFinds(t *testing.T) {
 	t.Parallel()
 
 	p, _, r, lease := lost(t)
-	r.leaveToHolder(lease.ID)
+	r.toldElsewhere(lease.ID)
 	p.say(provider.InstanceName(lease.ID), nil)
 	p.finds = map[string]bool{provider.InstanceName(lease.ID): true}
 

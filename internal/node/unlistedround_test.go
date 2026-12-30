@@ -806,8 +806,8 @@ func TestOnlyTheNextProcessLetsASilentHostsJobGo(t *testing.T) {
 	}
 }
 
-// A RUNNING JOB IS NAMED WITH WHAT ITS HOST SAYS OF ITS MACHINE (#2655), and none of it ends the wait: only its completion
-// or its custody does.
+// A RUNNING JOB IS NAMED WHILE ITS HOST DOES NOT ANSWER for its machine (#2655), and not once it says that it is gone. Its
+// lease is this process's to renew either way.
 func TestARunningJobIsNamedAsItsHostAnswers(t *testing.T) {
 	t.Parallel()
 
@@ -815,7 +815,7 @@ func TestARunningJobIsNamedAsItsHostAnswers(t *testing.T) {
 		says error
 		want string
 	}{
-		"not there": {want: ", and its host has nothing by its name"},
+		"not there": {},
 		"no answer": {
 			says: errListBroke, want: ", and its host has not said whether its machine is gone, first lost sight of at 2026-12-28T09:00:00Z",
 		},
@@ -848,8 +848,12 @@ func TestARunningJobIsNamedAsItsHostAnswers(t *testing.T) {
 				t.Errorf("running %v, want the job", got)
 			}
 
-			want := []string{lease.ID + " (request 11) held here" + tc.want}
-			if got := r.Awaited(); !slices.Equal(got, want) || !r.Holding() {
+			var want []string
+			if tc.want != "" {
+				want = []string{lease.ID + " (request 11) held here" + tc.want}
+			}
+
+			if got := r.Awaited(); !slices.Equal(got, want) || r.Holding() != (tc.want != "") {
 				t.Errorf("holding %v and waiting for %q, want %q", r.Holding(), got, want)
 			}
 		})

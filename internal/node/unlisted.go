@@ -232,11 +232,15 @@ func (r *Runner) accounted(
 	// WHAT IS LEARNT AFTER THIS IS NEWER THAN THE CHARGES: a job launched and lost since is not in them.
 	r.mu.Lock()
 	asOf := r.unlisted.number
+	ran := make(map[string]bool, len(r.runningLease))
+	for _, lease := range r.runningLease {
+		ran[lease.ID] = true
+	}
 	r.mu.Unlock()
 
 	charged, readErr := r.chargedHere(ctx)
 
-	// over is each job whose lease is over and whose machine may be here.
+	// over is each job to ask about whose lease is over, or may be, and whose machine may be here.
 	var over []string
 
 	r.mu.Lock()
@@ -267,12 +271,22 @@ func (r *Runner) accounted(
 			}
 		}
 
+		// AND EACH THAT RUNS HERE AND IS NOT LISTED, though its lease is over, since nobody may ever send a completion
+		// for it. NOT ONE THAT STARTED SINCE, which the charges say nothing of.
+		for _, lease := range r.runningLease {
+			name := provider.InstanceName(lease.ID)
+			if _, may := unproved[name]; ran[lease.ID] && !may && !named[name] && !r.unlisted.stopped[lease.ID] {
+				over = append(over, lease.ID)
+			}
+		}
+
 		maps.DeleteFunc(r.unlisted.stopped, func(id string, _ bool) bool {
 			_, still := charged[id]
 			_, may := unproved[provider.InstanceName(id)]
 
-			// CUSTODY SETTLES ON IT, whatever became of the lease, and a list of before the stop is not believed over it.
-			return !still && !may && r.custody[id] == nil
+			// CUSTODY SETTLES ON IT and a job that ran here holds no drain by it, whatever became of the lease, and a list
+			// of before the stop is not believed over it.
+			return !still && !may && r.custody[id] == nil && !r.runsLocked(id)
 		})
 	} else {
 		charged = r.unlisted.charged
@@ -657,6 +671,21 @@ func (r *Runner) holdsLocked(id string) bool {
 		return true
 	}
 
+	return r.runsLocked(id)
+}
+
+// runsMachine says whether this process starts or runs the machine of name, and has no proof that it is over.
+func (r *Runner) runsMachine(name string) bool {
+	id, ours := provider.LeaseOf(name)
+
+	r.mu.Lock()
+	defer r.mu.Unlock()
+
+	return ours && (r.launching[id] != nil || r.runsLocked(id) && !r.unlisted.stopped[id])
+}
+
+// runsLocked says whether lease id's job was started here and not completed yet. The caller holds r.mu.
+func (r *Runner) runsLocked(id string) bool {
 	for _, lease := range r.runningLease {
 		if lease.ID == id {
 			return true
@@ -679,16 +708,9 @@ func (r *Runner) unheld(id string) bool {
 // errHeldByAnother is a job another process of this node holds, which nothing here ends or answers for.
 var errHeldByAnother = errors.New("another process of this node holds it")
 
-// leaveToHolder records id as here where another process of this node holds its lease and this one does not: that
+// leaveToHolderLocked records id as here where another process of this node holds its lease and this one does not: that
 // process ends it, but a destroy or a drain that asks this one is not told there is nothing (#2655). ONLY ON A HOST,
-// whose backend's word that it is gone can be believed.
-func (r *Runner) leaveToHolder(id string) {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-
-	r.leaveToHolderLocked(id)
-}
-
+// whose backend's word that it is gone can be believed. The caller holds r.mu.
 func (r *Runner) leaveToHolderLocked(id string) {
 	if !r.provider.Kind().RunsOnHost() || r.holdsLocked(id) {
 		return
@@ -801,6 +823,7 @@ func (r *Runner) listInTime(ctx context.Context) ([]*provider.Instance, error) {
 		// ITS PLACE IS GIVEN BACK ONLY HERE, however late, AND WHAT IT SHOWS IS A SIGN then too.
 		r.mu.Lock()
 		r.unlisted.listing--
+		instances = r.byMachineLocked(instances)
 		r.shownLocked(instances, err)
 		r.mu.Unlock()
 
@@ -892,7 +915,7 @@ func (r *Runner) Awaited() []string {
 
 	for request, lease := range r.runningLease {
 		inst := r.running[request]
-		if inst == nil || r.stoppedProved[inst.Name] {
+		if inst == nil || r.stoppedProved[inst.Name] || r.unlisted.stopped[lease.ID] {
 			continue
 		}
 
@@ -909,13 +932,13 @@ func (r *Runner) Awaited() []string {
 
 		said += " held here"
 
-		// ITS HOST'S WORD IS SAID AND ENDS NOTHING: the job is held until its completion comes, or custody settles it.
+		// ITS HOST'S WORD IS SAID BESIDE IT: one that is gone is passed over above, once that is settled.
 		switch rec := r.unlisted.records[id]; {
 		case rec == nil:
 		case rec.state == recordMissing:
 			said += ", and its host has not said whether its machine is gone, first lost sight of at " + sinceOf(rec)
 		case rec.state == recordGone:
-			said += ", and its host has nothing by its name"
+			said += ", and its host says that its machine is gone"
 		}
 
 		out = append(out, said)
@@ -1365,7 +1388,7 @@ func (r *Runner) find(ctx context.Context, name string, qs *questions, q *questi
 		r.settle(ctx, name, qs, q, answer{err: errUnlistedNoAnswer}, nil, true)
 	})
 
-	inst, found, err := r.provider.Find(bounded, name)
+	inst, found, err := r.findMachine(bounded, name)
 	stop()
 
 	if err == nil && found && inst == nil {
@@ -1437,6 +1460,13 @@ func (r *Runner) settle(ctx context.Context, name string, qs *questions, q *ques
 		// NOBODY WAITS FOR IT, so what asked has gone on as if it were not told; the next asks for itself.
 	default:
 		r.learntLocked(id, recordGone, nil)
+
+		// ONE THIS PROCESS STARTED IS OVER FOR GOOD (#2655): it was here, by the id or the name that only its machine has,
+		// and its lease gets no other. Its entry stays for the completion. NOT ON TART, which knows a machine by its name
+		// alone and before 2.42 renames one that runs.
+		if r.runsLocked(id) && r.provider.Kind() != config.ProviderTart {
+			r.stopConfirmedLocked(id)
+		}
 	}
 
 	qs.now = nil
@@ -1509,7 +1539,7 @@ func (r *Runner) findHeld(ctx context.Context, name string) (*provider.Instance,
 	answered := make(chan answer, 1)
 
 	go func() {
-		inst, found, err := r.provider.Find(bounded, name)
+		inst, found, err := r.findMachine(bounded, name)
 
 		r.mu.Lock()
 		if id, ours := provider.LeaseOf(name); ours && isSign(found, err) {
