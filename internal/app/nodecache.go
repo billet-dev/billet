@@ -674,8 +674,9 @@ const (
 )
 
 // evictPressed runs one pressure pass and logs it, what it read of the pool's ceiling only on
-// a tick's first, and that it waits for deletions only where the one before, which answered waited, did not. One that failed may still have taken some, as a pass that spent its time under
-// the cache lock has.
+// a tick's first, and that it waits for deletions only where the one before, which answered
+// waited, did not. One that failed may still have taken some, as a pass that spent its time
+// under the cache lock has.
 func evictPressed(
 	ctx context.Context, pressed pressureEvictor, log *slog.Logger, first bool, waited error,
 ) ceph.PressureReport {

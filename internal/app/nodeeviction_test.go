@@ -250,6 +250,8 @@ type pressureStore struct {
 	defers int
 	// unread is how many of those, the last ones, could not tell instead.
 	unread int
+	// unreadFirst is how many of those, the first ones, could not tell instead.
+	unreadFirst int
 	// cuts is how many passes, the first ones, their budget ended on ones they could not take.
 	cuts int
 }
@@ -270,7 +272,7 @@ func (s *pressureStore) EvictUnderPressure(context.Context) (ceph.PressureReport
 	switch {
 	case s.passes < s.defers:
 		report.Deferred = fmt.Errorf("9 %w", ceph.ErrNotDeletedYet)
-		if s.passes >= s.defers-s.unread {
+		if s.passes >= s.defers-s.unread || s.passes < s.unreadFirst {
 			report.Deferred = errors.New("the trash could not be listed")
 		}
 	case len(s.evicts) > 0:
@@ -401,6 +403,9 @@ func TestPressureGoesOnWhileThePoolIsPastItsThreshold(t *testing.T) {
 		// ONE THAT CANNOT TELL IS SAID EACH TIME, after pending ones too.
 		"while nearly full, though it cannot tell": {store: &pressureStore{report: full, defers: 4, unread: 3,
 			evicts: []int{0}}, want: 5, waits: 4 * nearlyFullDeferralWait, says: "could not be listed", pending: 4},
+		// AND PENDING ONES ARE SAID after one that could not tell, once.
+		"while nearly full, pending after it could not tell": {store: &pressureStore{report: full, defers: 4,
+			unreadFirst: 1, evicts: []int{0}}, want: 5, waits: 4 * nearlyFullDeferralWait, says: "9 already removed", pending: 2},
 		// NO WAIT PAST THE TIME PASSES MAY BEGIN.
 		"while nearly full, a wait cut to what is left": {store: &pressureStore{report: full, defers: 99,
 			took: supersededSweepEvery - 2*time.Second}, want: 1, waits: 2 * time.Second,
