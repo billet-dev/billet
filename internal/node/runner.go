@@ -199,6 +199,8 @@ type Runner struct {
 	// unlistedAskBound how long one of them is asked about, where a test shortens it.
 	unlisted         unlistedComputes
 	unlistedAskBound time.Duration
+	// listTimeoutBound is listTimeout where a test shortens it.
+	listTimeoutBound time.Duration
 	// heldAskBound is heldAskTimeout where a test shortens it.
 	heldAskBound time.Duration
 	// spawn runs the purge in the background; a seam so a test controls when it
@@ -1368,11 +1370,7 @@ func (r *Runner) holdTeardown(ctx context.Context, lease *alloc.Lease, name stri
 		return err
 	}
 
-	r.mu.Lock()
-	r.dropRequestLocked(requestID, name)
-	r.mu.Unlock()
-	r.forgetMonitoring(name)
-
+	// FROM RUNNING TO CUSTODY UNDER ONE LOCK (#2655): let go of before, a drain that asks between the two ends.
 	r.holdWithOutcomeAndEvidence(lease, name, requestID, alloc.PhaseDone,
 		custodyEvidence{observed: r.provider.Kind().RunsOnHost()})
 
@@ -2675,6 +2673,8 @@ func (r *Runner) Instances(ctx context.Context) ([]string, error) {
 	if err != nil {
 		return nil, fmt.Errorf("node: list what is running here: %w", err)
 	}
+
+	r.noteUnplaced(instances, unproved)
 
 	// WITH WHAT THE LIST COULD NOT PROVE ENDED (#2574), so a host renamed is refused for it too.
 	for name := range unproved {

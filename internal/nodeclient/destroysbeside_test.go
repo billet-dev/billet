@@ -988,3 +988,59 @@ func TestADestroyBehindAWaitingLaunchWaitsForIt(t *testing.T) {
 		"destroy-start 91", "destroy-done 91",
 	})
 }
+
+// A SWEEP OF THE NODE'S OWN HOLDS THE POLL AND A NEW START until it ends, and no renewal, WHICH IS WHY a list has a limit
+// (internal/node's listTimeout, #2655). One that failed leaves the loop going on.
+func TestASweepHoldsAStartUntilItEndsAndNoRenewal(t *testing.T) {
+	t.Parallel()
+
+	began, end := make(chan struct{}), make(chan struct{})
+	release := sync.OnceFunc(func() { close(end) })
+
+	var once sync.Once
+
+	p, compute, polls, node := heldHarness(t, 4, time.Second)
+	// WHATEVER FAILS BELOW, or the harness waits for this sweep for ever.
+	t.Cleanup(release)
+
+	compute.fakeCompute.mu.Lock()
+	compute.onSweep = func(context.Context) error {
+		first := false
+		once.Do(func() { first = true })
+
+		if first {
+			close(began)
+			<-end
+
+			return errors.New("the list did not end in time")
+		}
+
+		return nil
+	}
+	compute.fakeCompute.mu.Unlock()
+
+	<-began
+
+	polled := polls.n.Load()
+	launchIn(t, &compute.commands, p, 1, 91)
+	waitFor(t, func() bool { return p.QueuedForTest(node) == 1 })
+
+	if n := polls.n.Load(); n != polled {
+		t.Errorf("the loop polled %d more times beside its own sweep", n-polled)
+	}
+
+	compute.fakeCompute.mu.Lock()
+	kept, ended := compute.keptAlive, compute.aliveReturned
+	compute.fakeCompute.mu.Unlock()
+
+	if kept != 1 || ended != 0 {
+		t.Errorf("the renewals began %d times and ended %d times, want them to go on", kept, ended)
+	}
+
+	release()
+	compute.commands.Wait()
+
+	if launched, _, _ := compute.snapshot(); !slices.Contains(launched, "launch") {
+		t.Errorf("launched %q once the sweep had ended, want the job", launched)
+	}
+}
