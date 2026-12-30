@@ -426,6 +426,10 @@ func parseFrame(t *testing.T, msg []byte) (frameMeta, []byte) {
 		t.Fatal(err)
 	}
 
+	if !meta.Counted {
+		t.Error("a picture does not say that its engine counts it, so no viewer would confirm it")
+	}
+
 	return meta, payload[4+n:]
 }
 
@@ -934,6 +938,7 @@ func TestAViewerSpeaksFramesOverItsConnection(t *testing.T) {
 				}
 			}()
 
+			synctest.Wait()
 			show(t, ctx, h, "S2")
 
 			for _, frame := range []struct {
