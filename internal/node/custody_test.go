@@ -717,6 +717,64 @@ func TestRecoverRenewsTheLeaseItAdopts(t *testing.T) {
 	}
 }
 
+// AN ADOPTION SAYS CUSTODY AT ONCE, before any tend: until the ledger says so, the listener that launched
+// the job renews its lease too, and would for ever were this host lost before its first tend.
+func TestRecoverRecordsCustodyOfTheJobItAdopts(t *testing.T) {
+	t.Parallel()
+
+	p := &fakeProvider{kind: config.ProviderDocker}
+	a, host := newAllocatorWithHost(t)
+	lease := assignedLease(t, a)
+
+	if err := New(a, host, &fakeJIT{setID: 7}, p, nil).Launch(t.Context(), lease, dockerSpec(),
+		Job{RequestID: 11, Event: "push"}); err != nil {
+		t.Fatalf("Launch: %v", err)
+	}
+	if err := New(a, host, &fakeJIT{setID: 7}, p, nil).Recover(t.Context()); err != nil {
+		t.Fatalf("Recover: %v", err)
+	}
+
+	got, err := a.Lease(t.Context(), lease.ID)
+	if err != nil {
+		t.Fatalf("Lease: %v", err)
+	}
+	if got.Phase != alloc.PhaseCustody {
+		t.Fatalf("the adopted job's lease is %s before any tend, want custody", got.Phase)
+	}
+}
+
+// NOT OF ONE THAT IS TO FAIL: its adoption is a teardown, which the first tend says once the reason stands.
+func TestRecoverRecordsNoCustodyOfALeaseThatIsToFail(t *testing.T) {
+	t.Parallel()
+
+	p := &fakeProvider{kind: config.ProviderDocker}
+	a, host := newAllocatorWithHost(t)
+	lease := assignedLease(t, a)
+
+	if err := New(a, host, &fakeJIT{setID: 7}, p, nil).Launch(t.Context(), lease, dockerSpec(),
+		Job{RequestID: 11, Event: "push"}); err != nil {
+		t.Fatalf("Launch: %v", err)
+	}
+	before, err := a.Lease(t.Context(), lease.ID)
+	if err != nil {
+		t.Fatalf("Lease: %v", err)
+	}
+	if err := a.MarkFailure(t.Context(), lease.ID, before.Epoch, alloc.LaunchFailedReason); err != nil {
+		t.Fatalf("MarkFailure: %v", err)
+	}
+	if err := New(a, host, &fakeJIT{setID: 7}, p, nil).Recover(t.Context()); err != nil {
+		t.Fatalf("Recover: %v", err)
+	}
+
+	got, err := a.Lease(t.Context(), lease.ID)
+	if err != nil {
+		t.Fatalf("Lease: %v", err)
+	}
+	if got.Phase != before.Phase {
+		t.Fatalf("a lease that is to fail went from %s to %s before any tend", before.Phase, got.Phase)
+	}
+}
+
 // A read failure while checking a surviving instance's lease is NOT a licence to
 // destroy it.
 //

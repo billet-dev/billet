@@ -17,8 +17,9 @@ const (
 	//
 	// THE WEAKEST OF THE THREE, and it is here because nothing else covers the
 	// case that motivated any of this: a host that vanishes mid-job never lets
-	// its lease expire — the listener goes on renewing it — so it is never
-	// quarantined and no inventory ever reports it absent. The bar is not a
+	// its lease expire while the listener that launched the job renews it, so it is not
+	// quarantined and no inventory reports it absent, unless its node had restarted under
+	// the job and so renewed the lease alone. The bar is not a
 	// blip: nodeplane forgets a host only after four consecutive poll windows of
 	// silence, and never while it has a command in flight.
 	DisruptionNodeForgotten Disruption = "node-forgotten"

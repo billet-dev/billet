@@ -131,7 +131,8 @@ func (l *Listener) heartbeatInterval() time.Duration {
 type renewal int
 
 const (
-	// renewalOwned: the allocator confirmed the lease is still this listener's.
+	// renewalOwned: the allocator confirmed the lease is still this listener's, renewed here
+	// or by its node.
 	renewalOwned renewal = iota
 	// renewalLost: the allocator says it is not — fenced, or gone from the ledger.
 	renewalLost
@@ -300,8 +301,8 @@ func (l *Listener) pruneConfirmed() {
 // pass: at the target fleet of ADR-023, 4,096 leases, that held the ledger's
 // writer slot half the time on storage whose commit waits for the network
 // (docs/reference/records/ledger-write-budget.md). The allocator answers each
-// lease exactly as its own renewal would, so what each answer means here does
-// not change.
+// lease exactly as its own renewal would, and one its node renews
+// (alloc.ErrNodeRenews) apart.
 //
 // JUDGED WHERE IT IS ASKED, in the order the pass asks, so the log and the
 // confirmations read as they did when each lease was renewed by itself; and
@@ -397,6 +398,15 @@ func (l *Listener) renewed(lease *alloc.Lease, err error, asked time.Time, launc
 			l.silence.renewed++
 		}
 
+		l.confirmed[lease.ID] = asked
+
+		return renewalOwned
+	}
+
+	// ITS NODE RENEWS IT, as after the node's process was replaced and the new one took the
+	// job over. The job is still this listener's to count and to end; only the renewal is not.
+	if errors.Is(err, alloc.ErrNodeRenews) {
+		l.silence.answered = true
 		l.confirmed[lease.ID] = asked
 
 		return renewalOwned

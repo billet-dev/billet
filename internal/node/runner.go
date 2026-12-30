@@ -287,8 +287,8 @@ type Runner struct {
 	// capacity quietly climbed to six times its budget once already.
 	ttl func() time.Duration
 
-	// unlockedCustody is a node run with allow_unlocked_deployment (WithUnlockedCustody), which
-	// makes no exit claim (#2347): the proof that an earlier process of its host has ended is the state
+	// unlockedCustody is a node run with allow_unlocked_deployment (WithUnlockedCustody), which makes no
+	// exit claim (#2347) and, superseded, claims nothing of an earlier process (ClaimsPredecessors): the proof that an earlier process of its host has ended is the state
 	// directory's lock, which such a node may not hold.
 	unlockedCustody bool
 	// maxCustody optionally bounds how long compute may be held. Zero means no
@@ -356,7 +356,7 @@ func WithMaxCustody(d time.Duration) Option {
 }
 
 // WithUnlockedCustody marks a node run with allow_unlocked_deployment, which makes no exit claim on
-// a lease fenced to another process (#2347): a copy of its state directory run beside it could hold
+// a lease fenced to another process (#2347) and, superseded, none of an earlier process's: a copy of its state directory run beside it could hold
 // a live process's custody secret, so presenting one proves nothing ended.
 func WithUnlockedCustody() Option {
 	return func(r *Runner) { r.unlockedCustody = true }
@@ -2320,6 +2320,20 @@ func (r *Runner) takeCustodyWithRunnerRecovery(
 	if err != nil {
 		return adoption{measure: owes}, fmt.Errorf("node: renew the lease of adopted instance %s (it is held "+
 			"in custody regardless, and renewal will be retried): %w", inst.Name, err)
+	}
+
+	// SAID AT ONCE, NOT AT THE FIRST TEND: until the ledger says custody, the listener that launched
+	// the job renews its lease beside this process, and would for ever were the host lost meanwhile.
+	// A teardown is said by the tend, after the reason it failed; one refused here is said there too.
+	if lease.FailureReason == "" {
+		switch lease.Phase {
+		case alloc.PhaseLaunching, alloc.PhaseOnline, alloc.PhaseBusy:
+			if err := r.alloc.Advance(ctx, lease.ID, lease.Epoch, alloc.PhaseCustody); err != nil {
+				r.log.Warn("could not record yet that this process holds a running job; its next tend does",
+					"name", inst.Name, "lease", lease.ID, "error", err)
+			}
+		default:
+		}
 	}
 
 	return adoption{measure: owes}, nil

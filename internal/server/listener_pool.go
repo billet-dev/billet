@@ -1105,6 +1105,11 @@ func (l *Listener) restorePoolLease(ctx context.Context, binding alloc.PoolRunne
 		return fmt.Errorf("%w: request %d is already bound to lease %s, not pool lease %s",
 			ErrUntrustworthySession, binding.LaunchRequestID, prior.ID, lease.ID)
 	}
+	// ONE ITS NODE HOLDS STAYS THE NODE'S TO RENEW, as after a restart every surviving job's lease is:
+	// `running` is what this listener renews. Its completion ends it by its id all the same.
+	if held := l.running[binding.LaunchRequestID]; held == nil && !renewableHere(lease.Phase) {
+		return nil
+	}
 	// This lease is now managed in running, so it is no longer adopted compute;
 	// dropping it here avoids a one-iteration double-count before the next
 	// refreshAdoptedCapacity would reconcile it.

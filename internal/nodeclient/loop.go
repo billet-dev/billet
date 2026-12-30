@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"slices"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -185,6 +186,10 @@ type HandingOver interface {
 // a superseded process always did when that controller goes.
 type CustodyFollower interface {
 	CustodyLeases() []string
+	// ClaimsPredecessors is whether what an earlier process of this host was given is this process's
+	// to claim on that process's secret: only it can renew the lease, and the secret proves that
+	// process ended.
+	ClaimsPredecessors() bool
 }
 
 // upgradableCompute can replace this node's own billet.
@@ -1288,7 +1293,18 @@ func followCustody(ctx context.Context, c *Client, compute Compute, log *slog.Lo
 
 	for ctx.Err() == nil {
 		if leases := follower.CustodyLeases(); len(leases) > 0 {
-			_, err := c.ClaimCustody(ctx, leases)
+			held, err := c.ClaimCustody(ctx, leases)
+
+			// WHAT A CRASHED PROCESS OF THIS HOST WAS GIVEN moves only on that process's secret, never on
+			// the plain claim, and where the replacement cannot see the job's machine nobody else renews a
+			// lease this process took over. An older plane refuses the proof whatever it proves.
+			if err == nil && follower.ClaimsPredecessors() && c.WireVersion() >= nodeapi.VersionPredecessorCustody {
+				if refused := slices.DeleteFunc(leases, func(id string) bool {
+					return slices.Contains(held, id)
+				}); len(refused) > 0 {
+					_, err = c.ClaimPredecessors(ctx, refused)
+				}
+			}
 
 			switch {
 			case ctx.Err() != nil:

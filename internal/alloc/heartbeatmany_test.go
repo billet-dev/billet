@@ -61,7 +61,26 @@ func TestHeartbeatManyAnswersEachLeaseAsItsOwnRenewalWould(t *testing.T) {
 		t.Fatalf("ForceRelease = %+v, %v; want a pending request", result, err)
 	}
 
-	refs := make([]LeaseRef, 0, len(held)+6)
+	// WITH ITS NODE, which renews it alone: Heartbeat, the node's own, does.
+	tended := map[Phase]*Lease{}
+	for _, phase := range []Phase{PhaseCustody, PhaseTeardown, PhaseQuarantine} {
+		lease := reserve(t, a, "linux")
+		request := int64(len(tended) + 2)
+		if err := a.Assign(ctx, lease.ID, lease.Epoch, request, request); err != nil {
+			t.Fatalf("Assign: %v", err)
+		}
+		if err := a.Bind(ctx, lease.ID, lease.Epoch, "test-host-firecracker"); err != nil {
+			t.Fatalf("Bind: %v", err)
+		}
+		for _, to := range []Phase{PhaseLaunching, phase} {
+			if err := a.Advance(ctx, lease.ID, lease.Epoch, to); err != nil {
+				t.Fatalf("Advance(%s): %v", to, err)
+			}
+		}
+		tended[phase] = lease
+	}
+
+	refs := make([]LeaseRef, 0, len(held)+9)
 	for _, l := range held {
 		refs = append(refs, LeaseRef{ID: l.ID, Epoch: l.Epoch})
 	}
@@ -82,12 +101,20 @@ func TestHeartbeatManyAnswersEachLeaseAsItsOwnRenewalWould(t *testing.T) {
 		{"a force-released lease", LeaseRef{ID: forced.ID, Epoch: forced.Epoch}, ErrForceRelease},
 		{"an id wider than the record", LeaseRef{ID: strings.Repeat("a", packedLeaseIDWidth+1), Epoch: 1},
 			ErrLeaseNotFound},
+		{"a lease in custody", LeaseRef{ID: tended[PhaseCustody].ID, Epoch: tended[PhaseCustody].Epoch},
+			ErrNodeRenews},
+		{"a lease in teardown", LeaseRef{ID: tended[PhaseTeardown].ID, Epoch: tended[PhaseTeardown].Epoch},
+			ErrNodeRenews},
+		{"a quarantined lease", LeaseRef{ID: tended[PhaseQuarantine].ID, Epoch: tended[PhaseQuarantine].Epoch},
+			ErrNodeRenews},
+		{"a quarantined lease at another epoch", LeaseRef{ID: tended[PhaseQuarantine].ID,
+			Epoch: tended[PhaseQuarantine].Epoch + 1}, ErrFenced},
 		{"a lease named twice", LeaseRef{ID: held[0].ID, Epoch: held[0].Epoch}, nil},
 	}
 
 	// THE REFUSALS SIT BETWEEN RENEWALS, on both sides of the batch boundary,
 	// so an answer written at the wrong index would land on a renewal.
-	at := []int{1, 2, 3, 4, 40, 41, 42, 200, heartbeatBatch, heartbeatBatch + 5, len(refs)}
+	at := []int{1, 2, 3, 4, 40, 41, 42, 200, 210, 211, 212, 213, heartbeatBatch, heartbeatBatch + 5, len(refs)}
 	for i := len(cases) - 1; i >= 0; i-- {
 		refs = append(refs[:at[i]], append([]LeaseRef{cases[i].ref}, refs[at[i]:]...)...)
 	}
@@ -133,7 +160,9 @@ func TestHeartbeatManyAnswersEachLeaseAsItsOwnRenewalWould(t *testing.T) {
 			t.Errorf("lease %d (%s): answered %v, want it renewed", i, ref.ID, answers[i])
 		case !isRefused && askedOne[ref]:
 			t.Errorf("lease %d (%s) was renewed by the one-lease renewal, not by the batch's statement", i, ref.ID)
-		case isRefused && !askedOne[ref]:
+		case errors.Is(want, ErrNodeRenews) && askedOne[ref]:
+			t.Errorf("lease %d (%s) is its node's to renew and cost the pass a read of its own", i, ref.ID)
+		case isRefused && !errors.Is(want, ErrNodeRenews) && !askedOne[ref]:
 			// THE OBSERVER SEES THE FALLBACK, so its silence about a renewal
 			// means something: every refusal was answered there.
 			t.Errorf("lease %d (%s) was refused without the one-lease renewal being asked", i, ref.ID)
@@ -146,7 +175,17 @@ func TestHeartbeatManyAnswersEachLeaseAsItsOwnRenewalWould(t *testing.T) {
 			continue
 		}
 
-		if one := a.Heartbeat(ctx, ref.ID, ref.Epoch); !sameRenewalAnswer(one, answers[i]) {
+		was := expiry(t, a, ref.ID)
+		one := a.Heartbeat(ctx, ref.ID, ref.Epoch)
+		if errors.Is(answers[i], ErrNodeRenews) {
+			if got := expiry(t, a, ref.ID); one != nil || got <= was {
+				t.Errorf("lease %d (%s): its node's own renewal answered %v and moved %s to %s", i, ref.ID, one, was, got)
+			}
+
+			continue
+		}
+
+		if !sameRenewalAnswer(one, answers[i]) {
 			t.Errorf("lease %d (%s): the batch answered %v and one renewal %v", i, ref.ID, answers[i], one)
 		}
 	}
@@ -339,6 +378,21 @@ func TestHeartbeatManyAFailedBatchCostsOnlyItself(t *testing.T) {
 			t.Fatalf("lease %d of the batch that failed is still open past its TTL (%v), so it was renewed", i, err)
 		}
 	}
+}
+
+// expiry is when the ledger says a lease runs out, or nothing for one it does not hold.
+func expiry(t *testing.T, a *Allocator, leaseID string) string {
+	t.Helper()
+
+	var at string
+	if err := a.db.View(t.Context(), func(q querier) error {
+		return q.QueryRowContext(t.Context(), `SELECT COALESCE(MAX(expires_at), '') FROM leases WHERE id = $1`,
+			strings.ToValidUTF8(strings.ReplaceAll(leaseID, "\x00", ""), "")).Scan(&at)
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	return at
 }
 
 // sameRenewalAnswer reports whether two renewal answers are the same answer:
