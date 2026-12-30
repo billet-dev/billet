@@ -533,8 +533,9 @@ func TestAHomeOutlivesAListItsGuestIsNotIn(t *testing.T) {
 		t.Errorf("a sweep let go of %v, the home of a guest that may run", detached)
 	}
 
-	// A LIST THAT NAMES IT NO MORE SAYS NOTHING OF IT: its host is asked, and says that it is not there.
+	// A LIST THAT NAMES IT NO MORE SAYS NOTHING OF IT: its host is asked.
 	p.passed = nil
+	p.say(provider.InstanceName(compute), errListBroke)
 
 	if err := errors.Join(r.Sweep(t.Context()), r.Tend(t.Context())); err != nil {
 		t.Fatalf("Sweep and Tend: %v", err)
@@ -543,6 +544,8 @@ func TestAHomeOutlivesAListItsGuestIsNotIn(t *testing.T) {
 	if _, detached := homes.seen(); len(detached) != 0 {
 		t.Errorf("a sweep let go of %v before its host said that it is not there", detached)
 	}
+
+	p.say(provider.InstanceName(compute), nil)
 
 	if err := r.Sweep(t.Context()); err != nil {
 		t.Fatalf("Sweep: %v", err)
@@ -1701,7 +1704,7 @@ func TestAHeldJobsQuestionIsItsOwn(t *testing.T) {
 		go func() { tended <- r.Tend(t.Context()) }()
 		synctest.Wait()
 
-		r.missed(lease.ID, errJailGone)
+		r.missed(lease.ID, errListBroke)
 		close(ended)
 
 		if err := <-tended; err != nil {
@@ -2107,7 +2110,7 @@ func TestAJobNothingAnswersForEndsWithItsLease(t *testing.T) {
 }
 
 // A LIST THAT NEVER RETURNS HOLDS NO DRAIN PAST ITS TIME (#2655): the reading has failed and says so, the next is
-// asked anew, and what the late one answers changes nothing.
+// asked anew, and what the late one leaves out changes nothing.
 func TestAListThatNeverReturnsHoldsNoDrain(t *testing.T) {
 	t.Parallel()
 
@@ -2164,8 +2167,9 @@ func TestAListThatNeverReturnsHoldsNoDrain(t *testing.T) {
 		close(never)
 		synctest.Wait()
 
-		if r.unheld(lease.ID) || ledger.count() != reports {
-			t.Error("a list that came late changed something")
+		// WHAT IT SHOWS IS A SIGN, however late, and what it leaves out is no report.
+		if !r.unheld(lease.ID) || !r.Holding() || ledger.count() != reports {
+			t.Error("a job that a late list shows is not waited for, or that list was reported")
 		}
 
 		if err := r.Sweep(t.Context()); err != nil || ledger.count() != reports+1 {

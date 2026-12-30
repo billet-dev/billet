@@ -111,6 +111,16 @@ type custody struct {
 	// claim that absence was continuous.
 	absentSince time.Time
 
+	// absentSigns is how many signs there were as absentSince was set: one since then begins it anew.
+	absentSigns int
+
+	// signs counts the signs that the machine is here, or may be. UNDER r.mu, as releasing is: every other lock is
+	// too late for one that comes beside a tend.
+	signs int
+	// releasing is how many signs there were as its absence was believed, for its release: one after that finds the
+	// lease over, and is recorded once it is (finish).
+	releasing *int
+
 	// overAskedAt is when the control plane last answered, or failed to, whether this machine's
 	// runner is over, and overInstance the instance it was last said to be over about, empty when the last
 	// answer was anything else. Neither outlives the process, so the two answers that end a machine
@@ -280,11 +290,37 @@ func (r *Runner) adoptWithObservation(
 		entry.memory.Store(held.memory.Load())
 	}
 	entry.measured.Store(owes)
+	entry.keepTeardown(r.custody[lease.ID])
 
 	r.dropRunningLocked(inst.Name)
 	r.custody[lease.ID] = entry
 
 	return entry, owes
+}
+
+// keepTeardown is a stop already asked of held's machine, seen through by the entry that takes held's place: the lease
+// it was made from may have been read before the stop was, and the ledger takes no teardown back (#2655).
+func (c *custody) keepTeardown(held *custody) {
+	if held == nil || !held.discard || held.name != c.name {
+		return
+	}
+
+	// A QUARANTINED LEASE'S PHASE STAYS THE CONTROL PLANE'S.
+	if c.phase != "" {
+		c.phase = alloc.PhaseTeardown
+	}
+
+	// A FAILURE EITHER OF THEM KNOWS IS ITS OUTCOME, and the one the ledger was read to hold is its reason.
+	if c.outcome != alloc.PhaseFailed {
+		c.outcome, c.failureReason, c.failureRecorded = held.outcome, held.failureReason, held.failureRecorded
+	}
+
+	c.discard, c.asked = true, held.asked
+	c.endInstance = held.endInstance
+
+	// A REMOVAL STILL OWED IS MADE, though a runner of the lease was removed: to ask for it again costs a call.
+	c.registrationRemoved = !held.registrationPending && (c.registrationRemoved || held.registrationRemoved)
+	c.registrationPending, c.runnerID, c.runnerName = held.registrationPending, held.runnerID, held.runnerName
 }
 
 // hold takes custody of a lease whose compute could not be confirmed gone.
@@ -374,6 +410,11 @@ func (r *Runner) holdWithOutcomeAndEvidence(
 		entry.failureReason = alloc.LaunchFailedReason
 	}
 	entry.epoch.Store(lease.Epoch)
+
+	// A SIGN BESIDE ITS LAUNCH'S CLEANUP may be newer than that one's "not there", so custody asks for its own first.
+	if l := r.launching[lease.ID]; l != nil && l.signs > 0 {
+		entry.absentSince = time.Time{}
+	}
 
 	// UNCONFIRMED BY CONSTRUCTION. Both routes here exist because billet could not
 	// establish that a piece of compute is gone — a launch whose cleanup Find could
@@ -539,8 +580,15 @@ func (r *Runner) renewHeld(ctx context.Context) {
 			continue
 		}
 
+		// ANOTHER PROCESS HOLDS IT, so a "not there" asked before this says nothing (#2655). Tend lets it go.
+		if errors.Is(err, dispatch.ErrHeldElsewhere) {
+			r.toldElsewhere(c.leaseID)
+
+			continue
+		}
+
 		if errors.Is(err, alloc.ErrLeaseNotFound) || errors.Is(err, alloc.ErrFenced) ||
-			errors.Is(err, alloc.ErrForceRelease) || errors.Is(err, dispatch.ErrHeldElsewhere) {
+			errors.Is(err, alloc.ErrForceRelease) {
 			// Expected once a job finishes: the listener released the lease and Tend
 			// is about to clean up the compute. Not worth a line every few seconds.
 			continue
@@ -625,6 +673,8 @@ func (r *Runner) tendOne(ctx context.Context, c *custody) error {
 		// as a guess: the hold is let go, and nothing is destroyed or released, since the compute is
 		// that process's. The sweep leaves its instance alone while its lease is open here.
 		if errors.Is(err, dispatch.ErrHeldElsewhere) {
+			r.toldElsewhere(c.leaseID)
+
 			// UNLESS THAT PROCESS ENDED (#2347), proved by its secret: then the hold is this process's,
 			// renewed from the next pass.
 			// AND A CLAIM WHOSE ANSWER WAS NOT READ keeps the hold too, renewing nothing, for the next pass
@@ -776,10 +826,10 @@ func (r *Runner) tendOne(ctx context.Context, c *custody) error {
 		c.unconfirmed.Store(false)
 		r.cleanupCache(ctx, c.name)
 
-		return r.finishReleased(ctx, c, "stopped")
+		return r.finishReleased(ctx, c, provedStopped)
 	}
 
-	asked := r.now()
+	asked, look := r.now(), r.asks(c)
 
 	inst, found, err := r.findHeld(ctx, c.name)
 	if err != nil {
@@ -790,7 +840,13 @@ func (r *Runner) tendOne(ctx context.Context, c *custody) error {
 		return fmt.Errorf("node: look for %s: %w", c.name, err)
 	}
 
+	// A SIGN SINCE THIS WAS ASKED, of a machine that had not started then perhaps: it is asked about again.
+	// Looked at before anything around the machine is cleaned up, and again by whatever acts on it.
 	if !found {
+		if _, still := r.believe(look, func() {}); !still {
+			return nil
+		}
+
 		// AN ABSENCE IS A SNAPSHOT, NOT A CAUSAL RESULT. When a launch loses its
 		// response, the daemon may still be processing the create — a `docker ps`
 		// issued straight afterwards can overtake it and see nothing, and releasing
@@ -808,8 +864,8 @@ func (r *Runner) tendOne(ctx context.Context, c *custody) error {
 		}
 
 		if grace > 0 {
-			if c.absentSince.IsZero() {
-				c.absentSince = r.now()
+			if c.absentSince.IsZero() || c.absentSigns != look.signs {
+				c.absentSince, c.absentSigns = r.now(), look.signs
 
 				return nil
 			}
@@ -824,8 +880,11 @@ func (r *Runner) tendOne(ctx context.Context, c *custody) error {
 		// AS FINAL AS A CONFIRMED STOP (#2655), for a machine seen here that its lease gets no other of: a release
 		// that fails is tried again without asking a host that may answer nothing by then. ONE NEVER SEEN IS ASKED
 		// ABOUT AGAIN, since its create may still land.
+		// A sign after that is older than this answer, for a machine that was here comes back no more.
 		if grace == 0 {
-			r.stopConfirmed(c.leaseID)
+			if _, ended := r.believe(look, func() { r.stopConfirmedLocked(c.leaseID) }); !ended {
+				return nil
+			}
 		}
 
 		// RELEASED AFTER THE CONSERVATIVE ABSENCE WINDOW. A causally observed host
@@ -838,9 +897,19 @@ func (r *Runner) tendOne(ctx context.Context, c *custody) error {
 		// ITS USAGE IS REPORTED BEFORE THE LEASE IT IS FENCED ON IS RELEASED, and
 		// its last sample is a read of a cgroup that is gone, marked unseen.
 		r.settleHeldUsage(ctx, c, r.heldFinal(c), epochCurrent)
-		c.unconfirmed.Store(false)
 		r.cleanupCache(ctx, c.name)
-		return r.finishReleased(ctx, c, "absent")
+
+		// LOOKED AT LAST, right before the release: what came first takes time, and a list may show it meanwhile.
+		// ONE AFTER THIS finds its lease over, and is recorded (finish).
+		absent, gone := r.believe(look, func() {
+			c.releasing = &look.signs
+			c.unconfirmed.Store(false)
+		})
+		if !gone {
+			return nil
+		}
+
+		return r.finishReleased(ctx, c, absent)
 	}
 
 	// Seen it now, whatever it was before. A stray that has finally materialised
@@ -879,7 +948,7 @@ func (r *Runner) tendOne(ctx context.Context, c *custody) error {
 		r.settleHeldUsage(ctx, c, r.heldFinal(c), epochCurrent)
 		c.unconfirmed.Store(false)
 		r.cleanupCache(ctx, c.name)
-		return r.finishReleased(ctx, c, "terminal")
+		return r.finishReleased(ctx, c, provedTerminal)
 	}
 
 	// IT IS HERE, though its absence may have been believed before and only its release have failed: a stop that fails
@@ -979,7 +1048,7 @@ func (r *Runner) tendOne(ctx context.Context, c *custody) error {
 	// rather than with custody.
 	c.unconfirmed.Store(false)
 	r.cleanupCache(ctx, c.name)
-	return r.finishReleased(ctx, c, "stopped")
+	return r.finishReleased(ctx, c, provedStopped)
 }
 
 const (
@@ -1035,12 +1104,12 @@ func (r *Runner) runnerOver(ctx context.Context, c *custody, inst *provider.Inst
 // fails and is retried on the next tend is said only when it lands. On
 // 2026-11-15 two releases on EC2's terminal record left no line, and when a
 // job's compute went had to be read from timestamps.
-func (r *Runner) finishReleased(ctx context.Context, c *custody, proof string) error {
+func (r *Runner) finishReleased(ctx context.Context, c *custody, on proof) error {
 	if err := r.finish(ctx, c); err != nil {
 		return err
 	}
 	r.log.Info("released compute that was being held",
-		"name", c.name, "lease", c.leaseID, "adopted", !c.discard, "proof", proof,
+		"name", c.name, "lease", c.leaseID, "adopted", !c.discard, "proof", string(on),
 		"held_for", r.now().Sub(c.since).Round(time.Second))
 
 	return nil
@@ -1128,6 +1197,11 @@ func (r *Runner) finish(ctx context.Context, c *custody) error {
 		// KEPT in custody. Failing to release means the capacity is still recorded
 		// as held, and dropping the entry now would leave nothing to retry it —
 		// the lease would sit until the reaper noticed the missing heartbeat.
+		r.mu.Lock()
+		// WHAT WAS BELIEVED WAS FOR THIS RELEASE ALONE: the next is on a proof of its own.
+		c.releasing = nil
+		r.mu.Unlock()
+
 		return fmt.Errorf("node: release lease %s after its compute was cleaned up: %w", c.leaseID, err)
 	}
 
@@ -1138,10 +1212,58 @@ func (r *Runner) finish(ctx context.Context, c *custody) error {
 	if r.custody[c.leaseID] == c {
 		delete(r.custody, c.leaseID)
 	}
+
+	// IT LANDED AS ITS RELEASE WAS SENT, so its lease is over and it runs: recorded, a drain waits for it and the sweep
+	// ends it.
+	if c.releasing != nil && c.signs != *c.releasing && !r.unlisted.stopped[c.leaseID] {
+		r.learntLocked(c.leaseID, recordHere, nil)
+	}
 	r.mu.Unlock()
 
 	return nil
 }
+
+// lookFor is a question asked of the host about c's machine: signs is how many there were of it as it was asked.
+type lookFor struct {
+	c     *custody
+	signs int
+}
+
+// asks begins one about c's machine.
+func (r *Runner) asks(c *custody) lookFor {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+
+	return lookFor{c: c, signs: c.signs}
+}
+
+// believe takes "not there" for q's answer and does act, unless a sign came since it was asked. A DECISION LOOKS AT THE
+// SIGNS IN THE STEP IN WHICH IT ACTS: act runs under the lock every sign takes, and is all that may be done on such an
+// answer. What a release goes on with is the proof this gives.
+func (r *Runner) believe(q lookFor, act func()) (proof, bool) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+
+	// NOR OF AN ENTRY ANOTHER TOOK THE PLACE OF, which is told of the signs since.
+	// A sign begins its time anew by its number (absentSigns).
+	if q.c.signs != q.signs || r.custody[q.c.leaseID] != q.c {
+		return "", false
+	}
+
+	act()
+
+	return provedAbsent, true
+}
+
+// proof is why a machine is taken for gone, which every release of its lease is on.
+type proof string
+
+const (
+	provedStopped  proof = "stopped"
+	provedTerminal proof = "terminal"
+	// provedAbsent is only ever what believe gives.
+	provedAbsent proof = "absent"
+)
 
 // reapStagedCredential asks the provider to remove anything it staged outside the
 // compute for this lease.
@@ -1561,6 +1683,9 @@ func (r *Runner) holdWhileLaunching(lease *alloc.Lease, name string, requestID i
 	entry.epoch.Store(lease.Epoch)
 
 	r.launching[lease.ID] = entry
+	for watch := range r.unlisted.watches {
+		watch.launched[lease.ID] = true
+	}
 
 	return func() {
 		r.mu.Lock()

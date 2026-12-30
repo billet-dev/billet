@@ -773,6 +773,8 @@ func (r *Runner) reconcileEgress(ctx context.Context, instances []*provider.Inst
 	round, cancel := context.WithTimeout(ctx, r.unlistedRound())
 	defer cancel()
 
+	watch := r.watchSigns()
+
 	for _, key := range r.egress.Booked() {
 		if running[key] {
 			continue
@@ -781,6 +783,11 @@ func (r *Runner) reconcileEgress(ctx context.Context, instances []*provider.Inst
 		if found, err := r.askUnlisted(round, key); err != nil || found {
 			running[key] = true
 		}
+	}
+
+	// NOR ONE SHOWN WHILE THE OTHERS WERE ASKED ABOUT, which the next sweep looks at again.
+	for id := range r.signed(watch) {
+		running[provider.InstanceName(id)] = true
 	}
 
 	r.egress.ReconcileNamed(ctx, running, named)

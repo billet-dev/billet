@@ -60,6 +60,9 @@ type record struct {
 	since time.Time
 	// workspace says it is a workspace's, which no drain waits for, though the ledger charges it no more.
 	workspace bool
+	// ending is that the sweep ends its machine, which it is recorded for until its stop is confirmed: this process may
+	// hold it as running, and no list may ever show it.
+	ending bool
 }
 
 // unlistedComputes is what this node knows of computes the ledger charges it and its backend's list
@@ -86,6 +89,8 @@ type unlistedComputes struct {
 	freed chan struct{}
 	// heldOut is how many questions about each compute held here have not returned (findHeld).
 	heldOut map[string]int
+	// watches are those who note each sign from when they began to ask (watchSigns).
+	watches map[*signWatch]struct{}
 	// unreported counts the sweeps and recoveries in a row whose inventory the control plane did not take.
 	unreported int
 	// said is when tendUntold last named what is waited for.
@@ -292,14 +297,13 @@ func (r *Runner) accounted(
 		}
 	}
 
-	for _, id := range over {
-		name := provider.InstanceName(id)
-		acct.unseen = append(acct.unseen, stillHere(name))
-		acct.instances = append(acct.instances, stillHere(name))
-	}
-
 	// asked is since when each this round asks about is lost sight of.
 	asked := make(map[string]time.Time)
+
+	// ONE WHOSE LEASE IS OVER IS ASKED FOR TOO: found, it is the sweep's to end, which no list may ever show it to.
+	for _, id := range over {
+		asked[id] = r.lose(id)
+	}
 
 	for id := range charged {
 		name := provider.InstanceName(id)
@@ -329,6 +333,8 @@ func (r *Runner) accounted(
 		case said.found:
 			acct.instances = append(acct.instances, said.inst)
 			acct.found = append(acct.found, said.inst)
+		default:
+			acct.gone = append(acct.gone, id)
 		}
 	}
 
@@ -341,7 +347,22 @@ func (r *Runner) accounted(
 	}
 	r.mu.Unlock()
 
+	r.lookAgain(&acct)
+
 	return acct, readErr
+}
+
+// lookAgain puts back into acct each it leaves out that a sign came of since. ALL OF THEM AT ONCE, AND BY WHOEVER ACTS ON
+// WHAT IT LEAVES OUT, right before: what came first takes time.
+func (r *Runner) lookAgain(acct *account) {
+	for _, id := range r.notGone(acct.gone) {
+		name := provider.InstanceName(id)
+		acct.unseen = append(acct.unseen, stillHere(name))
+		acct.instances = append(acct.instances, stillHere(name))
+		acct.gone = slices.DeleteFunc(acct.gone, func(g string) bool { return g == id })
+
+		r.log.Info("a compute that its host said is not there was seen since, so it is kept", "name", name, "lease", id)
+	}
 }
 
 // account is what accounted answers.
@@ -352,6 +373,8 @@ type account struct {
 	unseen []*provider.Instance
 	// found is which of them the list left out and the backend has when it is asked by name, held here or not.
 	found []*provider.Instance
+	// gone is each lease left out because its host said that its machine is not there (lookAgain).
+	gone []string
 }
 
 // learntLocked records state of id, and answers since when it is lost sight of.
@@ -371,13 +394,15 @@ func (r *Runner) learntLocked(id string, state recordState, why error) time.Time
 		r.unlisted.records[id] = rec
 	}
 
-	// THAT IT MAY STILL RUN STANDS UNTIL A LIST SHOWS IT OR IT IS SAID GONE: a lookup that failed since says nothing of
-	// it, and one that found it is no reason to forget it sooner.
+	// THAT IT IS HERE OR MAY RUN STANDS UNTIL IT IS SAID GONE: a lookup that failed since says nothing of it. NOT OF ONE
+	// ANOTHER PROCESS HOLDS, whose lease is over only once that process ended it.
 	switch {
 	case errors.Is(why, provider.ErrMayRun):
 		rec.mayRun = true
 	case state == recordGone:
 		rec.mayRun = false
+	case state == recordHere:
+		rec.mayRun = !rec.elsewhere
 	case state == recordMissing && rec.mayRun:
 		why = errStillMayRun
 	}
@@ -402,6 +427,10 @@ func (r *Runner) workspaceLocked(id string) bool {
 func (r *Runner) missed(id string, why error) time.Time {
 	r.mu.Lock()
 	defer r.mu.Unlock()
+
+	if isSign(false, why) {
+		r.signLocked(id)
+	}
 
 	return r.learntLocked(id, recordMissing, why)
 }
@@ -449,13 +478,11 @@ func (r *Runner) seen(id string) {
 }
 
 func (r *Runner) seenLocked(id string) {
-	rec := r.unlisted.records[id]
-	if rec == nil {
+	r.signLocked(id)
+
+	if r.unlisted.records[id] == nil {
 		return
 	}
-
-	// WHAT WAS SAID BEFORE IS OVER: from here its list shows it, or its host is asked again.
-	rec.mayRun = false
 
 	if r.holdsLocked(id) {
 		delete(r.unlisted.records, id)
@@ -464,6 +491,154 @@ func (r *Runner) seenLocked(id string) {
 	}
 
 	r.learntLocked(id, recordHere, nil)
+}
+
+// isSign says whether an answer says that a machine is here, or may be.
+func isSign(found bool, err error) bool {
+	return err == nil && found || errors.Is(err, provider.ErrMayRun)
+}
+
+// signLocked is a sign that id's machine is here, or may be: shown, found, started, said to run perhaps or held by
+// another process. THE ONE RULE FOR ANY TWO ANSWERS (#2655): "not there" counts only where it was asked after the last
+// sign, however late either of them comes. So the question that is out has been overtaken, and custody counts anew.
+//
+// NOT OF ONE PROVED OVER FOR GOOD, whose lease gets no other: that look is older than its end.
+func (r *Runner) signLocked(id string) {
+	if !r.provider.Kind().RunsOnHost() || r.unlisted.stopped[id] {
+		return
+	}
+
+	if qs := r.unlisted.asking[provider.InstanceName(id)]; qs != nil && qs.now != nil {
+		qs.now.overtaken = true
+	}
+
+	for watch := range r.unlisted.watches {
+		watch.of[id] = true
+	}
+
+	// ITS LAUNCH'S CLEANUP IS NO CUSTODY YET, and hands it what it was told.
+	if l := r.launching[id]; l != nil {
+		l.signs++
+	}
+
+	if c := r.custody[id]; c != nil {
+		c.signs++
+		// ITS ABSENCE MAY HAVE BEEN BELIEVED ALREADY, and only its release have failed.
+		c.unconfirmed.Store(true)
+	}
+}
+
+// signWatch is which leases a sign came of since it was begun.
+type signWatch struct {
+	of map[string]bool
+	// launched is each lease whose launch was under way as it was begun, or began since.
+	launched map[string]bool
+}
+
+// watchSigns notes each lease a sign comes of until the watch is dropped, for one who asks about many and acts on all of
+// the answers at once.
+func (r *Runner) watchSigns() *signWatch {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+
+	if r.unlisted.watches == nil {
+		r.unlisted.watches = make(map[*signWatch]struct{})
+	}
+
+	watch := &signWatch{of: make(map[string]bool), launched: make(map[string]bool)}
+	for id := range r.launching {
+		watch.launched[id] = true
+	}
+
+	r.unlisted.watches[watch] = struct{}{}
+
+	return watch
+}
+
+// launchedSince says whether this process was launching id at some time since the watch was begun.
+func (r *Runner) launchedSince(watch *signWatch, id string) bool {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+
+	return watch.launched[id]
+}
+
+// signed drops the watch, and answers which leases a sign came of.
+func (r *Runner) signed(watch *signWatch) map[string]bool {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+
+	delete(r.unlisted.watches, watch)
+
+	return watch.of
+}
+
+// lateLocked is hereLocked for an answer that may come when whatever asked is over: a job nothing here knows of any more
+// is recorded, so that a drain waits for it and the sweep takes it up or ends it.
+func (r *Runner) lateLocked(id string, err error) {
+	if r.unlisted.records[id] != nil || r.holdsLocked(id) {
+		r.hereLocked(id, err)
+
+		return
+	}
+
+	r.signLocked(id)
+
+	state := recordHere
+	if err != nil {
+		state = recordMissing
+	}
+
+	r.learntLocked(id, state, err)
+}
+
+// hereLocked is a sign of id in an answer: found, or for provider.ErrMayRun that it may run. ONE WITH NO RECORD GETS
+// NONE: it is held, or was never lost sight of, or its lease is over.
+func (r *Runner) hereLocked(id string, err error) {
+	r.signLocked(id)
+
+	switch {
+	case r.unlisted.records[id] == nil:
+	case err != nil:
+		r.learntLocked(id, recordMissing, err)
+	case r.holdsLocked(id) && !r.unlisted.records[id].ending:
+		delete(r.unlisted.records, id)
+	default:
+		r.learntLocked(id, recordHere, nil)
+	}
+}
+
+// shownLocked is each sign in what a list answered.
+func (r *Runner) shownLocked(listed []*provider.Instance, err error) {
+	unproved, err := provider.SplitUnproved(err)
+	if err != nil {
+		return
+	}
+
+	for _, inst := range listed {
+		if id, ours := provider.LeaseOf(inst.Name); ours {
+			r.hereLocked(id, nil)
+		}
+	}
+
+	for name, why := range unproved {
+		if id, ours := provider.LeaseOf(name); ours && isSign(false, why) {
+			r.hereLocked(id, why)
+		}
+	}
+}
+
+// notGone is which of ids, each said not to be there in this round, may be here after all: a sign may have come while the
+// round asked about the others.
+func (r *Runner) notGone(ids []string) []string {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+
+	return slices.DeleteFunc(slices.Clone(ids), func(id string) bool {
+		rec := r.unlisted.records[id]
+
+		return r.unlisted.replaced || r.unlisted.stopped[id] || rec != nil && rec.state == recordGone
+	})
 }
 
 // errUnheld is a job that is here and that this process does not hold.
@@ -520,11 +695,27 @@ func (r *Runner) leaveToHolderLocked(id string) {
 	}
 
 	// WHATEVER WAS LEARNT BEFORE, one said gone too: that another process holds it is newer.
+	r.signLocked(id)
 	r.learntLocked(id, recordHere, errHeldByAnother)
 
 	if rec := r.unlisted.records[id]; rec != nil {
-		rec.elsewhere = true
+		rec.mayRun, rec.elsewhere = false, true
 	}
+}
+
+// toldElsewhere is the ledger's word that another process of this node holds id, whoever asked: a sign that it may run,
+// over a "not there" that was settled already too.
+func (r *Runner) toldElsewhere(id string) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+
+	r.signLocked(id)
+
+	if rec := r.unlisted.records[id]; rec != nil && rec.state == recordGone {
+		r.learntLocked(id, recordMissing, errHeldByAnother)
+	}
+
+	r.leaveToHolderLocked(id)
 }
 
 // forgetUntold is id held by this process, whose custody says what becomes of it.
@@ -607,9 +798,10 @@ func (r *Runner) listInTime(ctx context.Context) ([]*provider.Instance, error) {
 	go func() {
 		instances, err := r.provider.List(asked)
 
-		// ITS PLACE IS GIVEN BACK ONLY HERE, however late.
+		// ITS PLACE IS GIVEN BACK ONLY HERE, however late, AND WHAT IT SHOWS IS A SIGN then too.
 		r.mu.Lock()
 		r.unlisted.listing--
+		r.shownLocked(instances, err)
 		r.mu.Unlock()
 
 		answered <- answer{instances, err}
@@ -821,6 +1013,13 @@ func (r *Runner) tendUntold(ctx context.Context) {
 	r.mu.Lock()
 	lost := make(map[string]record)
 	for id, rec := range r.unlisted.records {
+		// HELD NOW, SO CUSTODY'S TO END. One this process holds whose jail is still gone stays counted.
+		if rec.state == recordHere && r.holdsLocked(id) && !rec.ending {
+			delete(r.unlisted.records, id)
+
+			continue
+		}
+
 		if rec.state != recordGone && !r.workspaceLocked(id) {
 			lost[id] = *rec
 		}
@@ -831,14 +1030,6 @@ func (r *Runner) tendUntold(ctx context.Context) {
 		r.unlisted.said = r.now()
 	}
 	r.mu.Unlock()
-
-	for id, rec := range lost {
-		// HELD NOW, SO CUSTODY'S TO END. One this process holds whose jail is still gone stays counted.
-		if rec.state == recordHere && r.holds(id) {
-			r.forgetUntold(id)
-			delete(lost, id)
-		}
-	}
 
 	unread := false
 
@@ -962,6 +1153,10 @@ type question struct {
 	over bool
 	// number is that of the lease's record as it was asked, zero for none.
 	number uint64
+	// overtaken says a sign that the machine is here, or may be, came since it was asked (signLocked).
+	overtaken bool
+	// job says it was asked about a job this process held, or had lost sight of.
+	job bool
 	// waiting is how many askers still wait for it.
 	waiting int
 
@@ -1147,6 +1342,7 @@ func (r *Runner) askNextLocked(ctx context.Context, name string, qs *questions) 
 	qs.now = q
 	if id, ours := provider.LeaseOf(name); ours {
 		q.number = r.numberLocked(id)
+		q.job = !r.workspaceLocked(id) && (q.number != 0 || r.holdsLocked(id))
 	}
 
 	go r.find(ctx, name, qs, q)
@@ -1166,33 +1362,54 @@ func (r *Runner) find(ctx context.Context, name string, qs *questions, q *questi
 	defer cancel()
 
 	stop := context.AfterFunc(bounded, func() {
-		r.settle(ctx, name, qs, q, nil, false, errUnlistedNoAnswer, true)
+		r.settle(ctx, name, qs, q, answer{err: errUnlistedNoAnswer}, nil, true)
 	})
 
 	inst, found, err := r.provider.Find(bounded, name)
 	stop()
 
-	// AT ITS BOUND IT IS LATE, though the context has not been told yet (#2342).
-	if deadline.Passed(bounded, time.Now()) != nil {
-		inst, found, err = nil, false, errUnlistedNoAnswer
-	}
-
 	if err == nil && found && inst == nil {
 		found, err = false, fmt.Errorf("node: the backend found %s and described nothing", name)
 	}
 
-	r.settle(ctx, name, qs, q, inst, found, err, false)
+	said := answer{inst: inst, found: found, err: err}
+
+	// AT ITS BOUND IT IS LATE, though the context has not been told yet (#2342). What it shows is a sign all the same.
+	if deadline.Passed(bounded, time.Now()) != nil {
+		said = answer{err: errUnlistedNoAnswer}
+	}
+
+	if id, ours := provider.LeaseOf(name); ours && isSign(found, err) {
+		r.settle(ctx, name, qs, q, said, func() {
+			// ONE THAT WAS NEITHER HELD NOR LOST SIGHT OF is its asker's to judge, and no drain waits for a workspace.
+			if q.job {
+				r.lateLocked(id, err)
+			} else {
+				r.hereLocked(id, err)
+			}
+		}, false)
+
+		return
+	}
+
+	r.settle(ctx, name, qs, q, said, nil, false)
 }
 
 // settle is q answered, or late, by which time it has failed. The first of the two decides, and what it says
-// is recorded once, whoever waits.
+// is recorded once, whoever waits. sign records that the machine is here, or may be, HOWEVER LATE that comes and
+// whatever those who waited were told.
 func (r *Runner) settle(ctx context.Context, name string, qs *questions, q *question,
-	inst *provider.Instance, found bool, err error, late bool,
+	said answer, sign func(), late bool,
 ) {
 	id, ours := provider.LeaseOf(name)
 
 	r.mu.Lock()
 	defer r.mu.Unlock()
+
+	moved := r.numberLocked(id) != q.number
+	if sign != nil {
+		sign()
+	}
 
 	if q.over {
 		// THE HUNG ONE RETURNED. One whose answer came first was never counted.
@@ -1205,24 +1422,21 @@ func (r *Runner) settle(ctx context.Context, name string, qs *questions, q *ques
 		return
 	}
 
-	q.over, q.inst, q.found, q.err = true, inst, found, err
+	q.over, q.inst, q.found, q.err = true, said.inst, said.found, said.err
 
 	switch {
 	case !ours:
-	case r.numberLocked(id) != q.number:
+	case moved, said.err == nil && !said.found && q.overtaken:
 		q.inst, q.found, q.err = nil, false, errMoved
+	case sign != nil:
 	case q.number == 0:
 		// NEVER LOST SIGHT OF, so whoever asked says what that makes of it.
-	case err != nil:
-		r.learntLocked(id, recordMissing, err)
-	case !found && q.waiting == 0:
+	case said.err != nil:
+		r.learntLocked(id, recordMissing, said.err)
+	case q.waiting == 0:
 		// NOBODY WAITS FOR IT, so what asked has gone on as if it were not told; the next asks for itself.
-	case !found:
-		r.learntLocked(id, recordGone, nil)
-	case r.holdsLocked(id):
-		delete(r.unlisted.records, id)
 	default:
-		r.learntLocked(id, recordHere, nil)
+		r.learntLocked(id, recordGone, nil)
 	}
 
 	qs.now = nil
@@ -1298,6 +1512,10 @@ func (r *Runner) findHeld(ctx context.Context, name string) (*provider.Instance,
 		inst, found, err := r.provider.Find(bounded, name)
 
 		r.mu.Lock()
+		if id, ours := provider.LeaseOf(name); ours && isSign(found, err) {
+			r.lateLocked(id, err)
+		}
+
 		r.unlisted.heldOut[name]--
 		if r.unlisted.heldOut[name] == 0 {
 			delete(r.unlisted.heldOut, name)
@@ -1337,12 +1555,16 @@ func (r *Runner) launchingHere(leaseID string) bool {
 //
 // ONLY ON A HOST, as the records are.
 func (r *Runner) stopConfirmed(id string) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+
+	r.stopConfirmedLocked(id)
+}
+
+func (r *Runner) stopConfirmedLocked(id string) {
 	if !r.provider.Kind().RunsOnHost() {
 		return
 	}
-
-	r.mu.Lock()
-	defer r.mu.Unlock()
 
 	delete(r.unlisted.records, id)
 

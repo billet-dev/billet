@@ -2,7 +2,11 @@
 
 `TestEveryOrderOfOneJobsAnswers` reads the table below and refuses a move it does not allow, so a change to how a node holds a job changes both.
 
-**A job stops counting** only when its machine is over (its stop was confirmed, or its host said "not there" once that can be believed), when its lease is over and its host neither showed the machine nor said that it may still run, when its lease is over and a list shows the machine, which a later sweep or the next process ends if its own list still shows it, when an operator forced the release of one in custody, or when another process replaced this node, which then holds what it still runs in custody.
+**Of any two answers, one rule says which counts.** "Not there" counts only if it was asked after the last sign that the machine is here or may be: shown by a list, found by name, started, said to run perhaps, or held by another process. A sign always counts, however late it comes. Where two questions overlap no order can be told between them, so the one that keeps the machine wins.
+
+**A decision looks at the signs in the same step in which it acts.** One that looked a step before would act on a "not there" that a sign has overtaken since. Custody takes such an answer for true only inside `believe`, which looks and records it under the lock every sign takes, and a release for an absence needs the proof only `believe` gives. What leaves the process cannot be held under that lock: a report, a release, and what is cleaned up around a machine. Each looks right before it goes, a report at all of its absences together. One already sent is not taken back, and a sign that comes after it is recorded. What custody cleans up before its release is a failed launch's, whose machine is ended whenever it lands, or that of one already taken for ended for good.
+
+**A job stops counting** only when its machine is over (its stop was confirmed, or its host said "not there" once that can be believed), when its lease is over and its host never showed the machine nor said that it may still run, when its lease is over and a list shows the machine, which a later sweep or the next process ends if its own list still shows it, when an operator forced the release of one in custody, or when another process replaced this node, which then holds what it still runs in custody.
 
 **A drain ends** only when no job is Starting, Running, Held, Ending, Missing, May run or Unheld, and custody has settled every one that is Over. One exception: a Running job whose host listed its machine as ended twice, the second list asked for five minutes or more after the first was read, and every sweep's list since. Only a sweep's list counts here, not one read for a report.
 
@@ -25,11 +29,12 @@ A job in one of the first four may have a record beside it, while no list shows 
 
 ## The moves
 
-A cell names every state the event may move a job to. `=` is that it moves nowhere, which any event may also do where its answer comes too late to count. An answer is too late when its question was asked before this round began, and "not there" also when nobody who asked still waits for it. A job in custody is asked about outside any round, so there a late "not there" still counts.
+A cell names every state the event may move a job to. `=` is that it moves nowhere, which any event may also do where its answer comes too late to count. A sign never comes too late. "Not there" does when its question was asked before this round began or before the last sign, and when nobody who asked still waits for it. A job in custody is asked about outside any round, so there only a sign since makes it too late, and its five minutes then begin anew. An answer that comes after its question's own time was up is no answer, though a sign in it counts.
 
 A new round and a confirmed stop always move it. The other cells have these conditions:
-- **not there**, Ending: Over where its machine was ever seen here. Where it was not, None, or what its record says, and that only once a question asked five minutes or more after the first "not there" is answered so again, since the create may still land.
-- **no answer**, Unheld: Missing, or May run where its host said so before and no list showed it since.
+- **not there**, Ending: Over where custody itself, its start or the cleanup of its failed launch ever found its machine here. Where it was not, None, or what its record says, and that only once a question asked five minutes or more after the first "not there" is answered so again, since the create may still land.
+- **no answer**, Unheld: May run, since its host showed the machine, or Missing where another process holds it.
+- **found by name**, None: only in the answer to a question asked while the job was still known of here, which came after that was over.
 - **taken up**: Ending where its lease was already in teardown, has failed, or its runner was retired.
 - **stop not confirmed**, Running: Ending once the ledger has the teardown, and Running until then. Held: Held where the node ends a machine it took over that was no longer at work, and nobody asked for its stop.
 - **its provider says it will reclaim it**: only where the notice names this very machine, and the failure is on the ledger.
@@ -43,12 +48,11 @@ A new round and a confirmed stop always move it. The other cells have these cond
 | a launch returns | Running, Ending, Over, None | = | = | = | = | = | = | = | = | = |
 | charged here and not listed | = | = | = | = | = | = | = | = | = | Missing |
 | shown by a list | = | = | = | = | Unheld | Unheld | = | Unheld | = | = |
-| found by name | = | = | = | = | Unheld | Unheld | = | Unheld | = | = |
+| found by name | = | = | = | = | Unheld | Unheld | = | Unheld | = | Unheld |
 | may run | = | = | = | = | May run | = | May run | May run | = | May run |
-| not there | = | = | Over | Over, None, Gone | Gone | Gone | Gone | = | = | = |
+| not there | = | = | Over | Over, None, Gone, Missing | Gone | Gone | Gone | = | = | = |
 | no answer | = | = | = | = | = | = | Missing, May run | Missing | = | = |
 | not there, too late | = | = | Over | Over, None, Gone | = | = | = | = | = | = |
-| any other answer, too late | = | = | = | = | = | = | = | = | = | = |
 | a new round | = | = | = | = | = | = | = | Missing | = | = |
 | taken up | = | Held, Ending | Ending | = | Held, Ending | Held, Ending | Held, Ending | Held, Ending | = | Held, Ending |
 | held past its limit, or its runner is over | = | = | Ending | = | = | = | = | = | = | = |
@@ -63,6 +67,6 @@ A new round and a confirmed stop always move it. The other cells have these cond
 
 What a new process of this node starts with is None, and its first list and the ledger's charges give it the rest. A machine that may run after its lease is over is named to it by the backend's own list: Firecracker's reads the record of each launch it keeps under the chroot base. Where that record is gone too, as with the whole base unmounted, a restart forgets the machine, and `billet check` still names its cgroup.
 
-The test takes no order in which a stop is not confirmed, a release is forced, another process replaces the node, or a launch is under way.
+The test takes no order in which a stop is not confirmed, a release is forced, another process replaces the node, or a launch is under way. Nor can its judge see which of the operations waits for an answer: it takes "not there" as heard while any operation is under way, so it would not notice a node that acted on an answer nobody waited for as long as another operation ran beside it.
 
-A recovery, which every registration begins, is a new round, then its list, then a taking up. A tend and a destroy of a job nobody here holds ask the host, and move it as the answer does, but a tend asks nothing about one that is Gone, and a destroy nothing where the lease it reads first is over.
+A recovery, which every registration begins, is a new round, then its list, then a taking up. A tend and a destroy of a job nobody here holds ask the host, and move it as the answer does, but a tend asks nothing about one that is Gone, and a destroy nothing where the lease it reads first is over: it may be answered done while that machine is known to be here, which frees nothing, for the lease holds no room any more, and the sweep ends the machine once the control plane accepted a report that names it.
