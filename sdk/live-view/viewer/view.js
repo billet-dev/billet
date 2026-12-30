@@ -158,6 +158,9 @@ export class LiveView {
     this.astray = false;
     // framed says a frame was read: the edge's session frame is taken only as the first.
     this.framed = false;
+    // pictures is how many this view was sent, and counted whether its engine wants to hear of them.
+    this.pictures = 0;
+    this.counted = false;
     this.meta = null;
     this.held = false;
     this.mirror = new Mirror();
@@ -352,7 +355,13 @@ export class LiveView {
         break;
       }
       case KIND.frame: {
+        // EVERY ONE IS COUNTED, one that cannot be read among them, as its engine counts what it sent.
+        this.pictures++;
         const screen = decodeScreen(frame.payload);
+        this.counted ||= screen?.meta.counted === true;
+        if (this.counted) {
+          this.ws.send(encodeFrame(KIND.has, { pictures: this.pictures }));
+        }
         if (screen) {
           this.draw(screen);
         }

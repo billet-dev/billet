@@ -109,6 +109,13 @@ const kindSession byte = 'n'
 // (nodeapi.BrowserInputHold). An engine from before it reads it and drops it.
 const kindJoin byte = 'j'
 
+// kindHas is a viewer's word to its engine of how many pictures it has, and maxHas the longest one carried for a
+// token of view.
+const (
+	kindHas byte = 'g'
+	maxHas  int  = 64
+)
+
 // sessionFrame is the edge's session frame, in the engine's encoding: its kind, its payload's
 // length as four big-endian bytes, and its JSON.
 func sessionFrame(recordsHosts, starting bool) []byte {
@@ -818,7 +825,7 @@ func (s *Server) relayView(req context.Context, conn *websocket.Conn, read func(
 	})
 
 	// THE VIEWER'S MESSAGES: each exactly one frame, carried for a token of input alone;
-	// a token of view sends nothing on.
+	// a token of view sends on only how many pictures it has.
 	wg.Go(func() {
 		defer endAuthority()
 
@@ -840,7 +847,8 @@ func (s *Server) relayView(req context.Context, conn *websocket.Conn, read func(
 				return
 			}
 
-			if !input {
+			// A TOKEN OF VIEW SENDS NOTHING ON but how many pictures its viewer has.
+			if !input && (msg[0] != kindHas || len(msg) > maxHas) {
 				continue
 			}
 
