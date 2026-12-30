@@ -199,6 +199,8 @@ type Runner struct {
 	// unlistedAskBound how long one of them is asked about, where a test shortens it.
 	unlisted         unlistedComputes
 	unlistedAskBound time.Duration
+	// heldAskBound is heldAskTimeout where a test shortens it.
+	heldAskBound time.Duration
 	// spawn runs the purge in the background; a seam so a test controls when it
 	// runs instead of racing a goroutine. Nil is `go`.
 	spawn func(func())
@@ -2679,6 +2681,12 @@ func (r *Runner) takeUp(ctx context.Context, leaseID string, inst *provider.Inst
 		return fmt.Errorf("node: read the lease %s to adopt it: %w", leaseID, err)
 	}
 
+	// ANOTHER NAME'S OF THIS HOST, or another node's: not this one's to renew or to end (#2655).
+	if lease.Node != r.node {
+		return fmt.Errorf("node: lease %s is charged to node %q, not to %q, so its compute is left alone",
+			leaseID, lease.Node, r.node)
+	}
+
 	take := func() (adoption, error) {
 		if quarantined || lease.Phase == alloc.PhaseQuarantine {
 			return r.takeQuarantinedCustody(ctx, lease, inst)
@@ -2691,8 +2699,15 @@ func (r *Runner) takeUp(ctx context.Context, leaseID string, inst *provider.Inst
 
 	// ITS CLAIMANT ENDED (#2347): taken again once this process holds the lease on the proof.
 	if errors.Is(err, dispatch.ErrHeldElsewhere) {
-		// AN UNREAD ANSWER LEAVES IT for the next sweep to ask again.
-		if moved, claimErr := r.claimFromEndedHolder(ctx, leaseID); moved && claimErr == nil {
+		moved, claimErr := r.claimFromEndedHolder(ctx, leaseID)
+
+		// AN UNREAD ANSWER LEAVES IT AND ITS RECORD for the next sweep: the claim may have landed, and then it is
+		// this process's and no other's (#2655).
+		if claimErr != nil {
+			return fmt.Errorf("node: claim lease %s from a process of this node that ended: %w", leaseID, claimErr)
+		}
+
+		if moved {
 			a, err = take()
 		}
 	}

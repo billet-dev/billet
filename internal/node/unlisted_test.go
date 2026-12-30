@@ -3,6 +3,7 @@ package node
 import (
 	"context"
 	"errors"
+	"fmt"
 	"log/slog"
 	"os"
 	"path/filepath"
@@ -68,6 +69,30 @@ func (h *jaillessHost) Find(ctx context.Context, name string) (*provider.Instanc
 	return h.fakeProvider.Find(ctx, name)
 }
 
+// hang makes every find of name wait for until, and nil ends that for those asked from then on.
+func (h *jaillessHost) hang(name string, until chan struct{}) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+
+	if h.hangs == nil {
+		h.hangs = map[string]chan struct{}{}
+	}
+
+	h.hangs[name] = until
+}
+
+// found has the backend answer that it has name when it is asked for it, whatever its list says.
+func (h *jaillessHost) found(name string) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+
+	if h.finds == nil {
+		h.finds = map[string]bool{}
+	}
+
+	h.finds[name] = true
+}
+
 func (h *jaillessHost) say(name string, err error) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
@@ -105,6 +130,8 @@ type reportingLedger struct {
 	// afterRead runs once the launched or the quarantined leases were read, whichever is read first.
 	afterRead func()
 	computes  map[string]workspace.Kind
+	// pair is leases it answers for beside the ledger's, which refuses a request its second.
+	pair map[string]*alloc.Lease
 }
 
 func (l *reportingLedger) Reconcile(ctx context.Context, node string, running []string, at time.Time) (int, error) {
@@ -148,6 +175,10 @@ func (l *reportingLedger) OpenWorkspaceComputeIDs(context.Context, string) (map[
 func (l *reportingLedger) Lease(ctx context.Context, leaseID string) (*alloc.Lease, error) {
 	if l.leaseUnread != nil {
 		return nil, l.leaseUnread
+	}
+
+	if lease := l.pair[leaseID]; lease != nil {
+		return lease, nil
 	}
 
 	return l.Allocator.Lease(ctx, leaseID)
@@ -202,7 +233,8 @@ func leftBehind(t *testing.T, kind config.ProviderKind, opts ...Option) (*jaille
 }
 
 // WHAT THE LEDGER CHARGES THIS HOST AND ITS LIST LEAVES OUT IS REPORTED UNLESS PROVED GONE (#2574): only
-// "not there" leaves it out, whether a sweep, a recovery or a barrier asks, and it is never adopted.
+// "not there" leaves it out, whether a sweep, a recovery or a barrier asks. None is
+// taken into custody, which a job is only once a list shows it.
 func TestAComputeNoListShowsIsReportedUnlessProvedGone(t *testing.T) {
 	t.Parallel()
 
@@ -253,8 +285,8 @@ func TestAComputeNoListShowsIsReportedUnlessProvedGone(t *testing.T) {
 				t.Errorf("a barrier is told %v, %v, want %v", got, err, want)
 			}
 
-			if len(r.CustodyLeases()) != 0 {
-				t.Errorf("the node took custody of %v, a guest it can neither watch nor stop", r.CustodyLeases())
+			if got := r.CustodyLeases(); len(got) != 0 {
+				t.Errorf("the node took custody of %v, want none", got)
 			}
 
 			// WHAT A DRAIN AND THE IDLE POWER POLICY ASK, of one found too, which nothing here holds.
@@ -512,7 +544,8 @@ func TestARoundOfHangingFindsEnds(t *testing.T) {
 	}
 }
 
-// A FIND THAT HANGS COSTS ITS OWN COMPUTE'S CAPACITY AND NO OTHER'S, and is not asked again beside itself.
+// A FIND THAT HANGS COSTS ITS OWN COMPUTE'S CAPACITY AND NO OTHER'S. Each sweep asks anew once
+// the last question's time is up (#2655).
 func TestAFindThatHangsHoldsOnlyItsOwnCompute(t *testing.T) {
 	t.Parallel()
 
@@ -545,8 +578,8 @@ func TestAFindThatHangsHoldsOnlyItsOwnCompute(t *testing.T) {
 		}
 	}
 
-	if n := p.askedOf(hung); n != 1 {
-		t.Errorf("asked %d times about a compute whose first find has not returned, want 1", n)
+	if n := p.askedOf(hung); n != 2 {
+		t.Errorf("asked %d times in two sweeps about a compute whose find does not return, want 2", n)
 	}
 
 	letGo()
@@ -721,7 +754,7 @@ func TestWhatAListCouldNotProveEndedIsReported(t *testing.T) {
 func TestADrainWaitsForAGuestNoListShows(t *testing.T) {
 	t.Parallel()
 
-	p, ledger, r, lease := leftBehind(t, config.ProviderDocker)
+	p, _, r, lease := leftBehind(t, config.ProviderDocker)
 	name := provider.InstanceName(lease.ID)
 	p.say(name, errJailGone)
 
@@ -755,26 +788,6 @@ func TestADrainWaitsForAGuestNoListShows(t *testing.T) {
 
 	if err := r.Tend(t.Context()); err != nil || strings.Count(logged.String(), "\n") != 2 {
 		t.Errorf("Tend = %v and said %q, want it named again after %s", err, logged.String(), unlistedSaidEvery)
-	}
-
-	r.Superseded()
-
-	if r.Holding() {
-		t.Error("a replaced process waits for a guest it never held")
-	}
-
-	ledger.unread = errTestSuperseded{}
-	look()
-
-	if r.Holding() {
-		t.Error("a replaced process took the wait up again at its next look")
-	}
-
-	ledger.unread = nil
-	look()
-
-	if !r.Holding() {
-		t.Fatal("the guest is not waited for, so its end proves nothing")
 	}
 
 	p.say(name, nil)
@@ -923,62 +936,47 @@ func TestAListedOpenLeaseIsNotTakenUp(t *testing.T) {
 	}
 }
 
-// A SWEEP READS A COPY OF WHAT WAS UNACCOUNTED FOR, since a drain tends on another goroutine and forgets
-// one its backend says is gone: a map read as another goroutine writes it ends the process. The drain's
-// tend runs here between the sweep's unlock and its read, so a map the two share has lost the job by
-// then, and the sweep, whose list shows that job, would no longer hold a drain for it.
-func TestATendInTheMiddleOfASweepTakesNothingFromIt(t *testing.T) {
+// AN ANSWER OF BEFORE A LIST SHOWED THE JOB TAKES NOTHING FROM IT (#2655): a drain's question, asked while the
+// sweep reads its list, comes back "gone" after the list showed the job running.
+func TestAnAnswerFromBeforeTheListTakesNothing(t *testing.T) {
 	t.Parallel()
 
-	_, _, r, lease := leftBehind(t, config.ProviderDocker)
-	r.unlisted.untold = map[string]error{lease.ID: errUnheld}
+	p, _, r, lease := leftBehind(t, config.ProviderDocker)
+	name := provider.InstanceName(lease.ID)
+	p.say(name, errJailGone)
 
-	// WHAT THE LIST COULD NOT PROVE ENDED IS SAID AFTER THE UNLOCK and before the read.
-	met, tended := false, false
-	r.log = slog.New(&onRecord{Handler: slog.DiscardHandler, run: func() {
-		if met {
-			return
+	if err := r.Recover(t.Context()); err != nil {
+		t.Fatalf("Recover: %v", err)
+	}
+
+	p.say(name, nil)
+
+	synctest.Test(t, func(t *testing.T) {
+		hold := make(chan struct{})
+		p.hang(name, hold)
+
+		answered := make(chan error, 1)
+		go func() {
+			_, _, err := r.askUnlisted(t.Context(), name)
+			answered <- err
+		}()
+		synctest.Wait()
+
+		listed := []*provider.Instance{{ID: "one", Name: name, Running: true}}
+		if _, err := r.accounted(t.Context(), listed, nil); err != nil {
+			t.Fatalf("accounted: %v", err)
 		}
-		met = true
 
-		done := make(chan error, 1)
-		go func() { done <- r.Tend(t.Context()) }()
+		close(hold)
 
-		if err := <-done; err != nil {
-			t.Errorf("Tend: %v", err)
+		if err := <-answered; !errors.Is(err, errMoved) {
+			t.Errorf("the old question answered %v, want could-not-tell", err)
 		}
+	})
 
-		tended = !r.unheld(lease.ID)
-	}})
-
-	listed := []*provider.Instance{{ID: "one", Name: provider.InstanceName(lease.ID), Running: true}}
-	unproved := map[string]error{provider.InstanceName(strings.Repeat("b", len(lease.ID))): errJailGone}
-
-	if _, _, err := r.accounted(t.Context(), listed, unproved); err != nil {
-		t.Fatalf("accounted: %v", err)
+	if !r.unheld(lease.ID) || !r.Holding() {
+		t.Errorf("here again %v and holding %v, want the job its list shows waited for", r.unheld(lease.ID), r.Holding())
 	}
-
-	if !tended {
-		t.Fatal("the drain's tend did not forget the job in the middle of the sweep, so nothing met")
-	}
-
-	if !r.unheld(lease.ID) {
-		t.Error("the sweep lost a job its list shows to a tend that ran as it read")
-	}
-}
-
-// onRecord runs run at each record and keeps none.
-type onRecord struct {
-	slog.Handler
-	run func()
-}
-
-func (h *onRecord) Enabled(context.Context, slog.Level) bool { return true }
-
-func (h *onRecord) Handle(context.Context, slog.Record) error {
-	h.run()
-
-	return nil
 }
 
 // A WORKSPACE NO LIST SHOWS IS REPORTED AND NOT WAITED FOR (ADR-017): it outlives this process as one its
@@ -1041,9 +1039,9 @@ func (h *unseenKeeper) KeepWorkspaces(_ context.Context, running []*provider.Ins
 	}
 }
 
-// TWO ASKERS OF ONE COMPUTE GET ONE ANSWER, neither told there is none while the other's is on its way: a
-// drain asks as it waits, and the control plane may ask then too.
-func TestTwoAskersShareOneAnswer(t *testing.T) {
+// WHO ASKS WHILE A QUESTION IS UNDER WAY IS ANSWERED BY THE NEXT (#2655), which they share: the one under way
+// may answer of before what they ask about.
+func TestAskersShareOnlyAQuestionBegunSince(t *testing.T) {
 	t.Parallel()
 
 	p, _, r, lease := leftBehind(t, config.ProviderDocker)
@@ -1051,33 +1049,48 @@ func TestTwoAskersShareOneAnswer(t *testing.T) {
 
 	synctest.Test(t, func(t *testing.T) {
 		hold := make(chan struct{})
-		p.hangs = map[string]chan struct{}{name: hold}
+		p.hang(name, hold)
 
-		answers := make(chan error, 2)
-		for range 2 {
-			go func() {
-				_, _, err := r.askUnlisted(t.Context(), name)
-				answers <- err
-			}()
+		type answer struct {
+			found bool
+			err   error
 		}
 
+		ask := func(into chan answer) {
+			_, found, err := r.askUnlisted(t.Context(), name)
+			into <- answer{found, err}
+		}
+
+		first, since := make(chan answer, 1), make(chan answer, 2)
+		go ask(first)
 		synctest.Wait()
 
-		if len(answers) != 0 {
-			t.Fatalf("an asker was answered %v while the backend had said nothing", <-answers)
+		go ask(since)
+		go ask(since)
+		synctest.Wait()
+
+		if len(first)+len(since) != 0 {
+			t.Fatal("an asker was answered while the backend had said nothing")
 		}
 
+		// IT STARTS NOW, after the first question was asked: the first still answers of before.
+		p.hang(name, nil)
+		p.found(name)
 		close(hold)
 
+		if a := <-first; a.err != nil {
+			t.Errorf("the first asker was answered %v", a.err)
+		}
+
 		for range 2 {
-			if err := <-answers; err != nil {
-				t.Errorf("an asker was answered %v, want the backend's answer", err)
+			if a := <-since; a.err != nil || !a.found {
+				t.Errorf("one who asked since was answered found %v, %v, want the backend's answer of now", a.found, a.err)
 			}
 		}
 	})
 
-	if len(p.asked) != 1 {
-		t.Errorf("the backend was asked %d times, want once", len(p.asked))
+	if n := p.askedOf(name); n != 2 {
+		t.Errorf("the backend was asked %d times, want once for the first and once for the two after it", n)
 	}
 }
 
@@ -1106,7 +1119,7 @@ func TestNothingUnknownIsWaitedForBeforeTheChargesAreRead(t *testing.T) {
 }
 
 // A QUESTION THAT NEVER RETURNS IS WAITED FOR UNTIL ITS OWN TIME IS UP, by an asker with no deadline too, as
-// a destroy the control plane asked is, and by the next one not at all.
+// a destroy the control plane asked is; and the next one is asked all the same, up to maxHung of them.
 func TestAHungQuestionHoldsNoAskerPastItsTime(t *testing.T) {
 	t.Parallel()
 
@@ -1115,29 +1128,675 @@ func TestAHungQuestionHoldsNoAskerPastItsTime(t *testing.T) {
 
 	synctest.Test(t, func(t *testing.T) {
 		hold := make(chan struct{})
-		defer close(hold)
+		p.hang(name, hold)
 
-		p.hangs = map[string]chan struct{}{name: hold}
-
-		for _, want := range []time.Duration{unlistedAskTimeout, 0} {
+		ask := func() (time.Duration, error) {
 			began := time.Now()
-			answered := make(chan error, 1)
+			_, _, err := r.askUnlisted(t.Context(), name)
 
+			return time.Since(began), err
+		}
+
+		for i := range maxHung {
+			if took, err := ask(); !errors.Is(err, errUnlistedNoAnswer) || took != unlistedAskTimeout {
+				t.Fatalf("asker %d was answered %v after %s, want none after %s", i, err, took, unlistedAskTimeout)
+			}
+
+			if n := p.askedOf(name); n != i+1 {
+				t.Fatalf("the backend was asked %d times by asker %d, want a question of its own", n, i)
+			}
+		}
+
+		if took, err := ask(); !errors.Is(err, errUnlistedNoAnswer) || took != 0 || p.askedOf(name) != maxHung {
+			t.Errorf("with %d out it answered %v after %s and asked %d times", maxHung, err, took, p.askedOf(name))
+		}
+
+		p.hang(name, nil)
+		close(hold)
+		synctest.Wait()
+
+		if _, err := ask(); err != nil || p.askedOf(name) != maxHung+1 {
+			t.Errorf("once they returned it answered %v, asked %d times", err, p.askedOf(name))
+		}
+
+		r.mu.Lock()
+		defer r.mu.Unlock()
+
+		if len(r.unlisted.asking) != 0 {
+			t.Errorf("%d names are kept with nothing asked of them", len(r.unlisted.asking))
+		}
+	})
+}
+
+// lost is a job this node has lost sight of, by a recovery of leftBehind's.
+func lost(t *testing.T) (*jaillessHost, *reportingLedger, *Runner, *alloc.Lease) {
+	t.Helper()
+
+	p, ledger, r, lease := leftBehind(t, config.ProviderDocker)
+	p.say(provider.InstanceName(lease.ID), errJailGone)
+
+	if err := r.Recover(t.Context()); err != nil {
+		t.Fatalf("Recover: %v", err)
+	}
+
+	if !r.Holding() {
+		t.Fatal("a job nothing proves gone is not waited for")
+	}
+
+	return p, ledger, r, lease
+}
+
+// "GONE" DOES NOT FORGET THAT A JOB HAD BEEN MISSING (#2655): a list that shows it after that has it taken up,
+// where a job with no record is left as its launch's.
+func TestAJobListedAfterItWasSaidGoneIsTakenUp(t *testing.T) {
+	t.Parallel()
+
+	p, _, r, lease := lost(t)
+	name := provider.InstanceName(lease.ID)
+	p.say(name, nil)
+
+	if err := r.Tend(t.Context()); err != nil || r.Holding() {
+		t.Fatalf("Tend = %v and holding %v, want it proved gone", err, r.Holding())
+	}
+
+	p.live = map[string]*provider.Instance{name: stillHere(name)}
+
+	if err := r.Sweep(t.Context()); err != nil || !r.HoldsInCustodyForTest(lease.ID) {
+		t.Errorf("Sweep = %v and in custody %v, want the job held", err, r.HoldsInCustodyForTest(lease.ID))
+	}
+}
+
+// A DESTROY IS NEVER ANSWERED BY A QUESTION BEGUN BEFORE IT CAME (#2655): the job starts showing in between.
+func TestADestroyAsksForItself(t *testing.T) {
+	t.Parallel()
+
+	p, _, r, lease := lost(t)
+	name := provider.InstanceName(lease.ID)
+	p.say(name, nil)
+
+	synctest.Test(t, func(t *testing.T) {
+		hold := make(chan struct{})
+		p.hang(name, hold)
+
+		tended := make(chan error, 1)
+		go func() { tended <- r.Tend(t.Context()) }()
+		synctest.Wait()
+
+		if p.askedOf(name) != 2 {
+			t.Fatal("no question is under way, so the destroy proves nothing")
+		}
+
+		p.hang(name, nil)
+		p.found(name)
+
+		// TEND HOLDS WHAT A DESTROY WAITS FOR, so what the destroy asks is asked beside it.
+		destroyed := make(chan error, 1)
+		go func() { destroyed <- r.unlistedRequest(t.Context(), lease.RequestID) }()
+		synctest.Wait()
+
+		if len(destroyed) != 0 {
+			t.Fatalf("a destroy was answered %v by nothing", <-destroyed)
+		}
+
+		close(hold)
+
+		if err := <-destroyed; err == nil {
+			t.Error("a destroy answered done on a question of before it came, with the job running")
+		}
+
+		if err := <-tended; err != nil {
+			t.Errorf("Tend: %v", err)
+		}
+	})
+}
+
+// A DESTROY IS DONE ONLY ONCE EVERY RECORD WITH ITS NUMBER IS GONE.
+func TestADestroyAsksAboutEveryRecordWithItsNumber(t *testing.T) {
+	t.Parallel()
+
+	p, ledger, r, lease := lost(t)
+	other := strings.Repeat("c", len(lease.ID))
+	ledger.pair = map[string]*alloc.Lease{other: {ID: other, RequestID: lease.RequestID, Node: r.node}}
+	p.say(provider.InstanceName(other), errJailGone)
+	r.missed(other, errJailGone)
+
+	for _, gone := range []string{lease.ID, other} {
+		if err := r.Destroy(t.Context(), lease.RequestID); !errors.Is(err, errJailGone) {
+			t.Errorf("before %s was gone a destroy answered %v, want could-not-tell", gone, err)
+		}
+
+		p.say(provider.InstanceName(gone), nil)
+	}
+
+	if err := r.Destroy(t.Context(), lease.RequestID); err != nil {
+		t.Errorf("with both gone a destroy answered %v", err)
+	}
+}
+
+// A JOB FOUND ONLY BY ITS NAME IS LEFT AS IT IS, waited for and its destroy refused, until a list shows it.
+func TestAJobFoundOnlyByItsNameIsWaitedFor(t *testing.T) {
+	t.Parallel()
+
+	p, _, r, lease := lost(t)
+	name := provider.InstanceName(lease.ID)
+	p.say(name, nil)
+	p.found(name)
+
+	if err := r.Sweep(t.Context()); err != nil || r.HoldsInCustodyForTest(lease.ID) || !r.Holding() || len(p.destroyed) != 0 {
+		t.Errorf("Sweep = %v, in custody %v, holding %v, destroyed %v; want it waited for and left alone", err,
+			r.HoldsInCustodyForTest(lease.ID), r.Holding(), p.destroyed)
+	}
+
+	if err := r.Destroy(t.Context(), lease.RequestID); !errors.Is(err, errUnheld) {
+		t.Errorf("a destroy of it answered %v, want could-not-tell", err)
+	}
+}
+
+// A WORKSPACE LOST SIGHT OF ONCE AND LISTED AGAIN IS FORGOTTEN, and no workspace that cannot be read refuses the
+// destroy of a job.
+func TestAWorkspaceListedAgainIsForgotten(t *testing.T) {
+	t.Parallel()
+
+	p, ledger, r, lease := leftBehind(t, config.ProviderDocker)
+	compute := strings.Repeat("a", workspace.IDLength)
+	name := provider.InstanceName(compute)
+	ledger.computes = map[string]workspace.Kind{compute: workspace.KindWorkspace}
+	p.found(name)
+
+	if err := r.Recover(t.Context()); err != nil {
+		t.Fatalf("Recover: %v", err)
+	}
+
+	if r.unlisted.records[compute] == nil {
+		t.Fatal("the workspace was never lost sight of")
+	}
+
+	// THE JOB'S OWN RECORD GOES, so the workspace's alone could refuse.
+	r.forgetUntold(lease.ID)
+	ledger.leaseUnread = errors.New("the control plane did not answer")
+
+	if err := r.Destroy(t.Context(), lease.RequestID); err != nil {
+		t.Errorf("a workspace refused the destroy of a job: %v", err)
+	}
+
+	p.live = map[string]*provider.Instance{name: stillHere(name)}
+
+	if err := r.Sweep(t.Context()); err != nil || r.unlisted.records[compute] != nil {
+		t.Errorf("Sweep = %v and the record is kept %v, want it gone", err, r.unlisted.records[compute] != nil)
+	}
+}
+
+// NOTHING IS TAKEN UP THAT THE LEDGER CHARGES TO ANOTHER NAME (#2655), as on a host that was renamed.
+func TestAnotherNamesJobIsNotTakenUp(t *testing.T) {
+	t.Parallel()
+
+	p, ledger, _, lease := leftBehind(t, config.ProviderDocker)
+	name := provider.InstanceName(lease.ID)
+	renamed := New(ledger, "renamed", &fakeJIT{setID: 7}, p, nil)
+
+	// ITS LIST COULD NOT PROVE IT ENDED, so it is lost sight of whoever is charged; then it is listed.
+	p.passed = map[string]error{name: errJailGone}
+	if err := renamed.Sweep(t.Context()); err != nil {
+		t.Logf("Sweep: %v", err)
+	}
+
+	p.passed, p.live = nil, map[string]*provider.Instance{name: stillHere(name)}
+	if err := renamed.Sweep(t.Context()); err == nil {
+		t.Error("the control plane accepted another node's job from a renamed host")
+	}
+
+	if err := renamed.takeUp(t.Context(), lease.ID, stillHere(name), false); err == nil {
+		t.Error("a renamed host took up a job charged to its old name")
+	}
+
+	if renamed.HoldsInCustodyForTest(lease.ID) || len(p.destroyed) != 0 {
+		t.Errorf("in custody %v, destroyed %v; want it left alone", renamed.HoldsInCustodyForTest(lease.ID), p.destroyed)
+	}
+}
+
+// CHARGES THAT CANNOT BE READ TAKE NO RECORD AWAY, however often, AND HOLD NO DRAIN BY THEMSELVES.
+func TestUnreadChargesNeitherForgetNorHold(t *testing.T) {
+	t.Parallel()
+
+	p, ledger, r, lease := lost(t)
+	ledger.unread = errors.New("the control plane did not answer")
+
+	for range 2 {
+		reports := ledger.count()
+
+		if err := r.Sweep(t.Context()); err != nil || ledger.count() != reports {
+			t.Errorf("a sweep that read no charges ended %v and made %d reports, want none", err, ledger.count()-reports)
+		}
+
+		if !r.Holding() {
+			t.Fatal("a job was forgotten because what is charged could not be read")
+		}
+	}
+
+	p.say(provider.InstanceName(lease.ID), nil)
+
+	if err := r.Tend(t.Context()); err != nil || r.Holding() {
+		t.Errorf("Tend = %v and holding %v, want no wait once it is gone, with the control plane away", err, r.Holding())
+	}
+}
+
+// A LEASE THE LEDGER NO LONGER CHARGES HERE IS FORGOTTEN, but not one lost sight of since the charges were read.
+func TestOnlyWhatTheLedgerWasAskedAboutIsForgotten(t *testing.T) {
+	t.Parallel()
+
+	_, ledger, r, lease := lost(t)
+
+	late := strings.Repeat("d", len(lease.ID))
+	ledger.afterRead = func() { r.missed(late, errJailGone) }
+	r.missed(strings.Repeat("e", len(lease.ID)), errJailGone)
+
+	if err := r.Sweep(t.Context()); err != nil {
+		t.Fatalf("Sweep: %v", err)
+	}
+
+	if len(r.unlisted.records) != 2 || r.unlisted.records[lease.ID] == nil || r.unlisted.records[late] == nil {
+		t.Errorf("%d records are kept, want the one still charged and the one lost since", len(r.unlisted.records))
+	}
+}
+
+// A REPLACED PROCESS RECORDS NOTHING, at its next look too, and goes on holding the job it holds.
+func TestAReplacedProcessRecordsNothing(t *testing.T) {
+	t.Parallel()
+
+	_, _, r, lease := lost(t)
+	r.running[lease.RequestID+1] = stillHere("billet-held")
+	r.runningLease[lease.RequestID+1] = &alloc.Lease{ID: "held"}
+
+	r.Superseded()
+
+	if err := r.Sweep(t.Context()); err != nil {
+		t.Fatalf("Sweep: %v", err)
+	}
+
+	if r.InventoryState().Untold != 0 || !r.HoldsInCustodyForTest("held") || !r.Holding() {
+		t.Errorf("%d lost, holding its own job %v; want none recorded and its own held", r.InventoryState().Untold,
+			r.HoldsInCustodyForTest("held"))
+	}
+}
+
+// WHAT A LIST SHOWS IS WAITED FOR BEFORE THE CHARGES ARE READ (#2655), and while they cannot be, though those last read
+// do not name it.
+func TestWhatAListShowsIsRecordedWhateverTheChargesSay(t *testing.T) {
+	t.Parallel()
+
+	p, ledger, r, lease := leftBehind(t, config.ProviderDocker)
+
+	if err := r.Recover(t.Context()); err != nil {
+		t.Fatalf("Recover: %v", err)
+	}
+
+	other := strings.Repeat("d", len(lease.ID))
+	name := provider.InstanceName(other)
+	r.missed(other, errJailGone)
+
+	p.live = map[string]*provider.Instance{name: stillHere(name)}
+	ledger.unread = errors.New("the control plane did not answer")
+
+	if err := r.Sweep(t.Context()); err == nil {
+		t.Error("a sweep that could not read what is charged succeeded over a job it lists")
+	}
+
+	if len(p.destroyAttempts) != 0 {
+		t.Errorf("destroyed %v with the charges unread, want nothing", p.destroyAttempts)
+	}
+
+	if !r.unheld(other) || !r.Holding() {
+		t.Errorf("here %v and holding %v, want a job its list shows waited for", r.unheld(other), r.Holding())
+	}
+
+	ledger.unread = nil
+
+	var before bool
+	ledger.afterRead = sync.OnceFunc(func() { before = r.unheld(lease.ID) })
+	p.live[provider.InstanceName(lease.ID)] = stillHere(provider.InstanceName(lease.ID))
+
+	if err := r.Sweep(t.Context()); err != nil {
+		t.Fatalf("Sweep: %v", err)
+	}
+
+	if !before {
+		t.Error("the job was not recorded when the charges were asked for")
+	}
+}
+
+// AN ANSWER THAT COMES AT ITS BOUND IS LATE (#2655), whichever goroutine runs first.
+func TestAnAnswerAtItsBoundIsLate(t *testing.T) {
+	t.Parallel()
+
+	for range 20 {
+		p, _, r, lease := lost(t)
+		name := provider.InstanceName(lease.ID)
+		p.say(name, nil)
+
+		synctest.Test(t, func(t *testing.T) {
+			hold := make(chan struct{})
+			p.hang(name, hold)
+
+			time.AfterFunc(unlistedAskTimeout, func() { close(hold) })
+
+			if _, _, err := r.askUnlisted(t.Context(), name); !errors.Is(err, errUnlistedNoAnswer) {
+				t.Fatalf("an answer at its bound was taken: %v", err)
+			}
+
+			held := make(chan struct{})
+			p.hang(name, held)
+			time.AfterFunc(heldAskTimeout, func() { close(held) })
+
+			if _, _, err := r.findHeld(t.Context(), name); !errors.Is(err, errUnlistedNoAnswer) {
+				t.Fatalf("an answer about a held job at its bound was taken: %v", err)
+			}
+		})
+
+		if !r.Holding() {
+			t.Fatal("a late answer proved the job gone")
+		}
+	}
+}
+
+// A HELD JOB WHOSE FIND NEVER RETURNS HOLDS UP NO TEND PAST ITS TIME (#2655), and stays held.
+func TestAHeldJobsHungFindEndsWithItsTime(t *testing.T) {
+	t.Parallel()
+
+	p, _, r, lease := lost(t)
+	name := provider.InstanceName(lease.ID)
+	p.say(name, nil)
+	p.live = map[string]*provider.Instance{name: stillHere(name)}
+
+	if err := r.Sweep(t.Context()); err != nil || !r.HoldsInCustodyForTest(lease.ID) {
+		t.Fatalf("Sweep = %v and in custody %v, want the job held", err, r.HoldsInCustodyForTest(lease.ID))
+	}
+
+	synctest.Test(t, func(t *testing.T) {
+		hold := make(chan struct{})
+		p.hang(name, hold)
+
+		began := time.Now()
+
+		if err := r.Tend(t.Context()); !errors.Is(err, errUnlistedNoAnswer) || time.Since(began) != heldAskTimeout {
+			t.Errorf("Tend = %v after %s, want no answer after %s", err, time.Since(began), heldAskTimeout)
+		}
+
+		close(hold)
+	})
+
+	if !r.HoldsInCustodyForTest(lease.ID) {
+		t.Error("a job was let go because its backend did not answer")
+	}
+}
+
+// AN EXIT CLAIM WHOSE ANSWER WAS NOT READ KEEPS THE JOB'S RECORD (#2655): the claim may have landed, and then nobody
+// else holds the job.
+func TestAnUnreadExitClaimKeepsTheRecord(t *testing.T) {
+	h := newHandoverHost(t)
+	ledger := &claimingLedger{recordingLedger: h.rec, moves: true, err: errors.New("the claim was not answered")}
+
+	first, _ := h.process(t)
+	h.launch(t, first)
+	h.rec.heldElsewhere.Store(true)
+
+	r := New(ledger, h.host, &fakeJIT{setID: 7}, h.p, nil)
+	r.missed(h.lease.ID, errJailGone)
+
+	if err := r.Sweep(t.Context()); err != nil {
+		t.Fatalf("Sweep: %v", err)
+	}
+
+	if len(ledger.claims()) != 1 {
+		t.Fatalf("%d exit claims were made, want one, or this proves nothing", len(ledger.claims()))
+	}
+
+	if !r.unheld(h.lease.ID) || !r.Holding() {
+		t.Errorf("here %v and holding %v, want the job still recorded", r.unheld(h.lease.ID), r.Holding())
+	}
+
+	ledger.mu.Lock()
+	ledger.err = nil
+	ledger.mu.Unlock()
+
+	if err := r.Sweep(t.Context()); err != nil || !r.HoldsInCustodyForTest(h.lease.ID) {
+		t.Errorf("the next Sweep = %v and in custody %v, want the job held", err, r.HoldsInCustodyForTest(h.lease.ID))
+	}
+}
+
+// A ROUND THAT RUNS OUT OF TIME LEAVES NOTHING SAID GONE (#2655), nor does one whose list fails: a start an earlier
+// process sent may have landed since the job was proved gone.
+func TestOnlyAWholeRoundLeavesAJobGone(t *testing.T) {
+	t.Parallel()
+
+	for _, listed := range []bool{true, false} {
+		t.Run(fmt.Sprintf("its list answered %v", listed), func(t *testing.T) {
+			t.Parallel()
+
+			p, ledger, r, lease := leftBehind(t, config.ProviderDocker)
+			name := provider.InstanceName(lease.ID)
+
+			if err := r.Recover(t.Context()); err != nil || r.Holding() {
+				t.Fatalf("Recover = %v and holding %v, want it proved gone", err, r.Holding())
+			}
+
+			p.found(name)
+			asked := p.askedOf(name)
+
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+
+			if listed {
+				ledger.afterRead = cancel
+			} else {
+				p.listErr = errors.New("the backend broke")
+			}
+
+			if err := r.Sweep(ctx); err == nil && !listed {
+				t.Fatal("a sweep whose list failed succeeded")
+			}
+
+			if n := p.askedOf(name); n != asked {
+				t.Fatalf("the job was asked about %d times by a round that had no time for it", n-asked)
+			}
+
+			if !r.Holding() {
+				t.Error("a drain ended on what an earlier round proved")
+			}
+
+			// AND THE NEXT LOOK SETTLES IT.
+			p.listErr, ledger.afterRead = nil, nil
+			delete(p.finds, name)
+
+			if err := r.Tend(t.Context()); err != nil || r.Holding() {
+				t.Errorf("Tend = %v and holding %v, want it proved gone again", err, r.Holding())
+			}
+		})
+	}
+}
+
+// WHAT IS ASKED ABOUT A HELD JOB IS ITS OWN (#2655): neither a round's questions that never returned nor a record made
+// meanwhile keep the hold from ending once the job has.
+func TestAHeldJobsQuestionIsItsOwn(t *testing.T) {
+	t.Parallel()
+
+	p, _, r, lease := lost(t)
+	name := provider.InstanceName(lease.ID)
+	p.say(name, nil)
+	p.live = map[string]*provider.Instance{name: stillHere(name)}
+
+	if err := r.Sweep(t.Context()); err != nil || !r.HoldsInCustodyForTest(lease.ID) {
+		t.Fatalf("Sweep = %v and in custody %v, want the job held", err, r.HoldsInCustodyForTest(lease.ID))
+	}
+
+	synctest.Test(t, func(t *testing.T) {
+		never := make(chan struct{})
+		p.hang(name, never)
+
+		for range maxHung {
+			if _, _, err := r.askUnlisted(t.Context(), name); !errors.Is(err, errUnlistedNoAnswer) {
+				t.Fatalf("a question that hangs was answered %v", err)
+			}
+		}
+
+		ended := make(chan struct{})
+		p.hang(name, ended)
+		p.live = nil
+
+		tended := make(chan error, 1)
+		go func() { tended <- r.Tend(t.Context()) }()
+		synctest.Wait()
+
+		r.missed(lease.ID, errJailGone)
+		close(ended)
+
+		if err := <-tended; err != nil {
+			t.Errorf("Tend: %v", err)
+		}
+
+		if r.HoldsInCustodyForTest(lease.ID) {
+			t.Error("a job proved gone is held for what else was asked of it")
+		}
+
+		close(never)
+	})
+}
+
+// NO MORE THAN maxHung QUESTIONS ABOUT ONE HELD JOB ARE OUT, and it is asked about again once they return.
+func TestAHeldJobsHungQuestionsAreBounded(t *testing.T) {
+	t.Parallel()
+
+	p, _, r, lease := lost(t)
+	name := provider.InstanceName(lease.ID)
+	p.say(name, nil)
+
+	synctest.Test(t, func(t *testing.T) {
+		never := make(chan struct{})
+		p.hang(name, never)
+		asked := p.askedOf(name)
+
+		for range maxHung + 1 {
+			if _, _, err := r.findHeld(t.Context(), name); !errors.Is(err, errUnlistedNoAnswer) {
+				t.Fatalf("a question that hangs was answered %v", err)
+			}
+		}
+
+		if n := p.askedOf(name) - asked; n != maxHung {
+			t.Errorf("%d questions are out, want %d", n, maxHung)
+		}
+
+		p.hang(name, nil)
+		close(never)
+		synctest.Wait()
+
+		if _, found, err := r.findHeld(t.Context(), name); err != nil || found || len(r.unlisted.heldOut) != 0 {
+			t.Errorf("once they returned it answered found %v, %v, with %v counted", found, err, r.unlisted.heldOut)
+		}
+	})
+}
+
+// AN ANSWER ASKED FOR BEFORE A ROUND BEGAN PROVES NOTHING IN IT (#2655): a round that then has no time for its own
+// question leaves the job missing, not gone on the old one's.
+func TestAnAnswerFromBeforeTheRoundIsNotItsProof(t *testing.T) {
+	t.Parallel()
+
+	for _, gone := range []bool{true, false} {
+		t.Run(fmt.Sprintf("said gone before %v", gone), func(t *testing.T) {
+			t.Parallel()
+			answeredFromBeforeTheRound(t, gone)
+		})
+	}
+}
+
+func answeredFromBeforeTheRound(t *testing.T, gone bool) {
+	t.Helper()
+
+	p, _, r, lease := lost(t)
+	name := provider.InstanceName(lease.ID)
+	p.say(name, nil)
+
+	if gone {
+		if err := r.Tend(t.Context()); err != nil || r.Holding() {
+			t.Fatalf("Tend = %v and holding %v, want it proved gone", err, r.Holding())
+		}
+	}
+
+	synctest.Test(t, func(t *testing.T) {
+		hold := make(chan struct{})
+		p.hang(name, hold)
+
+		answered := make(chan error, 1)
+		go func() {
+			_, _, err := r.askUnlisted(t.Context(), name)
+			answered <- err
+		}()
+		synctest.Wait()
+
+		if _, _, err := r.list(t.Context()); err != nil {
+			t.Fatalf("list: %v", err)
+		}
+
+		close(hold)
+
+		if err := <-answered; !errors.Is(err, errMoved) {
+			t.Errorf("the question from before the round answered %v, want could-not-tell", err)
+		}
+	})
+
+	if !r.Holding() {
+		t.Error("a drain ended on an answer from before the round")
+	}
+}
+
+// AN ANSWER NOBODY WAITS FOR IS NO PROOF, nor is a question whose askers all left before it was begun asked at all.
+func TestAnAnswerNobodyWaitsForProvesNothing(t *testing.T) {
+	t.Parallel()
+
+	p, _, r, lease := lost(t)
+	name := provider.InstanceName(lease.ID)
+	p.say(name, nil)
+
+	synctest.Test(t, func(t *testing.T) {
+		hold := make(chan struct{})
+		p.hang(name, hold)
+		asked := p.askedOf(name)
+
+		ctx, leave := context.WithCancel(t.Context())
+		answered := make(chan error, 2)
+
+		for range 2 {
 			go func() {
-				_, _, err := r.askUnlisted(t.Context(), name)
+				_, _, err := r.askUnlisted(ctx, name)
 				answered <- err
 			}()
-
-			time.Sleep(want)
 			synctest.Wait()
+		}
 
-			if len(answered) != 1 {
-				t.Fatalf("an asker still waits %s after it asked, want its answer by %s", time.Since(began), want)
-			}
+		leave()
 
+		for range 2 {
 			if err := <-answered; !errors.Is(err, errUnlistedNoAnswer) {
-				t.Errorf("an asker was answered %v, want none in time", err)
+				t.Errorf("an asker who left was answered %v", err)
 			}
+		}
+
+		close(hold)
+		synctest.Wait()
+
+		if n := p.askedOf(name) - asked; n != 1 {
+			t.Errorf("the backend was asked %d times, want nothing asked for nobody", n)
+		}
+
+		if !r.Holding() {
+			t.Error("a drain ended on an answer nobody waited for")
+		}
+
+		// AND WHO WAITS IS ANSWERED, and believed.
+		if _, found, err := r.askUnlisted(t.Context(), name); err != nil || found || r.Holding() {
+			t.Errorf("the next asker was answered found %v, %v and holding %v, want it proved gone", found, err, r.Holding())
+		}
+
+		if len(r.unlisted.asking) != 0 {
+			t.Errorf("%d names are kept with nothing asked of them", len(r.unlisted.asking))
 		}
 	})
 }
