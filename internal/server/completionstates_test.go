@@ -43,6 +43,8 @@ type completionStates struct {
 	answers map[string]error
 	// results is the result each destroy by request alone was sent with.
 	results []string
+	// finishing is the lease a test's callbacks ask the ledger about.
+	finishing string
 	// during runs while a destroy is out.
 	during func()
 	// unacknowledged fails each acknowledgement, which is what has GitHub deliver a message again.

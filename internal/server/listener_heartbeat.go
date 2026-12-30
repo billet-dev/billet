@@ -75,9 +75,9 @@ func (l *Listener) armOverrun(told *sync.WaitGroup) func() {
 // at the tick, a pass spends its deadline WAITING FOR BILLET'S OWN MUTEX and
 // then asks the allocator nothing — after which `renew` reads that silence as
 // the allocator's rather than as its own. Past the TTL that is `renewalStale`,
-// which drops escrow that is still ours: an ordinary stall, since `assign` and the
-// completion paths hold this mutex across allocator writes, manufacturing the
-// conclusion that a lease may already have been reaped.
+// which drops escrow that is still ours: an ordinary stall, since `assign` holds
+// this mutex across allocator writes, manufacturing the conclusion that a lease may
+// already have been reaped.
 // Bounding the ALLOCATOR CALLS is what the deadline is for, and they do not
 // begin until the lock is held.
 //
@@ -132,7 +132,7 @@ type renewal int
 
 const (
 	// renewalOwned: the allocator confirmed the lease is still this listener's, renewed here
-	// or by its node.
+	// or by its node, or it is over by this listener's own release (releaseOut).
 	renewalOwned renewal = iota
 	// renewalLost: the allocator says it is not — fenced, or gone from the ledger.
 	renewalLost
@@ -426,6 +426,11 @@ func (l *Listener) renewed(lease *alloc.Lease, err error, asked time.Time, launc
 	// The ordering costs nothing and the alternative is a known-wrong precedence.
 	if errors.Is(err, alloc.ErrFenced) || errors.Is(err, alloc.ErrLeaseNotFound) {
 		l.silence.answered = true
+
+		// NOT LOST BUT BEING GIVEN BACK by its own finished job, whose release takes it out of running.
+		if l.releaseOut(lease.ID) {
+			return renewalOwned
+		}
 
 		if launched {
 			l.silence.lost++

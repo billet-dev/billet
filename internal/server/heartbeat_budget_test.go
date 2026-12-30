@@ -21,7 +21,7 @@ import (
 // 2026-12-28, ended running jobs). That escalation is correct when the
 // ALLOCATOR is unreachable; here nothing was ever asked, and the "unreachable
 // allocator" is a lock this process is holding. So an ordinary stall — `assign`
-// and the completion paths hold this mutex across allocator writes — can
+// holds this mutex across allocator writes — can
 // manufacture the conclusion that a healthy running job's lease may already have
 // been reaped, and somebody's build is then torn down for it.
 //
