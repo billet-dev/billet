@@ -1292,6 +1292,17 @@ func finishHostUpgrade(ctx context.Context, env cli.Env, root *os.File, journal 
 		return errors.Join(err, claimErr)
 	}
 
+	if errors.Is(err, hostupgrade.ErrServerRefused) {
+		fmt.Fprintf(env.Stdout, "\n%s is back on this machine, but the ledger refuses its control plane, because\n",
+			journal.FromVersion)
+		fmt.Fprintf(env.Stdout, "a newer release has served or migrated it. Check that another control plane\n")
+		fmt.Fprintf(env.Stdout, "is serving: this one cannot until it is upgraded. Fix what failed, then run\n")
+		fmt.Fprintf(env.Stdout, "`billet host-upgrade --version %s --config %s`; nothing here needs clearing first.\n",
+			journal.ToVersion, quoteForShell(cfgPath))
+		fmt.Fprintf(env.Stdout, "Where an environment file gives the server its database's address, give it to\n")
+		fmt.Fprintf(env.Stdout, "that command too.\n")
+	}
+
 	// AFTER THE CLAIM'S RELEASE, so an output nobody reads any more cannot leave a good
 	// host claimed.
 	if took, ok := journal.StopToStart(); ok {
@@ -2074,6 +2085,8 @@ type ledgerHost struct {
 	// external marks a ledger this host does not hold — PostgreSQL — where the
 	// migrate step is skipped and the lowering has to happen at the probe.
 	external bool
+	// refusal is a rollback's word on a control plane the ledger refuses.
+	refusal refusal
 }
 
 func newLedgerHost(env cli.Env, cfg *config.Config, cfgPath string, journal *hostupgrade.Journal) ledgerHost {
@@ -3497,8 +3510,16 @@ func (h *systemdHost) StartServices(ctx context.Context) error {
 
 		// UNDER THE UNIT'S OWN START BOUND, as `local up` starts one.
 		startCtx, cancelStart := context.WithTimeout(ctx, unitStartDeadline(unit, h.serverStateDir()))
+		if unit == serverUnit {
+			h.refusal.mark(startCtx, h.converge, unit)
+		}
+
 		_, err := h.converge.StartAndProve(startCtx, unit)
 		cancelStart()
+
+		if err != nil && unit == serverUnit && h.refusal.excuses(ctx, h.converge, unit) {
+			continue
+		}
 
 		if err != nil {
 			return fmt.Errorf("starting %s: %w", unit, err)
@@ -3515,6 +3536,8 @@ func (h *systemdHost) StartServices(ctx context.Context) error {
 // moment; asking again after a pause is what tells a service that came up from
 // one that is crash-looping.
 func (h *systemdHost) ProveStable(ctx context.Context) error {
+	h.refusal.found = false
+
 	pause := time.NewTimer(stabilityWait)
 
 	select {
@@ -3542,6 +3565,10 @@ func (h *systemdHost) ProveStable(ctx context.Context) error {
 		svc := &services[i]
 
 		if !h.wanted(svc.unit) {
+			continue
+		}
+
+		if svc.unit == serverUnit && !svc.facts.Active() && h.refusal.excuses(ctx, h.converge, svc.unit) {
 			continue
 		}
 
@@ -3603,8 +3630,9 @@ func (h *systemdHost) RestartGateway(ctx context.Context) error {
 // SHORT, BECAUSE IT IS NOT A HEALTH CHECK. What it catches is a unit that starts
 // and exits — a missing binary, an unreadable config, a refused ledger — which
 // happens in the first seconds or not at all. A longer wait would delay every
-// upgrade to catch a class of failure this cannot see anyway.
-const stabilityWait = 10 * time.Second
+// upgrade to catch a class of failure this cannot see anyway. A variable so a
+// test need not wait it out.
+var stabilityWait = 10 * time.Second
 
 // RestorePreserved puts back what PreserveCurrent copied.
 func (h *systemdHost) RestorePreserved(_ context.Context, dir string) error {

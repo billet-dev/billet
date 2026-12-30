@@ -123,6 +123,9 @@ type attached struct {
 	// an inventory alone, with no file of this node's for it: a detach takes its rules off only
 	// on the proof found rules need, since a key is no proof they are this node's (#1296).
 	unproved bool
+	// inherited says an earlier process launched it and this one serves it, so a list that does not show it is no older
+	// than its launch: its rules come off once it is proved gone, whether or not a detach is ever asked (#2756).
+	inherited bool
 	// reported says its report was kept, so one detach after another keeps it once.
 	reported bool
 	// detached says its detach was asked and refused: its guest has ended, so no inventory
@@ -1632,6 +1635,7 @@ func (h *Host) restoreFrom(ctx context.Context, file attachmentFile) error {
 
 	if a := h.live[file.Key]; a != nil {
 		a.rec.incomplete()
+		a.inherited = true
 	}
 
 	return nil
@@ -3886,6 +3890,11 @@ func (h *Host) Detach(ctx context.Context, key string) {
 	h.lifecycle.Lock()
 	defer h.lifecycle.Unlock()
 
+	h.detachLocked(ctx, key)
+}
+
+// detachLocked is Detach for a caller that holds the lifecycle lock.
+func (h *Host) detachLocked(ctx context.Context, key string) {
 	if h.isClosed() {
 		return
 	}
@@ -4684,6 +4693,8 @@ func (h *Host) ReconcileNamed(ctx context.Context, running map[string]bool, name
 	scanned := h.scanned
 	found := slices.Collect(maps.Values(h.foundOnStart))
 	lost := slices.DeleteFunc(slices.Collect(maps.Values(h.live)), func(a *attached) bool { return !a.lost })
+	inherited := slices.DeleteFunc(slices.Collect(maps.Values(h.live)),
+		func(a *attached) bool { return a.lost || !a.inherited })
 	h.mu.Unlock()
 
 	if !scanned {
@@ -4702,11 +4713,29 @@ func (h *Host) ReconcileNamed(ctx context.Context, running map[string]bool, name
 		h.reconcileOne(ctx, a, running[a.Key])
 	}
 
+	for _, a := range inherited {
+		if !running[a.Key] {
+			h.endInherited(ctx, a)
+		}
+	}
+
 	h.tendLost(ctx, lost, running)
 	h.judgeFilesWithoutRules(ctx, running, named)
 	h.sayHeld(said)
 	h.verify(ctx)
 	h.keepEnds(running)
+}
+
+// endInherited detaches a guest that this process serves for an earlier one and that is proved gone now: a question about
+// it that got no answer once had it adopted, and with no job left here nobody may ever ask for its detach (#2756). ITS
+// DEVICE HAS TO BE GONE TOO, since its rules are all that a guest still running has. The caller holds the lifecycle lock.
+func (h *Host) endInherited(ctx context.Context, a *attached) {
+	if h.stillThere(a) {
+		return
+	}
+
+	h.log.Info("taking off the rules of a guest that an earlier process launched, which has ended", "guest", a.Key)
+	h.detachLocked(ctx, a.Key)
 }
 
 // stillThere is stillHeld of every interface that a, or its record, names.
@@ -5298,7 +5327,7 @@ func (h *Host) adopt(ctx context.Context, a *attached, file attachmentFile) erro
 
 	guest := &attached{
 		Attachment: attachment, also: also,
-		mark: mark, listed: file.Listed, policy: p, gateway: gateway, ending: ending, closeOn: elsewhere,
+		mark: mark, listed: file.Listed, policy: p, gateway: gateway, ending: ending, closeOn: elsewhere, inherited: true,
 		rec: newRecorder(file.Listed, true), admitted: map[netip.Addr]struct{}{},
 	}
 

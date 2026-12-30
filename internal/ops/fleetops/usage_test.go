@@ -568,6 +568,26 @@ func TestALeaseThatRanNoJobBillsAKnownZero(t *testing.T) {
 	}
 }
 
+// A WITHDRAWN LAUNCH IS A KNOWN ZERO, though its lease failed for a reason: no host took it (#2775). The same
+// lease as an earlier release recorded it, failed, is not.
+func TestAWithdrawnLaunchBillsAKnownZero(t *testing.T) {
+	t.Parallel()
+
+	for conclusion, known := range map[string]bool{alloc.ConclusionWithdrawn: true, "failed": false} {
+		row := knownUsageRow()
+		row.StartedAt, row.ResultAt, row.Result = "", "", ""
+		row.Conclusion, row.FailureReason = conclusion, alloc.LaunchFailedReason
+
+		r := newUsageRecord(usageConfig(t, 0), usageDeployment, row)
+		if got := r.BilledMinutes != nil && *r.BilledMinutes == 0; got != known {
+			t.Errorf("a launch concluded as %s bills a known zero: %t, want %t", conclusion, got, known)
+		}
+		if r.Conclusion != conclusion {
+			t.Errorf("the record's conclusion is %q, want %q", r.Conclusion, conclusion)
+		}
+	}
+}
+
 // A MISSING START PROVES NOTHING ABOUT A LEASE THAT ENDED BADLY. A JobStarted arrives
 // tens of seconds late, so a lease failed or disrupted before it arrived may have been
 // running a job, and a known zero would be a minute given away that GitHub can later
@@ -580,6 +600,12 @@ func TestALeaseThatEndedBadlyWithNoStartIsNotAKnownZero(t *testing.T) {
 		"a reason":   func(r *state.UsageRow) { r.FailureReason = "launch-failed" },
 		"disrupted":  func(r *state.UsageRow) { r.Disruption = "node-lost" },
 		"in custody": func(r *state.UsageRow) { r.CustodyAt = "2026-11-03T10:02:00.000000000Z" },
+		"withdrawn and disrupted": func(r *state.UsageRow) {
+			r.Conclusion, r.Disruption = alloc.ConclusionWithdrawn, "node-lost"
+		},
+		"withdrawn and in custody": func(r *state.UsageRow) {
+			r.Conclusion, r.CustodyAt = alloc.ConclusionWithdrawn, "2026-11-03T10:02:00.000000000Z"
+		},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
@@ -672,7 +698,7 @@ func TestTheRecordFormatIsWhatTheDocumentStates(t *testing.T) {
 	empty.BoughtAt, empty.StartedAt, empty.ResultAt = "", "", ""
 	unknown := marshalRecord(t, newUsageRecord(usageConfig(t, 0), usageDeployment, empty))
 
-	if known["schema"] != float64(usageRecordSchema) || usageRecordSchema != 1 {
+	if known["schema"] != float64(usageRecordSchema) || usageRecordSchema != 2 {
 		t.Errorf("schema = %v; a change a consumer reads differently is a new number, and a document to match",
 			known["schema"])
 	}

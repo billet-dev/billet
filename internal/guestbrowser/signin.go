@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"maps"
 	"slices"
 	"strings"
 	"time"
@@ -20,6 +21,10 @@ import (
 // 2026-12-22, Chrome 159), so the engine's is kept the newest: while an application is connected,
 // each page's is joined again every second.
 //
+// CHROME TELLS NOBODY OF A CHALLENGE TO A REQUEST whose session was left before the site answered, and the
+// request waits for good (#2776, measured 2026-12-29, Chrome 159). The newer one is told of what begins after it
+// joined, so the older is left once what only it was told of is over.
+//
 // NO NAVIGATION WAITS FOR A PERSON THAT DID NOT BEFORE. Chrome alone finishes a page's own
 // navigation at once, with status 401, and leaves a frame's waiting (measured the same day). So a
 // page's own challenge is cancelled at once, which shows the site's 401 page, and asked over it: the
@@ -35,6 +40,9 @@ const (
 	signInReloadWait = 50 * time.Millisecond
 	// signInTries is how many times a command that was not written in its time is sent.
 	signInTries = 3
+	// signInRejoin is how often the engine's sign-in sessions are made the newest again while an application is
+	// connected.
+	signInRejoin = time.Second
 	// maxSignIns is how many of a page's sign-ins wait at once: one more is cancelled.
 	maxSignIns = 16
 	// kindSignIn is the kind of dialog a viewer is told a sign-in is.
@@ -55,8 +63,13 @@ type signIns struct {
 	// taking are the sessions of joined that are told of sign-ins.
 	taking   []string
 	replying map[string]int
-	asks     []*signIn
-	given    *credential
+	// under are the frames whose document's request each session was told of and that has not ended: neither
+	// committed nor stopped, and its frame still there.
+	under map[string]map[string]bool
+	// moves is what each frame moves to, as its page's own session says it began.
+	moves map[string]move
+	asks  []*signIn
+	given *credential
 	// reloading is the reload of an answer's that is being written, or nil: also once another document
 	// came meanwhile, whose challenges are none of it.
 	reloading *reload
@@ -72,6 +85,34 @@ func (s *signIns) holds(session string) bool {
 	return s.replying[session] > 0 || slices.ContainsFunc(s.asks, func(a *signIn) bool { return !a.main && a.session == session })
 }
 
+// move is one load of a frame's document: the loader its commit names, when it began, and the sessions that took the
+// page's requests then, until one is told of its own.
+type move struct {
+	loader string
+	begun  time.Time
+	heard  []string
+}
+
+// alone says whether session was told of a request under way that no other that takes the page's was, or may yet be
+// told of one. A LOAD IS SAID TO HAVE BEGUN MILLISECONDS BEFORE its request is told, and only to those that took it
+// then (measured 2026-12-29, Chrome 159). AN APPLICATION THAT HOLDS THE REQUEST may keep it from them for good, and
+// is asked first once they are left, so they stay for it signInRejoin at most.
+func (s *signIns) alone(session string) bool {
+	for _, m := range s.moves {
+		if slices.Contains(m.heard, session) && time.Since(m.begun) < signInRejoin {
+			return true
+		}
+	}
+
+	for frame := range s.under[session] {
+		if !slices.ContainsFunc(s.taking, func(o string) bool { return o != session && s.under[o][frame] }) {
+			return true
+		}
+	}
+
+	return false
+}
+
 // signIn is one challenge waiting for a person.
 type signIn struct {
 	question
@@ -80,6 +121,8 @@ type signIn struct {
 	realm  string
 	frame  string
 	again  bool
+	// stopped is whether its last answer was not given for want of the edge's yes.
+	stopped bool
 	// main is a page's own, already cancelled, and shown once the 401 page it left has committed;
 	// a frame's is held as request on session. address is the document it was asked for, and loader
 	// the 401 page's.
@@ -131,6 +174,10 @@ type signInCall struct {
 	still     func() bool
 	written   func()
 	otherwise func() signInCall
+	// typed is the viewer whose password it carries, whose edge is asked before it is written, or nil for one
+	// that carries none; and stopped is called where that did not let it be.
+	typed   *viewer
+	stopped func()
 }
 
 // signInsOfLocked is the page session is of: its own session, or one of the engine's on it.
@@ -148,7 +195,8 @@ func (h *hub) signInsOfLocked(session string) *signIns {
 // one of them is told is of no page; and kept if it is not joined, to be joined again. It answers what
 // is left of the page attached before it, if any.
 func (h *hub) ownSignIns(page, target string) (*signIns, string, []string) {
-	s := &signIns{target: target, page: page, replying: map[string]int{}, joining: true}
+	s := &signIns{target: target, page: page, replying: map[string]int{},
+		under: map[string]map[string]bool{}, moves: map[string]move{}, joining: true}
 
 	h.mu.Lock()
 	defer h.mu.Unlock()
@@ -175,7 +223,7 @@ func (h *hub) ownSignIns(page, target string) (*signIns, string, []string) {
 
 // rejoinSignIns gives a page whose sign-ins are taken a newer session, and does nothing for one gone,
 // or while the one it has holds a sign-in a person is being asked: leaving it would let go of the
-// request.
+// request. ONE KEPT BESIDE ITS NEWER is left first, once it may be, so there are never more than two.
 func (h *hub) rejoinSignIns(ctx context.Context, target string) error {
 	h.mu.Lock()
 
@@ -186,8 +234,24 @@ func (h *hub) rejoinSignIns(ctx context.Context, target string) error {
 		return nil
 	}
 
+	var kept []string
+
+	if len(s.joined) > 1 && len(s.taking) > 0 {
+		newest := s.taking[len(s.taking)-1]
+		kept = slices.DeleteFunc(slices.Clone(s.joined), func(o string) bool { return o == newest })
+	}
+
 	s.joining = true
 	h.mu.Unlock()
+
+	if len(kept) > 0 {
+		h.leaveSignIns(ctx, s.page, kept)
+		h.mu.Lock()
+		s.joining = false
+		h.mu.Unlock()
+
+		return nil
+	}
 
 	return h.takeSignIns(ctx, s)
 }
@@ -267,7 +331,8 @@ func (h *hub) leaveSignIns(ctx context.Context, page string, sessions []string) 
 	for _, o := range sessions {
 		turn := false
 
-		// ASKED AGAIN AS IT IS WRITTEN: a sign-in begun while it waited keeps its session, and THE LAST
+		// ASKED AS IT IS WRITTEN: a sign-in begun while it waited keeps its session, so does A REQUEST IT ALONE
+		// WAS TOLD OF, and THE LAST
 		// that takes a page's sign-ins is never left, the one to take its place having gone.
 		still := func() bool {
 			h.mu.Lock()
@@ -283,7 +348,7 @@ func (h *hub) leaveSignIns(ctx context.Context, page string, sessions []string) 
 
 			another := func(p string) bool { return p != o }
 
-			if s.holds(o) || slices.Contains(s.taking, o) && !slices.ContainsFunc(s.taking, another) {
+			if s.holds(o) || s.alone(o) || slices.Contains(s.taking, o) && !slices.ContainsFunc(s.taking, another) {
 				return false
 			}
 
@@ -318,7 +383,8 @@ func (h *hub) leaveSignIns(ctx context.Context, page string, sessions []string) 
 	}
 }
 
-// signInPages are the pages known here: every one, or those alone whose sign-ins no session takes.
+// signInPages are the pages known here: every one, or those alone whose sign-ins no session takes, or one more
+// than it needs.
 func (h *hub) signInPages(every bool) []string {
 	h.mu.Lock()
 	defer h.mu.Unlock()
@@ -326,7 +392,7 @@ func (h *hub) signInPages(every bool) []string {
 	var pages []string
 
 	for _, s := range h.signIns {
-		if every || len(s.taking) == 0 {
+		if every || len(s.taking) == 0 || len(s.joined) > 1 {
 			pages = append(pages, s.target)
 		}
 	}
@@ -353,13 +419,58 @@ func (h *hub) deliver(ctx context.Context, c signInCall) error {
 	}()
 
 	var (
-		err     error
-		written bool
+		written, late bool
+		err           error
 	)
+
+	if c.typed == nil || !c.typed.confirms {
+		written, _, err = h.write(ctx, c, time.Time{})
+	} else {
+		// UNTIL IT IS ALL OVER, and not only while a question is open, or a second one would follow new pictures.
+		over := c.typed.holdPictures()
+		defer over()
+
+		// THE YES IS FOR NOW: a write whose turn came after it asks again, and has its time in all.
+		for end := time.Now().Add(confirmWait); ; {
+			var until time.Time
+			if until, err = h.confirm(ctx, c.typed, end); err != nil {
+				break
+			}
+
+			if written, late, err = h.write(ctx, c, until); written || !late || !time.Now().Before(end) {
+				break
+			}
+		}
+	}
+
+	if !written && c.stopped != nil && (late || errors.Is(err, errNotConfirmed)) {
+		c.stopped()
+	}
+
+	if !written && c.otherwise != nil {
+		return h.deliver(ctx, c.otherwise())
+	}
+
+	return err
+}
+
+// write sends c, unless its turn comes at until or later, when that is not zero. It says whether it was
+// written, and whether it was not for coming late.
+func (h *hub) write(ctx context.Context, c signInCall, until time.Time) (bool, bool, error) {
+	var (
+		written, late bool
+		err           error
+	)
+
+	still := func() bool {
+		late = !until.IsZero() && !time.Now().Before(until)
+
+		return !late && (c.still == nil || c.still())
+	}
 
 	for range signInTries {
 		cctx, cancel := context.WithTimeout(ctx, inputCallBound)
-		err = h.cdp.CallIf(cctx, &commit{by: c.by, still: c.still, done: func(whole bool) {
+		err = h.cdp.CallIf(cctx, &commit{by: c.by, still: still, done: func(whole bool) {
 			if written = whole; whole && c.written != nil {
 				c.written()
 			}
@@ -374,11 +485,7 @@ func (h *hub) deliver(ctx context.Context, c signInCall) error {
 		}
 	}
 
-	if !written && c.otherwise != nil {
-		return h.deliver(ctx, c.otherwise())
-	}
-
-	return err
+	return written, late, err
 }
 
 // holdsLocked says whether v holds the input still, and may act.
@@ -447,6 +554,7 @@ func (h *hub) signInSessionGone(session string) {
 
 	s.joined = slices.DeleteFunc(s.joined, func(o string) bool { return o == session })
 	s.taking = slices.DeleteFunc(s.taking, func(o string) bool { return o == session })
+	delete(s.under, session)
 	h.dropAsksLocked(s, func(a *signIn) bool { return (!a.main || a.giving) && a.session == session })
 }
 
@@ -485,6 +593,17 @@ func (h *hub) documentAsked(session string, params json.RawMessage) (signInCall,
 	defer h.mu.Unlock()
 
 	if s := h.signInsOfLocked(session); s != nil {
+		if s.under[session] == nil {
+			s.under[session] = map[string]bool{}
+		}
+
+		s.under[session][p.FrameID] = true
+
+		if m, moving := s.moves[p.FrameID]; moving {
+			m.heard = nil
+			s.moves[p.FrameID] = m
+		}
+
 		h.dropAsksLocked(s, func(a *signIn) bool { return a.frame == p.FrameID && a.request != p.RequestID })
 	}
 
@@ -581,6 +700,7 @@ func (h *hub) giveLocked(s *signIns, ask *signIn, g *credential) signInCall {
 	wipe(g)
 
 	call.by = &g.by.act
+	call.typed, call.stopped = g.by, func() { h.signInStopped(s, ask) }
 	call.still = func() bool {
 		h.mu.Lock()
 		defer h.mu.Unlock()
@@ -646,8 +766,24 @@ func (h *hub) frameCommitted(session, frame string, main bool, address, loader s
 		return
 	}
 
+	// ONE THAT CAME LATE, after its frame had begun to move on, ends no newer request (measured 2026-12-29,
+	// Chrome 159: 1 of 500 pairs of navigations up to 25 ms apart).
+	to := s.moves[frame].loader
+	late := loader != "" && to != "" && to != loader
+
+	// A NEW DOCUMENT has none of the last one's frames.
 	if main {
 		s.forget()
+
+		for _, frames := range s.under {
+			maps.DeleteFunc(frames, func(f string, _ bool) bool { return f != frame })
+		}
+
+		maps.DeleteFunc(s.moves, func(f string, _ move) bool { return f != frame })
+	}
+
+	if !late {
+		s.over(frame)
 	}
 
 	h.dropAsksLocked(s, func(a *signIn) bool {
@@ -659,6 +795,36 @@ func (h *hub) frameCommitted(session, frame string, main bool, address, loader s
 
 		return main || a.frame == frame
 	})
+}
+
+// over is the document's request of frame ended, whoever was told of it.
+func (s *signIns) over(frame string) {
+	for _, frames := range s.under {
+		delete(frames, frame)
+	}
+
+	delete(s.moves, frame)
+}
+
+// navigating is a frame of the page whose own session is session moving to the document loader loads.
+func (h *hub) navigating(session, frame, loader string) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+
+	if s := h.signInsOfLocked(session); s != nil {
+		s.moves[frame] = move{loader: loader, begun: time.Now(), heard: slices.Clone(s.taking)}
+	}
+}
+
+// loadStopped is a frame of the page whose own session is session loading no more: what it asked for came, came
+// to nothing or was given up.
+func (h *hub) loadStopped(session, frame string) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+
+	if s := h.signInsOfLocked(session); s != nil {
+		s.over(frame)
+	}
 }
 
 // signInLocked is the sign-in page target is asking a person, the first that waits, or nil.
@@ -713,6 +879,11 @@ func (h *hub) answerSignIn(ctx context.Context, v *viewer, a dialogAnswer) bool 
 
 		call := s.reply(ask.session, ask.request, with)
 		call.by = &v.act
+
+		if *a.Accept {
+			call.typed, call.stopped = v, func() { h.signInStopped(s, ask) }
+		}
+
 		call.still = func() bool {
 			h.mu.Lock()
 			defer h.mu.Unlock()
@@ -752,6 +923,19 @@ func (h *hub) answerSignIn(ctx context.Context, v *viewer, a dialogAnswer) bool 
 // given is what v answered ask with, for its reload's challenge.
 func given(v *viewer, ask *signIn, a dialogAnswer) *credential {
 	return &credential{origin: ask.origin, realm: ask.realm, user: a.User, password: a.Password, by: v}
+}
+
+// signInStopped has ask asked again, as one whose last answer was not given since nobody could say that its
+// person may still act.
+func (h *hub) signInStopped(s *signIns, ask *signIn) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+
+	if h.asksLocked(s, ask) {
+		h.dialogs++
+		ask.id, ask.stopped = h.dialogs, true
+		h.tellDialogLocked()
+	}
 }
 
 // signInNotDelivered says so, and names neither the site nor what a person typed.
@@ -877,5 +1061,6 @@ func (h *hub) expireLocked(s *signIns, kept uint64) {
 // told is what a viewer is told of a sign-in: the origin that asks, as Chrome said it, and
 // nothing in the site's own words, which could be anyone's.
 func (a *signIn) told(page string) *toldDialog {
-	return &toldDialog{Page: page, ID: a.id, Type: kindSignIn, URL: clip(a.origin), Again: a.again}
+	return &toldDialog{Page: page, ID: a.id, Type: kindSignIn, URL: clip(a.origin), Again: a.again,
+		Stopped: a.stopped}
 }

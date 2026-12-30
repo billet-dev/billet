@@ -158,6 +158,71 @@ func TestAVMMStateBilletDoesNotKnowIsNeitherRunningNorStopped(t *testing.T) {
 	}
 }
 
+// A PAUSED VMM WHOSE GUEST WAS STARTED IS SAID TO BE PAUSED (#2655), so its job is not ended because it was found, and
+// one a start left behind is not: a cold start is never paused by billet, and a fork with no proof on record was
+// never given its job. A record that cannot be read answers nothing at all.
+func TestOnlyAStartedGuestIsPaused(t *testing.T) {
+	t.Parallel()
+
+	for name, c := range map[string]struct {
+		state  string
+		change func(*resources)
+		paused bool
+	}{
+		"a cold start paused":           {state: statePaused, paused: true},
+		"a cold start never started":    {state: stateNotStarted},
+		"a cold start running":          {state: stateRunning},
+		"a fork its load left":          {state: statePaused, change: func(r *resources) { r.Workspace = &workspaceRecord{} }},
+		"a fork proved and then paused": {state: statePaused, paused: true, change: func(r *resources) { r.Workspace, r.Unique = &workspaceRecord{}, &uniqueRecord{} }},
+		"a fork released and then paused": {state: statePaused, paused: true, change: func(r *resources) {
+			r.Workspace, r.Released = &workspaceRecord{}, true
+		}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			h := newHarness(t)
+			_, vmm := h.launch(t)
+			j := h.p.jailFor(theInstance)
+
+			res, err := resourcesOf(j)
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			if c.change != nil {
+				c.change(&res)
+
+				if err := h.p.writeResources(j, res); err != nil {
+					t.Fatal(err)
+				}
+			}
+
+			vmm.mu.Lock()
+			vmm.state = c.state
+			vmm.mu.Unlock()
+
+			inst, found, err := h.p.Find(t.Context(), theInstance)
+			if err != nil || !found || inst.Paused != c.paused || inst.Running != (c.state == stateRunning) || inst.Ended {
+				t.Errorf("Find = %+v, %v, %v; want paused %v", inst, found, err, c.paused)
+			}
+
+			listed, err := h.p.List(t.Context())
+			if err != nil || len(listed) != 1 || listed[0].Paused != c.paused {
+				t.Errorf("List = %v, %v; want it alone, paused %v", listed, err, c.paused)
+			}
+
+			if err := os.WriteFile(j.resourceFile(), []byte("{"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+
+			if listed, err := h.p.List(t.Context()); err == nil {
+				t.Errorf("List = %v with a record that cannot be read, want could-not-tell", listed)
+			}
+		})
+	}
+}
+
 // A LAUNCH WHOSE TAP COULD NOT BE CLAIMED KEEPS NO UID (#1403): the launch removes its jail and its
 // lifecycle record keeps the reaper away, so the uid it had claimed is released where the tap failed.
 func TestALaunchWhoseTapCouldNotBeClaimedKeepsNoUID(t *testing.T) {

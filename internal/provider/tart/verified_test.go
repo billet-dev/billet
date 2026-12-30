@@ -2177,7 +2177,7 @@ func TestAnIsolatedProbeBootsIsolatedAndProvesItResolves(t *testing.T) {
 	writeExecutable(t, filepath.Join(s.guestBin, "sudo"), "#!/bin/sh\nexit 1\n")
 	writeExecutable(t, filepath.Join(s.guestBin, "resolvectl"), "#!/bin/sh\nexit 1\n")
 
-	p.resolverWaits = 0
+	p.resolverSeconds = 0
 	p.probeWindow = 200 * time.Millisecond
 
 	setRegistry(t, s, p, "manifest two")

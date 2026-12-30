@@ -59,10 +59,13 @@ var hookEvents = map[string]bool{
 	// A page's script's dialogs (#2452).
 	"Page.javascriptDialogOpening": true,
 	"Page.javascriptDialogClosed":  true,
-	// A page's HTTP sign-ins (#2452), and a frame gone, whose sign-in goes with it.
-	"Fetch.requestPaused": true,
-	"Fetch.authRequired":  true,
-	"Page.frameDetached":  true,
+	// A page's HTTP sign-ins (#2452), and a frame gone, whose sign-in goes with it, or one that loads no more.
+	"Fetch.requestPaused":      true,
+	"Fetch.authRequired":       true,
+	"Page.frameDetached":       true,
+	"Page.frameStoppedLoading": true,
+	// What a frame moves to, by the loader its commit names.
+	"Page.frameStartedNavigating": true,
 	// Chrome's windows about accounts (#2452).
 	"FedCm.dialogShown":  true,
 	"FedCm.dialogClosed": true,

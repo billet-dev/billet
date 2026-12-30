@@ -5,9 +5,11 @@ import (
 	"errors"
 	"log/slog"
 	"net/http/httptest"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/billet-dev/billet/internal/config"
@@ -323,4 +325,115 @@ func TestANodeThatNeverRecoveredDidNotDrain(t *testing.T) {
 			})
 		wantEndings(t, rec, err, "left-running")
 	})
+}
+
+// A STOP THAT COULD NOT TELL SAYS SO AND NAMES WHAT IT SAW (#2655), whichever way it got there, and never that all
+// has finished; one that knew says neither.
+func TestAStopThatCouldNotTellNamesWhatItSaw(t *testing.T) {
+	t.Parallel()
+
+	const seen = "billet-0123 shown here"
+
+	for name, tc := range map[string]struct {
+		unregistered bool
+		holding      bool
+		recoverErr   error
+		ending       string
+	}{
+		"never registered":                   {unregistered: true, ending: "idle"},
+		"never recovered":                    {recoverErr: errors.New("no list"), ending: "left-running"},
+		"never recovered, its work finished": {recoverErr: errors.New("no list"), holding: true, ending: "left-running"},
+		"recovered":                          {ending: "drained"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			var c *nodeclient.Client
+
+			if tc.unregistered {
+				srv := httptest.NewServer(nil)
+				base := srv.URL
+				srv.Close()
+
+				var err error
+				if c, err = nodeclient.New(nodeclient.Options{Base: base, Node: "n1"}); err != nil {
+					t.Fatal(err)
+				}
+			} else {
+				_, c = harness(t)
+			}
+
+			var logged strings.Builder
+
+			rec, ready := &endings{}, &atomic.Int32{}
+			compute := &fakeCompute{holding: tc.holding, recoverErr: tc.recoverErr, unplaced: []string{seen}}
+			opts := endingOpts(rec, ready)
+			opts.Log = slog.New(slog.NewTextHandler(&logged, nil))
+			started := time.Now()
+
+			err := runAndStop(t, c, compute, opts, func() bool {
+				switch {
+				case tc.unregistered:
+					return time.Since(started) > 100*time.Millisecond
+				case tc.recoverErr != nil:
+					return compute.aliveCount() == 1
+				default:
+					return ready.Load() == 1
+				}
+			}, func(cancel context.CancelFunc) {
+				base := compute.tended()
+				cancel()
+
+				if tc.holding {
+					waitFor(t, func() bool { return compute.tended() > base+1 })
+					compute.setHolding(false)
+				}
+			})
+			wantEndings(t, rec, err, tc.ending)
+
+			said := logged.String()
+			untold := strings.Contains(said, "this is not a drain") && strings.Contains(said, `seen="[`+seen+`]"`)
+
+			if want := tc.ending != "drained"; untold != want {
+				t.Errorf("said that it could not tell, naming what it saw: %v, want %v; the log is\n%s", untold, want, said)
+			}
+
+			if tc.recoverErr != nil && strings.Contains(said, "everything running here has finished") {
+				t.Error("a stop that could not tell said that everything has finished")
+			}
+		})
+	}
+}
+
+// A DRAIN THAT RUNS LONG NAMES WHAT IT WAITS FOR AND THE WAY OUT (#2655).
+func TestALongDrainNamesWhatItWaitsForAndTheWayOut(t *testing.T) {
+	t.Parallel()
+
+	var logged strings.Builder
+
+	synctest.Test(t, func(t *testing.T) {
+		compute := &fakeCompute{
+			holding: true, awaited: []string{"a lease (request 11) held here"}, unplaced: []string{"a machine nobody waits for"},
+		}
+
+		over, stop := context.WithTimeout(t.Context(), time.Minute)
+		defer stop()
+
+		log := slog.New(slog.NewTextHandler(&logged, nil))
+		if nodeclient.WaitForHoldingForTest(over, compute, log, nodeclient.LoopOptions{}, 0) {
+			t.Error("the wait ended with something held")
+		}
+	})
+
+	for _, never := range []string{"a machine nobody waits for", "start it again"} {
+		if strings.Contains(logged.String(), never) {
+			t.Errorf("a long drain says %q; the log is\n%s", never, logged.String())
+		}
+	}
+
+	for _, want := range []string{"a lease (request 11) held here", "billet leases release <lease> --force", "held or quarantined"} {
+		if !strings.Contains(logged.String(), want) {
+			t.Errorf("a long drain does not say %q; the log is\n%s", want, logged.String())
+		}
+	}
 }

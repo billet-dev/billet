@@ -75,7 +75,7 @@ sudo chown root <resolved softnet path> && sudo chmod u+s <resolved softnet path
 
 Both commands in that order, always: `chown` clears the setuid bit (measured), and a setuid bit on a binary owned by the installing user grants nothing. The path is the Cellar target behind Homebrew's symlink, which changes on every `brew upgrade`, so the grant survives no upgrade and `billet check` reports it on every run. If the `softnet` on `PATH` is not beside tart's binary, `billet check` warns before printing the command.
 
-softnet blocks the private address space, which includes the guest's DHCP resolver, so egress keeps working while name resolution dies and every job fails to clone. billet configures a public resolver in the guest before delivering the registration and proves resolution before the job starts; `node.tart.untrusted_dns` chooses the resolver.
+softnet blocks the private address space, which includes the guest's DHCP resolver, so egress keeps working while name resolution dies and every job fails to clone. billet configures a public resolver in the guest before delivering the registration and proves resolution before the job starts, within 30 seconds or the launch fails and its error says what the guest saw of its network; `node.tart.untrusted_dns` chooses the resolver.
 
 ## Boot only what billet verified
 

@@ -306,7 +306,7 @@ fi`)
 	// fact about softnet rather than about billet, and it stayed green no matter
 	// what billet did. Driving resolverScript makes the mechanism billet ships
 	// the thing that has to work, on whichever guest this image is.
-	configured := guestSays(t, p, name, resolverScript(config.DefaultUntrustedDNS(), p.resolverWaits))
+	configured := guestSays(t, p, name, resolverScript(config.DefaultUntrustedDNS(), p.resolverSeconds))
 
 	if configured != "ok" {
 		t.Fatalf("billet could not give the isolated guest a working resolver: %s", configured)

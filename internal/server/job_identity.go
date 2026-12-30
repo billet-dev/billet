@@ -32,7 +32,10 @@ type resolvedJob struct {
 	// foreign is a completion's runner another tier holds on this tier's scale set (#2376), whose
 	// completion is handed to that tier rather than settled here.
 	foreign *alloc.PoolRunner
-	held    []actualJobIdentity
+	// settledElsewhere is a completion told again of such a runner once its tier settled it and its row
+	// went (overOnThisSet): it owes nothing but its message's acknowledgement.
+	settledElsewhere bool
+	held             []actualJobIdentity
 	// detached is a runner-less completion whose request is the launch identity
 	// of a pool runner GitHub gave another job, or a job not yet known: the
 	// completion is not that runner's, and settling it would end the other job.
@@ -246,7 +249,12 @@ func (l *Listener) resolveActualJob(ctx context.Context, job dispatch.Job, mode 
 				identity, err := l.alloc.JobForLease(ctx, leaseID)
 				switch {
 				case err == nil:
-					if identity.Tier != l.tier || identity.RequestID == 0 {
+					if identity.Tier != l.tier && identity.RequestID != 0 && mode == resolveCompletion {
+						if out.settledElsewhere, err = l.overOnThisSet(ctx, leaseID); err != nil {
+							return out, err
+						}
+					}
+					if identity.Tier != l.tier && !out.settledElsewhere || identity.RequestID == 0 {
 						return out, fmt.Errorf("%w: runner %q resolves outside tier %q",
 							ErrUntrustworthySession, job.RunnerName, l.tier)
 					}

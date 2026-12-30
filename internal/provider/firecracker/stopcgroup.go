@@ -717,7 +717,8 @@ func (p *Provider) cgroupKnown(j jail) cgroupState {
 }
 
 // ErrVMMWithoutJail is a microVM whose jail is not there and whose cgroup still holds a process.
-var ErrVMMWithoutJail = errors.New("its jail is gone and its cgroup still holds a process, so its VMM may still run")
+var ErrVMMWithoutJail = fmt.Errorf("its jail is gone and its cgroup still holds a process, its VMM: %w",
+	provider.ErrMayRun)
 
 // vmmGoneWithJail is nil only once name, which has no jail, is proved to have no VMM either (#1212):
 // no cgroup of exactly that name holds a process, in it or beneath it, under any executable's

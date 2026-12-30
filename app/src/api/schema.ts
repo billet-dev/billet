@@ -1728,6 +1728,7 @@ export interface components {
         "api.JobSummary": {
             assigned_at: string;
             cache: components["schemas"]["api.CacheSummary"];
+            /** @description Conclusion is how billet's lease for it ended: done, failed, or withdrawn, for a job GitHub took back before a machine was started for it; empty while the lease is open. */
             conclusion: string;
             disruption: string;
             /** @description Energy is the job's energy and where it came from: its host's measurement, or for a bought shape no host measured an estimate, said as one; null for neither, which is not energy none. */
@@ -3369,6 +3370,7 @@ export interface components {
             bought_at: string;
             /** @description Cache is what each cache did for the job, as the node observed it; an empty token was not observed. */
             cache: components["schemas"]["jobrecord.Cache"];
+            /** @description Conclusion is how billet's lease for it ended: done, failed, or withdrawn, for a job GitHub took back before a machine was started for it; empty while the lease is open. */
             conclusion: string;
             custody_at: string;
             /** @description DetailRetiredAt is when the job's destinations, egress report and guest report were deleted past the deployment's retention, empty while they are kept; SeriesRetiredAt when its series was, past its own (#519). */
@@ -3463,6 +3465,7 @@ export interface components {
             bought_at: string;
             /** @description Cache is what each cache did for the job, as the node observed it; an empty token was not observed. */
             cache: components["schemas"]["jobrecord.Cache"];
+            /** @description Conclusion is how billet's lease for it ended: done, failed, or withdrawn, for a job GitHub took back before a machine was started for it; empty while the lease is open. */
             conclusion: string;
             custody_at: string;
             /** @description DetailRetiredAt is when the job's destinations, egress report and guest report were deleted past the deployment's retention, empty while they are kept; SeriesRetiredAt when its series was, past its own (#519). */

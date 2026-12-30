@@ -51,6 +51,7 @@ Each invariant below is one line here and stated in full, with the incident or m
 - **The probe answers by exiting or by saying it is ready, the candidate says which, and the fence is cleared under the reason it was written with.**
 - **The uplink shaper is moved onto the binary the transaction leaves, last, and its failure decides nothing.**
 - **A preserved path is copied as what it is, and nothing is copied writable by every account (#2011, #1595).**
+- **A rollback passes over a control plane only on that server's own exit status, and never the node (#2621).**
 - **A host keeps its three newest decided recovery directories (`pruneRecoveries`).**
 - **The claim bounds concurrency; the decision mark fences generations; the transaction lock is a lock.**
 

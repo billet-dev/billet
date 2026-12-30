@@ -27,6 +27,8 @@ export const KIND = Object.freeze({
   // The page's script's open dialog, from the engine, and a person's answer to it (#2452).
   dialog: "d",
   answer: "a",
+  // How many pictures it has, to an engine whose pictures say that it counts them.
+  has: "g",
   // From the edge alone, the first frame of every view: {"records_hosts": bool} (#1587).
   session: "n",
 });
@@ -194,6 +196,163 @@ export function textFrames(meta, text) {
     out.push(encodeFrame(KIND.text, { page: meta.page, doc: meta.doc, text: chunk }));
   }
   return out;
+}
+
+// Typed numbers what a person types and where they chose to type, for an engine that counts it and says so with
+// the page's focus: each frame's number (a key's lift its press's own), and whether it is for a field that hides
+// it, which the engine writes in one step (#1022). The engine loses all that follows one it lost, until
+// they choose again. To an engine that counts nothing each goes as it is.
+export class Typed {
+  constructor() {
+    // heard is the last number the engine was done with as it last read the focus, or null from one that counts
+    // none, and lost the last of those that were lost.
+    this.heard = null;
+    this.lost = 0;
+    // chosen is the last choice that reached the page, and entered the last Enter pressed in a field that hides
+    // what is typed.
+    this.chosen = 0;
+    this.entered = 0;
+    // last is the last number given, acted that of the last thing that may have moved the focus, and chose that of
+    // the last that chose where to type.
+    this.last = 0;
+    this.acted = 0;
+    this.chose = 0;
+  }
+
+  // hears takes a focus report, and says whether more was lost than the last one said.
+  hears(v) {
+    const count = (n) => Number.isSafeInteger(n) && n >= 0;
+    const before = this.lost;
+    // WHAT COULD NOT BE READ says nothing of how far the engine is.
+    if (!v) {
+      return false;
+    }
+    this.heard = count(v.keys) ? v.keys : null;
+    const said = (n) => (this.heard !== null && count(n) ? n : 0);
+    this.lost = said(v.refused);
+    this.chosen = said(v.chosen);
+    this.entered = said(v.entered);
+    return this.lost > before;
+  }
+
+  // asks says whether nothing they type is taken until they choose where, a choice that was lost itself being none.
+  asks() {
+    return this.lost > 0 && this.lost >= this.chose;
+  }
+
+  // hides says whether what the page's field hides may be marked so: only while its word is newer than what may have
+  // moved the focus.
+  hides(secret) {
+    return secret && this.heard !== null && this.heard >= this.acted;
+  }
+
+  // number is frames as they go. secret says the page's field in focus hides what is typed, fill that their platform
+  // typed them for one that does, acts that they may move the focus, and chooses that they choose where to type.
+  number(frames, { secret = false, fill = false, acts = false, chooses = false } = {}) {
+    if (this.heard === null) {
+      return frames || [];
+    }
+    const hidden = !chooses && (fill || this.hides(secret));
+    const out = [];
+    for (const f of frames || []) {
+      const { kind, payload } = decodeFrame(f);
+      const v = readJSON(payload);
+      // A KEY'S LIFT IS ITS PRESS'S; a button's is an act of its own, since a page may do what it asks as it ends.
+      if (kind !== KIND.key || v.type !== "up") {
+        this.last++;
+      }
+      out.push(encodeFrame(kind, hidden ? { ...v, n: this.last, hidden } : { ...v, n: this.last }));
+    }
+    if (acts || chooses) {
+      this.acted = this.last;
+    }
+    if (chooses) {
+      this.chose = this.last;
+    }
+    return out;
+  }
+}
+
+// Place is where a person types, for the fields whose typing goes in one step: from the moment the page's focus
+// comes to one, or something is typed for one, until they press Enter in it or choose another place, they are in it.
+// AFTER A FIELD ENDS THE VIEW WAITS for them to choose where to type: one that goes from under them, or whose page
+// does, takes nothing more of theirs anywhere until they did.
+//
+// It draws and sends nothing. Its words are the numbers the viewer gave what a person did (Typed), and the
+// engine's of them: the last it was done with, the last choice that reached the page, and the last Enter it
+// pressed in such a field. test/place.test.js goes through every order of them within bounds it names.
+export class Place {
+  constructor() {
+    // inside is the document of the field they are in, or "", and gone whether it went from under them.
+    this.inside = "";
+    this.gone = false;
+    // at is the document whose such field the page last said has the focus, or "", and shown the one shown.
+    this.at = "";
+    this.shown = "";
+    // typed is the last thing typed, and asked the last choice or Enter not answered yet, or 0, entry the document
+    // the last Enter was sent to.
+    this.typed = 0;
+    this.asked = 0;
+    this.entry = "";
+    // The engine's last words of each.
+    this.chosen = 0;
+    this.entered = 0;
+  }
+
+  // types is something typed, hidden saying it is for such a field of the document shown.
+  types(n, hidden) {
+    this.typed = n;
+    if (hidden) {
+      this.inside = this.shown;
+    }
+  }
+
+  // asks is a click, a tap, a Tab or an Enter, whose answer the next reports bring.
+  asks(n, enters = false) {
+    this.asked = n;
+    if (enters) {
+      this.entry = this.shown;
+    }
+  }
+
+  // shows is the document of the newest picture. ONLY A PICTURE THAT LEAVES the document they are in ends it: a
+  // report may come before its own picture, and before an older one is drawn.
+  shows(doc) {
+    this.gone = this.gone || (this.inside !== "" && this.inside === this.shown && this.inside !== doc);
+    this.shown = doc;
+  }
+
+  // hears takes one report, at being the document whose such field has the focus, or "".
+  hears({ done, chosen, entered, at }) {
+    const was = this.at;
+    this.at = at;
+    if (done >= this.asked) {
+      this.asked = 0;
+    }
+    if (chosen > this.chosen && chosen > entered) {
+      // THEIR OWN CHOICE: the first report after it says where they are.
+      this.gone = false;
+      this.inside = at;
+    } else if (entered > this.entered) {
+      // THEY FINISHED IT. That it still has the focus until the page goes on begins nothing, but typing in it
+      // does, once a report covers what was typed: before that none says which field it was for.
+      this.gone = false;
+      this.inside = at === this.entry && !(this.typed > entered && this.typed <= done) ? "" : at;
+    } else if (this.inside !== "") {
+      this.gone = this.gone || at !== this.inside;
+    } else if (at !== was || (this.typed > this.entered && this.typed <= done)) {
+      // A field new to them, or the one they had finished with and type in again.
+      this.inside = at;
+    }
+    this.chosen = Math.max(this.chosen, chosen);
+    this.entered = Math.max(this.entered, entered);
+  }
+
+  // may says whether what is typed now is to be sent ("yes"), is dropped and said to be ("no"), or is held for
+  // the answer to what they did last ("wait").
+  may() {
+    return !this.gone ? "yes" : this.asked > 0 ? "wait" : "no";
+  }
 }
 
 // The keys a viewer sends as keys rather than text: what they are to CDP. Enter carries
@@ -997,7 +1156,9 @@ export function readDialog(v) {
     }
     from = `Sign in to ${host}`;
     message = [
-      d.again === true ? "The site did not accept that user name and password." : "This site asks for a user name and password.",
+      d.stopped === true
+        ? "The last sign-in was stopped, and its password was not given to the site: billet could not check in time that this view still has access. You can try again."
+        : d.again === true ? "The site did not accept that user name and password." : "This site asks for a user name and password.",
       /^http:/i.test(d.url) ? "Your connection to this site is not private." : "",
     ].filter(Boolean).join(" ");
   }

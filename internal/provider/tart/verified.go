@@ -798,7 +798,7 @@ func (p *Provider) bootProbe(
 		// The script exits nonzero unless the guest then resolves.
 		if _, err := p.retryGuest(answerCtx, probe, probeCheck{
 			name:   "resolving github.com through node.tart.untrusted_dns",
-			script: resolverScript(p.cfg.UntrustedDNS, p.resolverWaits),
+			script: resolverScript(p.cfg.UntrustedDNS, p.resolverSeconds),
 		}); err != nil {
 			return "", probeCause(probeCtx, err)
 		}
@@ -938,7 +938,8 @@ func (p *Provider) retryGuest(ctx context.Context, probe string, check probeChec
 
 // guestAnswer runs a script through the guest agent and reads a bounded answer. stderr
 // is discarded and a failure quotes nothing: a guest's output is never quoted into a
-// billet error, and a third party built this image.
+// billet error, and a third party built this image. What it answered before it failed
+// comes with the failure, for a caller that reads facts out of it.
 func (p *Provider) guestAnswer(ctx context.Context, name, script string) (string, error) {
 	if err := p.checkStore(); err != nil {
 		return "", err
@@ -955,7 +956,7 @@ func (p *Provider) guestAnswer(ctx context.Context, name, script string) (string
 	cmd.Stdout = out
 
 	if err := cmd.Run(); err != nil {
-		return "", fmt.Errorf("%s exec in %s failed: %w", p.tart, name, err)
+		return string(out.buf), fmt.Errorf("%s exec in %s failed: %w", p.tart, name, err)
 	}
 
 	return string(out.buf), nil

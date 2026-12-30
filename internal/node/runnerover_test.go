@@ -33,9 +33,12 @@ func TestAnAdoptedMachineIsEndedOnTwoAnswersThatItsRunnerIsOver(t *testing.T) {
 		gone int
 		// replaced is the tend before which the instance is another of the same name.
 		replaced int
+		// paused says somebody paused it, which its runner's end is no less the end of (#2655).
+		paused bool
 	}{
 		"twice":                               {answers: []endAnswer{over, over}, gone: 2},
 		"twice, removed":                      {answers: []endAnswer{removed, removed}, gone: 2},
+		"twice, and it is paused":             {answers: []endAnswer{over, over}, gone: 2, paused: true},
 		"once":                                {answers: []endAnswer{over}},
 		"never":                               {answers: []endAnswer{unknown, unknown, unknown}},
 		"a failure between":                   {answers: []endAnswer{over, failed, over, over}, gone: 4},
@@ -49,11 +52,21 @@ func TestAnAdoptedMachineIsEndedOnTwoAnswersThatItsRunnerIsOver(t *testing.T) {
 
 			p := &fakeProvider{kind: config.ProviderDocker}
 			a, host := newAllocatorWithHost(t)
+			// A CLOUD'S, whose machine is looked for by its name; on a host it is by the id it was taken over with (#2655).
+			if tc.replaced != 0 {
+				p.kind = config.ProviderEC2
+				a, host = newAllocatorWithEC2Host(t)
+			}
+
 			lease := assignedLease(t, a)
 
 			if err := New(a, host, &fakeJIT{setID: 7}, p, nil).Launch(t.Context(), lease, dockerSpec(),
 				Job{RequestID: 11, Event: "push"}); err != nil {
 				t.Fatalf("Launch: %v", err)
+			}
+
+			for _, inst := range p.live {
+				inst.Running, inst.Paused = !tc.paused, tc.paused
 			}
 
 			jit := &fakeJIT{setID: 7, ends: tc.answers}
@@ -321,8 +334,9 @@ func TestAReplacementIsNotEndedOnTheAnswersAboutTheOneBefore(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 
-			p := &fakeProvider{kind: config.ProviderDocker, asyncTeardown: tc.async, destroyErr: tc.destroyErr}
-			a, host := newAllocatorWithHost(t)
+			// ON A CLOUD, whose machine is looked for by its name; on a host it is by the id it was taken over with (#2655).
+			p := &fakeProvider{kind: config.ProviderEC2, asyncTeardown: tc.async, destroyErr: tc.destroyErr}
+			a, host := newAllocatorWithEC2Host(t)
 			lease := assignedLease(t, a)
 
 			if err := New(a, host, &fakeJIT{setID: 7}, p, nil).Launch(t.Context(), lease, dockerSpec(),
@@ -530,8 +544,9 @@ func TestAReplacementIsKnownOnlyByItself(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 
-			p := &fakeProvider{kind: config.ProviderDocker, asyncTeardown: true}
-			a, host := newAllocatorWithHost(t)
+			// ON A CLOUD, whose machine is looked for by its name; on a host it is by the id it was taken over with (#2655).
+			p := &fakeProvider{kind: config.ProviderEC2, asyncTeardown: true}
+			a, host := newAllocatorWithEC2Host(t)
 			lease := assignedLease(t, a)
 
 			if err := New(a, host, &fakeJIT{setID: 7}, p, nil).Launch(t.Context(), lease, dockerSpec(),
@@ -598,8 +613,8 @@ func TestAReclaimNoticeEndsOnlyTheMachineItNames(t *testing.T) {
 			t.Run(fmt.Sprintf("held %t, replaced %t", held, replaced), func(t *testing.T) {
 				t.Parallel()
 
-				p := &fakeProvider{kind: config.ProviderDocker}
-				a, host := newAllocatorWithHost(t)
+				p := &fakeProvider{kind: config.ProviderEC2}
+				a, host := newAllocatorWithEC2Host(t)
 				r := New(a, host, &fakeJIT{setID: 7}, p, nil)
 				lease := assignedLease(t, a)
 

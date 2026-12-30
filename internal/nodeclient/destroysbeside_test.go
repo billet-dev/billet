@@ -1,9 +1,11 @@
 package nodeclient_test
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
+	"io"
 	"log/slog"
 	"maps"
 	"net/http"
@@ -36,6 +38,11 @@ type heldCompute struct {
 	releases []func()
 	// inLine is each command kind the loop ran in line, as it began to wait.
 	inLine []string
+	// turns is what the loop said of its own turns, and stop ends the node's context.
+	turns []string
+	// onDestroysTurn, if set, runs as a destroy's turn in the line comes, before it waits for a launch.
+	onDestroysTurn func()
+	stop           context.CancelFunc
 
 	// commands are the test's callers of the plane, joined when it ends.
 	commands sync.WaitGroup
@@ -147,6 +154,22 @@ func (h *heldCompute) Destroy(ctx context.Context, requestID int64) error {
 	return err
 }
 
+func (h *heldCompute) SweepWithin(
+	ctx context.Context, limit time.Duration, giveUp <-chan struct{}, listed func() error,
+) error {
+	if err := h.list(limit, giveUp); err != nil {
+		h.record("list given up")
+
+		return err
+	}
+
+	if err := listed(); err != nil {
+		return err
+	}
+
+	return h.Sweep(ctx)
+}
+
 func (h *heldCompute) Sweep(ctx context.Context) error {
 	h.record("sweep")
 
@@ -154,9 +177,29 @@ func (h *heldCompute) Sweep(ctx context.Context) error {
 }
 
 func (h *heldCompute) Tend(ctx context.Context) error {
+	h.mu.Lock()
+	gate := h.launches[-2]
+	h.mu.Unlock()
+
 	h.record("tend")
 
+	if gate != nil {
+		<-gate
+		defer h.record("tend-done")
+	}
+
 	return h.fakeCompute.Tend(ctx)
+}
+
+func (h *heldCompute) Inventory(ctx context.Context) ([]string, error) {
+	h.record("inventory")
+
+	return h.fakeCompute.Inventory(ctx)
+}
+
+// holdTends makes every tend wait until the returned func runs.
+func (h *heldCompute) holdTends() func() {
+	return h.hold(h.launches, -2)
 }
 
 // holdCustody makes a lost report's custody take wait until the returned func runs.
@@ -180,14 +223,45 @@ func (h *heldCompute) AssumeCustody(ctx context.Context, lease *alloc.Lease, req
 	return err
 }
 
-// pollCounter counts the polls a plane is asked.
-type pollCounter struct{ n atomic.Int64 }
+// pollCounter counts the polls a plane is asked, and loses the reports it is sent while loseReports is set.
+type pollCounter struct {
+	n           atomic.Int64
+	loseReports atomic.Bool
+
+	mu      sync.Mutex
+	results []nodeapi.CommandResult
+}
+
+// resultsNow is every answer to a command that was sent, as the wire carries it.
+func (p *pollCounter) resultsNow() []nodeapi.CommandResult {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+
+	return slices.Clone(p.results)
+}
 
 func (p *pollCounter) wrap(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Method == http.MethodPost && strings.HasSuffix(r.URL.Path, "/poll") {
 			p.n.Add(1)
 		}
+
+		if p.loseReports.Load() && strings.HasSuffix(r.URL.Path, "/result") {
+			panic(http.ErrAbortHandler)
+		}
+
+		if strings.HasSuffix(r.URL.Path, "/result") {
+			body, err := io.ReadAll(r.Body)
+			r.Body = io.NopCloser(bytes.NewReader(body))
+
+			var res nodeapi.CommandResult
+			if err == nil && json.Unmarshal(body, &res) == nil {
+				p.mu.Lock()
+				p.results = append(p.results, res)
+				p.mu.Unlock()
+			}
+		}
+
 		next.ServeHTTP(w, r)
 	})
 }
@@ -256,15 +330,26 @@ func heldHarnessFor(
 ) (*nodeplane.Plane, *heldCompute, *pollCounter, string) {
 	t.Helper()
 
+	return heldHarnessOf(t, newHeldCompute(), sweepEvery, version, commandTimeout, func(o *nodeclient.LoopOptions) {
+		o.LaunchConcurrency = concurrency
+	})
+}
+
+// heldHarnessOf is heldHarnessFor with the compute made by the test and its options changed by it.
+func heldHarnessOf(
+	t *testing.T, compute *heldCompute, sweepEvery time.Duration, version int, commandTimeout time.Duration,
+	change func(*nodeclient.LoopOptions),
+) (*nodeplane.Plane, *heldCompute, *pollCounter, string) {
+	t.Helper()
+
 	polls := &pollCounter{}
 	wrap := polls.wrap
 	if version > 0 {
 		wrap = func(h http.Handler) http.Handler { return answerVersion(t, version, polls.wrap(h)) }
 	}
 	p, c := harnessBehind(t, commandTimeout, wrap)
-	compute := newHeldCompute()
-
 	ctx, cancel := context.WithCancel(t.Context())
+	compute.stop = cancel
 
 	opts := nodeclient.LoopOptions{
 		VCPU:              testNodeVCPU,
@@ -274,13 +359,24 @@ func heldHarnessFor(
 		Deployment:        deployment,
 		Log:               slog.New(slog.DiscardHandler),
 		Backoff:           20 * time.Millisecond,
-		LaunchConcurrency: concurrency,
+		LaunchConcurrency: 1,
 		SweepEvery:        sweepEvery,
 	}
+	change(&opts)
 	nodeclient.SetInLineHookForTest(&opts, func(kind string) {
 		compute.mu.Lock()
 		compute.inLine = append(compute.inLine, kind)
 		compute.mu.Unlock()
+	})
+	nodeclient.SetTurnsHookForTest(&opts, func(turn string) {
+		compute.mu.Lock()
+		compute.turns = append(compute.turns, turn)
+		onDestroysTurn := compute.onDestroysTurn
+		compute.mu.Unlock()
+
+		if turn == "destroy waits" && onDestroysTurn != nil {
+			onDestroysTurn()
+		}
 	})
 	nodeclient.SetWaitsBehindHookForTest(&opts, func(request int64) {
 		compute.record("launch-waits " + strconv.FormatInt(request, 10))
@@ -656,6 +752,69 @@ func TestThePeriodicSweepTakesATurnBetweenDestroys(t *testing.T) {
 	if i := slices.Index(events, "destroy-start 81"); slices.Contains(events[i:done], "sweep") {
 		t.Fatalf("a sweep ran beside a destroy: %v", events)
 	}
+}
+
+// NO SWEEP BEGINS WHILE A TEND WAITS, the node's own or its plane's (#2655). The node's runtime rests on it: each
+// sweep's list begins a round, and an answer to a question asked before a round is not believed, so sweeps that kept
+// beginning beside a tend would keep a job that ended held for ever (node's newRound).
+func TestNoSweepBeginsWhileATendWaits(t *testing.T) {
+	t.Parallel()
+
+	p, compute, polls, node := heldHarness(t, 4, 10*time.Millisecond)
+	releaseDestroy := compute.holdDestroy(83)
+
+	commands := &compute.commands
+	destroyIn(t, commands, p, 83)
+	waitFor(t, func() bool { return compute.seen("destroy-start 83") })
+
+	// IN THE DESTROYS' LINE, where the loop goes on beside it.
+	releaseTends := compute.holdTends()
+
+	commands.Go(func() {
+		if err := p.NewRunner().Tend(t.Context()); err != nil {
+			t.Errorf("Tend: %v", err)
+		}
+	})
+	taken(t, p, node, 2)
+
+	before := len(compute.eventsNow())
+
+	releaseDestroy()
+	waitFor(t, func() bool { return slices.Contains(compute.eventsNow()[before:], "tend") })
+	taken(t, p, node, 1)
+
+	commands.Go(func() {
+		if err := p.NewRunner().Sweep(t.Context()); err != nil {
+			t.Errorf("Sweep: %v", err)
+		}
+	})
+
+	// THE LOOP GOES ROUND with a sweep of its own long due and its plane's taken.
+	beside := func() []string {
+		events := compute.eventsNow()[before:]
+
+		return events[slices.Index(events, "tend")+1:]
+	}
+
+	// THE PLANE'S IS THE NODE'S before the rounds are counted, or they could pass without it.
+	waitFor(t, func() bool {
+		return p.InflightForTest(node) == 2 && p.QueuedForTest(node) == 0 || len(beside()) != 0
+	})
+
+	n := polls.n.Load()
+	waitFor(t, func() bool { return polls.n.Load() >= n+3 || len(beside()) != 0 })
+
+	if began := beside(); len(began) != 0 {
+		t.Fatalf("%v began while a tend waited", began)
+	}
+
+	releaseTends()
+	commands.Wait()
+	waitFor(t, func() bool {
+		events := compute.eventsNow()[before:]
+
+		return slices.Contains(events[slices.Index(events, "tend-done"):], "sweep")
+	})
 }
 
 // A NODE IS GIVEN NO MORE DESTROYS THAN A POLL CAN NAME, and a launch still comes.

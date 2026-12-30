@@ -46,11 +46,13 @@ type Record struct {
 	WorkflowRef string              `json:"workflow_ref"`
 	Event       string              `json:"event"`
 	Result      string              `json:"result"`
-	Conclusion  string              `json:"conclusion"`
-	QueuedAt    string              `json:"queued_at"`
-	AssignedAt  string              `json:"assigned_at"`
-	StartedAt   string              `json:"started_at"`
-	FinishedAt  string              `json:"finished_at"`
+	// Conclusion is how billet's lease for it ended: done, failed, or withdrawn, for a job
+	// GitHub took back before a machine was started for it; empty while the lease is open.
+	Conclusion string `json:"conclusion"`
+	QueuedAt   string `json:"queued_at"`
+	AssignedAt string `json:"assigned_at"`
+	StartedAt  string `json:"started_at"`
+	FinishedAt string `json:"finished_at"`
 	// WaitMillis is the job's queue wait and RunMillis how long it ran, by the
 	// rules the job list counts them by (alloc.JobRecord.Wait and Duration), each
 	// null where an end is not recorded, never zero.

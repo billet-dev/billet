@@ -55,6 +55,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"golang.org/x/sync/errgroup"
 	"golang.org/x/sync/semaphore"
 	"golang.org/x/sys/unix"
 
@@ -3948,7 +3949,8 @@ func (p *Provider) Find(ctx context.Context, name string) (*Instance, bool, erro
 		return nil, false, err
 	}
 
-	inst := &Instance{ID: name, Name: name, Running: run.running, RunningObserved: run.observed, Ended: run.ended}
+	inst := &Instance{ID: name, Name: name, Running: run.running, RunningObserved: run.observed, Ended: run.ended,
+		Paused: run.paused}
 	inst.Interface, inst.InterfaceRouted = recordedInterface(j)
 	// ONLY OF A VMM OBSERVED RUNNING (#516): one taken to run because its state could not be read
 	// may be a jail its host rebooted under, whose slot names a device number since given to another.
@@ -4038,7 +4040,7 @@ func (p *Provider) List(ctx context.Context) ([]*Instance, error) {
 		return nil, err
 	}
 
-	var instances []*Instance
+	var ours []jail
 	jails := make(map[string]struct{})
 
 	// A REMOVAL'S EMPTY REMAINDER (#1383), removed, and the names a jail of any exec directory still
@@ -4104,17 +4106,13 @@ func (p *Provider) List(ctx context.Context) ([]*Instance, error) {
 				continue
 			}
 
-			run, err := p.observeRun(ctx, j)
-			if err != nil {
-				return nil, err
-			}
-
-			inst := &Instance{ID: name, Name: name, Running: run.running, RunningObserved: run.observed,
-				Ended: run.ended}
-			inst.Interface, inst.InterfaceRouted = recordedInterface(j)
-
-			instances = append(instances, inst)
+			ours = append(ours, j)
 		}
+	}
+
+	instances, err := p.observeAll(ctx, ours)
+	if err != nil {
+		return nil, err
 	}
 
 	for name := range remainders {
@@ -4132,6 +4130,51 @@ func (p *Provider) List(ctx context.Context) ([]*Instance, error) {
 	// caller that does not ask what was passed over reads a failed List.
 	if len(unproved) > 0 {
 		return instances, &provider.UnprovedError{Why: unproved}
+	}
+
+	return instances, nil
+}
+
+// listAsks is how many VMMs a List asks at once: one that does not answer takes its whole apiTimeout, and asked one after
+// another a few of those used up the time a node gives the list (#2655).
+const listAsks = 8
+
+// observeAll is what List says of each of jails, in their order; the first that cannot be told fails it.
+func (p *Provider) observeAll(ctx context.Context, jails []jail) ([]*Instance, error) {
+	instances := make([]*Instance, len(jails))
+
+	asks, asked := errgroup.WithContext(ctx)
+	asks.SetLimit(listAsks)
+
+	for i, j := range jails {
+		asks.Go(func() error {
+			// ONCE ONE HAS FAILED NO MORE ARE ASKED: the list is lost, and a jail's files are read without the context while
+			// the host's lifecycle lock is held.
+			if err := asked.Err(); err != nil {
+				return err
+			}
+
+			run, err := p.observeRun(asked, j)
+			if err != nil {
+				return err
+			}
+
+			inst := &Instance{ID: j.id, Name: j.id, Running: run.running, RunningObserved: run.observed,
+				Ended: run.ended, Paused: run.paused}
+			inst.Interface, inst.InterfaceRouted = recordedInterface(j)
+			instances[i] = inst
+
+			return nil
+		})
+	}
+
+	if err := asks.Wait(); err != nil {
+		return nil, err
+	}
+
+	// A LIST ITS CALLER GAVE UP ON ANSWERS NOTHING: a VMM asked under an ended context reads as one that did not answer.
+	if err := ctx.Err(); err != nil {
+		return nil, fmt.Errorf("firecracker: list the microVMs here: %w", err)
 	}
 
 	return instances, nil
@@ -4176,9 +4219,20 @@ func (p *Provider) runState(ctx context.Context, j jail) (bool, bool, error) {
 // vmmRun is what observeRun found of a VMM: running's answer, which could-not-tell
 // answers true, whether that answer is observed (its API, under its own id, saying
 // Running, or the kernel's word that its cgroup holds a process), and whether its
-// execution is proved ended.
+// execution is proved ended; and whether it is paused with a guest that was started (startedBefore).
 type vmmRun struct {
-	running, observed, ended bool
+	running, observed, ended, paused bool
+}
+
+// startedBefore says whether a paused VMM's guest had been let run its job, from the record its start left, so that a
+// person paused it, or something else that is not its start: a node that died while it restored a fork leaves one
+// paused too, which will never run anything.
+//
+// A COLD START IS NEVER PAUSED BY BILLET: it answers Not started until its guest runs. A fork is loaded paused,
+// resumed, proved unique, recorded as proved and only then released, so one with no proof on record was never given
+// its job, and one with it was running when it was recorded.
+func startedBefore(res resources) bool {
+	return res.Workspace == nil || res.Unique != nil || res.Released
 }
 
 // observeRun is runState with whether its running answer was observed (#1403): the VMM
@@ -4244,7 +4298,9 @@ func (p *Provider) observeRun(ctx context.Context, j jail) (vmmRun, error) {
 	switch info.State {
 	case stateRunning:
 		return vmmRun{running: true, observed: true}, nil
-	case statePaused, stateNotStarted:
+	case statePaused:
+		return vmmRun{paused: startedBefore(res)}, nil
+	case stateNotStarted:
 		return vmmRun{}, nil
 	}
 

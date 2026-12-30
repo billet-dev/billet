@@ -34,13 +34,13 @@ func TestAProcessNamesEveryLeaseItHoldsComputeFor(t *testing.T) {
 		}},
 		{"launching", func(t *testing.T, r *Runner, a *leaseMaker) {
 			t.Helper()
-			t.Cleanup(r.holdWhileLaunching(a.lease(), "billet-launching"))
+			t.Cleanup(r.holdWhileLaunching(a.lease(), "billet-launching", 0))
 		}},
 		{"in custody and launching, named once", func(t *testing.T, r *Runner, a *leaseMaker) {
 			t.Helper()
 			a.launch(t, r)
 			r.Superseded()
-			t.Cleanup(r.holdWhileLaunching(a.lease(), "billet-launching"))
+			t.Cleanup(r.holdWhileLaunching(a.lease(), "billet-launching", 0))
 		}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -97,7 +97,7 @@ func TestAProcessNamesItsLeasesInOrder(t *testing.T) {
 	r := newLeaseMaker(t).runner
 
 	for _, id := range []string{"lease-h", "lease-b", "lease-f", "lease-a", "lease-g", "lease-c", "lease-e", "lease-d"} {
-		t.Cleanup(r.holdWhileLaunching(&alloc.Lease{ID: id}, "billet-"+id))
+		t.Cleanup(r.holdWhileLaunching(&alloc.Lease{ID: id}, "billet-"+id, 0))
 	}
 
 	got := r.CustodyLeases()

@@ -172,6 +172,7 @@ func TestNewRefusesAResolverThatIsNotAnAddress(t *testing.T) {
 // Driven against fake commands on PATH, so the shell does the deciding.
 func TestTheResolverScriptFailsWhenResolutionNeverWorks(t *testing.T) {
 	dir := t.TempDir()
+	realTools(t, dir)
 	resolveFakes(t, dir, false)
 	fakeCommand(t, dir, "sudo", "#!/bin/sh\nexit 0\n")
 
@@ -188,6 +189,7 @@ func TestTheResolverScriptFailsWhenResolutionNeverWorks(t *testing.T) {
 // And the other direction, so the failure above cannot be "it always fails".
 func TestTheResolverScriptSucceedsOnceResolutionWorks(t *testing.T) {
 	dir := t.TempDir()
+	realTools(t, dir)
 	resolveFakes(t, dir, true)
 	fakeCommand(t, dir, "sudo", "#!/bin/sh\nexit 0\n")
 
@@ -350,7 +352,7 @@ func runScript(t *testing.T, dir, script string) (string, error) {
 func realTools(t *testing.T, dir string) {
 	t.Helper()
 
-	for _, tool := range []string{"tail", "sed", "grep", "cat", "sleep"} {
+	for _, tool := range []string{"tail", "sed", "grep", "cat", "sleep", "mktemp"} {
 		path, err := exec.LookPath(tool)
 		if err != nil {
 			t.Skipf("%s is not available to build a controlled PATH: %v", tool, err)

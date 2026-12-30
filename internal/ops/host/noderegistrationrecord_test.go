@@ -42,11 +42,16 @@ type stubCompute struct{}
 func (stubCompute) Launch(context.Context, *alloc.Lease, *nodeapi.TierSpec, dispatch.Job) error {
 	return errors.New("no launches here")
 }
-func (stubCompute) Destroy(context.Context, int64) error                     { return nil }
-func (stubCompute) Recover(context.Context) error                            { return nil }
-func (stubCompute) Instances(context.Context) ([]string, error)              { return nil, nil }
-func (stubCompute) Inventory(context.Context) ([]string, error)              { return nil, nil }
-func (stubCompute) Sweep(context.Context) error                              { return nil }
+func (stubCompute) Destroy(context.Context, int64) error        { return nil }
+func (stubCompute) Recover(context.Context) error               { return nil }
+func (stubCompute) Instances(context.Context) ([]string, error) { return nil, nil }
+func (stubCompute) Inventory(context.Context) ([]string, error) { return nil, nil }
+func (stubCompute) Sweep(context.Context) error                 { return nil }
+func (stubCompute) ListHoldsStarts() bool                       { return false }
+
+func (stubCompute) SweepWithin(_ context.Context, _ time.Duration, _ <-chan struct{}, listed func() error) error {
+	return listed()
+}
 func (stubCompute) KeepAlive(ctx context.Context)                            { <-ctx.Done() }
 func (stubCompute) Tend(context.Context) error                               { return nil }
 func (stubCompute) AssumeCustody(context.Context, *alloc.Lease, int64) error { return nil }

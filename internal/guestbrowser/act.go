@@ -20,9 +20,18 @@ type act struct {
 	over atomic.Bool
 	// mu is held over the check and the write of what is done under it, never over a reply.
 	mu sync.Mutex
+	// gone is closed as it stops, or nil where nothing waits for that.
+	gone chan struct{}
+	once sync.Once
 }
 
-func (a *act) stop() { a.over.Store(true) }
+func (a *act) stop() {
+	a.over.Store(true)
+
+	if a.gone != nil {
+		a.once.Do(func() { close(a.gone) })
+	}
+}
 
 // settle is never called with the hub's lock held, which a write's check takes.
 func (a *act) settle() {

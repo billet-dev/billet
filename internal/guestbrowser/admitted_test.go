@@ -47,7 +47,7 @@ func TestAViewNeverAdmittedLeavesTheInputWhereItWas(t *testing.T) {
 				go func() {
 					defer close(served)
 
-					serveViewer(ctx, guest, h, true, quiet())
+					serveInput(ctx, guest, h, (&inputPlaces{}).take(), quiet())
 				}()
 
 				typed := func(text string) {
@@ -125,7 +125,7 @@ func TestAnAdmittedViewTakesTheInput(t *testing.T) {
 				go func() {
 					defer close(served)
 
-					serveViewer(ctx, guest, h, true, quiet())
+					serveInput(ctx, guest, h, (&inputPlaces{}).take(), quiet())
 				}()
 
 				go func() {

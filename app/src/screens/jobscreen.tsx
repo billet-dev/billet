@@ -253,9 +253,9 @@ function OverviewView({ rec }: { rec: JobRecord }) {
     <>
       <Heading>Its result</Heading>
       <Field label="GitHub's result">{rec.result || "none recorded yet"}</Field>
-      {recorded("Its lease ended", rec.conclusion)}
+      {recorded("Its lease ended", rec.conclusion === "withdrawn" ? "GitHub took the job back before a machine was started for it" : rec.conclusion)}
       {recorded("Disrupted by billet", rec.disruption && `${rec.disruption}${rec.disrupted_at ? ` at ${when(rec.disrupted_at)}` : ""}`)}
-      {recorded("Why billet failed its lease", rec.failure_reason)}
+      {recorded("Why billet failed its lease", rec.conclusion === "withdrawn" ? "" : rec.failure_reason)}
       {recorded("Re-run", rec.rerun_decision)}
       {recorded("Branch", rec.head_branch)}
       {recorded("Commit", rec.head_sha)}

@@ -45,6 +45,10 @@ type Instance = provider.Instance
 // can be found without guessing from names.
 const ownerLabel = "sh.billet.owner"
 
+// nameLabel carries the name billet gave the container, which Docker lets anybody change while it runs. It says whose
+// machine a renamed one may be, and never that it is: a container made of an image committed from it has the label too.
+const nameLabel = "sh.billet.name"
+
 // jitEnvVar is what the GitHub runner reads its single-use registration from.
 // The name is the runner's, not billet's, and it is what makes the stock image
 // usable unmodified.
@@ -233,6 +237,7 @@ func (p *Provider) launch(ctx context.Context, spec provider.Spec, again bool) (
 		"run", "--detach",
 		"--name", spec.Name,
 		"--label", ownerLabel + "=" + p.owner,
+		"--label", nameLabel + "=" + spec.Name,
 		"--env-file", envFile,
 	}
 
@@ -403,6 +408,9 @@ func (p *Provider) Destroy(ctx context.Context, id string) (provider.Teardown, e
 // The name filter is a SUBSTRING match in docker, not an exact one, so the
 // results are compared exactly afterwards. Without that, a lookup for
 // `billet-abc` would happily return `billet-abcdef`.
+//
+// NOTHING OF THAT NAME IS NOT "NOT THERE" where a container that billet started under it has another now (#2655): that
+// is an error, which names the container.
 func (p *Provider) Find(ctx context.Context, name string) (*Instance, bool, error) {
 	found, err := p.list(ctx, "name="+name)
 	if err != nil {
@@ -415,6 +423,50 @@ func (p *Provider) Find(ctx context.Context, name string) (*Instance, bool, erro
 		}
 	}
 
+	renamed, err := p.list(ctx, "label="+nameLabel+"="+name)
+	if err != nil {
+		return nil, false, err
+	}
+
+	if len(renamed) > 0 {
+		return nil, false, fmt.Errorf("docker: nothing is called %s, but container %s, now called %.80q, was started "+
+			"under that name or is of an image made from it; rename it back, or remove it if it is not wanted",
+			name, short(renamed[0].ID), renamed[0].Name)
+	}
+
+	return nil, false, nil
+}
+
+var _ provider.MachineFinder = (*Provider)(nil)
+
+// wholeID is how many hexadecimal digits a container's id has.
+const wholeID = 64
+
+// FindMachine reports the container with that whole id, whatever its name is now. Docker's filter takes the start of an
+// id too, so the answer is compared.
+func (p *Provider) FindMachine(ctx context.Context, id string) (*Instance, bool, error) {
+	// NOTHING IS SAID OF WHAT IS NO WHOLE ID, which would match no container and read as one that is gone.
+	if len(id) != wholeID || strings.Trim(id, "0123456789abcdef") != "" {
+		return nil, false, fmt.Errorf("docker: %.80q is no container's whole id, so none can be looked for by it", id)
+	}
+
+	found, err := p.list(ctx, "id="+id)
+	if err != nil {
+		return nil, false, err
+	}
+
+	for _, inst := range found {
+		if inst.ID == id {
+			return inst, true, nil
+		}
+	}
+
+	// A ROW IS NO "NOT THERE": only an empty answer says that nothing has the id.
+	if len(found) > 0 {
+		return nil, false, fmt.Errorf("docker: asked for %s and was answered with %.80q; "+
+			"is `docker` a wrapper that changes its output?", id, found[0].ID)
+	}
+
 	return nil, false, nil
 }
 
@@ -425,6 +477,24 @@ func (p *Provider) Find(ctx context.Context, name string) (*Instance, bool, erro
 // name — so reconciliation has to see it.
 func (p *Provider) List(ctx context.Context) ([]*Instance, error) {
 	return p.list(ctx)
+}
+
+// ownName is a container's own name in what `docker ps --no-trunc` prints of its names: with it, in any order, stand the
+// aliases that containers started with --link gave it, each `<container>/<alias>` (measured on Docker 29.9.2, 2026-12-29).
+func ownName(names string) (string, bool) {
+	var own []string
+
+	for _, name := range strings.Split(names, ",") {
+		if name != "" && !strings.Contains(name, "/") {
+			own = append(own, name)
+		}
+	}
+
+	if len(own) != 1 {
+		return "", false
+	}
+
+	return own[0], true
 }
 
 // list runs `docker ps` with billet's owner label plus any extra filters.
@@ -479,7 +549,12 @@ func (p *Provider) listBy(ctx context.Context, label string, filters ...string) 
 				"is `docker` a wrapper that prints extra output?", line)
 		}
 
-		id, name, state := fields[0], fields[1], fields[2]
+		id, state := fields[0], fields[2]
+
+		name, ok := ownName(fields[1])
+		if !ok {
+			return nil, fmt.Errorf("docker: cannot tell the name of container %s from %.80q", short(id), fields[1])
+		}
 
 		instances = append(instances, &Instance{
 			ID:   id,

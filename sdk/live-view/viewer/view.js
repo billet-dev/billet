@@ -28,6 +28,7 @@ import {
   keepsComposition,
   keepsField,
   Mirror,
+  Place,
   SENTINEL,
   SUBPROTOCOL,
   TOKEN_PROTOCOL,
@@ -52,6 +53,7 @@ import {
   readDialog,
   readJSON,
   textFrames,
+  Typed,
   toPage,
   toScreen,
   touchFrame,
@@ -66,6 +68,14 @@ const FOCUS_WAIT = 2500;
 // view offers the button that asks for it, and KEYS_HEIGHT the least of the view one covers.
 const KEYS_WAIT = 1000;
 const KEYS_HEIGHT = 80;
+
+// LOST_SAID is how long a person who chose again is still told that something they typed was lost.
+const LOST_SAID = 10000;
+// LEFT_WAIT is how long what is typed after an Enter or a Tab in a field that hides it goes on without the engine's
+// word of that key: a page that answers takes one round trip, and one that hangs would have no end.
+const LEFT_WAIT = 2000;
+// SAID_AGAIN is how long the words are gone before they are said a second time.
+const SAID_AGAIN = 100;
 
 // KEEP_SIZE is how long the picture keeps its size once typing ends, for the keyboard to go.
 const KEEP_SIZE = 600;
@@ -109,6 +119,22 @@ const ENDED_WAIT = 3000;
 const MIRROR_KEYS = ["Tab", "Escape", "ArrowUp", "ArrowDown", "ArrowLeft", "ArrowRight", "Home", "End", "PageUp",
   "PageDown", "Delete"];
 
+// The keys that may take a person out of the field they are in.
+const LEAVES = ["Tab", "Enter"];
+
+// leaves is which of them ev is, or "": with another key held it is a shortcut, which leaves none.
+const leaves = (ev) => LEAVES.includes(ev.key) && !ev.ctrlKey && !ev.altKey && !ev.metaKey ? ev.key : "";
+
+// docName is a page and its document as one word, or "" for none: by the number the document keeps while it is
+// loaded, where the engine says it, since the one input is sent to may be another for each showing of it.
+const docName = (at) => (at ? `${at.page} ${at.made || at.doc}` : "");
+
+// typesInto says frames change what a field holds, as text or a correction does and an arrow does not.
+const typesInto = (frames) => (frames || []).some((f) => {
+  const { kind, payload } = decodeFrame(f);
+  return kind === KIND.text || ["Backspace", "Delete"].includes(readJSON(payload).key);
+});
+
 // sameDoc says a and b name the same page and document.
 function sameDoc(a, b) {
   return !!a && !!b && a.page === b.page && a.doc === b.doc;
@@ -120,7 +146,7 @@ function focusDocOf(v) {
   if (!v || typeof v.page !== "string" || v.page === "" || !Number.isSafeInteger(v.doc) || v.doc <= 0) {
     return null;
   }
-  return { page: v.page, doc: v.doc };
+  return { page: v.page, doc: v.doc, made: Number.isSafeInteger(v.made) ? v.made : 0 };
 }
 
 
@@ -142,6 +168,7 @@ export class LiveView {
     this.endedBox = root.querySelector("#ended");
     this.bar = root.querySelector("#bar");
     this.recordingNote = root.querySelector("#recording");
+    this.lostNote = root.querySelector("#lost");
     this.dialogFrom = root.querySelector("#dialog-from");
     this.dialogMessage = root.querySelector("#dialog-message");
     this.dialogText = root.querySelector("#dialog-text");
@@ -158,6 +185,9 @@ export class LiveView {
     this.astray = false;
     // framed says a frame was read: the edge's session frame is taken only as the first.
     this.framed = false;
+    // pictures is how many this view was sent, and counted whether its engine wants to hear of them.
+    this.pictures = 0;
+    this.counted = false;
     this.meta = null;
     this.held = false;
     this.mirror = new Mirror();
@@ -182,6 +212,20 @@ export class LiveView {
     // counts no touches, and so never answers one on the field it already had.
     this.unsaid = [];
     this.uncounted = false;
+    // typed numbers what is typed for the engine, and lostTimer ends what is said of what was lost.
+    this.typed = new Typed();
+    this.lostTimer = null;
+    this.lostAgain = null;
+    // place is where they type, and waiting what they typed while the answer to where they chose to is on its way,
+    // until waitTimer.
+    this.place = new Place();
+    this.waiting = [];
+    this.waitTimer = 0;
+    // tapped is the last tap that chose, its number and its place among the touches ended on this view.
+    this.tapped = { n: 0, touches: 0 };
+    // ends are the Enters and Tabs no report covers yet, each by its number and when. One counts that was pressed in a
+    // field that hides what is typed, as far as is known by now.
+    this.ends = [];
     // untouched says what a keyboard types is not known to be meant for the page or for what the view asks:
     // nobody has touched a view an application's WebView shows, given the focus as its person may type, and so
     // perhaps still typing in the application's own field. A touch, or Tab, says it is.
@@ -308,6 +352,74 @@ export class LiveView {
     }
   }
 
+  // choose sends f, a press or a tap's end, by which a person says where they type.
+  choose(f) {
+    this.dropWaiting();
+    const sent = this.send(this.typed.number([f], { chooses: true })[0]);
+    this.asks();
+    this.timeLost();
+    return sent;
+  }
+
+  // letsGo is a button's release, by which a page may move the focus, though its press is what chose.
+  letsGo(f) {
+    const numbered = this.typed.number([f], { acts: true })[0];
+    this.asks();
+    return numbered;
+  }
+
+  // asks holds what is typed next, if they may type nothing now, for the answer to what they did last.
+  asks(enters = false) {
+    this.place.asks(this.typed.last, enters);
+  }
+
+  // may is whether they may type (Place), and "no" too while such a key waits longer than LEFT_WAIT for its answer.
+  may() {
+    const first = this.ends.find((e) => e.counts);
+    return first && clock() - first.at >= LEFT_WAIT ? "no" : this.place.may();
+  }
+
+  // sayLost tells a person that something they typed did not reach the page, until they chose where to type and
+  // LOST_SAID longer.
+  sayLost() {
+    // AN ENGINE THAT COUNTS NOTHING is left as it was.
+    if (this.typed.heard === null) {
+      return;
+    }
+    const finger = !!window.matchMedia && window.matchMedia("(pointer: coarse)").matches;
+    const words = "Some of what you typed did not reach the page. " +
+      `${finger ? "Tap" : "Click"} the field, clear it, and type it again.`;
+    // SAID AGAIN ONLY ONCE THEY CHOSE, or a screen reader would say it for every key; and then from nothing, or
+    // it would not say the same words twice.
+    if (this.lostTimer !== null) {
+      this.lostNote.textContent = "";
+      clearTimeout(this.lostAgain);
+      this.lostAgain = setTimeout(() => { this.lostNote.textContent = words; }, SAID_AGAIN);
+    } else if (this.lostNote.textContent !== words) {
+      this.lostNote.textContent = words;
+    }
+    this.root.classList.add("lost");
+    this.timeLost();
+  }
+
+  // timeLost ends what is said of it LOST_SAID from now, unless they have to choose where to type first.
+  timeLost() {
+    clearTimeout(this.lostTimer);
+    this.lostTimer = null;
+    if (this.root.classList.contains("lost") && !this.typed.asks() && this.may() !== "no") {
+      this.lostTimer = setTimeout(() => this.unsayLost(), LOST_SAID);
+    }
+  }
+
+  // unsayLost says nothing more of it.
+  unsayLost() {
+    clearTimeout(this.lostTimer);
+    clearTimeout(this.lostAgain);
+    this.lostTimer = null;
+    this.lostNote.textContent = "";
+    this.root.classList.remove("lost");
+  }
+
   say(words) {
     this.status.textContent = words;
     this.showBar();
@@ -352,7 +464,13 @@ export class LiveView {
         break;
       }
       case KIND.frame: {
+        // EVERY ONE IS COUNTED, one that cannot be read among them, as its engine counts what it sent.
+        this.pictures++;
         const screen = decodeScreen(frame.payload);
+        this.counted ||= screen?.meta.counted === true;
+        if (this.counted) {
+          this.ws.send(encodeFrame(KIND.has, { pictures: this.pictures }));
+        }
         if (screen) {
           this.draw(screen);
         }
@@ -366,6 +484,7 @@ export class LiveView {
         } else {
           this.focus = null;
           this.focusDoc = null;
+          this.hearPlace();
           this.endMirror();
         }
         break;
@@ -391,6 +510,8 @@ export class LiveView {
         if (!this.held) {
           this.endMirror();
           this.dropGestures();
+          this.dropWaiting();
+          this.unsayLost();
         }
         this.holdDialog();
         break;
@@ -447,6 +568,7 @@ export class LiveView {
         }
         const resized = !this.meta || this.meta.width !== screen.meta.width || this.meta.height !== screen.meta.height;
         this.meta = screen.meta;
+        this.nowAt(() => this.place.shows(docName(this.meta)));
         if (resized) {
           this.layout();
         }
@@ -800,6 +922,7 @@ export class LiveView {
     }
     // THE PAGE TAKES NOTHING NOW: a press, a touch or a field begun before it is dropped.
     this.endMirror();
+    this.dropWaiting();
     this.dropGestures();
     this.dialogFrom.textContent = dialog.from;
     // READ FROM ITS TOP, who asks and what is given away, though its last button has the focus.
@@ -946,6 +1069,9 @@ export class LiveView {
   // an address's that the platform would fill, but under the person's own tap on it.
   onFocus(v) {
     this.root.classList.toggle("unheard", !!v && v.unheard === true);
+    if (this.typed.hears(v) && this.held) {
+      this.sayLost();
+    }
     // A REPORT NAMING ITS DOCUMENT ONLY IN PART is no report, whatever it says is focused
     // (an engine names both or neither), and leaves nothing focused: no field it confirmed
     // outlives a report the viewer cannot place.
@@ -953,6 +1079,7 @@ export class LiveView {
     if (!named && v && (v.page !== undefined || v.doc !== undefined)) {
       this.focus = null;
       this.focusDoc = null;
+      this.hearPlace();
       this.endMirror();
       return;
     }
@@ -960,12 +1087,13 @@ export class LiveView {
     // THE DOCUMENT THE FIELD IS IN, as the engine names it; an engine before it names
     // none, and its report is bound to the document shown when it came, so it never
     // counts for a later one.
-    this.focusDoc = named || (this.focus && this.meta ? { page: this.meta.page, doc: this.meta.doc } : null);
+    this.focusDoc = named || (this.focus && this.meta ? { page: this.meta.page, doc: this.meta.doc, made: this.meta.made } : null);
     // AN ENGINE THAT COUNTS NO TOUCHES says neither where the field is nor when it was read.
     this.focusWord = v && Number.isSafeInteger(v.touches) && v.touches >= 0
       ? { touches: v.touches, dropped: Number.isSafeInteger(v.dropped) ? v.dropped : 0, boxes: v.boxes,
         fills: fillsField(this.focus), secret: !!this.focus && this.focus.type === "password" } : null;
     this.uncounted = !!v && !this.focusWord;
+    this.hearPlace();
     if (!this.held) {
       return;
     }
@@ -976,7 +1104,7 @@ export class LiveView {
         // WHAT WAS HELD IS SENT in the tap's time, its timer late or not, to a field of its kind.
         if (this.unsaid.length > 0 && (clock() - this.arm.state.at >= FOCUS_WAIT ||
             (this.field && !this.field.dataset.provisional && this.field.dataset.kind !== kindOf(this.focus)))) {
-          this.unsaid = [];
+          this.dropUnsaid();
         }
         this.showMirror(this.focus);
         this.flush();
@@ -992,6 +1120,44 @@ export class LiveView {
     // AN ENGINE FOUND TO COUNT NO TOUCHES answers no tap: what was held for one goes on, in its order.
     if (this.uncounted) {
       this.flush();
+    }
+  }
+
+  // hearPlace takes the focus last told of, from an engine that counts what is typed. WHAT WAITED GOES FIRST,
+  // whatever else the report says, or what they type next would overtake it.
+  hearPlace() {
+    if (this.typed.heard !== null) {
+      // A TAP IS ANSWERED ONCE WHAT IT FOCUSED HAS SETTLED, as the count of touches says: before that the focus
+      // is where it was.
+      const before = this.focusWord && this.focusWord.touches < this.tapped.touches ? this.tapped.n - 1 : Infinity;
+      this.nowAt(() => {
+        const { chosen, entered } = this.place;
+        this.place.hears({ done: Math.min(this.typed.heard, before),
+          chosen: this.typed.chosen > before ? this.place.chosen : this.typed.chosen, entered: this.typed.entered,
+          at: this.focus && this.focus.type === "password" ? docName(this.focusDoc) : "" });
+        this.hearEnds(this.place.chosen > chosen, this.place.entered > entered);
+      });
+    }
+    this.goesOn();
+  }
+
+  // hearEnds lets go of the Enters and Tabs the last report covers. ONE PRESSED BEFORE ITS FIELD WAS KNOWN counts
+  // from when it was pressed, once a report before it has them in a field that hides what is typed, or finished with
+  // one. chose and finished say what the report told of anew: a choice decides afresh.
+  hearEnds(chose, finished) {
+    const counts = this.place.inside !== "" || (finished && this.place.entered > this.place.chosen);
+    this.ends = this.ends.filter((e) => e.n > this.typed.heard);
+    for (const e of this.ends) {
+      e.counts = counts || (!chose && e.counts);
+    }
+  }
+
+  // nowAt has what is said of what was lost follow a change of whether they may type.
+  nowAt(change) {
+    const may = this.may();
+    change();
+    if (this.may() !== may) {
+      this.timeLost();
     }
   }
 
@@ -1024,6 +1190,7 @@ export class LiveView {
       // THE TAP'S OWN FIELD TAKING ITS ROLE keeps what the person is composing in it
       // (keepsComposition): it is the field they began on, not another.
       if (changed && !keeps) {
+        this.sayUnfinished();
         if (this.mirror.composing) {
           this.mirror.discard();
         }
@@ -1067,6 +1234,7 @@ export class LiveView {
   makeField(want) {
     const old = this.field;
     const field = document.createElement(want.element);
+    this.sayUnfinished();
     // A NEW FIELD STARTS A NEW MIRROR: a composition the old field never ended is not
     // carried into it.
     this.mirror = new Mirror();
@@ -1101,10 +1269,11 @@ export class LiveView {
       setTimeout(() => this.mirror.settleAfter(clock()), COMMIT_WAIT + 10);
     });
     field.addEventListener("input", (ev) => live() &&
-      this.act(this.mirror.input(field.value, ev.isComposing, typeof ev.inputType === "string" ? ev.inputType : "")));
+      this.act(this.mirror.input(field.value, ev.isComposing, typeof ev.inputType === "string" ? ev.inputType : ""),
+        !ev.inputType || ev.inputType === "insertReplacementText"));
     // A PLATFORM THAT FILLS IT MAY SAY SO BY A CHANGE ALONE; after an input there is nothing left in it.
     field.addEventListener("change", () => live() && field.value !== "" &&
-      this.act(this.mirror.input(field.value, false, "insertReplacementText")));
+      this.act(this.mirror.input(field.value, false, "insertReplacementText"), true));
     field.addEventListener("keydown", (ev) => live() && this.mirrorKey(ev));
     field.addEventListener("focus", () => this.caretEnd());
     // OVER THE PICTURE, IT TAKES WHAT THE PICTURE WOULD, and gives it to the page. A FINGER IS FOLLOWED TO ITS
@@ -1194,11 +1363,14 @@ export class LiveView {
   }
 
   // act sends what the mirror said, to the document the person opened it on, and clears
-  // the field: what was typed for a document no longer shown is dropped.
-  act(step) {
+  // the field: what was typed for a document no longer shown is dropped. filled says their platform typed it.
+  act(step, filled = false) {
     if (this.tapLapsed() || !this.arm.holds(this.meta)) {
       if (step.reset) {
         this.clearField();
+      }
+      if (step.send) {
+        this.sayLost();
       }
       return;
     }
@@ -1206,7 +1378,7 @@ export class LiveView {
       this.type(keyPress(this.meta, "Backspace"));
     }
     if (step.send) {
-      this.type(textFrames(this.meta, step.send));
+      this.type(textFrames(this.meta, step.send), "", filled && !!this.field && this.field.type === "password");
     }
     if (step.reset && this.field) {
       this.field.value = SENTINEL;
@@ -1215,19 +1387,98 @@ export class LiveView {
   }
 
   // type sends frames of what was typed, once the page has answered the tap before them, in the tap's time.
-  type(frames) {
+  // key is the one they are where that may take a person out of their field, and fill whether their platform typed
+  // them for a field that hides them.
+  type(frames, key = "", fill = false) {
     if (!this.arm.asks() || this.uncounted) {
-      this.sendAll(frames);
+      this.sendTyped({ frames, key, fill });
     } else if (clock() - this.arm.state.at < FOCUS_WAIT) {
-      this.unsaid.push(...frames);
+      this.unsaid.push({ frames, key, fill });
     } else {
+      this.unsaid.push({ frames, key, fill });
       this.endMirror();
     }
   }
 
   // flush sends what was held.
   flush() {
-    this.sendAll(this.unsaid.splice(0));
+    this.unsaid.splice(0).forEach((typed) => this.sendTyped(typed));
+  }
+
+  // dropUnsaid drops what was held for a tap, and says so.
+  dropUnsaid() {
+    if (this.unsaid.splice(0).length > 0) {
+      this.sayLost();
+    }
+  }
+
+  // sayUnfinished says that a word being composed is dropped with its field.
+  sayUnfinished() {
+    if (this.field && this.mirror.composing && !["", SENTINEL].includes(this.field.value)) {
+      this.sayLost();
+    }
+  }
+
+  // sendTyped sends one of them, for the page's field in focus as it was last told of. AFTER THEIR FIELD ENDED it
+  // goes nowhere until they chose where to type, and is said to; what they typed while the answer to their choice
+  // is on its way waits for that (Place).
+  sendTyped(typed) {
+    const { frames, key, fill } = typed;
+    const may = key === "Tab" ? "yes" : this.may();
+    if (may === "wait") {
+      this.waiting.push({ ...typed, on: this.meta });
+      this.waitTimer = this.waitTimer || setTimeout(() => this.dropWaiting(), FOCUS_WAIT);
+      return;
+    }
+    if (may === "no") {
+      this.sayLost();
+      return;
+    }
+    if (key === "Tab") {
+      this.dropWaiting();
+    }
+    // AN ENTER PRESSED AGAIN once they finished the field is not for it: the page may be going on already.
+    const secret = !!this.focus && this.focus.type === "password" && docName(this.focusDoc) === docName(this.meta) &&
+      (key !== "Enter" || this.place.inside !== "");
+    // MARKED FOR IT, not only typed while it has the focus.
+    const hidden = fill || this.typed.hides(secret);
+    this.sendAll(this.typed.number(frames, { secret, fill, acts: key !== "", chooses: key === "Tab" }));
+    if (this.typed.heard !== null) {
+      if (key === "Tab" || key === "Enter") {
+        this.asks(key === "Enter");
+        this.ends.push({ n: this.typed.last, at: clock(), counts: hidden });
+      } else if (typesInto(frames)) {
+        this.place.types(this.typed.last, hidden);
+      }
+    }
+    if (key === "Tab") {
+      this.timeLost();
+    }
+  }
+
+  // goesOn sends or drops what waited, once the answer to their choice is known.
+  goesOn() {
+    if (this.waiting.length === 0 || this.place.may() === "wait") {
+      return;
+    }
+    // WHAT WAS TYPED ON A PICTURE the page has since left goes nowhere, whether its next is shown yet or not.
+    const left = ({ on }) => !sameDoc(on, this.meta) || (!!this.focusDoc && !sameDoc(on, this.focusDoc));
+    if (this.place.may() === "no" || this.waiting.some(left)) {
+      this.dropWaiting();
+      return;
+    }
+    clearTimeout(this.waitTimer);
+    this.waitTimer = 0;
+    this.waiting.splice(0).forEach((typed) => this.sendTyped(typed));
+  }
+
+  // dropWaiting drops what waited, and says so.
+  dropWaiting() {
+    clearTimeout(this.waitTimer);
+    this.waitTimer = 0;
+    if (this.waiting.splice(0).length > 0) {
+      this.sayLost();
+    }
   }
 
   // tapLapsed ends a tap whose moment has passed with no field confirmed, its timer late
@@ -1254,7 +1505,7 @@ export class LiveView {
     const mods = modifiers(ev);
     if ((ev.key === "Enter" && !enterTypesNewLine(this.field.dataset.role)) || MIRROR_KEYS.includes(ev.key)) {
       ev.preventDefault();
-      this.type(keyPress(this.meta, ev.key, mods));
+      this.type(keyPress(this.meta, ev.key, mods), leaves(ev));
     } else if (ev.key === "Enter") {
       ev.preventDefault();
       this.type(textFrames(this.meta, "\n"));
@@ -1288,7 +1539,8 @@ export class LiveView {
   // for what the page then has in focus. The page's last word on its focus is kept.
   endMirror() {
     this.typedAt = null;
-    this.unsaid = [];
+    this.sayUnfinished();
+    this.dropUnsaid();
     this.arm.end();
     clearTimeout(this.focusTimer);
     this.hideMirror();
@@ -1332,7 +1584,7 @@ export class LiveView {
     const typing = this.field && !this.field.dataset.provisional && this.focus && this.field.dataset.kind === kindOf(this.focus);
     const landed = !at || !this.focusWord || (typing && tapInside(at, this.focusWord.boxes));
     const current = landed && this.focus && sameDoc(this.focusDoc, this.meta) ? this.focus : null;
-    this.unsaid = [];
+    this.dropUnsaid();
     this.arm.tap(this.meta, clock(), kindOf(current), at ? this.touches : null);
     const want = current || mirrorFor({ tag: "input", type: "text" });
     // A FIELD SHAPED FOR ONE OF THE PAGE'S FIELDS (the last document's password's) is never
@@ -1355,6 +1607,7 @@ export class LiveView {
     if (!current) {
       if (!made) {
         if (this.mirror.composing) {
+          this.sayUnfinished();
           this.mirror.discard();
           this.clearField();
         }
@@ -1507,7 +1760,7 @@ export class LiveView {
       this.press = { id: ev.pointerId, target: { page: this.meta.page, doc: this.meta.doc }, at,
         button, clicks, dropped: false, x: ev.clientX, y: ev.clientY };
       ev.preventDefault();
-      this.send(pointerFrame(this.press.target, "down", at, ev, { button, clicks }));
+      this.choose(pointerFrame(this.press.target, "down", at, ev, { button, clicks }));
       return;
     }
     if (press && press.id === ev.pointerId) {
@@ -1535,7 +1788,8 @@ export class LiveView {
       if (type === "up" && !mapped) {
         this.clicks.reset();
       }
-      this.send(pointerFrame(press.target, type, mapped || { x: 0, y: 0 }, ev, { button, clicks }));
+      const moved = pointerFrame(press.target, type, mapped || { x: 0, y: 0 }, ev, { button, clicks });
+      this.send(type === "up" ? this.letsGo(moved) : moved);
       return;
     }
     // A HOVER: no button held, on the picture, to the document shown, and no other
@@ -1562,7 +1816,7 @@ export class LiveView {
     if (press.dropped) {
       return;
     }
-    this.send(pointerFrame(press.target, "up", { x: 0, y: 0 }, { buttons: 0 }, { button: press.button, clicks: 0 }));
+    this.send(this.letsGo(pointerFrame(press.target, "up", { x: 0, y: 0 }, { buttons: 0 }, { button: press.button, clicks: 0 })));
   }
 
   onWheel(ev) {
@@ -1634,7 +1888,7 @@ export class LiveView {
       }
       if (type === "start") {
         // AS A TOUCH ENDS what waits.
-        this.unsaid = [];
+        this.dropUnsaid();
         this.remoteTouch = { at: clock(), x: touches[0].clientX, y: touches[0].clientY,
           target: { page: this.meta.page, doc: this.meta.doc }, moved: false, on: { x: points[0].x, y: points[0].y } };
       }
@@ -1650,13 +1904,20 @@ export class LiveView {
       // A CONTACT LIFTED OFF THE PICTURE is cancelled on the page, never ended where it last
       // was, and raises nothing.
       const off = type === "end" && (!t || !seen(t) || !toPage(this.meta, rect, t.clientX, t.clientY));
-      if (this.send(touchFrame(tap.target, off ? "cancel" : type, [])) && type === "end" && !off) {
+      const taps = type === "end" && t && !off && !tap.moved && sameDoc(tap.target, this.meta) && clock() - tap.at < 600 &&
+        Math.hypot(t.clientX - tap.x, t.clientY - tap.y) < 12;
+      const lift = touchFrame(tap.target, off ? "cancel" : type, []);
+      if ((taps ? this.choose(lift) : this.send(lift)) && type === "end" && !off) {
         this.touches++;
+        if (taps) {
+          // THE FIRST OF SEVERAL not settled yet is what a report has to come before.
+          const settled = !this.focusWord || this.focusWord.touches >= this.tapped.touches;
+          this.tapped = { n: settled ? this.typed.last : this.tapped.n, touches: this.touches };
+        }
         this.arm.again(this.touches);
       }
       // A TAP IS A PERSON'S GESTURE: the keyboard comes up in it, or never.
-      if (type === "end" && t && !off && !tap.moved && sameDoc(tap.target, this.meta) && clock() - tap.at < 600 &&
-          Math.hypot(t.clientX - tap.x, t.clientY - tap.y) < 12) {
+      if (taps) {
         this.focusMirror(tap.on);
       } else {
         // A TOUCH THAT IS NO TAP (a swipe) moves what is under the last one: where that landed
@@ -1761,7 +2022,7 @@ export class LiveView {
     const frames = keyFromEvent(this.meta, ev);
     if (frames) {
       ev.preventDefault();
-      this.type(frames);
+      this.type(frames, leaves(ev));
     }
   }
 
@@ -1807,6 +2068,8 @@ export class LiveView {
     this.endMirror();
     this.dropGestures();
     this.onDialog(null);
+    this.dropWaiting();
+    this.unsayLost();
     clearTimeout(this.keepTimer);
     clearTimeout(this.longPress);
     this.root.classList.remove("held", "typing", "unheard");

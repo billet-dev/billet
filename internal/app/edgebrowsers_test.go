@@ -334,6 +334,26 @@ type cdpLedgerFake struct {
 	opened     int
 	marked     [][2]string
 	markErr    error
+	// stands, when set, answers whether an open view stands, asked of a stream already open; stood is
+	// what each was asked.
+	stands func() (browser.Session, error)
+	stood  []openAsked
+}
+
+// BrowserViewStands answers as scripted, or the session.
+func (l *cdpLedgerFake) BrowserViewStands(_ context.Context, applicationID, id, sessionID, computeID string,
+) (browser.Session, error) {
+	l.mu.Lock()
+	l.stood = append(l.stood, openAsked{applicationID: applicationID, viewID: id, sessionID: sessionID,
+		computeID: computeID})
+	script, session := l.stands, l.session
+	l.mu.Unlock()
+
+	if script != nil {
+		return script()
+	}
+
+	return session, nil
 }
 
 // BrowserSessionEmbedOrigins answers the one session's application as embedded nowhere.
@@ -544,13 +564,18 @@ type resettableStream struct {
 	closed bool
 	// sent is what was written to it.
 	sent []byte
+	// through has it carry what is written to its far end as well, and end with its reset.
+	through bool
 }
 
 func (r *resettableStream) Write(p []byte) (int, error) {
 	r.mu.Lock()
-	defer r.mu.Unlock()
-
 	r.sent = append(r.sent, p...)
+	r.mu.Unlock()
+
+	if r.through {
+		return r.ReadWriteCloser.Write(p)
+	}
 
 	return len(p), nil
 }
@@ -560,6 +585,10 @@ func (r *resettableStream) Reset(code byte) {
 	defer r.mu.Unlock()
 
 	r.resets = append(r.resets, code)
+
+	if r.through {
+		_ = r.ReadWriteCloser.Close()
+	}
 }
 
 func (r *resettableStream) Close() error {
@@ -580,6 +609,8 @@ type cdpStreamsFake struct {
 	streams []*resettableStream
 	kinds   []nodeapi.StreamKind
 	holds   []bool
+	// engine, when set, is handed the far end of each stream.
+	engine func(net.Conn)
 }
 
 func (s *cdpStreamsFake) OpenNodeStream(_ context.Context, _ string, open nodeapi.StreamOpen,
@@ -597,9 +628,12 @@ func (s *cdpStreamsFake) OpenNodeStream(_ context.Context, _ string, open nodeap
 		return nil, s.err
 	}
 
-	near, _ := net.Pipe()
+	near, far := net.Pipe()
+	if s.engine != nil {
+		go s.engine(far)
+	}
 
-	st := &resettableStream{ReadWriteCloser: near}
+	st := &resettableStream{ReadWriteCloser: near, through: s.engine != nil}
 
 	s.mu.Lock()
 	s.streams = append(s.streams, st)
@@ -1445,5 +1479,104 @@ func TestAPasskeysRefusalNamesItsGoldenAndChrome(t *testing.T) {
 		alloc.ErrPasskeysNotRefused))
 	if !strings.Contains(mixed, "does not refuse passkeys") {
 		t.Errorf("a start no golden fits says %q, want passkeys among its reasons", mixed)
+	}
+}
+
+// AN OPEN VIEW IS CONFIRMED ON A STREAM OF ITS OWN, judged by the ledger once that stream is open and last
+// before the word is written: a view ended by then, by either's word, has nothing written. The stream is
+// reset at every end.
+func TestAViewIsConfirmedOnlyAsTheLedgerSaysItStands(t *testing.T) {
+	t.Parallel()
+
+	const word = "the word"
+
+	for name, c := range map[string]struct {
+		stands func(t *testing.T, streams *cdpStreamsFake) (browser.Session, error)
+		still  bool
+		// silent is an engine that never lets go of the stream.
+		silent bool
+		want   error
+		// other is an error that says neither.
+		other   bool
+		written string
+	}{
+		"it stands":      {nil, true, false, nil, false, word},
+		"it ended":       {errs(alloc.ErrBrowserLiveViewNotFound), true, false, edge.ErrViewEnded, false, ""},
+		"it moved":       {errs(alloc.ErrBrowserViewNotRunning), true, false, edge.ErrViewMoved, false, ""},
+		"not read":       {errs(errors.New("no ledger")), true, false, nil, true, ""},
+		"ended since":    {nil, false, false, edge.ErrViewEnded, false, ""},
+		"an engine hung": {nil, true, true, nil, true, word},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			got := make(chan string, 1)
+			streams := &cdpStreamsFake{engine: func(far net.Conn) {
+				b := make([]byte, len(word))
+				n, _ := io.ReadFull(far, b) //nolint:errcheck // what was read says
+				got <- string(b[:n])
+
+				if !c.silent {
+					_ = far.Close()
+				}
+			}}
+
+			l := viewLedger()
+			// ITS TOKEN'S TIME TO OPEN A VIEW IS OVER, which an open one outlives.
+			l.edit(func(l *cdpLedgerFake) { v := l.views["h-input"]; v.ExpiresAt = time.Now(); l.views["h-input"] = v })
+
+			if c.stands != nil {
+				l.stands = func() (browser.Session, error) { return c.stands(t, streams) }
+			}
+
+			e := &edgeBrowserCDP{a: l, plane: streams, base: t.Context(), every: time.Minute,
+				log: slog.New(slog.DiscardHandler)}
+
+			wait := time.Minute
+			if c.silent {
+				wait = 50 * time.Millisecond
+			}
+
+			ctx, cancel := context.WithTimeout(t.Context(), wait)
+			defer cancel()
+
+			err := e.ConfirmView(ctx, edge.ViewRef{ApplicationID: "app1", SessionID: "s1", ViewID: "v2", KeyID: "k1",
+				Input: true}, []byte(word), func() bool { return c.still })
+			said := errors.Is(err, edge.ErrViewEnded) || errors.Is(err, edge.ErrViewMoved)
+
+			if c.other && (err == nil || said) || !c.other && !errors.Is(err, c.want) {
+				t.Errorf("ConfirmView = %v, want %v (another %t)", err, c.want, c.other)
+			}
+
+			if len(l.stood) != 1 || l.stood[0] != (openAsked{applicationID: "app1", viewID: "v2", sessionID: "s1",
+				computeID: "c1"}) {
+				t.Errorf("the ledger was asked %+v", l.stood)
+			}
+
+			if s := <-got; s != c.written {
+				t.Errorf("the engine was written %q, want %q", s, c.written)
+			}
+
+			if len(streams.kinds) != 1 || streams.kinds[0] != nodeapi.StreamBrowserInput || !streams.holds[0] ||
+				len(streams.streams[0].resets) == 0 {
+				t.Errorf("opened %v held %v and reset %v", streams.kinds, streams.holds, streams.streams[0].resets)
+			}
+		})
+	}
+}
+
+// errs has the ledger answer err, once a stream is open.
+func errs(err error) func(*testing.T, *cdpStreamsFake) (browser.Session, error) {
+	return func(t *testing.T, streams *cdpStreamsFake) (browser.Session, error) {
+		t.Helper()
+
+		streams.mu.Lock()
+		defer streams.mu.Unlock()
+
+		if len(streams.streams) != 1 {
+			t.Error("the ledger was asked before the stream was open")
+		}
+
+		return browser.Session{}, err
 	}
 }

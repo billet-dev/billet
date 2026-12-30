@@ -48,9 +48,12 @@ func TestTheFirstFrameAfterACommitTakesNoInput(t *testing.T) {
 			t.Fatal("the first frame after a commit was not shown")
 		}
 
-		if meta, img := parseFrame(t, frame); string(img) != "maybe the old page" || meta.Doc != held.doc {
+		meta, img := parseFrame(t, frame)
+		if string(img) != "maybe the old page" || meta.Doc != held.doc {
 			t.Fatalf("the held frame was shown as %q of document %d, want document %d", img, meta.Doc, held.doc)
 		}
+
+		made := meta.Made
 
 		h.dispatch(ctx, holder, inputTarget{"T1", held.doc}, "Input.insertText", typed("on-the-held-frame"))
 
@@ -65,6 +68,8 @@ func TestTheFirstFrameAfterACommitTakesNoInput(t *testing.T) {
 			t.Fatal("the second frame after a commit was not shown")
 		} else if meta, _ := parseFrame(t, frame); meta.Doc != next.doc {
 			t.Fatalf("the second frame was shown as document %d, want %d", meta.Doc, next.doc)
+		} else if meta.Made != made || made == 0 {
+			t.Errorf("one document was shown as made %d and then %d, want one number for as long as it is loaded", made, meta.Made)
 		}
 
 		h.dispatch(ctx, holder, inputTarget{"T1", held.doc}, "Input.insertText", typed("aimed-at-the-held-frame"))

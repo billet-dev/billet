@@ -205,7 +205,7 @@ func TestAViewersConnectionCarriesADialogAndItsAnswer(t *testing.T) {
 		go func() {
 			defer close(served)
 
-			serveViewer(ctx, guest, h, true, quiet())
+			serveInput(ctx, guest, h, (&inputPlaces{}).take(), quiet())
 		}()
 
 		told := make(chan string, 16)

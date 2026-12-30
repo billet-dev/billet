@@ -1,7 +1,8 @@
 -- Job history: what GitHub concluded, kept apart from what billet's lifecycle
 -- did.
 --
--- result IS GITHUB'S OWN WORD AND conclusion IS THE LEASE'S TERMINAL PHASE, and
+-- result IS GITHUB'S OWN WORD AND conclusion IS THE LEASE'S TERMINAL PHASE (or
+-- `withdrawn`, for a failed one no host ever took, ConcludeWithdrawnLaunch), and
 -- they answer different questions. A job GitHub reports as failed on a lease
 -- billet tore down perfectly is `done` in conclusion, and always was -- so nothing
 -- in the ledger could tell an operator their build failed until result existed.
@@ -198,6 +199,18 @@ UPDATE job_history SET failure_reason = @failure_reason
  WHERE lease_id = @id AND failure_reason = ''
    AND EXISTS (SELECT 1 FROM leases
                 WHERE id = @id AND phase = 'failed' AND failure_reason = '');
+
+-- name: ConcludeWithdrawnLaunch :exec
+-- Conclude a launch taken back before any host took it as withdrawn, not failed (#2775).
+--
+-- THE REASON STAYS launch-failed, which jobstranded.sql and its index find these rows by:
+-- a job GitHub stopped offering is most often one whose launch was withdrawn. ONLY WHERE
+-- NOTHING SAYS OTHERWISE: a job's start, a disruption or another reason is the truth of
+-- the row. The lease's own phase is failed whichever this says.
+UPDATE job_history SET conclusion = 'withdrawn'
+ WHERE lease_id = @lease_id AND conclusion = 'failed'
+   AND failure_reason = 'billet:launch-failed' AND disruption = ''
+   AND COALESCE(started_at, '') = '';
 
 -- name: RecordJobAssignment :exec
 -- Open the history row when the job is assigned.

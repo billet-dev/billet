@@ -469,6 +469,14 @@ func (p *Provider) proveRunningHere(ctx context.Context, first bool) error {
 		return fmt.Errorf("%w: read the guests of %s: %w", errStoreMoved, p.home, err)
 	}
 
+	// A RENAMED VM'S PROCESS STILL HAS THE NAME IT WAS STARTED UNDER.
+	renamed, err := leasesHeld(p.home)
+	if err != nil {
+		return fmt.Errorf("%w: read the leases of %s: %w", errStoreMoved, p.home, err)
+	}
+
+	here = append(here, renamed...)
+
 	var elsewhere []string
 
 	for i, g := range running {

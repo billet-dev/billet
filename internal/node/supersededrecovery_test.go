@@ -3,6 +3,7 @@ package node
 import (
 	"context"
 	"errors"
+	"fmt"
 	"slices"
 	"testing"
 	"time"
@@ -200,9 +201,21 @@ func TestARecoveryNeverAnsweredSupersededHasNoVerdict(t *testing.T) {
 
 // A SUPERSEDED RECOVERY CLAIMS FIRST WHAT ITS HOST'S EARLIER PROCESSES LEFT (#2332): a lease a
 // crashed predecessor was given is no one's this process may read until its claim proves it the
-// host's own; claimed, it is adopted, and one the claim does not move stays alone.
+// host's own; claimed, it is adopted, and one the claim does not move stays alone. A job somebody
+// paused is claimed as well (#2655).
 func TestASupersededRecoveryClaimsWhatACrashedPredecessorLeft(t *testing.T) {
 	t.Parallel()
+
+	for _, paused := range []bool{false, true} {
+		t.Run(fmt.Sprintf("paused %v", paused), func(t *testing.T) {
+			t.Parallel()
+			claimsWhatACrashedPredecessorLeft(t, paused)
+		})
+	}
+}
+
+func claimsWhatACrashedPredecessorLeft(t *testing.T, paused bool) {
+	t.Helper()
 
 	p := &fakeProvider{kind: config.ProviderDocker}
 	a, host := newAllocatorWithHost(t)
@@ -228,6 +241,10 @@ func TestASupersededRecoveryClaimsWhatACrashedPredecessorLeft(t *testing.T) {
 		}
 
 		leases = append(leases, lease.ID)
+	}
+
+	for _, inst := range p.live {
+		inst.Running, inst.Paused = !paused, paused
 	}
 
 	superseded := errTestSuperseded{}

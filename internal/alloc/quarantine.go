@@ -454,6 +454,16 @@ func (a *Allocator) ResolveQuarantine(ctx context.Context, leaseID string, outco
 // ResolveQuarantine archived a failure with nothing to explain it. Both rows
 // are explained here. Same rule as ReleaseFailed: an earlier reason stands.
 func (a *Allocator) ResolveQuarantineFailed(ctx context.Context, leaseID, reason string) error {
+	return a.resolveQuarantineFailed(ctx, leaseID, reason, false)
+}
+
+// ResolveQuarantineWithdrawn is ResolveQuarantineFailed for a launch taken back before any
+// host took it, as ReleaseWithdrawn is ReleaseFailed.
+func (a *Allocator) ResolveQuarantineWithdrawn(ctx context.Context, leaseID string) error {
+	return a.resolveQuarantineFailed(ctx, leaseID, LaunchFailedReason, true)
+}
+
+func (a *Allocator) resolveQuarantineFailed(ctx context.Context, leaseID, reason string, withdrawn bool) error {
 	reason = strings.TrimSpace(reason)
 	if reason == "" {
 		return errors.New("alloc: a failure reason must not be empty")
@@ -488,16 +498,8 @@ func (a *Allocator) ResolveQuarantineFailed(ctx context.Context, leaseID, reason
 			if lease.FailureReason != "" {
 				return nil
 			}
-			if err := q.BackfillFailureReason(ctx,
-				ledgerdb.BackfillFailureReasonParams{FailureReason: reason, ID: leaseID}); err != nil {
-				return fmt.Errorf("alloc: explain the failure of lease %s: %w", leaseID, err)
-			}
-			if err := q.BackfillLeaseFailureReason(ctx,
-				ledgerdb.BackfillLeaseFailureReasonParams{FailureReason: reason, ID: leaseID}); err != nil {
-				return fmt.Errorf("alloc: explain the failure of lease %s: %w", leaseID, err)
-			}
 
-			return nil
+			return explainFailureTx(ctx, tx, leaseID, reason, withdrawn)
 		}
 
 		if lease.Phase != PhaseQuarantine {
@@ -520,7 +522,11 @@ func (a *Allocator) ResolveQuarantineFailed(ctx context.Context, leaseID, reason
 			return fmt.Errorf("alloc: resolve quarantined lease %s: %w", leaseID, err)
 		}
 
-		return a.archive(ctx, tx, lease, PhaseFailed)
+		if err := a.archive(ctx, tx, lease, PhaseFailed); err != nil {
+			return err
+		}
+
+		return concludeTx(ctx, tx, leaseID, withdrawn)
 	})
 }
 

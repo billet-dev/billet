@@ -55,7 +55,7 @@ func (v *viewEngine) serve(engines *sessionEngines) func(string, int) simulated.
 				v.mu.Unlock()
 			}()
 
-			words := append(liveFrame('h', ""), liveFrame('j', "")...)
+			words := append(liveFrame('h', ""), liveFrame('j', `{"confirms":true}`)...)
 
 			told := make([]byte, len(words))
 			if _, err := io.ReadFull(c, told); err != nil || !bytes.Equal(told, words) {

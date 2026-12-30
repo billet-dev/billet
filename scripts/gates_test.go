@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -294,6 +295,60 @@ func TestTheVerifyRunsUnderNiceLocallyAndNotUnderCI(t *testing.T) {
 		if _, err := os.Stat(filepath.Join(xdg, "dev-gate.lock")); err != nil {
 			t.Errorf("%s: gates/verify.sh did not take the shared lock: %v (%s)", name, err, out)
 		}
+	}
+}
+
+// THE GATE THAT TAKES EVERY ORDER PASSES ONLY WHERE THE TEST SAYS IT DID: a test that failed, was not found, was
+// skipped, or took only some of the orders fails it, though go exits 0 for the last three.
+func TestTheGateOfEveryOrderFailsWhereTheTestDidNotTakeThem(t *testing.T) {
+	t.Parallel()
+
+	const (
+		took   = "    joborders_test.go:9: every order was taken: 12 orders of 3 cases\n"
+		passed = "--- PASS: TestEveryOrderOfOneJobsAnswers (0.01s)\n"
+	)
+
+	for name, tc := range map[string]struct {
+		said  string
+		exit  int
+		fails bool
+	}{
+		"every order taken":     {said: passed + took + "PASS\n"},
+		"the test failed":       {said: "--- FAIL: TestEveryOrderOfOneJobsAnswers (0.01s)\n" + took, exit: 1, fails: true},
+		"no such test":          {said: "testing: warning: no tests to run\nPASS\n", fails: true},
+		"the test was skipped":  {said: "--- SKIP: TestEveryOrderOfOneJobsAnswers (0.00s)\nPASS\n", fails: true},
+		"only some orders":      {said: passed + "    joborders_test.go:9: 2000 orders of each of 3 cases, chosen by chance from the seed 1\n", fails: true},
+		"no order of any case":  {said: passed + "    joborders_test.go:9: every order was taken: 0 orders of 0 cases\n", fails: true},
+		"another test said so":  {said: "--- PASS: TestAnother (0.01s)\n" + took, fails: true},
+		"all taken, go failing": {said: passed + took, exit: 2, fails: true},
+	} {
+		root := gateFixture(t, []string{"orders.sh"}, true, map[string]string{
+			"bin/go": "#!/bin/sh\nprintf '%s' \"$SAID\"\nprintf 'ran '\n" + recordArgv + "\nexit \"$EXIT\"\n",
+		})
+
+		out, err := gateCommand(t, root, "scripts/gates/orders.sh", "CI=true", "SAID="+tc.said,
+			"EXIT="+strconv.Itoa(tc.exit)).CombinedOutput()
+		if (err != nil) != tc.fails {
+			t.Errorf("%s: gates/orders.sh gave %v, want a failure: %t\n%s", name, err, tc.fails, out)
+		}
+
+		if want := "ran " + argv("test", "-count=1", "-v", "-timeout", "15m", "-run", "^TestEveryOrderOfOneJobsAnswers$",
+			"./internal/node"); !strings.Contains(string(out), want) {
+			t.Errorf("%s: gates/orders.sh ran %s, want %s", name, out, want)
+		}
+	}
+
+	// CI RUNS IT TOO, in the test job, which every change runs.
+	ci, err := os.ReadFile(filepath.Join("..", ".github", "workflows", "ci.yml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	_, job, _ := strings.Cut(string(ci), "\n  test:\n")
+	job, _, _ = strings.Cut(job, "\n  test-replay:\n")
+
+	if !strings.Contains(job, "        if: matrix.shard == 'rest'\n        run: scripts/gates/orders.sh\n") {
+		t.Error("CI's test job does not take every order")
 	}
 }
 
