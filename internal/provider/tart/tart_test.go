@@ -152,6 +152,10 @@ type stub struct {
 	// while printing that phrase looks like to billet.
 	guestSaysRefusal string
 	guestAsked       string
+	// resolverSays is a guest whose resolver script, failing where one is "failed", printed these
+	// bytes, and resolverHangs one whose script never returns.
+	resolverSays  string
+	resolverHangs string
 	// probeSays is a guest whose shell answers the agent probe with these
 	// bytes on stderr and a failure: what billet must never quote.
 	probeSays string
@@ -220,6 +224,8 @@ func newStub(t *testing.T) *stub {
 		guestSaysRefusal:  filepath.Join(dir, "guest-says-refusal"),
 		guestAsked:        filepath.Join(dir, "guest-asked"),
 		probeSays:         filepath.Join(dir, "probe-says"),
+		resolverSays:      filepath.Join(dir, "resolver-says"),
+		resolverHangs:     filepath.Join(dir, "resolver-hangs"),
 		runnersAllowed:    filepath.Join(dir, "runners-allowed"),
 	}
 
@@ -528,6 +534,10 @@ exec)
   if [ -s "` + s.probeSays + `" ] && [ "$*" = "/bin/sh -c :" ]; then
     cat "` + s.probeSays + `" >&2
     exit 1
+  fi
+  if [ "$interactive" = no ] && [ "$*" != "/bin/sh -c :" ]; then
+    if [ -s "` + s.resolverHangs + `" ]; then exec sleep 120; fi
+    if [ -s "` + s.resolverSays + `" ]; then cat "` + s.resolverSays + `"; grep "^failed" "` + s.resolverSays + `" >/dev/null && exit 1; exit 0; fi
   fi
   if [ -s "` + s.guestSaysRefusal + `" ] && [ "$*" != "/bin/sh -c :" ]; then
     echo asked >> "` + s.guestAsked + `"
@@ -1674,6 +1684,10 @@ func TestAnIsolatedLaunchDoesNotRetryAResolverThatReachedTheGuest(t *testing.T) 
 	}
 	if errors.Is(err, context.DeadlineExceeded) {
 		t.Fatalf("Launch = %v: the resolver was retried until the deadline", err)
+	}
+	// NOR IS WHAT IT WROTE QUOTED, whoever's words those are.
+	if strings.Contains(err.Error(), "Failed to connect") {
+		t.Fatalf("Launch = %v: the guest's own words reached the error", err)
 	}
 
 	asked, readErr := os.ReadFile(s.guestAsked)
