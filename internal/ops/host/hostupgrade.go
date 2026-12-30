@@ -142,6 +142,10 @@ func Upgrade(ctx context.Context, env cli.Env, args []string) error {
 		return nil
 	}
 
+	// WHOEVER READ THIS OUTPUT MAY BE GONE BEFORE THE HOST IS BACK, and a line written then,
+	// with a claim held or the services down, must not end the transaction by its signal.
+	cli.ReportBrokenPipes()
+
 	if *fromRollout {
 		// THE LEDGER IS THE ONLY INPUT. A target, a digest, a generation or an
 		// ack passed beside it would be a second opinion about a decision the
@@ -1299,8 +1303,8 @@ func finishHostUpgrade(ctx context.Context, env cli.Env, root *os.File, journal 
 		fmt.Fprintf(env.Stdout, "that command too.\n")
 	}
 
-	// AFTER THE CLAIM'S RELEASE, since a reader of this output that has gone ends the
-	// process, and a good host would be left claimed.
+	// AFTER THE CLAIM'S RELEASE, so an output nobody reads any more cannot leave a good
+	// host claimed.
 	if took, ok := journal.StopToStart(); ok {
 		fmt.Fprintf(env.Stdout, "\nIt took %s from stopping the control plane to its services being started.\n",
 			took.Round(time.Second))
@@ -3028,6 +3032,45 @@ func (p *probeOutput) refusal(lastLine bool) string {
 	return strings.TrimRight(data[at:], "\n")
 }
 
+// The most of a sound candidate's output that is passed on: a probe reads its ledger ahead
+// once or twice, and one line of it is a few hundred bytes.
+const (
+	passedOnLines = 8
+	passedOnBytes = 1 << 10
+)
+
+// passOn writes how a sound candidate's reads of the ledger ended, and nothing else it said.
+//
+// CALLED ONCE ITS VERDICT IS IN AND ITS OUTPUT CLOSED, so it waits for nothing of the
+// candidate's and decides nothing, however much was printed and whether or not its last line
+// ended. A write that fails is not reported: Upgrade keeps one from ending the process.
+func (p *probeOutput) passOn(w io.Writer, what string) {
+	passed, left := 0, 0
+
+	for line := range strings.Lines(p.String()) {
+		if !strings.Contains(line, state.ReadAheadLogged) {
+			continue
+		}
+
+		if passed == passedOnLines {
+			left++
+
+			continue
+		}
+		passed++
+
+		line = strings.TrimRight(line, "\r\n")
+		if len(line) > passedOnBytes {
+			line = strings.ToValidUTF8(line[:passedOnBytes], "") + " (cut)"
+		}
+		fmt.Fprintf(w, "  %s: %s\n", what, line)
+	}
+
+	if left > 0 {
+		fmt.Fprintf(w, "  %s: %d more such lines are not shown\n", what, left)
+	}
+}
+
 // sawReadyLine reports whether the readiness line was ever printed. Read after
 // the output has closed, it is the whole answer, whichever channel a select
 // happened to pick while the candidate was running.
@@ -3332,6 +3375,10 @@ func (h *ledgerHost) runCandidate(ctx context.Context, args ...string) error {
 
 		return err
 	}
+
+	// A FAILED CANDIDATE'S OUTPUT IS QUOTED WHOLE; of a sound one's, only this is worth
+	// keeping, since nothing else shows why a step was slow (#2514).
+	out.passOn(h.env.Stdout, what)
 
 	return nil
 }

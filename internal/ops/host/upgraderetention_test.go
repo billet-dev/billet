@@ -5,8 +5,10 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io/fs"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -520,5 +522,40 @@ func TestTheTimerRemovesNothingFromAGuardedHost(t *testing.T) {
 
 	if err := guardRun(t, "release", "--holder", "ci-1"); err != nil {
 		t.Fatal(err)
+	}
+}
+
+// AN OUTPUT NOBODY READS ANY MORE ENDS NO UPGRADE (#2514): a resume, whose host may have its
+// services down, gets past its first line. It runs in a child process, whose standard output is a
+// real descriptor: without the signal policy that line would end it.
+func TestAnUpgradeOutlivesTheReaderOfItsOutput(t *testing.T) {
+	const child = "BILLET_TEST_UPGRADE_UNREAD"
+	if os.Getenv(child) != "" {
+		f := newGuardedFixture(t)
+		observeResumeContinuation(t)
+		mustOK(t, os.Mkdir(f.root, 0o700))
+		stageJournal(t, &hostupgrade.Journal{
+			FromVersion: "v0.34.0", ToVersion: "v0.35.0", Step: hostupgrade.StepStaged,
+		})
+
+		env := cli.Env{Stdout: os.Stdout, Stderr: os.Stderr, Getenv: func(string) string { return "" }}
+		err := Upgrade(t.Context(), env, []string{"--resume", "--config", f.cfgPath})
+		fmt.Fprintf(os.Stderr, "ended: %v\n", err)
+
+		return
+	}
+
+	r, w, err := os.Pipe()
+	mustOK(t, err)
+	mustOK(t, r.Close())
+
+	var said bytes.Buffer
+	cmd := exec.CommandContext(t.Context(), os.Args[0], "-test.run=^TestAnUpgradeOutlivesTheReaderOfItsOutput$")
+	cmd.Env = append(os.Environ(), child+"=1")
+	cmd.Stdout, cmd.Stderr = w, &said
+	runErr := cmd.Run()
+	mustOK(t, w.Close())
+	if want := "ended: " + errStoppedAtTheBarrier.Error() + "\n"; !strings.Contains(said.String(), want) {
+		t.Errorf("the resume ended with its reader: %v, %q", runErr, said.String())
 	}
 }

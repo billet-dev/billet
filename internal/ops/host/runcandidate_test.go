@@ -1,12 +1,14 @@
 package host
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
 	"go/ast"
 	"go/parser"
 	"go/token"
+	"io"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -18,6 +20,7 @@ import (
 	"github.com/billet-dev/billet/internal/cli"
 	"github.com/billet-dev/billet/internal/config"
 	"github.com/billet-dev/billet/internal/hostupgrade"
+	"github.com/billet-dev/billet/internal/state"
 )
 
 // usageHandler is what a candidate script prints for `-h`, the way every
@@ -773,5 +776,150 @@ func TestRunCandidateQuotesAFailureWithoutARefusalAsItSaidIt(t *testing.T) {
 	if want := "check: exit status 1: billet: config: no such file\n--- its whole output ---\n" +
 		"billet: config: no such file\n"; err == nil || err.Error() != want {
 		t.Fatalf("got %v, want %q", err, want)
+	}
+}
+
+// passedOn runs a candidate and is what an operator is shown of it.
+func passedOn(t *testing.T, args ...string) (string, error) {
+	t.Helper()
+
+	var said bytes.Buffer
+	err := (&ledgerHost{env: cli.Env{Stdout: &said}}).runCandidate(t.Context(), args...)
+
+	return said.String(), err
+}
+
+const readAheadLine = "2026/12/29 10:00:00 INFO " + state.ReadAheadLogged + " end="
+
+// A SOUND CANDIDATE'S READS OF THE LEDGER ARE PASSED ON, and nothing else it said (#2514): from
+// either stream, with a last line that does not end, and from a release that holds until stopped.
+func TestRunCandidatePassesOnHowItsReadsOfTheLedgerEnded(t *testing.T) {
+	body := "echo 'config   /etc/billet/billet.yaml'\n" +
+		"echo '" + readAheadLine + "no-room' >&2\n" +
+		"echo 'listen   127.0.0.1:8443'\n"
+
+	t.Run("one that exits", func(t *testing.T) {
+		fixedCandidate(t, body+"printf '%s' '"+readAheadLine+"whole'\nexit 0")
+		said, err := passedOn(t, "check")
+		if want := "  check: " + readAheadLine + "no-room\n  check: " + readAheadLine + "whole\n"; err != nil || said != want {
+			t.Errorf("said %q, %v, want %q", said, err, want)
+		}
+	})
+	t.Run("one that holds", func(t *testing.T) {
+		legacyCandidate(t, body+"trap 'exit 0' TERM\necho '"+ServerProbeReadyLine+"'\n"+
+			"while :; do sleep 0.05; done")
+		said, err := passedOn(t, "server")
+		if want := "  server: " + readAheadLine + "no-room\n"; err != nil || said != want {
+			t.Errorf("said %q, %v, want %q", said, err, want)
+		}
+	})
+	t.Run("one that read nothing", func(t *testing.T) {
+		fixedCandidate(t, "echo 'config   /etc/billet/billet.yaml'\nexit 0")
+		if said, err := passedOn(t, "check"); err != nil || said != "" {
+			t.Errorf("said %q, %v, want nothing", said, err)
+		}
+	})
+}
+
+// A CANDIDATE THAT PRINTS A GREAT DEAL NEITHER WAITS FOR ITS OUTPUT TO BE READ NOR FILLS THE
+// UPGRADE'S: 32 MiB of other lines, a hundred of these, and one of them far too long.
+func TestRunCandidatePassesOnABoundedPartOfAGreatDeal(t *testing.T) {
+	fixedCandidate(t, "echo '"+readAheadLine+"'\"$(head -c 200000 /dev/zero | tr '\\0' x)\"\n"+
+		"head -c 33554432 /dev/zero | tr '\\0' '\\n'\n"+
+		"i=0; while [ $i -lt 100 ]; do echo '"+readAheadLine+"'$i; i=$((i+1)); done\nexit 0")
+
+	said, err := passedOn(t, "check")
+	if err != nil {
+		t.Fatal(err)
+	}
+	lines := strings.Split(strings.TrimSuffix(said, "\n"), "\n")
+	if len(lines) != passedOnLines+1 {
+		t.Fatalf("passed on %d lines, want %d and what was left out", len(lines), passedOnLines)
+	}
+	if want := "  check: " + (readAheadLine + strings.Repeat("x", 200000))[:1024] + " (cut)"; lines[0] != want {
+		t.Errorf("the long line is %d bytes, want %d", len(lines[0]), len(want))
+	}
+	for i, line := range lines[1:passedOnLines] {
+		if want := fmt.Sprintf("  check: %s%d", readAheadLine, i); line != want {
+			t.Errorf("line %d is %q, want %q", i+1, line, want)
+		}
+	}
+	if want := "  check: 93 more such lines are not shown"; lines[passedOnLines] != want {
+		t.Errorf("the last line is %q, want %q", lines[passedOnLines], want)
+	}
+}
+
+// AN OUTPUT STILL OPEN AFTER THE CANDIDATE EXITED is waited for as before, until the probe's own
+// deadline and the grace after it: one let go in time passes with what was said until then, and one
+// kept past both cordons the host and passes nothing on.
+func TestRunCandidatePassesNothingOnBehindAHolder(t *testing.T) {
+	t.Run("let go in time", func(t *testing.T) {
+		fixedCandidate(t, "echo '"+readAheadLine+"whole'\n(sleep 0.3; echo '"+readAheadLine+"late') &\nexit 0")
+		said, err := passedOn(t, "check")
+		if want := "  check: " + readAheadLine + "whole\n  check: " + readAheadLine + "late\n"; err != nil || said != want {
+			t.Errorf("said %q, %v, want %q", said, err, want)
+		}
+	})
+	t.Run("kept", func(t *testing.T) {
+		pidFile := filepath.Join(t.TempDir(), "holder.pid")
+		t.Setenv("BILLET_TEST_GRANDCHILD_PIDFILE", pidFile)
+		fixedCandidate(t, "echo '"+readAheadLine+"whole'\nsleep 60 &\n"+
+			"echo $! > \"$BILLET_TEST_GRANDCHILD_PIDFILE\"\nexit 0")
+		shortDeadline(t, 2*time.Second)
+		shortOutputGrace(t)
+
+		said, err := passedOn(t, "check")
+		killLater(t, recordedPID(t, pidFile))
+		if !errors.Is(err, hostupgrade.ErrUnsafeToRestore) || said != "" {
+			t.Fatalf("said %q, %v, want nothing and the host cordoned", said, err)
+		}
+		// THE LINE WAS THERE TO PASS ON, and the holder is what decided.
+		for _, want := range []string{"still holds its output", readAheadLine + "whole"} {
+			if !strings.Contains(err.Error(), want) {
+				t.Errorf("the refusal does not say %q: %v", want, err)
+			}
+		}
+	})
+}
+
+// A FAILED CANDIDATE'S LINES ARE IN ITS FAILURE, and not said twice.
+func TestRunCandidatePassesNothingOnOfOneThatFails(t *testing.T) {
+	fixedCandidate(t, "echo '"+readAheadLine+"no-room' >&2\nexit 1")
+	said, err := passedOn(t, "check")
+	if err == nil || !strings.Contains(err.Error(), readAheadLine+"no-room") || said != "" {
+		t.Errorf("said %q, %v, want it in the failure alone", said, err)
+	}
+}
+
+// noWriter is an operator's output that takes nothing, and counts what it was offered.
+type noWriter struct{ offered int }
+
+func (w *noWriter) Write([]byte) (int, error) {
+	w.offered++
+
+	return 0, io.ErrClosedPipe
+}
+
+func TestRunCandidatePassesWhoeverReadsItsLines(t *testing.T) {
+	fixedCandidate(t, "echo '"+readAheadLine+"whole'\nexit 0")
+	var out noWriter
+	err := (&ledgerHost{env: cli.Env{Stdout: &out}}).runCandidate(t.Context(), "check")
+	if err != nil || out.offered != 1 {
+		t.Errorf("a sound candidate whose line could not be shown: %v, offered %d times", err, out.offered)
+	}
+}
+
+// A LINE IS CUT BETWEEN CHARACTERS, never inside one, and a carriage return is no part of it.
+func TestPassOnCutsALineBetweenCharacters(t *testing.T) {
+	head := readAheadLine + strings.Repeat("x", 1023-len(readAheadLine))
+	out := &probeOutput{ready: make(chan struct{})}
+	if _, err := out.Write([]byte(head + "\u00e9 and more\n" + readAheadLine + "whole\r\n")); err != nil {
+		t.Fatal(err)
+	}
+
+	var said bytes.Buffer
+	out.passOn(&said, "check")
+	if want := "  check: " + head + " (cut)\n  check: " + readAheadLine + "whole\n"; said.String() != want {
+		t.Errorf("said %q, want %q", said.String(), want)
 	}
 }
