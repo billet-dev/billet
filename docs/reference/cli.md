@@ -16,6 +16,8 @@ Run the control plane: long-poll GitHub for assigned jobs, own the capacity ledg
 | `--upgrade-probe` | open candidate state without polling, dispatching or accepting work; the host-upgrade transaction's quiescent probe. Proves what it can, prints nothing, and exits zero, which is what `billet host-upgrade` waits for |
 | `--upgrade-probe-hold` | with `--upgrade-probe`, print the readiness line and stay up until stopped; the Ansible role's `Type=notify` probe unit passes it, when the candidate lists it, and stops the unit itself |
 
+Without `--upgrade-probe`, it exits 76 when the ledger refuses its release because a newer one has served or migrated it, and for nothing else; the service manager goes on starting it, and only an upgrade lets it serve ([Upgrades](../operating/upgrades.md)). No other failure has that status.
+
 ### `billet node`
 
 Run a compute host that dials a control plane. One per machine, including the machine the server is on.

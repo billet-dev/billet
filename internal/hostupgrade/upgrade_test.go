@@ -50,7 +50,14 @@ type fakeHost struct {
 
 	recordedDigest  string
 	recordedVersion string
+
+	// refused is a control plane the ledger refuses, passed over only once excused.
+	refused, excused bool
 }
+
+func (h *fakeHost) ExcuseRefusedServer() { h.excused = true }
+
+func (h *fakeHost) ServerRefused() bool { return h.refused && h.excused }
 
 // ReadLedgerAhead has no failure to give: its host answers nothing.
 func (h *fakeHost) ReadLedgerAhead(context.Context) {

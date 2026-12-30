@@ -7,6 +7,7 @@ import (
 	"log/slog"
 
 	"github.com/billet-dev/billet/internal/cli"
+	"github.com/billet-dev/billet/internal/ops/host"
 	"github.com/billet-dev/billet/internal/state"
 )
 
@@ -68,6 +69,9 @@ func serverEnded(ctx context.Context, env cli.Env, fenced bool, err error) error
 	case err == nil:
 	case state.StoppedBy(ctx, err):
 		slog.Default().Info("stopped before this control plane was serving", "detail", err.Error())
+	// THE WHOLE OF THE ERROR, so a fault beside the refusal is never hidden by it.
+	case state.OnlyCause(err, state.ErrReleaseBehind), state.OnlyCause(err, state.ErrSchemaAhead):
+		return &cli.ExitError{Code: host.ExitLedgerRefuses, Msg: err.Error(), Err: err}
 	default:
 		return err
 	}
