@@ -895,6 +895,52 @@ func (q *Queries) ListOpenLeasesForHold(ctx context.Context, maxRows int64) ([]L
 	return items, nil
 }
 
+const listOpenLeasesOfRequest = `-- name: ListOpenLeasesOfRequest :many
+SELECT id, tier, phase, COALESCE(node, target_node, '') AS node
+  FROM leases
+ WHERE request_id = $1 AND phase NOT IN ('done','failed')
+`
+
+type ListOpenLeasesOfRequestRow struct {
+	ID    string
+	Tier  string
+	Phase string
+	Node  string
+}
+
+// Every lease that has this request and is not over, whichever tier's it is.
+//
+// THE TIER IS READ AND NOT FILTERED ON: a caller about to name a machine by its request
+// alone has to see every machine that name could reach. In no order, since asking for one has
+// SQLite walk every lease there ever was by its id.
+func (q *Queries) ListOpenLeasesOfRequest(ctx context.Context, requestID sql.NullInt64) ([]ListOpenLeasesOfRequestRow, error) {
+	rows, err := q.db.QueryContext(ctx, listOpenLeasesOfRequest, requestID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ListOpenLeasesOfRequestRow
+	for rows.Next() {
+		var i ListOpenLeasesOfRequestRow
+		if err := rows.Scan(
+			&i.ID,
+			&i.Tier,
+			&i.Phase,
+			&i.Node,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const listProvedLeases = `-- name: ListProvedLeases :many
 SELECT id, request_id, proved_holder, proved_custody_hash
   FROM leases

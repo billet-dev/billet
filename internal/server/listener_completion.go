@@ -99,10 +99,10 @@ func (l *Listener) resolveQuarantine(ctx context.Context, lease *alloc.Lease, ou
 // The allocator call stays outside the listener mutex. A SQLite writer can be
 // busy behind an operator command, and holding the mutex there would stall lease
 // renewal for every unrelated job in this tier.
-func (l *Listener) releaseParked(ctx context.Context, requestID int64) (bool, bool) {
+func (l *Listener) releaseParked(ctx context.Context, id workID) (bool, bool) {
 	l.mu.Lock()
-	entry, ok := l.cleanup[requestID]
-	if !ok || !entry.releaseOnly || entry.lease == nil {
+	entry := l.work(id)
+	if entry == nil || !entry.releaseOnly || entry.lease == nil {
 		l.mu.Unlock()
 
 		return false, false
@@ -110,6 +110,7 @@ func (l *Listener) releaseParked(ctx context.Context, requestID int64) (bool, bo
 
 	lease := entry.lease
 	job := entry.job
+	requestID := job.RequestID
 	outcome := entry.outcome
 	why := entry.explained()
 	if outcome == "" {
@@ -119,8 +120,7 @@ func (l *Listener) releaseParked(ctx context.Context, requestID int64) (bool, bo
 
 	if err := l.recordReleaseOnly(ctx, job, lease, outcome); err != nil {
 		l.mu.Lock()
-		current, stillPending := l.cleanup[requestID]
-		if stillPending && current == entry {
+		if l.work(id) == entry {
 			entry.failed(time.Now(), l.retryFirst, l.retryMax)
 		}
 		l.mu.Unlock()
@@ -135,8 +135,7 @@ func (l *Listener) releaseParked(ctx context.Context, requestID int64) (bool, bo
 	l.mu.Lock()
 	defer l.mu.Unlock()
 
-	current, stillPending := l.cleanup[requestID]
-	if !stillPending || current != entry {
+	if l.work(id) != entry {
 		return true, false
 	}
 
@@ -149,87 +148,91 @@ func (l *Listener) releaseParked(ctx context.Context, requestID int64) (bool, bo
 		return true, false
 	}
 
-	// THE REQUEST STAYS BLOCKED UNTIL ITS RUNNER'S ROW IS SETTLED, which is found by the request: a
-	// lease given it in between would have its own runner marked retired, and its machine ended.
-	if entry.job.Result == "" && entry.registeredNone {
-		delete(l.cleanup, requestID)
+	// THE REQUEST STAYS BLOCKED UNTIL ITS RUNNER'S ROW IS SETTLED: a tier has one row a request.
+	if !delivered(entry.job) && entry.registeredNone {
+		l.dropWork(id)
 	} else {
 		entry.lease, entry.releaseOnly, entry.retireOnly = nil, false, true
 	}
-	l.forgetBacking(requestID)
+	l.forgetBacking(id, requestID)
 
 	return true, true
 }
 
+// recordCompletion keeps a completion for the lease whose runner it names, which its caller has
+// checked it does (namedLease).
 func (l *Listener) recordCompletion(
 	ctx context.Context,
 	job dispatch.Job,
 ) (state.PendingCompletionDisposition, error) {
-	if l.completionStore == nil || job.Result == "" {
+	id := workID(namedLease(job))
+
+	if l.completionStore == nil || !delivered(job) {
 		// NOTHING DURABLE TO BE SUPERSEDED BY. With no completion store there is
 		// no stored delivery to compare this one against, so it is actionable by
 		// construction and its result may be recorded.
-		lease, _, _ := l.completionRelease(job.RequestID)
-		l.recordJobResult(ctx, job, leaseIDOf(lease), job.RunnerName != "")
+		l.recordJobResult(ctx, job, string(id), true)
 
 		return state.PendingCompletionActionable, nil
 	}
 
-	lease, outcome, releaseOnly := l.completionRelease(job.RequestID)
-	unsettled := l.launchUnsettled(job.RequestID)
-	if unsettled && !cancelledUnstarted(job) {
-		// A JOB RAN, so a restart must not archive its lease as the failed launch it was parked for.
-		outcome = alloc.PhaseDone
+	lease, outcome, releaseOnly := l.completionRelease(id, job.RequestID)
+	if l.launchUnsettled(id) {
+		// A JOB RAN, so a restart must not archive its lease as the failed launch it was parked for. AND
+		// THE LEDGER'S LEASE, SINCE THE PARKED COPY NAMES NO NODE and a restart destroys by what is
+		// recorded here: one bound to none takes an absent node's silence for the machine's end.
+		lease = nil
 	}
-	if lease != nil && lease.Node == "" && unsettled {
-		// THE LEDGER'S, SINCE A FAILED LAUNCH'S PARKED COPY NAMES NO NODE, and a restart destroys by
-		// what is recorded here: one bound to none takes an absent node's silence for the machine's end.
-		current, err := l.alloc.Lease(ctx, lease.ID)
+	switch {
+	case lease == nil:
+		// ONE THAT IS OVER is recorded all the same, by its id alone, so a restart settles it by that.
+		current, isOpen, err := l.openLease(ctx, string(id))
+		if err != nil {
+			return state.PendingCompletionActionable, fmt.Errorf("server: read the lease of completed runner %q of %s before acknowledging it: %w",
+				job.RunnerName, l.tier, err)
+		}
+		if !isOpen {
+			current = &alloc.Lease{ID: string(id)}
+		}
+		lease, outcome = current, alloc.PhaseDone
+	case lease.Node == "":
+		placed, err := l.placed(ctx, lease)
 		switch {
-		case err == nil:
-			lease = current
-		case !errors.Is(err, alloc.ErrLeaseNotFound):
-			return state.PendingCompletionActionable, fmt.Errorf("server: read the lease of completed request %d of %s before acknowledging it: %w",
-				job.RequestID, l.tier, err)
+		case errors.Is(err, errUnplaced), errors.Is(err, errLeaseOver):
+			// RECORDED AS IT IS: endCompute decides what it is owed, and GitHub's message does not wait.
+		case err != nil:
+			return state.PendingCompletionActionable, err
+		default:
+			lease = placed
 		}
 	}
 	completion := state.PendingCompletion{
 		Tier: l.tier, RequestID: job.RequestID, RunID: job.RunID, Result: job.Result,
-		MessageID: job.CompletionID,
+		MessageID: job.CompletionID, LeaseID: lease.ID, LeaseEpoch: lease.Epoch, LeaseNode: lease.Node,
+		Outcome: string(outcome), ReleaseOnly: releaseOnly,
 	}
 	withCompletionIdentity(&completion, job)
-	if lease != nil {
-		completion.LeaseID = lease.ID
-		completion.LeaseEpoch = lease.Epoch
-		completion.LeaseNode = lease.Node
-		completion.Outcome = string(outcome)
-		completion.ReleaseOnly = releaseOnly
-	}
 	disposition, err := l.completionStore.PutPendingCompletion(ctx, completion)
 	if err != nil {
 		return state.PendingCompletionActionable, fmt.Errorf("server: preserve completed result for %s request %d before acknowledging it: %w",
 			l.tier, job.RequestID, err)
 	}
 
-	// AFTER THE DISPOSITION, NEVER BEFORE IT, and that ordering is the whole
-	// safety of the record.
-	//
-	// GitHub reuses a request id and the escrow maps are keyed on it, so a STALE
-	// redelivery of an old completion resolves to whatever lease holds that id
-	// NOW. Recorded ahead of this decision, an old job's result lands on its
-	// replacement's history: it fabricates an attributed failure for a job that
-	// has not finished, and worse, it makes disruptionGuard refuse a real
-	// disruption against that lease — a recorded result is exactly how the guard
-	// knows GitHub has already reported.
-	//
-	// AND AGAINST THE LEASE THIS DELIVERY WAS RECORDED WITH, the snapshot
-	// PutPendingCompletion has just made durable, rather than a second read of a
-	// map that may have moved underneath it.
+	// AFTER THE COMPLETION IS DURABLE, and against the lease its runner names. One already settled
+	// recorded its result then, or a restart does.
 	if disposition == state.PendingCompletionActionable {
-		l.recordJobResult(ctx, job, leaseIDOf(lease), job.RunnerName != "")
+		l.recordJobResult(ctx, job, lease.ID, true)
 	}
 
 	return disposition, nil
+}
+
+func leaseIDOf(lease *alloc.Lease) string {
+	if lease == nil {
+		return ""
+	}
+
+	return lease.ID
 }
 
 // recordJobResult stores GitHub's own conclusion for a finished job, so that a
@@ -244,32 +247,8 @@ func (l *Listener) recordCompletion(
 // unbacked assignment.
 //
 // THE LEASE IS HANDED IN RATHER THAN LOOKED UP, so it is the same one the caller
-// settled the delivery's disposition against. Re-reading the escrow here would
-// reopen the reused-request-id hole the caller just closed. Where the caller has
-// none, the lease id encoded in the runner's name is the only route left after a
-// restart lost the maps — the same fallback complete() uses.
+// settled the delivery's disposition against, which its runner's name gave.
 //
-// WHAT STAYS OPEN, said rather than papered over. That fallback resolves a lease
-// this listener does NOT hold, so `pending_completions.lease_id` is empty for it
-// — correctly, since teardown there is not this process's to finish — and the row
-// carries no runner name either. So for that one class, a crash between
-// PutPendingCompletion and this write is recovered by GitHub's redelivery and
-// only by that: if the cleanup loop settles and retires the row first, every
-// later delivery is refused and the diagnostic is gone. Closing it needs the
-// result's own lease identity persisted beside the teardown one, which is a
-// column and a migration for a missing report line — worth doing when something
-// else needs that column, and not worth a seventh change to this path now. A
-// line here that looked like it closed it would be worse: the obvious one
-// (recording again from complete) survives every mutation, because complete's
-// restored job carries no runner name to resolve.
-func leaseIDOf(lease *alloc.Lease) string {
-	if lease == nil {
-		return ""
-	}
-
-	return lease.ID
-}
-
 // runnerNamed says the completion named its runner: a live one by its runner's name, and a
 // restored one, which keeps no name, by the times only such a completion persists
 // (withCompletionIdentity). Only such a completion may be the first to name its lease's job.
@@ -282,15 +261,7 @@ func (l *Listener) recordJobResult(ctx context.Context, job dispatch.Job, leaseI
 		if encoded, ok := provider.LeaseOf(job.RunnerName); ok {
 			// THE RUNNER IT NAMES IS OVER, whichever lease its request number found.
 			l.recordCompletedRunner(ctx, encoded, job)
-
-			if leaseID == "" {
-				leaseID = encoded
-			}
 		}
-	}
-
-	if leaseID == "" {
-		return
 	}
 
 	// NAMED ITS RUNNER ONLY IF THAT RUNNER IS THIS LEASE'S: a runner name that encodes another
@@ -380,10 +351,6 @@ func (l *Listener) completeJobIdentity(ctx context.Context, leaseID string, job 
 	}
 }
 
-// recordReleaseOnly makes successful node teardown durable before the local
-// lease release is attempted. It deliberately outlives cancellation for one
-// bounded local-write budget: otherwise shutdown would preserve a row that asks
-// restart recovery to contact a node for compute already proved absent.
 // withCompletionIdentity keeps what the completion itself said about its job on
 // the durable row, so a completion restored after a restart is still evidence
 // of its own rather than a copy of the binding it is compared with.
@@ -421,13 +388,17 @@ func parsedCompletionTime(at string) time.Time {
 	return parsed
 }
 
+// recordReleaseOnly makes successful node teardown durable before the local
+// lease release is attempted. It deliberately outlives cancellation for one
+// bounded local-write budget: otherwise shutdown would preserve a row that asks
+// restart recovery to contact a node for compute already proved absent.
 func (l *Listener) recordReleaseOnly(
 	ctx context.Context,
 	job dispatch.Job,
 	lease *alloc.Lease,
 	outcome alloc.Phase,
 ) error {
-	if l.completionStore == nil || job.Result == "" || lease == nil {
+	if l.completionStore == nil || !delivered(job) || lease == nil {
 		return nil
 	}
 	if outcome == "" {
@@ -441,14 +412,10 @@ func (l *Listener) recordReleaseOnly(
 		Outcome: string(outcome), ReleaseOnly: true, MessageID: job.CompletionID,
 	}
 	withCompletionIdentity(&completion, job)
-	disposition, err := l.completionStore.PutPendingCompletion(persistCtx, completion)
-	if err != nil {
+	// ONE ALREADY SETTLED has nothing left to keep.
+	if _, err := l.completionStore.PutPendingCompletion(persistCtx, completion); err != nil {
 		return fmt.Errorf("server: preserve release-only completion for %s request %d: %w",
 			l.tier, job.RequestID, err)
-	}
-	if disposition != state.PendingCompletionActionable {
-		return fmt.Errorf("server: completion for %s request %d message %d is no longer current",
-			l.tier, job.RequestID, job.CompletionID)
 	}
 
 	return nil
@@ -477,19 +444,13 @@ func (l *Listener) parkReleaseOnly(job dispatch.Job, lease *alloc.Lease, outcome
 
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	if l.cleanup == nil {
-		l.cleanup = make(map[int64]*pendingCleanup)
-	}
-	entry := l.cleanup[job.RequestID]
-	if entry != nil && entry.job.CompletionID > job.CompletionID {
-		return
-	}
+	id := workID(lease.ID)
+	entry := l.work(id)
 	if entry == nil {
 		entry = &pendingCleanup{job: job}
-		l.cleanup[job.RequestID] = entry
-	} else if job.Result != "" {
-		entry.job = job
+		l.keepWork(id, entry)
 	}
+	entry.take(job)
 	entry.lease = lease
 	entry.outcome = outcome
 	entry.releaseOnly = true
@@ -505,50 +466,40 @@ func (l *Listener) parkReleaseOnly(job dispatch.Job, lease *alloc.Lease, outcome
 // what is in `running`, and this lease is now the reaper's to quarantine unless
 // the process holding its compute renews it.
 func (l *Listener) parkUnreachable(job dispatch.Job, lease *alloc.Lease, outcome alloc.Phase) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+
+	l.keepUnrenewed(job, lease, outcome)
+}
+
+// keepUnrenewed is parkUnreachable's work, and hands back the entry it kept. It requires l.mu.
+func (l *Listener) keepUnrenewed(job dispatch.Job, lease *alloc.Lease, outcome alloc.Phase) *pendingCleanup {
 	if outcome == "" {
 		outcome = alloc.PhaseDone
 	}
 
-	l.mu.Lock()
-	defer l.mu.Unlock()
-
-	if l.cleanup == nil {
-		l.cleanup = make(map[int64]*pendingCleanup)
-	}
-
-	// A LATER DELIVERY OWNS THE OBLIGATION, and this one changes nothing — the
-	// lease included, which stays wherever that delivery left it.
-	entry := l.cleanup[job.RequestID]
-	if entry != nil && entry.job.CompletionID > job.CompletionID {
-		return
-	}
-
-	delete(l.running, job.RequestID)
-	delete(l.runningJobs, job.RequestID)
+	id := workID(lease.ID)
+	l.stopHolding(id, job.RequestID)
 	delete(l.confirmed, lease.ID)
 
+	entry := l.work(id)
 	if entry == nil {
 		entry = &pendingCleanup{job: job}
-		l.cleanup[job.RequestID] = entry
-	} else if job.Result != "" {
-		entry.job = job
+		l.keepWork(id, entry)
 	}
-
-	// WHAT A NODE SAID OF ANOTHER LEASE SAYS NOTHING OF THIS ONE.
-	if entry.lease == nil || entry.lease.ID != lease.ID {
-		entry.inCustody, entry.nodeAnswered = false, false
-	}
-
+	entry.take(job)
 	entry.lease = lease
 	entry.outcome = outcome
 	entry.releaseOnly = false
 	entry.failed(time.Now(), l.retryFirst, l.retryMax)
+
+	return entry
 }
 
 // keepsInCustody says whether a completion a node answered with custody is kept until its
 // lease ends: one with GitHub's result, whose lease this listener can name to ask again.
 func (l *Listener) keepsInCustody(job dispatch.Job, lease *alloc.Lease) bool {
-	return l.alloc != nil && job.Result != "" && lease != nil && lease.ID != ""
+	return l.alloc != nil && delivered(job) && lease != nil && lease.ID != ""
 }
 
 // nodeHolds says whether the ledger shows a node holding a finished job's lease, which is then the
@@ -579,59 +530,42 @@ func (l *Listener) nodeHolds(ctx context.Context, job dispatch.Job, lease *alloc
 // running job nothing else would ever ask it to end (2026-12-22). answered says the node
 // itself said so.
 func (l *Listener) parkInCustody(job dispatch.Job, lease *alloc.Lease, outcome alloc.Phase, answered bool) {
-	l.parkUnreachable(job, lease, outcome)
-
 	l.mu.Lock()
 	defer l.mu.Unlock()
 
-	entry := l.cleanup[job.RequestID]
-	if entry != nil && entry.lease == nil {
-		// A later delivery's, recorded with no lease: the same request's, so this one.
-		entry.lease, entry.outcome = lease, outcome
+	entry := l.keepUnrenewed(job, lease, outcome)
+	if !answered && !entry.inCustody {
+		entry.wait = 0
+		entry.failed(time.Now(), l.retryFirst, l.retryMax)
 	}
 
-	if entry != nil && entry.lease.ID == lease.ID {
-		if !answered && !entry.inCustody {
-			entry.wait = 0
-			entry.failed(time.Now(), l.retryFirst, l.retryMax)
-		}
+	entry.inCustody = true
+	entry.nodeAnswered = entry.nodeAnswered || answered
 
-		entry.inCustody = true
-		entry.nodeAnswered = entry.nodeAnswered || answered
-
-		// WHICHEVER DELIVERY OWNS THE ENTRY, the lease is its node's to renew: parkUnreachable
-		// changes nothing for a delivery a later one overtook.
-		if held := l.running[job.RequestID]; held != nil && held.ID == lease.ID {
-			delete(l.running, job.RequestID)
-			delete(l.runningJobs, job.RequestID)
-		}
-		delete(l.confirmed, lease.ID)
-
-		// THE TEARDOWN'S TIME ENDS HERE, where the node took the compute over, as it did when the
-		// completion was given up here: what follows is the backend's time, not this tier's.
-		if !entry.parkedAt.IsZero() {
-			l.timings.teardownTook(l.tier, time.Since(entry.parkedAt))
-			entry.parkedAt = time.Time{}
-		}
+	// THE TEARDOWN'S TIME ENDS HERE, where the node took the compute over, as it did when the
+	// completion was given up here: what follows is the backend's time, not this tier's.
+	if !entry.parkedAt.IsZero() {
+		l.timings.teardownTook(l.tier, time.Since(entry.parkedAt))
+		entry.parkedAt = time.Time{}
 	}
 }
 
 // heldInCustody says whether a lease is kept for its node to end under this request's completion.
-func (l *Listener) heldInCustody(requestID int64, leaseID string) bool {
+func (l *Listener) heldInCustody(leaseID string) bool {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 
-	entry := l.cleanup[requestID]
+	entry := l.work(workID(leaseID))
 
 	return entry != nil && entry.inCustody && entry.lease != nil && entry.lease.ID == leaseID
 }
 
 // askedInCustody says whether a request's completion is kept while a node holds its compute.
-func (l *Listener) askedInCustody(requestID int64) bool {
+func (l *Listener) askedInCustody(id workID) bool {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 
-	entry := l.cleanup[requestID]
+	entry := l.work(id)
 
 	return entry != nil && entry.inCustody
 }
@@ -646,9 +580,9 @@ func (l *Listener) askedInCustody(requestID int64) bool {
 //	           finishes it, so nothing is asked and the completion waits for the end.
 //	unread     could not tell: kept, and read again later.
 //	otherwise  no teardown is on record, so the holder is asked.
-func (l *Listener) settleInCustody(ctx context.Context, job dispatch.Job) bool {
+func (l *Listener) settleInCustody(ctx context.Context, id workID, job dispatch.Job) bool {
 	l.mu.Lock()
-	entry := l.cleanup[job.RequestID]
+	entry := l.work(id)
 	if entry == nil || !entry.inCustody || entry.releaseOnly || entry.retireOnly || entry.lease == nil {
 		l.mu.Unlock()
 
@@ -684,7 +618,7 @@ func (l *Listener) settleInCustody(ctx context.Context, job dispatch.Job) bool {
 		}
 
 		l.mu.Lock()
-		if l.cleanup[job.RequestID] == entry {
+		if l.work(id) == entry {
 			// A TEARDOWN UNDER WAY IS READ AT A STEADY PACE, since only the ledger is asked and
 			// the pool row and the request id wait for the answer. A failed read backs off.
 			if err == nil {
@@ -698,14 +632,10 @@ func (l *Listener) settleInCustody(ctx context.Context, job dispatch.Job) bool {
 	}
 
 	l.mu.Lock()
-	l.forgetBacking(job.RequestID)
+	l.forgetBacking(id, job.RequestID)
 	l.mu.Unlock()
 
-	if l.forgetCompletion(ctx, job) {
-		l.deleteCompletionCleanup(job)
-	} else {
-		l.parkRetirement(job)
-	}
+	l.settleCompletion(ctx, id, job)
 
 	return true
 }
@@ -714,11 +644,11 @@ func (l *Listener) settleInCustody(ctx context.Context, job dispatch.Job) bool {
 // can be acknowledged. A node teardown and a ledger release are one ordered
 // completion; restart recovery needs the fenced lease identity to finish the
 // second half if the process stops between them.
-func (l *Listener) completionRelease(requestID int64) (*alloc.Lease, alloc.Phase, bool) {
+func (l *Listener) completionRelease(id workID, requestID int64) (*alloc.Lease, alloc.Phase, bool) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 
-	entry, lease := l.cleanup[requestID], l.running[requestID]
+	entry, lease := l.work(id), l.runningFor(id, requestID)
 	// NOT A FAILED LAUNCH'S PARKED COPY while the running one is held. The parked one is from
 	// before the launch, so it names no node and says failed; the running one was read again when
 	// a completion named the runner. Destroyed or recorded by the parked one, now or after a
@@ -734,69 +664,88 @@ func (l *Listener) completionRelease(requestID int64) (*alloc.Lease, alloc.Phase
 	if lease != nil {
 		return lease, alloc.PhaseDone, false
 	}
-	if promise := l.acquiring[requestID]; promise != nil {
-		return promise.lease, alloc.PhaseDone, false
-	}
-
 	return nil, "", false
 }
 
-// cancelledUnstarted reports whether a completion is a cancellation that names no runner, which is
-// all GitHub says of a job no runner took.
-func cancelledUnstarted(job dispatch.Job) bool {
-	return job.RunnerName == "" && job.RunnerID == 0 && strings.EqualFold(job.Result, resultCanceled)
-}
-
 // launchUnsettled reports whether what a request's failed launch registered is still not known.
-func (l *Listener) launchUnsettled(requestID int64) bool {
+func (l *Listener) launchUnsettled(id workID) bool {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 
-	entry := l.cleanup[requestID]
+	entry := l.work(id)
 
 	return entry != nil && entry.launchUnsettled
 }
 
-func (l *Listener) forgetCompletion(ctx context.Context, job dispatch.Job) bool {
-	if l.completionStore != nil && job.Result != "" {
-		if err := l.completionStore.RetirePendingCompletion(
-			ctx, l.tier, job.RequestID, job.CompletionID,
-		); err != nil {
-			l.log.Error("a completed job settled, but its durable tombstone could not be written; its request id stays blocked until this is retried",
-				"tier", l.tier, "request", job.RequestID, "error", err)
+// settleCompletion ends a completion that owes nothing more: its tombstone, and its runner's row.
+// What could not be written is kept and retried.
+func (l *Listener) settleCompletion(ctx context.Context, id workID, job dispatch.Job) {
+	if !l.forgetCompletion(ctx, id, job) {
+		l.parkRetirement(id, job)
 
-			return false
-		}
+		return
 	}
-	if l.alloc != nil {
-		if err := l.alloc.SettlePoolRunner(ctx, l.tier, job.RequestID); err != nil {
-			l.log.Error("a completed pool runner settled, but its physical identity could not be preserved through source acknowledgement",
-				"tier", l.tier, "request", job.RequestID, "error", err)
 
-			return false
-		}
+	l.mu.Lock()
+	defer l.mu.Unlock()
+
+	// NOT A FAILED LAUNCH'S QUESTION, which only its answer closes.
+	if entry := l.work(id); entry != nil && !entry.launchUnsettled {
+		l.dropSettled(id, job)
+	}
+}
+
+// forgetCompletion writes a settled completion's tombstone and settles its runner's row.
+//
+// THE ROW IS FOUND BY THE LEASE, since an open lease's request can be another's, and marked retired
+// its node, asking after a restart, would be told to end the machine.
+func (l *Listener) forgetCompletion(ctx context.Context, id workID, job dispatch.Job) bool {
+	acknowledged, err := l.retireCompletion(ctx, id, job)
+	if err != nil {
+		l.log.Error("a completed job settled, but its durable tombstone could not be written; its request id stays blocked until this is retried",
+			"tier", l.tier, "request", job.RequestID, "error", err)
+
+		return false
+	}
+	if l.alloc == nil {
+		return true
+	}
+
+	if err := l.alloc.SettlePoolRunner(ctx, string(id), acknowledged); err != nil {
+		l.log.Error("a completed pool runner settled, but its physical identity could not be preserved through source acknowledgement",
+			"tier", l.tier, "request", job.RequestID, "lease", string(id), "error", err)
+
+		return false
 	}
 
 	return true
 }
 
-func (l *Listener) parkRetirement(job dispatch.Job) {
+// retireCompletion writes a completion's durable tombstone, and says whether GitHub had already been
+// told its message is dealt with.
+func (l *Listener) retireCompletion(ctx context.Context, id workID, job dispatch.Job) (bool, error) {
+	if l.completionStore == nil || !delivered(job) {
+		return false, nil
+	}
+
+	return l.completionStore.RetirePendingCompletion(ctx, l.tier, job.RequestID, string(id))
+}
+
+// parkRetirement keeps a settled completion whose tombstone could not be written.
+func (l *Listener) parkRetirement(id workID, job dispatch.Job) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	if l.cleanup == nil {
-		l.cleanup = make(map[int64]*pendingCleanup)
-	}
-	entry := l.cleanup[job.RequestID]
+	entry := l.work(id)
 	// NOR OVER A FAILED LAUNCH'S QUESTION, parked while the attempt that ends here was out: what is
 	// owed now is its answer, which settles the runner's row too.
-	if entry != nil && (entry.launchUnsettled || entry.job.CompletionID > job.CompletionID) {
+	if entry != nil && entry.launchUnsettled {
 		return
 	}
 	if entry == nil {
-		entry = &pendingCleanup{}
-		l.cleanup[job.RequestID] = entry
+		entry = &pendingCleanup{job: job}
+		l.keepWork(id, entry)
 	}
-	entry.job = job
+	entry.take(job)
 	entry.lease = nil
 	entry.releaseOnly = false
 	entry.retireOnly = true
@@ -804,47 +753,43 @@ func (l *Listener) parkRetirement(job dispatch.Job) {
 }
 
 // retireParked retries only the durable tombstone, never the teardown it follows.
-func (l *Listener) retireParked(ctx context.Context, entry *pendingCleanup, job dispatch.Job) {
-	if !l.forgetCompletion(ctx, job) {
+func (l *Listener) retireParked(ctx context.Context, id workID, entry *pendingCleanup, job dispatch.Job) {
+	if !l.forgetCompletion(ctx, id, job) {
 		return
 	}
 	l.mu.Lock()
-	if l.cleanup[job.RequestID] == entry {
-		delete(l.cleanup, job.RequestID)
+	if l.work(id) == entry {
+		l.dropSettled(id, job)
 	}
 	l.mu.Unlock()
 }
 
-// retryParkedRetirement reports whether this delivery is already past teardown.
-func (l *Listener) retryParkedRetirement(ctx context.Context, job dispatch.Job) bool {
+// retryParkedRetirement reports whether this lease is already past teardown.
+func (l *Listener) retryParkedRetirement(ctx context.Context, id workID) bool {
 	l.mu.Lock()
-	entry := l.cleanup[job.RequestID]
-	if entry == nil || !entry.retireOnly ||
-		(entry.job.CompletionID != 0 && entry.job.CompletionID != job.CompletionID) {
+	entry := l.work(id)
+	if entry == nil || !entry.retireOnly {
 		l.mu.Unlock()
 
 		return false
 	}
 	retireJob := entry.job
 	l.mu.Unlock()
-	l.retireParked(ctx, entry, retireJob)
+	l.retireParked(ctx, id, entry, retireJob)
 
 	return true
 }
 
-// deleteCompletionCleanup cannot let an older message remove a reused id's obligation.
-func (l *Listener) deleteCompletionCleanup(job dispatch.Job) {
-	l.mu.Lock()
-	defer l.mu.Unlock()
-	entry := l.cleanup[job.RequestID]
-	// NOR A FAILED LAUNCH'S QUESTION, which only its answer closes.
-	if entry == nil || entry.launchUnsettled {
-		return
-	}
-	if entry.job.CompletionID != 0 && entry.job.CompletionID != job.CompletionID {
-		return
-	}
-	delete(l.cleanup, job.RequestID)
+// keptJob is a completion as its message said it, from the row that keeps it for its runner's lease.
+func keptJob(row *state.PendingCompletion) dispatch.Job {
+	return dispatch.Job{RequestID: row.RequestID, RunID: row.RunID, Result: row.Result,
+		CompletionID: row.MessageID, RunnerName: provider.InstanceName(row.LeaseID),
+		JobID: row.JobID, Owner: row.JobOwner, Repository: row.JobRepository,
+		WorkflowRef: row.JobWorkflowRef, Event: row.JobEvent}
+}
+
+func keptLease(row *state.PendingCompletion) *alloc.Lease {
+	return &alloc.Lease{ID: row.LeaseID, Epoch: row.LeaseEpoch, Node: row.LeaseNode}
 }
 
 func (l *Listener) restoreCompletions(ctx context.Context) error {
@@ -859,32 +804,19 @@ func (l *Listener) restoreCompletions(ctx context.Context) error {
 	l.mu.Lock()
 	for i := range completions {
 		completion := &completions[i]
-		job := dispatch.Job{RequestID: completion.RequestID, RunID: completion.RunID, Result: completion.Result,
-			CompletionID: completion.MessageID, JobID: completion.JobID,
-			Owner: completion.JobOwner, Repository: completion.JobRepository,
-			WorkflowRef: completion.JobWorkflowRef, Event: completion.JobEvent}
 		if completion.Retired {
 			continue
 		}
-		if entry := l.cleanup[job.RequestID]; entry != nil {
-			entry.job = job
-			if completion.LeaseID != "" {
-				entry.lease = &alloc.Lease{ID: completion.LeaseID, Epoch: completion.LeaseEpoch,
-					Node: completion.LeaseNode}
-				entry.outcome = alloc.Phase(completion.Outcome)
-				entry.releaseOnly = completion.ReleaseOnly
-			}
-
-			continue
+		id := workID(completion.LeaseID)
+		entry := l.work(id)
+		if entry == nil {
+			entry = &pendingCleanup{}
+			l.keepWork(id, entry)
 		}
-		entry := &pendingCleanup{job: job}
-		if completion.LeaseID != "" {
-			entry.lease = &alloc.Lease{ID: completion.LeaseID, Epoch: completion.LeaseEpoch,
-				Node: completion.LeaseNode}
-			entry.outcome = alloc.Phase(completion.Outcome)
-			entry.releaseOnly = completion.ReleaseOnly
-		}
-		l.cleanup[job.RequestID] = entry
+		entry.job = keptJob(completion)
+		entry.lease = keptLease(completion)
+		entry.outcome = alloc.Phase(completion.Outcome)
+		entry.releaseOnly = completion.ReleaseOnly
 	}
 
 	l.mu.Unlock()
@@ -920,13 +852,9 @@ func (l *Listener) restoreCompletions(ctx context.Context) error {
 	// acknowledgement deletes it.
 	for i := range completions {
 		completion := &completions[i]
-		if completion.LeaseID == "" {
-			continue
-		}
-
 		// NAMED ITS RUNNER only if it kept a time only such a completion keeps
-		// (withCompletionIdentity): a restored completion keeps no runner name, and one that
-		// named none must never be the first to name its lease's job.
+		// (withCompletionIdentity): a row older than the lease in its key can be of one that
+		// named none, which must never be the first to name its lease's job.
 		runnerNamed := completion.JobRunnerAssignedAt != "" || completion.JobFinishedAt != ""
 
 		l.recordJobResult(ctx, dispatch.Job{RequestID: completion.RequestID, RunID: completion.RunID,
@@ -968,43 +896,42 @@ func (l *Listener) restoreCompletions(ctx context.Context) error {
 // always nil is an invitation to wire the next failure mode through it, and the
 // branch handling it would never run.
 func (l *Listener) complete(ctx context.Context, job dispatch.Job) {
-	if job.RunnerName != "" {
-		if leaseID, ok := provider.LeaseOf(job.RunnerName); ok {
-			if err := l.alloc.RetirePoolRunner(ctx, leaseID); err != nil &&
-				!errors.Is(err, alloc.ErrLeaseNotFound) {
-				l.log.Error("could not mark a completed pool runner for retirement",
-					"tier", l.tier, "runner", job.RunnerName, "error", err)
-				return
-			}
+	l.completeWork(ctx, workID(namedLease(job)), job)
+}
+
+// completeWork is complete for work whose id is decided.
+func (l *Listener) completeWork(ctx context.Context, id workID, job dispatch.Job) {
+	if job.RunnerName != "" && l.alloc != nil {
+		if err := l.alloc.RetirePoolRunner(ctx, string(id)); err != nil &&
+			!errors.Is(err, alloc.ErrLeaseNotFound) {
+			l.log.Error("could not mark a completed pool runner for retirement",
+				"tier", l.tier, "runner", job.RunnerName, "error", err)
+			return
 		}
 	}
 	// A redelivery after teardown and release settled can only retry the durable
 	// tombstone. Repeating teardown here could address replacement compute if the
 	// source reused the request id after an acknowledgement failure.
-	if l.retryParkedRetirement(ctx, job) {
+	if l.retryParkedRetirement(ctx, id) {
 		return
 	}
 
-	if l.completesFailedLaunch(ctx, job) {
+	if l.completesFailedLaunch(ctx, id, job) {
 		return
 	}
 
 	// A previous attempt already established that no compute exists. Repeating a
 	// remote destroy adds no proof, and on shutdown it can wait a full node timeout
 	// before the local release that is the only work left.
-	if handled, settled := l.releaseParked(ctx, job.RequestID); handled {
+	if handled, settled := l.releaseParked(ctx, id); handled {
 		if settled {
-			if !l.forgetCompletion(ctx, job) {
-				l.parkRetirement(job)
-			} else {
-				l.deleteCompletionCleanup(job)
-			}
+			l.settleCompletion(ctx, id, job)
 		}
 
 		return
 	}
 
-	if l.settleInCustody(ctx, job) {
+	if l.settleInCustody(ctx, id, job) {
 		return
 	}
 
@@ -1027,18 +954,25 @@ func (l *Listener) complete(ctx context.Context, job dispatch.Job) {
 	// nothing left to name. The
 	// capacity stays charged until a node happens to report an inventory, or
 	// forever if that node never comes back.
-	before, beforeOutcome, _ := l.completionRelease(job.RequestID)
+	before, beforeOutcome, ok := l.leaseToEnd(ctx, id, job)
+	if !ok {
+		return
+	}
 
 	// A FAILED JOB'S VM CAN BE KEPT A WHILE, on a tier that says so. The cleanup clock comes
 	// back to it, and when the hold ends this goes on as it would have.
 	// NOT ONE ALREADY ASKED TO STOP, which a hold opened now would keep for its whole length.
-	if !l.askedInCustody(job.RequestID) && l.holdCompletion(ctx, job, before) {
+	if !l.askedInCustody(id) && l.holdCompletion(ctx, job, before) {
 		return
 	}
 
-	l.notHeld(job.RequestID)
+	l.notHeld(id)
 
-	if err := l.destroyCompleted(ctx, job, before, beforeOutcome); err != nil {
+	if err := l.destroyCompleted(ctx, job, before, beforeOutcome); errors.Is(err, errLeaseOver) {
+		l.settleOver(ctx, id, job, before)
+
+		return
+	} else if err != nil {
 		// THE RUNNER IS HOLDING IT, SO THIS LISTENER LETS GO.
 		//
 		// A backend whose teardown is asynchronous cannot answer this call with
@@ -1067,21 +1001,20 @@ func (l *Listener) complete(ctx context.Context, job dispatch.Job) {
 		}
 
 		if errors.Is(err, dispatch.ErrCustody) {
-			retired := l.forgetCompletion(ctx, job)
+			retired := l.forgetCompletion(ctx, id, job)
 			if !retired {
-				l.parkRetirement(job)
+				l.parkRetirement(id, job)
 			}
 			l.log.Info("the compute for a finished job was asked to stop and has not been "+
 				"confirmed gone; the runner is holding its capacity until it is",
 				"tier", l.tier, "request", job.RequestID)
 
 			l.mu.Lock()
-			delete(l.running, job.RequestID)
-			delete(l.runningJobs, job.RequestID)
-			l.mu.Unlock()
+			l.stopHolding(id, job.RequestID)
 			if retired {
-				l.deleteCompletionCleanup(job)
+				l.dropSettled(id, job)
 			}
+			l.mu.Unlock()
 
 			return
 		}
@@ -1159,27 +1092,19 @@ func (l *Listener) complete(ctx context.Context, job dispatch.Job) {
 		// for a job this listener never assigned — a restart lost the in-memory map
 		// while the lease lived on for the reaper — and recording those would grow
 		// the map with entries whose retry can never accomplish anything.
-		_, held := l.running[job.RequestID]
+		held := l.runningFor(id, job.RequestID) != nil
 
-		if entry, ok := l.cleanup[job.RequestID]; ok {
-			// An earlier delivery can have left the obligation before GitHub's completion
+		if entry := l.work(id); entry != nil {
+			// A failed launch can have left the obligation before GitHub's completion
 			// arrives. Keep the authoritative result so its retry takes the same
-			// result-dependent teardown path as this attempt. NOT OVER A LATER DELIVERY'S that came
-			// while this one was out: the ledger refuses to settle this one then.
-			if job.Result != "" && entry.job.CompletionID <= job.CompletionID {
-				entry.job = job
-			}
+			// result-dependent teardown path as this attempt.
+			entry.take(job)
 			// A RETRY THAT FAILED AGAIN, so it waits longer before the next one.
 			entry.failed(time.Now(), l.retryFirst, l.retryMax)
-		} else if _, promised := l.acquiring[job.RequestID]; held || promised ||
-			(l.completionStore != nil && job.Result != "") {
-			if l.cleanup == nil {
-				l.cleanup = make(map[int64]*pendingCleanup)
-			}
-
+		} else if held || (l.completionStore != nil && delivered(job)) {
 			// Recorded ready to run: the first retry is immediate because a node
 			// that was briefly busy is far and away the common case.
-			l.cleanup[job.RequestID] = &pendingCleanup{job: job}
+			l.keepWork(id, &pendingCleanup{job: job})
 		}
 
 		// AN EXISTING RECORD IS NEVER DROPPED HERE, unlike the rule above.
@@ -1202,7 +1127,7 @@ func (l *Listener) complete(ctx context.Context, job dispatch.Job) {
 		return
 	}
 
-	durableLease, durableOutcome, _ := l.completionRelease(job.RequestID)
+	durableLease, durableOutcome, _ := l.completionRelease(id, job.RequestID)
 	if durableLease == nil {
 		durableLease, durableOutcome = before, beforeOutcome
 	}
@@ -1216,14 +1141,16 @@ func (l *Listener) complete(ctx context.Context, job dispatch.Job) {
 
 	l.mu.Lock()
 
-	lease, ok := l.running[job.RequestID]
+	// THIS WORK'S, never another lease that has come to hold the request while the destroy was out.
+	lease := l.runningFor(id, job.RequestID)
+	ok = lease != nil
 
 	// A RELEASE THAT NEVER LANDED PARKED THE LEASE HERE. The request id was given
 	// up so a redelivery is not swallowed, and this is the only remaining
 	// reference to the capacity it holds.
 	outcome := alloc.PhaseDone
 
-	if entry, parked := l.cleanup[job.RequestID]; parked && entry.lease != nil && !ok {
+	if entry := l.work(id); entry != nil && entry.lease != nil && !ok {
 		lease, ok = entry.lease, true
 
 		if entry.outcome != "" {
@@ -1240,18 +1167,6 @@ func (l *Listener) complete(ctx context.Context, job dispatch.Job) {
 	}
 
 	if !ok {
-		// A job can also complete while it is still only PROMISED — GitHub cancels
-		// an assignment no runner picks up in time, and that cancellation arrives
-		// as a completion. The reserved escrow has to come back, or it is held for
-		// an assignment that will never arrive.
-		var p *promise
-
-		if p, ok = l.acquiring[job.RequestID]; ok {
-			lease = p.lease
-		}
-	}
-
-	if !ok {
 		// Not ours, or already released. Both are ordinary: GitHub can report a
 		// job completed that this listener never assigned, if a restart lost the
 		// in-memory map while the lease lives on in the ledger for the reaper.
@@ -1260,11 +1175,7 @@ func (l *Listener) complete(ctx context.Context, job dispatch.Job) {
 		// or reaped out from under this listener, whose entry would otherwise sit
 		// in the map being retried for the life of the process.
 		l.mu.Unlock()
-		if l.forgetCompletion(ctx, job) {
-			l.deleteCompletionCleanup(job)
-		} else {
-			l.parkRetirement(job)
-		}
+		l.settleCompletion(ctx, id, job)
 
 		return
 	}
@@ -1316,37 +1227,29 @@ func (l *Listener) complete(ctx context.Context, job dispatch.Job) {
 		// keep the obligation alive for a retry — and the retry runs in the
 		// process the error kills. So the obligation is recorded here, where it
 		// will be picked up, and the caller is told the completion was handled.
-		if l.cleanup == nil {
-			l.cleanup = make(map[int64]*pendingCleanup)
-		}
-
-		if entry, pending := l.cleanup[job.RequestID]; pending {
+		if entry := l.work(id); entry != nil {
 			entry.lease, entry.outcome, entry.releaseOnly = lease, outcome, true
 			entry.failed(time.Now(), l.retryFirst, l.retryMax)
 		} else {
-			l.cleanup[job.RequestID] = &pendingCleanup{
+			l.keepWork(id, &pendingCleanup{
 				job: job, lease: lease, outcome: outcome, releaseOnly: true,
-			}
+			})
 		}
 
 		l.log.Error("could not release the lease of a finished job; its capacity is held "+
 			"until this is retried",
 			"tier", l.tier, "request", job.RequestID, "lease", lease.ID, "error", err)
 
-		l.forgetBacking(job.RequestID)
+		l.forgetBacking(id, job.RequestID)
 		l.mu.Unlock()
 
 		return
 	}
 
 	// RELEASED, so the job is finally over and there is nothing to retry.
-	l.forgetBacking(job.RequestID)
+	l.forgetBacking(id, job.RequestID)
 	l.mu.Unlock()
-	if l.forgetCompletion(ctx, job) {
-		l.deleteCompletionCleanup(job)
-	} else {
-		l.parkRetirement(job)
-	}
+	l.settleCompletion(ctx, id, job)
 }
 
 // deregisterCompleted withdraws a runner's GitHub registration and stops counting its
@@ -1361,16 +1264,12 @@ func (l *Listener) deregisterCompleted(ctx context.Context, job dispatch.Job, le
 	var binding alloc.PoolRunner
 	var err error
 	if lease != nil && lease.ID != "" {
-		binding, err = l.alloc.PoolRunnerByLease(ctx, lease.ID)
+		binding, err = l.runnerOf(ctx, lease)
 	} else if job.RunnerName != "" {
 		binding, err = l.alloc.PoolRunnerByName(ctx, job.RunnerName)
 	}
 	if err != nil && !errors.Is(err, alloc.ErrLeaseNotFound) {
 		return false, fmt.Errorf("server: resolve runner registration before teardown: %w", err)
-	}
-	if errors.Is(err, alloc.ErrLeaseNotFound) && lease != nil && lease.ID != "" {
-		binding.RunnerName = provider.InstanceName(lease.ID)
-		err = nil
 	}
 	// Withdraw the registration by whatever identity is available: prefer the
 	// durable binding, fall back to the identity the completion itself carries
@@ -1441,12 +1340,20 @@ func (l *Listener) registryOf(target string) (RunnerRegistry, bool) {
 // ONE ALREADY PROVED GONE is asked by request, since the plane keeps no holder for it and would
 // answer that it cannot be asked.
 func (l *Listener) destroyRetired(ctx context.Context, job dispatch.Job, lease *alloc.Lease) error {
-	runner, ok := l.runner.(dispatch.BoundCompletionAwareRunner)
-	if !ok || lease == nil || lease.ID == "" || lease.Node == "" {
+	if lease == nil {
+		// ITS LEASE IS OVER, SO NO MACHINE IS LEFT TO END, and a destroy naming no lease goes to every
+		// node by the request: one that takes it late can have a new job with that request by then.
+		_, err := l.deregisterCompleted(ctx, job, nil)
+
+		return err
+	}
+
+	if _, ok := l.runner.(dispatch.BoundCompletionAwareRunner); !ok || lease.ID == "" ||
+		lease.Node == "" {
 		return l.destroyCompleted(ctx, job, lease, alloc.PhaseDone)
 	}
 
-	if !l.deregisteredWhenParked(job) {
+	if !l.deregisteredWhenParked(workID(leaseIDOf(lease))) {
 		if _, err := l.deregisterCompleted(ctx, job, lease); err != nil {
 			return err
 		}
@@ -1455,11 +1362,48 @@ func (l *Listener) destroyRetired(ctx context.Context, job dispatch.Job, lease *
 	// ASKED AFTER THE REMOVAL, which can take long enough for the completion of a job that ran on it
 	// to arrive (parkCompletion).
 	if l.isProvedGone(lease.ID) {
-		return l.runner.Destroy(ctx, job.RequestID)
+		// NOT WHERE THE REQUEST IS ANOTHER OPEN LEASE'S TOO, whose machine the plane would find by it.
+		others, err := l.othersOf(ctx, job.RequestID, lease)
+		if err != nil || len(others) > 0 {
+			return err
+		}
+
+		if err := l.runner.Destroy(ctx, job.RequestID); err != nil {
+			return err
+		}
+		// A JOB RAN THERE AFTER ALL, by a completion that came meanwhile: that ask named no node, so it
+		// proves nothing, and the completion's own names it.
+		if l.completionOwes(lease.ID) {
+			return errCompletionOwes
+		}
+
+		return nil
 	}
 
-	return runner.DestroyCompletedBound(ctx, job.RequestID, "", lease.ID, lease.Node, lease.Epoch,
-		alloc.PhaseDone, dispatch.CacheAuthority{})
+	// ITS COMPLETION CAME MEANWHILE, and destroys it with the result its caches are published by.
+	if l.completionOwes(lease.ID) {
+		return errCompletionOwes
+	}
+
+	// ONE THAT IS OVER is settled by the member's own lease id, whoever has its request.
+	if err := l.endCompute(ctx, job, lease, alloc.PhaseDone, dispatch.CacheAuthority{}); !errors.Is(err, errLeaseOver) {
+		return err
+	}
+
+	return nil
+}
+
+// errCompletionOwes means a retirement left its destroy to the completion of the job that ran there.
+var errCompletionOwes = errors.New("server: this runner's completion destroys it")
+
+// completionOwes says whether a parked completion with a result still owes a lease its destroy.
+func (l *Listener) completionOwes(leaseID string) bool {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+
+	entry := l.work(workID(leaseID))
+
+	return entry != nil && delivered(entry.job) && !entry.releaseOnly && !entry.retireOnly
 }
 
 func (l *Listener) destroyCompleted(
@@ -1468,11 +1412,12 @@ func (l *Listener) destroyCompleted(
 	lease *alloc.Lease,
 	outcome alloc.Phase,
 ) error {
-	if !l.deregisteredWhenParked(job) {
+	if !l.deregisteredWhenParked(workID(leaseIDOf(lease))) {
 		if _, err := l.deregisterCompleted(ctx, job, lease); err != nil {
 			return err
 		}
 	}
+
 	if outcome == "" {
 		outcome = alloc.PhaseDone
 	}
@@ -1480,14 +1425,6 @@ func (l *Listener) destroyCompleted(
 	if job.Result != "" && lease != nil {
 		authority = l.completionCacheAuthority(ctx, job, lease.ID)
 	}
-	if runner, ok := l.runner.(dispatch.BoundCompletionAwareRunner); ok && job.Result != "" &&
-		lease != nil && lease.ID != "" && lease.Node != "" {
-		return runner.DestroyCompletedBound(
-			ctx, job.RequestID, job.Result, lease.ID, lease.Node, lease.Epoch, outcome, authority)
-	}
-	if runner, ok := l.runner.(dispatch.CompletionAwareRunner); ok && job.Result != "" {
-		return runner.DestroyCompleted(ctx, job.RequestID, job.Result, authority)
-	}
 
-	return l.runner.Destroy(ctx, job.RequestID)
+	return l.endCompute(ctx, job, lease, outcome, authority)
 }

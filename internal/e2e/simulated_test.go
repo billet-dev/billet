@@ -503,7 +503,7 @@ func TestASimulatedJobIsChargedHeldAndSettledThroughTheOrdinaryPath(t *testing.T
 			defer release()
 
 			s.plane.queue(fakeactions.StatisticsJSON(0, 0),
-				fakeactions.JobJSON("JobCompleted", 5001, "push", simulatedTier))
+				finishedJSON(t, s.alloc, 5001, simulatedTier))
 
 			select {
 			case <-entered:

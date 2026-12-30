@@ -1,7 +1,9 @@
 package alloc
 
 import (
+	"database/sql"
 	"errors"
+	"strings"
 	"testing"
 
 	"github.com/billet-dev/billet/internal/config"
@@ -184,14 +186,14 @@ func TestSettledPoolIdentitySurvivesUntilSourceAcknowledgement(t *testing.T) {
 		22, 202, "actual-job", JobIdentity{}); err != nil {
 		t.Fatalf("StartPoolRunner: %v", err)
 	}
-	if err := a.SettlePoolRunner(t.Context(), "linux", 11); err != nil {
+	if err := a.SettlePoolRunner(t.Context(), lease.ID, false); err != nil {
 		t.Fatalf("SettlePoolRunner: %v", err)
 	}
 	member, err := a.PoolRunnerByName(t.Context(), name)
 	if err != nil || member.Status != PoolRunnerRetired || member.ActualRequestID != 22 {
 		t.Fatalf("settled tombstone = %+v, err %v", member, err)
 	}
-	if err := a.AcknowledgePoolRunner(t.Context(), "linux", 11); err != nil {
+	if err := a.AcknowledgePoolRunner(t.Context(), lease.ID); err != nil {
 		t.Fatalf("AcknowledgePoolRunner: %v", err)
 	}
 	if _, err := a.PoolRunnerByName(t.Context(), name); !errors.Is(err, ErrLeaseNotFound) {
@@ -231,7 +233,7 @@ func TestRetiringAnAlreadyRetiredPoolMemberMovesNothingBackwards(t *testing.T) {
 		t.Fatalf("StartPoolRunner: %v", err)
 	}
 
-	if err := a.SettlePoolRunner(t.Context(), "linux", 11); err != nil {
+	if err := a.SettlePoolRunner(t.Context(), lease.ID, false); err != nil {
 		t.Fatalf("SettlePoolRunner: %v", err)
 	}
 
@@ -281,7 +283,7 @@ func TestAnAcknowledgementBeforeSettlementRemovesTheIdentity(t *testing.T) {
 
 	// ACKNOWLEDGED WHILE STILL BUSY: the row must survive, because the compute has
 	// not settled and a later settlement still has to resolve to it.
-	if err := a.AcknowledgePoolRunner(t.Context(), "linux", 11); err != nil {
+	if err := a.AcknowledgePoolRunner(t.Context(), lease.ID); err != nil {
 		t.Fatalf("AcknowledgePoolRunner: %v", err)
 	}
 
@@ -295,7 +297,7 @@ func TestAnAcknowledgementBeforeSettlementRemovesTheIdentity(t *testing.T) {
 			"know GitHub will not redeliver")
 	}
 
-	if err := a.SettlePoolRunner(t.Context(), "linux", 11); err != nil {
+	if err := a.SettlePoolRunner(t.Context(), lease.ID, false); err != nil {
 		t.Fatalf("SettlePoolRunner: %v", err)
 	}
 
@@ -463,7 +465,7 @@ func TestAnIdleClaimLeavesABusyRunnerAlone(t *testing.T) {
 			case PoolRunnerRetiring:
 				err = a.RetirePoolRunner(t.Context(), lease.ID)
 			case PoolRunnerRetired:
-				err = a.SettlePoolRunner(t.Context(), "linux", 7)
+				err = a.SettlePoolRunner(t.Context(), lease.ID, false)
 			}
 			if err != nil {
 				t.Fatalf("make it %s: %v", status, err)
@@ -485,5 +487,42 @@ func TestAnIdleClaimLeavesABusyRunnerAlone(t *testing.T) {
 		[]config.Tier{tier("linux", 2, 4*config.GiB)})
 	if err := a.RetireIdlePoolRunner(t.Context(), "none"); !errors.Is(err, ErrLeaseNotFound) {
 		t.Errorf("a lease with no runner answers %v, want %v", err, ErrLeaseNotFound)
+	}
+}
+
+// A RUNNER GITHUB CANNOT TELL OF AGAIN LEAVES NO ROW once it is settled: nothing would ever remove it.
+func TestASettledRunnerGitHubAcknowledgedIsForgotten(t *testing.T) {
+	t.Parallel()
+
+	a := newAllocator(t, Limits{MaxVCPU: 2, MaxMemory: 4 * config.GiB},
+		[]config.Tier{tier("linux", 2, 4*config.GiB)})
+	lease := reserve(t, a, "linux")
+	if err := a.RegisterPoolRunner(t.Context(), PoolRunner{LeaseID: lease.ID, Tier: "linux",
+		LaunchRequestID: 11, RunnerID: 71, RunnerName: "runner"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := a.SettlePoolRunner(t.Context(), lease.ID, true); err != nil {
+		t.Fatal(err)
+	}
+	if row, err := a.PoolRunnerByLease(t.Context(), lease.ID); !errors.Is(err, ErrLeaseNotFound) {
+		t.Errorf("its row reads %+v, %v, want none", row, err)
+	}
+}
+
+// OPEN LEASES THAT COULD NOT BE READ ARE NOT NONE.
+func TestOpenLeasesUnreadAreAnError(t *testing.T) {
+	t.Parallel()
+
+	a := newAllocator(t, Limits{MaxVCPU: 2, MaxMemory: 4 * config.GiB},
+		[]config.Tier{tier("linux", 2, 4*config.GiB)})
+	if err := a.db.Tx(t.Context(), func(tx *sql.Tx) error {
+		_, err := tx.ExecContext(t.Context(), `ALTER TABLE leases RENAME TO leases_away`)
+
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if open, err := a.OpenLeasesOfRequest(t.Context(), 7); err == nil || !strings.Contains(err.Error(), "open leases") {
+		t.Errorf("answered %+v, %v, want the failed read", open, err)
 	}
 }

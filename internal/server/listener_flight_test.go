@@ -1231,10 +1231,11 @@ func TestWithNoRegistryACompletionIsNotParked(t *testing.T) {
 	l := NewListener(nil, "a-work", &fakeSession{}, WithBackgroundLaunches())
 	l.running[7] = &alloc.Lease{ID: "lease-7"}
 
-	if l.parkCompletion(t.Context(), dispatch.Job{RequestID: 7, Result: "succeeded"}) {
+	if l.parkCompletion(t.Context(), dispatch.Job{RequestID: 7, Result: "succeeded",
+		RunnerName: provider.InstanceName("lease-7")}) {
 		t.Fatal("a completion was parked with no registry to stop it being counted")
 	}
-	if _, parked := l.cleanup[7]; parked {
+	if parked := underNumber(l, 7) != nil; parked {
 		t.Fatal("it left a cleanup obligation behind")
 	}
 }
@@ -1275,13 +1276,12 @@ func TestDestroysRunTogetherUpToTheBound(t *testing.T) {
 			return out, done
 		}
 
-		a := newAllocator(t, alloc.Limits{MaxVCPU: tierVCPU, MaxMemory: 256 * config.GiB},
+		a := newAllocator(t, alloc.Limits{MaxVCPU: parked * tierVCPU, MaxMemory: 256 * config.GiB},
 			[]config.Tier{tier("a-work")}, alloc.WithLeaseTTL(24*time.Hour))
 		l := NewListener(a, "a-work", &fakeSession{}, WithRunner(runner), WithBackgroundLaunches())
-		l.cleanup = make(map[int64]*pendingCleanup, parked)
 
 		for id := int64(1); id <= parked; id++ {
-			l.cleanup[id] = &pendingCleanup{job: dispatch.Job{RequestID: id}}
+			owesDestroy(t, l, a, "a-work", id, time.Time{})
 		}
 
 		ctx, cancel := context.WithCancel(t.Context())
@@ -1329,15 +1329,25 @@ func TestDestroysRunTogetherUpToTheBound(t *testing.T) {
 func TestACompletedPromiseIsNotParked(t *testing.T) {
 	t.Parallel()
 
-	l := NewListener(newAllocator(t, alloc.Limits{MaxVCPU: tierVCPU, MaxMemory: 256 * config.GiB},
-		[]config.Tier{tier("a-work")}), "a-work", &fakeSession{}, WithBackgroundLaunches(),
-		WithRunnerRegistry(&fakeRunnerRegistry{}))
-	l.acquiring[7] = &promise{lease: &alloc.Lease{ID: "lease-7"}}
-
-	if l.parkCompletion(t.Context(), dispatch.Job{RequestID: 7, Result: "cancelled"}) {
-		t.Fatal("a completion was parked while the next pool pass could still take its lease")
+	tiers := []config.Tier{tier("a-work")}
+	a := newAllocator(t, alloc.Limits{MaxVCPU: tierVCPU, MaxMemory: 256 * config.GiB}, tiers)
+	l := NewListener(a, "a-work", &fakeSession{}, WithBackgroundLaunches(),
+		WithCompletionStore(openState(t)), WithRunnerRegistry(&fakeRunnerRegistry{}))
+	if err := l.refillEscrow(t.Context()); err != nil {
+		t.Fatal(err)
 	}
-	if _, parked := l.cleanup[7]; parked {
+	if err := l.acquire(t.Context(), []dispatch.Job{{RequestID: 7}}); err != nil || l.Acquiring() != 1 {
+		t.Fatalf("no promise was made for the job: %d, %v", l.Acquiring(), err)
+	}
+
+	if err := l.handle(t.Context(), &Message{MessageID: 1,
+		Completed: []dispatch.Job{{RequestID: 7, Result: "canceled"}}}); err != nil {
+		t.Fatal(err)
+	}
+	if l.Acquiring() != 0 {
+		t.Fatal("the lease promised to a cancelled job is still promised to it")
+	}
+	if parked := underNumber(l, 7) != nil; parked {
 		t.Fatal("it left a cleanup obligation behind")
 	}
 }
@@ -1355,7 +1365,8 @@ func TestAParkedCompletionKeepsItsLeaseWhenARenewalDropsIt(t *testing.T) {
 	lease := &alloc.Lease{ID: "lease-7"}
 	l.running[7] = lease
 
-	if !l.parkCompletion(t.Context(), dispatch.Job{RequestID: 7, Result: "succeeded"}) {
+	if !l.parkCompletion(t.Context(), dispatch.Job{RequestID: 7, Result: "succeeded",
+		RunnerName: provider.InstanceName(lease.ID)}) {
 		t.Fatal("a completion with a running lease was not parked")
 	}
 	if _, stillRenewed := l.running[7]; !stillRenewed {
@@ -1364,7 +1375,7 @@ func TestAParkedCompletionKeepsItsLeaseWhenARenewalDropsIt(t *testing.T) {
 
 	delete(l.running, 7)
 
-	if got, _, _ := l.completionRelease(7); got != lease {
+	if got, _, _ := l.completionRelease(workNumbered(l, 7), 7); got != lease {
 		t.Fatalf("after a renewal dropped it the completion releases %v, want its lease", got)
 	}
 }
@@ -1389,9 +1400,9 @@ func TestAParkedLeaseStillInRunningIsDecidedOnce(t *testing.T) {
 	l.completionStore = store
 	job := dispatch.Job{RequestID: 7, Result: "succeeded", CompletionID: 3}
 	l.running[7] = lease
-	l.cleanup = map[int64]*pendingCleanup{7: {job: job, lease: lease}}
+	keepAll(l, map[int64]*pendingCleanup{7: {job: job, lease: lease}})
 
-	l.releaseAll(t.Context(), map[int64]bool{7: true})
+	l.releaseAll(t.Context(), map[workID]bool{workNumbered(l, 7): true})
 
 	if store.puts != 0 {
 		t.Fatalf("%d completions written after `running` had already decided this lease, want none", store.puts)
@@ -1413,13 +1424,13 @@ func (c *countingCompletions) PutPendingCompletion(_ context.Context, _ state.Pe
 	return state.PendingCompletionActionable, nil
 }
 
-func (c *countingCompletions) RetirePendingCompletion(context.Context, string, int64, int64) error {
+func (c *countingCompletions) RetirePendingCompletion(context.Context, string, int64, string) (bool, error) {
 	c.retired++
 
-	return nil
+	return false, nil
 }
 
-func (c *countingCompletions) AcknowledgePendingCompletion(context.Context, string, int64, int64) error {
+func (c *countingCompletions) AcknowledgePendingCompletion(context.Context, string, int64, string) error {
 	return nil
 }
 
@@ -1464,7 +1475,7 @@ func TestAFailedDeregistrationMarkIsAskedAgain(t *testing.T) {
 	l := NewListener(a, tiers[0].Label, &fakeSession{}, WithBackgroundLaunches(), WithRunnerRegistry(registry))
 	l.running[7] = lease
 
-	job := dispatch.Job{RequestID: 7, Result: "succeeded"}
+	job := dispatch.Job{RequestID: 7, Result: "succeeded", RunnerName: provider.InstanceName(lease.ID)}
 
 	if !l.parkCompletion(ctx, job) {
 		t.Fatal("a completion with a running lease was not parked")
@@ -1472,7 +1483,7 @@ func TestAFailedDeregistrationMarkIsAskedAgain(t *testing.T) {
 	if len(registry.names) != 1 {
 		t.Fatalf("removed %v before parking, want the one removal", registry.names)
 	}
-	if l.deregisteredWhenParked(job) {
+	if l.deregisteredWhenParked(workID(lease.ID)) {
 		t.Fatal("a mark the ledger refused was recorded as done, so nothing would write it again")
 	}
 }
@@ -1489,15 +1500,15 @@ func TestAnAttemptThatLeftItsObligationDueBacksOff(t *testing.T) {
 		WithCleanupRetryPacing(time.Minute, time.Hour))
 
 	entry := &pendingCleanup{job: dispatch.Job{RequestID: 7}, retireOnly: true}
-	l.cleanup = map[int64]*pendingCleanup{7: entry}
-	l.attempting[7] = true
+	keepAll(l, map[int64]*pendingCleanup{7: entry})
+	l.attempting[workNumbered(l, 7)] = true
 
-	l.endAttempt(7, time.Time{})
+	l.endAttempt(workNumbered(l, 7), time.Time{})
 
 	if entry.due(time.Now()) {
 		t.Fatal("an obligation an attempt left due can be retried at once")
 	}
-	if l.attempting[7] {
+	if l.attempting[workNumbered(l, 7)] {
 		t.Fatal("the attempt kept its place")
 	}
 }
@@ -1515,15 +1526,15 @@ func TestAnAttemptLeavesARequestAForceClaimed(t *testing.T) {
 	}}
 
 	l := NewListener(nil, "a-work", &fakeSession{}, WithRunner(runner), WithBackgroundLaunches())
-	l.cleanup = map[int64]*pendingCleanup{7: {job: dispatch.Job{RequestID: 7}}}
-	l.destroying[7] = true
+	keepAll(l, map[int64]*pendingCleanup{7: {job: dispatch.Job{RequestID: 7}}})
+	l.destroying[workNumbered(l, 7)] = true
 
-	l.attempt(t.Context(), dispatch.Job{RequestID: 7})
+	l.attempt(t.Context(), workNumbered(l, 7))
 
 	if destroys != 0 {
 		t.Fatalf("destroyed %d times a request a force had claimed", destroys)
 	}
-	if !l.destroying[7] {
+	if !l.destroying[workNumbered(l, 7)] {
 		t.Fatal("the attempt cleared the force's claim")
 	}
 }

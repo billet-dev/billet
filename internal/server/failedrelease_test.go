@@ -28,14 +28,14 @@ func TestAFailedLaunchsReleaseLeavesAnotherLeasesRunnerAlone(t *testing.T) {
 			want:  alloc.PoolRunnerBusy,
 		},
 		"released by a stop": {
-			again: func(t *testing.T, l *Listener) { t.Helper(); l.releaseAll(t.Context(), map[int64]bool{}) },
+			again: func(t *testing.T, l *Listener) { t.Helper(); l.releaseAll(t.Context(), map[workID]bool{}) },
 			want:  alloc.PoolRunnerBusy,
 		},
-		// THE COMPLETION IS THAT RUNNER'S, whichever lease its request names now.
+		// A COMPLETION SETTLES THE RUNNER OF THE LEASE IT ENDED, never the other's its request names.
 		"once the job completed": {
 			again:     func(t *testing.T, l *Listener) { t.Helper(); l.retryCleanup(t.Context()) },
 			completed: true,
-			want:      alloc.PoolRunnerRetired,
+			want:      alloc.PoolRunnerBusy,
 		},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -61,7 +61,7 @@ func TestAFailedLaunchsReleaseLeavesAnotherLeasesRunnerAlone(t *testing.T) {
 
 			if tc.completed {
 				l.mu.Lock()
-				l.cleanup[request].job.Result = "Succeeded"
+				underNumber(l, request).job.Result = "Succeeded"
 				l.mu.Unlock()
 			}
 
@@ -113,7 +113,7 @@ func failRelease(t *testing.T, l *Listener, lease *alloc.Lease, requestID int64)
 	l.mu.Lock()
 	defer l.mu.Unlock()
 
-	entry := l.cleanup[requestID]
+	entry := underNumber(l, requestID)
 	if entry == nil || !entry.releaseOnly || entry.lease == nil || entry.lease.ID != lease.ID {
 		t.Fatalf("the failed launch owes %+v, want its own lease's release", entry)
 	}

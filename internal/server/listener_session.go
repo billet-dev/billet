@@ -620,16 +620,17 @@ func (l *Listener) acknowledgeCompletions(ctx context.Context, msg *Message) {
 	}
 	for i := range msg.Completed {
 		job := &msg.Completed[i]
+		lease := namedLease(*job)
 		if l.completionStore != nil {
 			if err := l.completionStore.AcknowledgePendingCompletion(
-				persistCtx, l.tier, job.RequestID, msg.MessageID,
+				persistCtx, l.tier, job.RequestID, lease,
 			); err != nil {
 				l.log.Error("a completion acknowledgement could not be made durable; recovery remains conservatively blocked",
 					"tier", l.tier, "request", job.RequestID, "message", msg.MessageID, "error", err)
 			}
 		}
 		if l.alloc != nil {
-			if err := l.alloc.AcknowledgePoolRunner(persistCtx, l.tier, job.RequestID); err != nil {
+			if err := l.alloc.AcknowledgePoolRunner(persistCtx, lease); err != nil {
 				l.log.Error("a pool runner acknowledgement could not be made durable; its retired identity remains conservatively reserved",
 					"tier", l.tier, "request", job.RequestID, "message", msg.MessageID, "error", err)
 			}

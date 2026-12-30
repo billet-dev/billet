@@ -213,6 +213,28 @@ func (f *offlineFixture) status(t *testing.T) string {
 	return member.Status
 }
 
+// GITHUB'S WORD ON ONE RUNNER NEEDS NO COUNT: an offline member is retired while the surplus waits for a
+// fresh one.
+func TestAnOfflineMemberIsRetiredOnAStaleCount(t *testing.T) {
+	t.Parallel()
+
+	reg := &inspectingRegistry{}
+	f := newOfflineFixtureOf(t, reg, 1)
+	f.desired, f.l.observedStale = 0, true
+	offline := RunnerState{Present: true}
+	reg.byName = map[string][]RunnerState{f.name: {offline, offline}}
+
+	f.reconcileAt(t, 0)
+	f.reconcileAt(t, offlineIdleAfter)
+	if got := f.status(t); got != alloc.PoolRunnerIdle {
+		t.Fatalf("after one answer the member is %s, want it idle", got)
+	}
+	f.reconcileAt(t, offlineIdleAfter+offlineGrace)
+	if got := f.status(t); got == alloc.PoolRunnerIdle {
+		t.Error("the member is still idle after GitHub said twice that it is offline")
+	}
+}
+
 func TestAMemberGitHubReportsOfflineTwiceIsWithdrawnThenRetired(t *testing.T) {
 	offline := RunnerState{Present: true}
 	online := RunnerState{Present: true, Online: true}

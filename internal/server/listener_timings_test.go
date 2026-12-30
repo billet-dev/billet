@@ -11,7 +11,6 @@ import (
 
 	"github.com/billet-dev/billet/internal/alloc"
 	"github.com/billet-dev/billet/internal/config"
-	"github.com/billet-dev/billet/internal/dispatch"
 )
 
 // recordedTimings is what a listener told its observer.
@@ -25,7 +24,8 @@ type recordedTimings struct {
 	// kept, outOfTurn and cancelled count the kept-assignment events.
 	kept, outOfTurn, cancelled int
 	// silent counts the ledger's silences.
-	silent int
+	silent  int
+	unnamed int
 	// steps is each step between polls, by name, in order.
 	steps []recordedStep
 }
@@ -61,6 +61,13 @@ func (r *recordedTimings) KeptCancelled(string) {
 	defer r.mu.Unlock()
 
 	r.cancelled++
+}
+
+func (r *recordedTimings) UnnamedCompletion(string) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+
+	r.unnamed++
 }
 
 func (r *recordedTimings) LedgerSilent(string) {
@@ -106,7 +113,7 @@ func TestATeardownIsReportedOnceItSettles(t *testing.T) {
 	t.Parallel()
 
 	synctest.Test(t, func(t *testing.T) {
-		a := newAllocator(t, alloc.Limits{MaxVCPU: tierVCPU, MaxMemory: 256 * config.GiB},
+		a := newAllocator(t, alloc.Limits{MaxVCPU: 2 * tierVCPU, MaxMemory: 256 * config.GiB},
 			[]config.Tier{tier("a-work")})
 
 		var (
@@ -139,10 +146,9 @@ func TestATeardownIsReportedOnceItSettles(t *testing.T) {
 
 		l := NewListener(a, "a-work", &fakeSession{}, WithRunner(runner), WithBackgroundLaunches(),
 			WithTimings(timings), WithCleanupRetryPacing(time.Minute, time.Hour))
-		l.cleanup = map[int64]*pendingCleanup{
-			7: {job: dispatch.Job{RequestID: 7}, parkedAt: time.Now()},
-			8: {job: dispatch.Job{RequestID: 8}},
-		}
+		owesDestroy(t, l, a, "a-work", 7, time.Time{})
+		owesDestroy(t, l, a, "a-work", 8, time.Time{})
+		underNumber(l, 7).parkedAt = time.Now()
 
 		ctx, cancel := context.WithCancel(t.Context())
 		finished := make(chan struct{})

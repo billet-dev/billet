@@ -456,6 +456,6 @@ func crash(l *Listener) {
 	l.held = nil
 	l.running = map[int64]*alloc.Lease{}
 	l.acquiring = map[int64]*promise{}
-	l.cleanup = map[int64]*pendingCleanup{}
+	keepAll(l, map[int64]*pendingCleanup{})
 	l.mu.Unlock()
 }

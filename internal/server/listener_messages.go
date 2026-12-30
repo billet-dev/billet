@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"strings"
 
 	"github.com/billet-dev/billet/internal/alloc"
 	"github.com/billet-dev/billet/internal/dispatch"
@@ -126,29 +127,19 @@ func (l *Listener) handle(ctx context.Context, msg *Message) error {
 		if containsActual(resolved.held, entry.actual) {
 			continue
 		}
-		if entry.detached {
-			// Still finished, so a redelivered offer for it is not acquired.
-			finished = append(finished, entry.actual)
-			if entry.unbound {
-				l.log.Info("a job was cancelled before any runner took it; withdrawing the runner "+
-					"launched for it, which GitHub refuses if it took another job",
-					"tier", l.tier, "request", entry.cleanup.RequestID, "job", entry.job.JobID,
-					"result", entry.job.Result)
-				if entry.launched != nil {
-					cancelled = append(cancelled, *entry.launched)
-				}
-				continue
+		finished = append(finished, entry.actual)
+		if namedLease(entry.cleanup) == "" {
+			l.endsNothing(entry)
+			if entry.launched != nil {
+				cancelled = append(cancelled, *entry.launched)
 			}
-			l.log.Info("a job completed before any runner took it; the runner launched for it is running another job and is left to finish it",
-				"tier", l.tier, "request", entry.cleanup.RequestID, "job", entry.job.JobID,
-				"result", entry.job.Result)
+
 			continue
 		}
 		if entry.settledElsewhere {
 			l.log.Info("GitHub told again of a job whose runner another tier held on this tier's scale set; its "+
 				"tier has settled it, and the message is only acknowledged", "tier", l.tier,
 				"runner", entry.job.RunnerName, "job", entry.job.JobID, "result", entry.job.Result)
-			finished = append(finished, entry.actual)
 
 			continue
 		}
@@ -158,16 +149,16 @@ func (l *Listener) handle(ctx context.Context, msg *Message) error {
 			if err := l.handOverCompletion(ctx, job, *entry.foreign); err != nil {
 				return err
 			}
-			finished = append(finished, entry.actual)
 
 			continue
 		}
-		if entry.binding != nil {
+		// NOT ONE WHOSE REQUEST ANOTHER LEASE IS HELD FOR, which `running` goes on naming. This one
+		// is kept as its own lease's work alone.
+		if entry.binding != nil && !l.besideAnother(entry.cleanup) {
 			if err := l.restorePoolLease(ctx, *entry.binding); err != nil {
 				return err
 			}
 		}
-		finished = append(finished, entry.actual)
 		completed = append(completed, entry.cleanup)
 	}
 
@@ -204,8 +195,9 @@ func (l *Listener) handle(ctx context.Context, msg *Message) error {
 
 	for i := range completed {
 		job := completed[i]
+		// THE REQUEST IS THE ONE THE RUNNER WAS LAUNCHED FOR, and GitHub can have given it another job.
 		l.log.Info("received a completed job", "tier", l.tier, "request", job.RequestID,
-			"runner", job.RunnerName, "result", job.Result)
+			"runner", job.RunnerName, "job", job.JobID, "result", job.Result)
 
 		disposition, err := l.recordCompletion(ctx, job)
 		if err != nil {
@@ -321,7 +313,7 @@ func (l *Listener) handle(ctx context.Context, msg *Message) error {
 			continue
 		}
 		if assignmentDeficit == 0 {
-			l.releasePromise(job.RequestID)
+			l.releasePromise(job.RequestID, entry.actual)
 			continue
 		}
 
@@ -380,6 +372,38 @@ func (l *Listener) handle(ctx context.Context, msg *Message) error {
 	l.lastMessageID = msg.MessageID
 
 	return nil
+}
+
+// endsNothing deals with a completion that names no runner of billet's.
+//
+// IT SAYS SOMETHING OF A JOB AND NOTHING OF A MACHINE, so nothing is destroyed, recorded or kept for
+// it, and no lease is looked up by its request: the runner launched for a job cancelled before any
+// runner took it takes another job, and that job's own completion, later, ends its machine. All
+// 101,158 of 261,012 completions that named no runner were such cancellations (one deployment's
+// whole journal, 2026-11-01 to 2026-12-28); any other result is said loudly, since the job ran
+// somewhere and nothing here will end it.
+func (l *Listener) endsNothing(entry *resolvedJob) {
+	// A LEASE ONLY PROMISED TO THE JOB has no machine, and is the next job's.
+	l.releasePromise(entry.cleanup.RequestID, entry.actual)
+
+	said := []any{"tier", l.tier, "request", entry.cleanup.RequestID, "job", entry.job.JobID,
+		"result", entry.job.Result}
+
+	switch {
+	case entry.job.RunnerName != "":
+		l.log.Warn("a completion names a runner that is not one of billet's; nothing is ended for it",
+			append(said, "foreign_runner", entry.job.RunnerName)...)
+	case !strings.EqualFold(entry.job.Result, resultCanceled):
+		l.timings.unnamedCompletion(l.tier)
+		l.log.Warn("a job ended without being cancelled and GitHub named no runner for it; if it ran on one "+
+			"of billet's, its lease stays charged until its host says its machine is gone or an operator "+
+			"releases it", append(said, "runner_id", entry.job.RunnerID, "to_release", releaseAdvice)...)
+	case entry.launched != nil:
+		l.log.Info("a job was cancelled before any runner took it; withdrawing the runner "+
+			"launched for it, which GitHub refuses if it took another job", said...)
+	default:
+		l.log.Info("a job was cancelled before any runner took it; no machine is ended for it", said...)
+	}
 }
 
 // quarantineStarted confines a contradictory identity to the one pool member.

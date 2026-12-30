@@ -38,7 +38,7 @@ func (l *Listener) reconcilePool(ctx context.Context, desired int) error {
 
 	for i := range runners {
 		if runners[i].Status == alloc.PoolRunnerRetiring && !l.launchInFlight(runners[i].LeaseID) &&
-			!l.cleanupOwns(runners[i].LaunchRequestID) {
+			!l.cleanupOwns(runners[i].LeaseID) {
 			l.retirePoolMember(ctx, runners[i])
 		}
 	}
@@ -265,6 +265,7 @@ func (l *Listener) reconcilePool(ctx context.Context, desired int) error {
 	}
 
 	if surplus <= 0 {
+		l.staleSurplusSince = time.Time{}
 		claims := l.offline.claims
 		l.retireOfflineMembers(ctx, runners)
 
@@ -290,6 +291,11 @@ func (l *Listener) reconcilePool(ctx context.Context, desired int) error {
 
 		return nil
 	}
+	if l.keepsStaleSurplus(surplus) {
+		l.retireOfflineMembers(ctx, runners)
+
+		return nil
+	}
 	attempted := false
 
 	for i := range runners {
@@ -297,7 +303,7 @@ func (l *Listener) reconcilePool(ctx context.Context, desired int) error {
 			break
 		}
 		if runners[i].Status != alloc.PoolRunnerIdle || l.launchInFlight(runners[i].LeaseID) ||
-			l.cleanupOwns(runners[i].LaunchRequestID) || runners[i].LeaseID == keep {
+			l.cleanupOwns(runners[i].LeaseID) || runners[i].LeaseID == keep {
 			continue
 		}
 		// ATTEMPTED IS ENOUGH: a claim whose answer was lost may have been made.
@@ -753,7 +759,7 @@ func (l *Listener) retireMember(ctx context.Context, member alloc.PoolRunner, ou
 	}
 
 	// ITS COMPLETION ENDS IT (settleInCustody), and a second destroy names no lease a node holds.
-	if l.heldInCustody(member.LaunchRequestID, member.LeaseID) {
+	if l.heldInCustody(member.LeaseID) {
 		return
 	}
 
@@ -802,6 +808,9 @@ func (l *Listener) retireMember(ctx context.Context, member alloc.PoolRunner, ou
 	job := dispatch.Job{RequestID: member.LaunchRequestID, RunnerID: member.RunnerID,
 		RunnerName: member.RunnerName}
 	if err := l.destroyRetired(ctx, job, lease); err != nil {
+		if errors.Is(err, errCompletionOwes) {
+			return
+		}
 		// ITS NODE CANNOT BE ASKED YET, so nothing says the machine is gone. It is retried from its
 		// row, and renewed no more: one whose node never returns is quarantined, still charged, as a
 		// completion's is (parkUnreachable).
@@ -1103,7 +1112,7 @@ func (l *Listener) restorePoolLease(ctx context.Context, binding alloc.PoolRunne
 
 	// A REDELIVERED COMPLETION DOES NOT TAKE BACK A LEASE ITS NODE HOLDS: `running` is what this
 	// listener renews, and the node renews that one (parkInCustody).
-	if entry := l.cleanup[binding.LaunchRequestID]; entry != nil && entry.inCustody &&
+	if entry := l.work(workID(lease.ID)); entry != nil && entry.inCustody &&
 		entry.lease != nil && entry.lease.ID == lease.ID {
 		return nil
 	}

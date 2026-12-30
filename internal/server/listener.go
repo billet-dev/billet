@@ -53,8 +53,8 @@ var ErrRunnerBusy = errors.New("server: GitHub refused to remove a runner that i
 // completionStore is the durable half of result-dependent teardown.
 type completionStore interface {
 	PutPendingCompletion(ctx context.Context, completion state.PendingCompletion) (state.PendingCompletionDisposition, error)
-	RetirePendingCompletion(ctx context.Context, tier string, requestID, messageID int64) error
-	AcknowledgePendingCompletion(ctx context.Context, tier string, requestID, messageID int64) error
+	RetirePendingCompletion(ctx context.Context, tier string, requestID int64, leaseID string) (bool, error)
+	AcknowledgePendingCompletion(ctx context.Context, tier string, requestID int64, leaseID string) error
 	PendingCompletions(ctx context.Context, tier string) ([]state.PendingCompletion, error)
 }
 
@@ -297,7 +297,7 @@ type Listener struct {
 	//
 	// Entries carry their own next-attempt time: retries are sequential and one Destroy
 	// can wait the full node command timeout.
-	cleanup map[int64]*pendingCleanup
+	cleanup map[workID]*pendingCleanup
 	// Escrow PROMISED to a request claimed from GitHub but not yet given, keyed by that
 	// request id.
 	//
@@ -352,6 +352,10 @@ type Listener struct {
 	// the poll goroutine.
 	observedAt    time.Time
 	observedStale bool
+	// staleSurplusSince is since when runners past a stale count are kept, and staleSurplusSaid
+	// that the log has named them (keepsStaleSurplus). Touched only by the poll goroutine.
+	staleSurplusSince time.Time
+	staleSurplusSaid  bool
 	// refused is why the last purchase this tier asked for bought nothing, and
 	// refusedLogged the reason last logged for it. Guarded by mu; reported and
 	// logged, never scheduled on.
@@ -382,12 +386,14 @@ type Listener struct {
 	retryFirst time.Duration
 	retryMax   time.Duration
 
-	// Requests a cleanup retry is inside a Destroy for right now. The shutdown
+	// Work a cleanup retry is inside a Destroy for right now. The shutdown
 	// pass skips them rather than spending its budget on work already happening.
-	destroying map[int64]bool
+	destroying map[workID]bool
+	// commands are the destroys out to a node right now (sendCommand).
+	commands map[commandID]bool
 	// attempting is each cleanup attempt out beside the cleanup loop, attemptsWaiting
 	// that one due found no room among them, and attempts joins them all.
-	attempting      map[int64]bool
+	attempting      map[workID]bool
 	attemptsWaiting bool
 	attempts        sync.WaitGroup
 
@@ -439,13 +445,13 @@ type Listener struct {
 	kept keptBook
 	// handoffs carries a completion of a runner another tier holds on this tier's set to that
 	// tier (#2376); handed is what this listener handed over, by message, to acknowledge, under mu;
-	// adopt the launch requests handed to it, which its cleanup loop takes up.
+	// adopt the leases whose completions were handed to it, which its cleanup loop takes up.
 	handoffs *handoffs
 	handed   map[int64][]handedCompletion
 	// adopt is under adoptMu, never mu, so a listener handing a completion over waits on nothing
 	// of this one's.
 	adoptMu sync.Mutex
-	adopt   map[int64]bool
+	adopt   map[string]bool
 	// reinstated is when this listener last reinstated each member busy with its
 	// job unknown, for recheckReinstated, under mu.
 	reinstated map[string]time.Time
@@ -568,11 +574,11 @@ func NewListener(a *alloc.Allocator, tier string, session Session, opts ...Optio
 		running:       make(map[int64]*alloc.Lease),
 		adopted:       make(map[string]bool),
 		handed:        make(map[int64][]handedCompletion),
-		adopt:         make(map[int64]bool),
+		adopt:         make(map[string]bool),
 		acquiring:     make(map[int64]*promise),
-		cleanup:       make(map[int64]*pendingCleanup),
-		destroying:    make(map[int64]bool),
-		attempting:    make(map[int64]bool),
+		cleanup:       make(map[workID]*pendingCleanup),
+		destroying:    make(map[workID]bool),
+		attempting:    make(map[workID]bool),
 		configErrs:    make(map[string]error),
 		confirmed:     make(map[string]time.Time),
 		heldOrder:     make(map[string]uint64),

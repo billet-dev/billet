@@ -365,35 +365,6 @@ func (q *Queries) ReadPoolRunnerByName(ctx context.Context, runnerName string) (
 	return i, err
 }
 
-const readPoolRunnerSettlementByRequest = `-- name: ReadPoolRunnerSettlementByRequest :one
-SELECT lease_id, status, source_acknowledged FROM pool_runners
- WHERE tier = $1 AND launch_request_id = $2
-`
-
-type ReadPoolRunnerSettlementByRequestParams struct {
-	Tier            string
-	LaunchRequestID int64
-}
-
-type ReadPoolRunnerSettlementByRequestRow struct {
-	LeaseID            string
-	Status             string
-	SourceAcknowledged int64
-}
-
-// What settling one launch request needs to know.
-//
-// ONE STATEMENT FOR BOTH SETTLEMENT PATHS. A completion settles the physical
-// runner and an acknowledgement records that GitHub cannot redeliver; each reads
-// two of these three columns, and splitting them into two queries would be two
-// statements that must agree about how a request identifies a member.
-func (q *Queries) ReadPoolRunnerSettlementByRequest(ctx context.Context, arg ReadPoolRunnerSettlementByRequestParams) (ReadPoolRunnerSettlementByRequestRow, error) {
-	row := q.db.QueryRowContext(ctx, readPoolRunnerSettlementByRequest, arg.Tier, arg.LaunchRequestID)
-	var i ReadPoolRunnerSettlementByRequestRow
-	err := row.Scan(&i.LeaseID, &i.Status, &i.SourceAcknowledged)
-	return i, err
-}
-
 const startPoolRunner = `-- name: StartPoolRunner :exec
 UPDATE pool_runners
    SET runner_id = $1, status = 'busy', actual_request_id = $2,

@@ -53,16 +53,6 @@ SELECT lease_id, tier, launch_request_id, runner_id, runner_name, status,
        job_owner, job_repository, job_workflow_ref, job_event, github_target
   FROM pool_runners WHERE tier = @tier ORDER BY updated_at, lease_id;
 
--- name: ReadPoolRunnerSettlementByRequest :one
--- What settling one launch request needs to know.
---
--- ONE STATEMENT FOR BOTH SETTLEMENT PATHS. A completion settles the physical
--- runner and an acknowledgement records that GitHub cannot redeliver; each reads
--- two of these three columns, and splitting them into two queries would be two
--- statements that must agree about how a request identifies a member.
-SELECT lease_id, status, source_acknowledged FROM pool_runners
- WHERE tier = @tier AND launch_request_id = @launch_request_id;
-
 -- name: BindPoolRunnerJob :exec
 -- Fill in the job a recovered busy member turned out to be running.
 --

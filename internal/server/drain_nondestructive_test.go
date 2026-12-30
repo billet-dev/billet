@@ -9,7 +9,6 @@ import (
 
 	"github.com/billet-dev/billet/internal/alloc"
 	"github.com/billet-dev/billet/internal/config"
-	"github.com/billet-dev/billet/internal/dispatch"
 )
 
 // A SHUTDOWN LEAVES A RUNNING JOB ALONE, AND KEEPS ITS CAPACITY CHARGED.
@@ -119,11 +118,7 @@ func TestAShutdownStillDestroysWhatACompletionAskedFor(t *testing.T) {
 
 	holdRunning(t, l, a, tiers[0].Label, 7)
 
-	l.mu.Lock()
-	l.cleanup = map[int64]*pendingCleanup{
-		9: {job: dispatch.Job{RequestID: 9}, at: time.Now().Add(time.Hour)},
-	}
-	l.mu.Unlock()
+	owesDestroy(t, l, a, tiers[0].Label, 9, time.Now().Add(time.Hour))
 
 	ctx, cancel := context.WithCancel(t.Context())
 	deadline, cancelDeadline := context.WithTimeout(t.Context(), 30*time.Second)
@@ -315,7 +310,7 @@ func TestDestroyAllTakesRunningWorkOnlyWhenAsked(t *testing.T) {
 					t.Errorf("destroyAll(includeRunning=true) destroyed %v, want [7]", got)
 				}
 
-				if !done[7] {
+				if !anyGone(done) {
 					t.Error("destroyAll did not report request 7 confirmed gone, so its " +
 						"capacity is never released")
 				}
@@ -328,7 +323,7 @@ func TestDestroyAllTakesRunningWorkOnlyWhenAsked(t *testing.T) {
 					"leave running work alone", got)
 			}
 
-			if done[7] {
+			if anyGone(done) {
 				t.Error("destroyAll reported a request it never destroyed as confirmed " +
 					"gone, which releases capacity a container is still using")
 			}

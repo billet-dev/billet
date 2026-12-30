@@ -112,7 +112,7 @@ func TestAHeartbeatPassRenewsItsLeasesInOneCommit(t *testing.T) {
 		t.Fatal("a lease the ledger fenced is still counted as running")
 	}
 
-	if _, owed := l.cleanup[41]; owed {
+	if owed := underNumber(l, 41) != nil; owed {
 		t.Fatal("a running lease that was lost left a destroy behind for a job nobody said was over")
 	}
 }

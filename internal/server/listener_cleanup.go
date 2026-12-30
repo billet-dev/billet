@@ -164,11 +164,11 @@ func (l *Listener) retryCleanup(ctx context.Context) {
 	// ONLY THE ONES THAT ARE DUE: retries are sequential and a single Destroy can
 	// wait the full node command timeout, so entries whose node has been refusing for
 	// an hour would push the one that just recovered behind them.
-	pending := make([]dispatch.Job, 0, len(l.cleanup))
+	pending := make([]workID, 0, len(l.cleanup))
 
-	for id, entry := range l.cleanup {
-		if entry.due(now) && !l.attempting[id] {
-			pending = append(pending, entry.job)
+	for id, entry := range l.allWork() {
+		if entry.due(now) && !l.attemptOut(id) {
+			pending = append(pending, id)
 		}
 	}
 
@@ -192,10 +192,8 @@ func (l *Listener) retryCleanup(ctx context.Context) {
 // startAttempts runs each due attempt beside the cleanup loop, up to cleanupConcurrency,
 // so a destroy waiting on a node holds up neither the others nor a completion parked
 // after it. What finds no room is taken up when an attempt ends.
-func (l *Listener) startAttempts(ctx context.Context, pending []dispatch.Job) {
-	for i := range pending {
-		job := pending[i]
-
+func (l *Listener) startAttempts(ctx context.Context, pending []workID) {
+	for _, id := range pending {
 		l.mu.Lock()
 		if len(l.attempting) >= cleanupConcurrency {
 			l.attemptsWaiting = true
@@ -203,18 +201,18 @@ func (l *Listener) startAttempts(ctx context.Context, pending []dispatch.Job) {
 
 			return
 		}
-		l.attempting[job.RequestID] = true
+		l.beginAttempt(id)
 
 		var parkedAt time.Time
-		if entry := l.cleanup[job.RequestID]; entry != nil {
+		if entry := l.work(id); entry != nil {
 			parkedAt = entry.parkedAt
 		}
 		l.mu.Unlock()
 
 		l.attempts.Go(func() {
-			defer l.endAttempt(job.RequestID, parkedAt)
+			defer l.endAttempt(id, parkedAt)
 
-			l.attempt(ctx, job)
+			l.attempt(ctx, id)
 		})
 	}
 }
@@ -229,12 +227,12 @@ func (l *Listener) startAttempts(ctx context.Context, pending []dispatch.Job) {
 // own backoff, and a tombstone or a retirement that could not be written sets none, so
 // with every place taken each end would wake the next attempt at the same failure, at
 // the speed the ledger refuses it.
-func (l *Listener) endAttempt(requestID int64, parkedAt time.Time) {
+func (l *Listener) endAttempt(id workID, parkedAt time.Time) {
 	l.mu.Lock()
-	delete(l.attempting, requestID)
+	l.dropAttempt(id)
 
-	entry, pending := l.cleanup[requestID]
-	if pending && entry.due(time.Now()) {
+	entry := l.work(id)
+	if entry != nil && entry.due(time.Now()) {
 		entry.failed(time.Now(), l.retryFirst, l.retryMax)
 	}
 
@@ -242,7 +240,7 @@ func (l *Listener) endAttempt(requestID int64, parkedAt time.Time) {
 	l.attemptsWaiting = false
 	l.mu.Unlock()
 
-	if !pending && !parkedAt.IsZero() {
+	if entry == nil && !parkedAt.IsZero() {
 		l.timings.teardownTook(l.tier, time.Since(parkedAt))
 	}
 
@@ -267,7 +265,7 @@ func (l *Listener) wakeCleanup() {
 // mark makes the shutdown skip a request, so an entry that outlives its attempt
 // hides that request from teardown permanently — a container nobody destroys and
 // nobody mentions. A panic under complete would do it.
-func (l *Listener) attempt(ctx context.Context, job dispatch.Job) {
+func (l *Listener) attempt(ctx context.Context, id workID) {
 	l.mu.Lock()
 
 	// CLAIMED UNDER THE SAME LOCK THAT SEALS, which is what makes the shutdown's
@@ -282,16 +280,16 @@ func (l *Listener) attempt(ctx context.Context, job dispatch.Job) {
 		return
 	}
 
-	entry, pending := l.cleanup[job.RequestID]
-	if !pending {
+	entry := l.work(id)
+	if entry == nil {
 		l.mu.Unlock()
 
 		return
 	}
 
-	// A FORCE ON A LIVE LISTENER CLAIMS WHAT IT DESTROYS, and two destroys of one request
+	// A FORCE ON A LIVE LISTENER CLAIMS WHAT IT DESTROYS, and two destroys of one lease
 	// would race for the node's command slot, and either's end would clear the other's mark.
-	if l.destroying[job.RequestID] {
+	if l.destroyUnderWay(id) {
 		l.mu.Unlock()
 
 		return
@@ -300,64 +298,55 @@ func (l *Listener) attempt(ctx context.Context, job dispatch.Job) {
 	if entry.retireOnly {
 		retireJob := entry.job
 		l.mu.Unlock()
-		l.retireParked(ctx, entry, retireJob)
+		l.retireParked(ctx, id, entry, retireJob)
 
 		return
 	}
 
 	if entry.releaseOnly {
 		l.mu.Unlock()
-		if handled, settled := l.releaseParked(ctx, job.RequestID); handled && settled {
-			l.settledRelease(ctx, entry)
+		if handled, settled := l.releaseParked(ctx, id); handled && settled {
+			l.settledRelease(ctx, id, entry)
 		}
 
 		return
 	}
 
-	unanswered := entry.launchUnsettled && entry.job.Result == ""
-	if entry.launchUnsettled {
-		// THE COMPLETION THAT CAME SINCE THIS ATTEMPT WAS LISTED, if one did.
-		job = entry.job
-	}
-	l.destroying[job.RequestID] = true
+	unanswered := entry.launchUnsettled && !delivered(entry.job)
+	job := entry.job
+	l.beginDestroy(id)
 	l.mu.Unlock()
 
 	defer func() {
 		l.mu.Lock()
-		delete(l.destroying, job.RequestID)
+		l.endDestroy(id)
 		l.mu.Unlock()
 	}()
 
 	if unanswered {
-		l.retryFailedLaunch(ctx, entry, job.RequestID)
+		l.retryFailedLaunch(ctx, id, entry)
 
 		return
 	}
 
-	l.complete(ctx, job)
+	l.completeWork(ctx, id, job)
 }
 
 // settledRelease forgets what a release-only entry kept, once its lease is over.
 //
 // A LAUNCH THAT REGISTERED NO RUNNER HAS NONE TO SETTLE, unless a completion came for its request.
-// The ledger finds a runner by its request, and GitHub can hand a request out again while the first
-// machine for it still runs its job: that one's runner would be marked retired, and a node asking
-// about it would be told to end the machine.
-func (l *Listener) settledRelease(ctx context.Context, entry *pendingCleanup) {
+// GitHub can hand its request out again while the first machine for it still runs its job, and that
+// one's runner must not be marked retired: a node asking about it would be told to end the machine.
+func (l *Listener) settledRelease(ctx context.Context, id workID, entry *pendingCleanup) {
 	// READ AFTER THE RELEASE: a completion can reach the entry while it is out.
 	l.mu.Lock()
 	job, none := entry.job, entry.registeredNone
 	l.mu.Unlock()
 
-	if none && job.Result == "" {
+	if none && !delivered(job) {
 		return
 	}
-	if !l.forgetCompletion(ctx, job) {
-		l.parkRetirement(job)
-
-		return
-	}
-	l.deleteCompletionCleanup(job)
+	l.settleCompletion(ctx, id, job)
 }
 
 // seal stops the cleanup loop from starting any further destroys.

@@ -2158,6 +2158,9 @@ func readAppliedMigrations(ctx context.Context, q ReadOps) (map[int]appliedMigra
 	return seen, nil
 }
 
+// completionsByLease is the migration that keys pending_completions by lease, and drops some rows.
+const completionsByLease = 191
+
 // migrate applies every migration this binary carries that the ledger has not
 // recorded, in one transaction.
 //
@@ -2211,6 +2214,8 @@ func (db *DB) migrate(ctx context.Context, mode openMode, claimDeployment string
 		// committing is set once fn has returned nil, so an error from Tx after
 		// it is the COMMIT's: rolled back or not, nobody can say.
 		committing bool
+		// completions is how many were on record before migration 191 and after it.
+		completions struct{ before, after int64 }
 	)
 
 	err := db.Tx(ctx, func(tx *sql.Tx) error {
@@ -2276,6 +2281,12 @@ func (db *DB) migrate(ctx context.Context, mode openMode, claimDeployment string
 			}
 			noteOpenSideEffect("apply")
 
+			if m.Version == completionsByLease {
+				if completions.before, err = ReadQueries(tx).CountPendingCompletions(ctx); err != nil {
+					return fmt.Errorf("count the pending completions before migration %d: %w", m.Version, err)
+				}
+			}
+
 			// THE ONE PLACE THIS PACKAGE STILL EXECUTES SQL IT DID NOT NAME, and it
 			// cannot be otherwise: these are the published statement bytes, read from
 			// a file at run time. Generating a call for them would mean knowing them
@@ -2284,6 +2295,11 @@ func (db *DB) migrate(ctx context.Context, mode openMode, claimDeployment string
 				//billet:ignore rawsql // a migration's published bytes, read from a file at run time; knowing them at build time is the opposite of what a migration is
 				if _, err := tx.ExecContext(ctx, stmt); err != nil {
 					return fmt.Errorf("apply migration %d (%s): %w", m.Version, m.Name, err)
+				}
+			}
+			if m.Version == completionsByLease {
+				if completions.after, err = ReadQueries(tx).CountPendingCompletions(ctx); err != nil {
+					return fmt.Errorf("count the pending completions after migration %d: %w", m.Version, err)
 				}
 			}
 			if err := q.RecordMigration(ctx, ledgerdb.RecordMigrationParams{
@@ -2319,6 +2335,13 @@ func (db *DB) migrate(ctx context.Context, mode openMode, claimDeployment string
 	case to == 0:
 	case err == nil:
 		moved = &SchemaMoved{From: from, To: to}
+		// SAID ONCE, so a lease found in quarantine after the upgrade can be put down to it.
+		if completions.before > 0 {
+			slog.Default().Info("the ledger now keeps a finished job's completion by its lease; one that named no "+
+				"runner is no longer kept, and a lease it was the last word on is given back once its host "+
+				"reports the machine gone",
+				"kept", completions.after, "dropped", completions.before-completions.after)
+		}
 	case committing:
 		moved = &SchemaMoved{From: from, To: to, Unknown: true}
 	}

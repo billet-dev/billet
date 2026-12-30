@@ -305,7 +305,8 @@ func TestATrimNeverFreesASchedulerIDForReuse(t *testing.T) {
 	runSQL(t, a, `INSERT INTO kept_assignments (target, scale_set_id, job_id, request_id, received_at)
 		VALUES ('o', 1, 'kept-assignment', $1, 'x')`, kept)
 	completing := mintID(t, a, "completing")
-	runSQL(t, a, `INSERT INTO pending_completions (tier, request_id, result) VALUES ('small', $1, 'succeeded')`,
+	runSQL(t, a, `INSERT INTO pending_completions (tier, request_id, result, lease_id)
+		VALUES ('small', $1, 'succeeded', 'gone')`,
 		completing)
 	running := mintID(t, a, "running")
 	open := busyLease(t, a)
@@ -314,8 +315,8 @@ func TestATrimNeverFreesASchedulerIDForReuse(t *testing.T) {
 	runSQL(t, a, `INSERT INTO pool_runners (lease_id, tier, launch_request_id, runner_name, status, updated_at)
 		VALUES ('elsewhere', 'small', $1, 'r', 'idle', 'x')`, pooled)
 	mintID(t, a, "completing-by-job")
-	runSQL(t, a, `INSERT INTO pending_completions (tier, request_id, result, job_id)
-		VALUES ('small', 900, 'succeeded', 'completing-by-job')`)
+	runSQL(t, a, `INSERT INTO pending_completions (tier, request_id, result, job_id, lease_id)
+		VALUES ('small', 900, 'succeeded', 'completing-by-job', 'gone-too')`)
 	taken := mintID(t, a, "taken")
 	runSQL(t, a, `INSERT INTO pool_runners
 		(lease_id, tier, launch_request_id, actual_request_id, job_id, runner_name, status, updated_at)
@@ -367,7 +368,8 @@ func TestATrimLeavesTheSchedulerIDsMadeSince(t *testing.T) {
 	open := busyLease(t, a)
 	slot(open.ID)
 	completing := slot("completing")
-	runSQL(t, a, `INSERT INTO pending_completions (tier, request_id, result) VALUES ('small', $1, 'succeeded')`,
+	runSQL(t, a, `INSERT INTO pending_completions (tier, request_id, result, lease_id)
+		VALUES ('small', $1, 'succeeded', 'gone')`,
 		completing)
 	slot("completing-lease")
 	runSQL(t, a, `INSERT INTO pending_completions (tier, request_id, result, lease_id)

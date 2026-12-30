@@ -543,6 +543,8 @@ func New(
 // both exits ask state.StoppedBy, so a fault joined to the stop, or a
 // cancellation while ctx is still live, is returned.
 func (s *Server) Run(ctx context.Context) error {
+	s.sayUnservedCompletions(ctx)
+
 	// A CONTROL PLANE THAT RUNS NO JOB (WithoutJobs) has nothing to listen for, and nothing it should
 	// reconcile with GitHub; everything else it runs below, as any plane does (runWithoutJobs).
 	jobless := len(s.tiers) == 0 && s.noJobs

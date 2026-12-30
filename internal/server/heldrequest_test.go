@@ -434,8 +434,6 @@ func TestACancellationWithoutARunnerNeverReachesAnotherMachine(t *testing.T) {
 			err = l.handle(t.Context(), &Message{MessageID: 3, Completed: []dispatch.Job{
 				{JobID: tc.job, Result: "canceled"}}})
 
-			want := []int64{}
-
 			if tc.numbered {
 				if err != nil {
 					t.Fatalf("handle the cancellation: %v", err)
@@ -446,13 +444,16 @@ func TestACancellationWithoutARunnerNeverReachesAnotherMachine(t *testing.T) {
 					t.Fatalf("the declined job's number is %d, %t, %v; want one of its own", id, exists, err)
 				}
 
-				want = append(want, id)
+				// IT NEVER HAD A MACHINE, so no node is asked and nothing is left to ask later.
+				if underNumber(l, id) != nil {
+					t.Errorf("the declined job's completion is still held: %+v", underNumber(l, id))
+				}
 			} else if !errors.Is(err, errQuarantinableCompletion) {
 				t.Errorf("handling it answered %v; want it set aside as having no safe identity", err)
 			}
 
-			if !slices.Equal(destroyed, want) {
-				t.Errorf("destroyed %v; want %v, and never 0 or the running job's %d", destroyed, want, running)
+			if len(destroyed) != 0 {
+				t.Errorf("destroyed %v; want nothing, and never 0 or the running job's %d", destroyed, running)
 			}
 
 			if _, err := a.Lease(t.Context(), l.running[running].ID); err != nil {

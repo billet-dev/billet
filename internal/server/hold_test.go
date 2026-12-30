@@ -218,7 +218,7 @@ func TestAHoldSurvivesARestart(t *testing.T) {
 				// THE RESTORED RECORD IS WHAT CARRIES IT, with the lease it holds. Without one
 				// the pool's retirement would be what destroyed it, later, and this would pass.
 				p.l.mu.Lock()
-				entry := p.l.cleanup[11]
+				entry := underNumber(p.l, 11)
 				p.l.mu.Unlock()
 
 				if entry == nil || entry.lease == nil || entry.lease.ID != runner.LeaseID || !entry.held {
@@ -565,7 +565,7 @@ func TestAShutdownLeavesAHeldVMAlone(t *testing.T) {
 	p.complete(t, failed)
 
 	destroyed := p.l.destroyAll(t.Context(), false, nil)
-	if destroyed[11] || slices.Contains(p.destroyed, 11) {
+	if anyGone(destroyed) || slices.Contains(p.destroyed, 11) {
 		t.Errorf("a shutdown destroyed %v, a held VM among them", p.destroyed)
 	}
 
@@ -575,7 +575,7 @@ func TestAShutdownLeavesAHeldVMAlone(t *testing.T) {
 	}
 
 	// A FORCE IS AN OPERATOR ENDING WORK, which a hold gives way to.
-	if destroyed := p.l.destroyAll(t.Context(), true, nil); !destroyed[11] {
+	if destroyed := p.l.destroyAll(t.Context(), true, nil); !anyGone(destroyed) {
 		t.Errorf("a force destroyed %v, without the held VM", destroyed)
 	}
 }
@@ -654,7 +654,7 @@ func TestAShutdownRightAfterARestartLeavesAHeldVMAlone(t *testing.T) {
 
 	p.restartHeld(t, testHold)
 
-	if destroyed := p.l.destroyAll(t.Context(), false, nil); destroyed[11] || slices.Contains(p.destroyed, 11) {
+	if destroyed := p.l.destroyAll(t.Context(), false, nil); anyGone(destroyed) || slices.Contains(p.destroyed, 11) {
 		t.Errorf("a shutdown before the first pass destroyed %v", p.destroyed)
 	}
 }
@@ -676,7 +676,7 @@ func TestARestartDoesNotTakeAHoldsLeaseBack(t *testing.T) {
 		t.Errorf("the restored listener renews lease %s beside the node that adopted it", lease.ID)
 	}
 
-	if entry := p.l.cleanup[11]; entry == nil || entry.lease == nil || entry.lease.ID != runner.LeaseID {
+	if entry := underNumber(p.l, 11); entry == nil || entry.lease == nil || entry.lease.ID != runner.LeaseID {
 		t.Errorf("restored %+v for the held job", entry)
 	}
 }

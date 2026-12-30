@@ -70,19 +70,20 @@ type assignmentBacking struct {
 	set     bool
 }
 
-// forgetBacking removes request's running lease and promise, counting either it
+// forgetBacking removes this work's running lease and promise under request, counting either it
 // held as backing dropped: the cleanup loop releases on a goroutine of its own,
 // so a promise backAssignment found can go before the assignment reads it. It
 // requires l.mu.
-func (l *Listener) forgetBacking(request int64) {
-	_, promised := l.acquiring[request]
-	_, running := l.running[request]
+func (l *Listener) forgetBacking(id workID, request int64) {
+	promised := l.promiseFor(id, request) != nil
+	running := l.runningFor(id, request) != nil
 	if promised || running {
 		l.backingLost++
 	}
-	delete(l.running, request)
-	delete(l.runningJobs, request)
-	delete(l.acquiring, request)
+	l.stopHolding(id, request)
+	if promised {
+		delete(l.acquiring, request)
+	}
 }
 
 // backingLostNow is how many leases and promises have been dropped.

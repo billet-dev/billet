@@ -32,6 +32,9 @@ type ListenerObserver interface {
 	// KeptCancelled is one kept assignment GitHub cancelled before any runner took it:
 	// at its pickup deadline, or by a person.
 	KeptCancelled(tier string)
+	// UnnamedCompletion is one job that ended without being cancelled and whose completion
+	// named no runner, so nothing was ended for it.
+	UnnamedCompletion(tier string)
 	// LedgerSilent is one silence of the ledger longer than a lease lasts, while the tier
 	// had running jobs to renew.
 	LedgerSilent(tier string)
@@ -183,5 +186,11 @@ func (t *ListenerTimings) ledgerSilent(tier string) {
 func (t *ListenerTimings) keptCancelled(tier string) {
 	if o := t.Current(); o != nil {
 		o.KeptCancelled(tier)
+	}
+}
+
+func (t *ListenerTimings) unnamedCompletion(tier string) {
+	if o := t.Current(); o != nil {
+		o.UnnamedCompletion(tier)
 	}
 }

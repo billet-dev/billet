@@ -74,6 +74,16 @@ SELECT id, phase, COALESCE(node, target_node, '') AS node
  WHERE request_id = @request_id AND id <> @id AND phase NOT IN ('done','failed')
  ORDER BY id LIMIT 1;
 
+-- name: ListOpenLeasesOfRequest :many
+-- Every lease that has this request and is not over, whichever tier's it is.
+--
+-- THE TIER IS READ AND NOT FILTERED ON: a caller about to name a machine by its request
+-- alone has to see every machine that name could reach. In no order, since asking for one has
+-- SQLite walk every lease there ever was by its id.
+SELECT id, tier, phase, COALESCE(node, target_node, '') AS node
+  FROM leases
+ WHERE request_id = @request_id AND phase NOT IN ('done','failed');
+
 -- name: BindLease :exec
 -- Record which host the work actually went to, and the backend it runs on.
 --

@@ -94,6 +94,10 @@ type plane struct {
 	// on the create body was asserting on nothing.
 	exists           bool
 	registeredRunner string
+	// runnerBusy refuses the runner's removal, as GitHub does while a job runs on it.
+	runnerBusy bool
+	// refused counts those refusals.
+	refused int
 
 	// tier is the label this service's one scale set carries, so a second
 	// fake can stand in for a second target with a tier of its own.
@@ -174,6 +178,17 @@ func (p *plane) route(w http.ResponseWriter, r *http.Request) {
 			"permissions": map[string]string{"metadata": "read", "organization_self_hosted_runners": "write"},
 		})
 
+	// WHAT BECAME OF AN IDLE RUNNER, which the pool asks before it retires one.
+	case r.Method == http.MethodGet && strings.HasSuffix(path, "/actions/runners"):
+		p.mu.Lock()
+		runners := []map[string]any{}
+		if name := p.registeredRunner; name != "" && r.URL.Query().Get("name") == name {
+			runners = append(runners, map[string]any{"id": 99, "name": name, "status": "online",
+				"busy": p.runnerBusy, "ephemeral": true})
+		}
+		p.mu.Unlock()
+		fakeactions.WriteJSON(p.t, w, map[string]any{"total_count": len(runners), "runners": runners})
+
 	case strings.Contains(path, "runnergroups"):
 		fakeactions.WriteJSON(p.t, w, fakeactions.ListJSON(
 			map[string]any{"id": 1, "name": testGroup, "isDefaultGroup": false}))
@@ -207,8 +222,21 @@ func (p *plane) route(w http.ResponseWriter, r *http.Request) {
 
 	case r.Method == http.MethodDelete && strings.Contains(path, "/agents/99"):
 		p.mu.Lock()
-		p.registeredRunner = ""
+		busy := p.runnerBusy
+		if busy {
+			p.refused++
+		} else {
+			p.registeredRunner = ""
+		}
 		p.mu.Unlock()
+		if busy {
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(http.StatusBadRequest)
+			answerWith(w, []byte(`{"typeName":"GitHub.DistributedTask.WebApi.JobStillRunningException",`+
+				`"message":"the runner is running a job"}`))
+
+			return
+		}
 		w.WriteHeader(http.StatusNoContent)
 
 	case strings.HasSuffix(path, "/sessions"):
@@ -370,6 +398,30 @@ func (p *plane) queue(stats map[string]any, jobs ...map[string]any) {
 
 	p.queued = append(p.queued, fakeactions.MessageJSON(p.t, p.nextMsgID, stats, jobs...))
 	p.nextMsgID++
+}
+
+// setRunnerBusy says whether a job runs on the registered runner.
+func (p *plane) setRunnerBusy(busy bool) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+
+	p.runnerBusy = busy
+}
+
+// refusals is how many removals were refused because a job runs on the runner.
+func (p *plane) refusals() int {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+
+	return p.refused
+}
+
+// lastQueued is the id of the message queued last.
+func (p *plane) lastQueued() int64 {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+
+	return int64(p.nextMsgID - 1)
 }
 
 // ackedIDs reports the messages billet has acknowledged, in order.
@@ -1581,4 +1633,18 @@ func (a *asideLog) Write(p []byte) (int, error) {
 	}
 
 	return len(p), nil
+}
+
+// finishedJSON is GitHub's completion of a job on the runner launched for it: it names that runner, as
+// every completion of a job that ran does.
+func finishedJSON(t *testing.T, ledger *alloc.Allocator, requestID int64, label string) map[string]any {
+	t.Helper()
+
+	open, err := ledger.OpenLeasesOfRequest(t.Context(), requestID)
+	if err != nil || len(open) != 1 {
+		t.Fatalf("request %d is that of %+v, %v, want one lease to finish", requestID, open, err)
+	}
+
+	return fakeactions.JobFields{RunnerName: provider.InstanceName(open[0].ID)}.Apply(
+		fakeactions.JobJSON("JobCompleted", requestID, "push", label))
 }

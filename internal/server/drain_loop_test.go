@@ -265,7 +265,8 @@ func TestADrainAdvertisesOnlyWhatIsRunning(t *testing.T) {
 		select {
 		case <-finish:
 			if completed.CompareAndSwap(false, true) {
-				return &Message{MessageID: 2, Completed: []dispatch.Job{{RequestID: 11, RunID: 101}}}, nil
+				return &Message{MessageID: 2, Completed: []dispatch.Job{
+					finishedOn(t, a, dispatch.Job{RequestID: 11, RunID: 101})}}, nil
 			}
 		default:
 		}
@@ -408,7 +409,8 @@ func TestADrainRefusesNewWorkAndStillHearsCompletions(t *testing.T) {
 		select {
 		case <-finish:
 			if finished.CompareAndSwap(false, true) {
-				return &Message{MessageID: 3, Completed: []dispatch.Job{{RequestID: 11, RunID: 101}}}, nil
+				return &Message{MessageID: 3, Completed: []dispatch.Job{
+					finishedOn(t, a, dispatch.Job{RequestID: 11, RunID: 101})}}, nil
 			}
 		default:
 		}
@@ -873,7 +875,8 @@ func TestADrainStopsWhenTheWorkFinishesRatherThanWhenItsBudgetDoes(t *testing.T)
 		select {
 		case <-finish:
 			if completed.CompareAndSwap(false, true) {
-				return &Message{MessageID: 2, Completed: []dispatch.Job{{RequestID: 11, RunID: 101}}}, nil
+				return &Message{MessageID: 2, Completed: []dispatch.Job{
+					finishedOn(t, a, dispatch.Job{RequestID: 11, RunID: 101})}}, nil
 			}
 		default:
 		}
@@ -959,7 +962,8 @@ func TestACancellationInsideTheLongPollStillDrains(t *testing.T) {
 		select {
 		case <-finish:
 			if completed.CompareAndSwap(false, true) {
-				return &Message{MessageID: 2, Completed: []dispatch.Job{{RequestID: 11, RunID: 101}}}, nil
+				return &Message{MessageID: 2, Completed: []dispatch.Job{
+					finishedOn(t, a, dispatch.Job{RequestID: 11, RunID: 101})}}, nil
 			}
 		default:
 		}
@@ -1150,12 +1154,7 @@ func TestAHurriedDrainStopsWaitingButStillTearsDown(t *testing.T) {
 	// A DESTROY THIS LISTENER OWES, for a job GitHub already concluded. Nothing
 	// about the drain excuses it: the completion asked for this teardown before
 	// any of this began.
-	l.mu.Lock()
-	if l.cleanup == nil {
-		l.cleanup = map[int64]*pendingCleanup{}
-	}
-	l.cleanup[22] = &pendingCleanup{job: dispatch.Job{RequestID: 22}, at: time.Now().Add(time.Hour)}
-	l.mu.Unlock()
+	owesDestroy(t, l, a, "billet-4vcpu-a", 22, time.Now().Add(time.Hour))
 
 	cancel()
 

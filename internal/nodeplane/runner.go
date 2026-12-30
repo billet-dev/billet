@@ -938,6 +938,13 @@ func (p *Plane) dispatchBound(
 
 		return nodeapi.CommandResult{}, "", false, nil
 	}
+	// A LAUNCH OF THE SAME REQUEST FOR ANOTHER LEASE that got here first would be ended by this destroy,
+	// which names only the request. The caller read that no other lease had it, and reads again.
+	if n.launching(pend.cmd.RequestIDOf(), leaseID) {
+		p.mu.Unlock()
+
+		return nodeapi.CommandResult{}, "", false, nil
+	}
 	pend.expectedIncarnation = owner.incarnation
 
 	if err := p.queueLocked(ctx, n, pend); err != nil {
@@ -951,6 +958,21 @@ func (p *Plane) dispatchBound(
 	res, err := p.waitDispatched(ctx, n, pend)
 
 	return res, owner.incarnation, false, err
+}
+
+// launching reports whether a launch of a request for another lease is queued for this node or out.
+func (n *node) launching(requestID int64, leaseID string) bool {
+	of := func(pend *pending) bool {
+		return pend.cmd.Kind == nodeapi.CommandLaunch && pend.cmd.RequestIDOf() == requestID &&
+			pend.cmd.Lease != nil && pend.cmd.Lease.ID != leaseID
+	}
+	for _, pend := range n.inflight {
+		if of(pend) {
+			return true
+		}
+	}
+
+	return slices.ContainsFunc(n.queue, of)
 }
 
 // holderReplacedLocked reports whether a lease's recorded holder is a process

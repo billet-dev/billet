@@ -113,6 +113,12 @@ func (l *Listener) abandon(
 	}
 }
 
+// teardown is one piece of work a stop or a force destroys for.
+type teardown struct {
+	id  workID
+	job dispatch.Job
+}
+
 // destroyAll tears down compute this listener is responsible for and reports
 // which requests are confirmed gone.
 //
@@ -141,17 +147,17 @@ func (l *Listener) abandon(
 // exists so a hopeless record cannot crowd out a live one, and this is the last
 // pass.
 func (l *Listener) destroyAll(
-	ctx context.Context, includeRunning bool, scope map[int64]bool,
-) map[int64]bool {
+	ctx context.Context, includeRunning bool, scope map[workID]bool,
+) map[workID]bool {
 	// NIL IS EVERYTHING, AN EMPTY MAP IS NOTHING, and the two must not collapse.
 	// A force whose targets have all been settled hands an empty map, and reading
 	// that as "no filter" would destroy every job the listener holds — the exact
 	// unapproved teardown the scope exists to prevent.
-	inScope := func(id int64) bool { return scope == nil || scope[id] }
+	inScope := func(id workID) bool { return scope == nil || scope[id] }
 
 	l.mu.Lock()
 
-	requests := make([]dispatch.Job, 0, len(l.running)+len(l.cleanup))
+	requests := make([]teardown, 0, len(l.running)+len(l.cleanup))
 
 	// NOT WHAT A RETRY IS ALREADY INSIDE. That destroy is still happening, and a
 	// second one would win the single teardown slot and spend the budget on work
@@ -160,22 +166,23 @@ func (l *Listener) destroyAll(
 	var left []int64
 
 	if includeRunning {
-		for id := range l.running {
+		for request, lease := range l.running {
+			id := workID(lease.ID)
 			if !inScope(id) {
 				continue
 			}
 
-			if l.destroying[id] {
-				skipped = append(skipped, id)
+			if l.destroyUnderWay(id) {
+				skipped = append(skipped, request)
 
 				continue
 			}
 
-			job := dispatch.Job{RequestID: id}
-			if entry := l.cleanup[id]; entry != nil && entry.job.Result != "" {
-				job = entry.job
+			next := teardown{id: id, job: dispatch.Job{RequestID: request}}
+			if entry := l.work(id); entry != nil && delivered(entry.job) {
+				next.job = entry.job
 			}
-			requests = append(requests, job)
+			requests = append(requests, next)
 		}
 	}
 
@@ -185,17 +192,14 @@ func (l *Listener) destroyAll(
 	// set. It was written when the running loop was unconditional, so reading it
 	// as "skip anything also running" silently drops the destroy a COMPLETED job
 	// is owed whenever includeRunning is false, which is every shutdown.
-	alreadyAdded := func(id int64) bool {
-		if !includeRunning {
-			return false
-		}
+	alreadyAdded := func(id workID, request int64) bool {
+		held, running := l.running[request]
 
-		_, running := l.running[id]
-
-		return running
+		return includeRunning && running && workID(held.ID) == id
 	}
 
-	for id, entry := range l.cleanup {
+	for id, entry := range l.allWork() {
+		request := entry.job.RequestID
 		if entry.releaseOnly || entry.retireOnly {
 			continue
 		}
@@ -218,8 +222,8 @@ func (l *Listener) destroyAll(
 		// its lease; waiting on a node here only lengthens the restart. Measured on
 		// 2026-11-09: one destroy behind a Ceph stall held a controller's upgrade for
 		// two minutes, launching nothing.
-		if !includeRunning && l.handingOff && l.completionStore != nil && entry.job.Result != "" {
-			left = append(left, id)
+		if !includeRunning && l.handingOff && l.completionStore != nil && delivered(entry.job) {
+			left = append(left, request)
 
 			continue
 		}
@@ -228,17 +232,17 @@ func (l *Listener) destroyAll(
 			continue
 		}
 
-		if l.destroying[id] {
-			if !alreadyAdded(id) {
-				skipped = append(skipped, id)
-			}
+		if alreadyAdded(id, request) {
+			continue
+		}
+
+		if l.destroyUnderWay(id) {
+			skipped = append(skipped, request)
 
 			continue
 		}
 
-		if !alreadyAdded(id) {
-			requests = append(requests, entry.job)
-		}
+		requests = append(requests, teardown{id: id, job: entry.job})
 	}
 
 	// CLAIMED UNDER THE SAME LOCK THAT SELECTED THEM, and this direction of the
@@ -249,16 +253,14 @@ func (l *Listener) destroyAll(
 	// runs on a live listener with the retry loop working, so the guard has to hold
 	// in both directions or two destroys race for one node's single command slot.
 	for i := range requests {
-		l.destroying[requests[i].RequestID] = true
+		l.beginDestroy(requests[i].id)
 	}
-
-	claimed := requests
 
 	defer func() {
 		l.mu.Lock()
 
-		for i := range claimed {
-			delete(l.destroying, claimed[i].RequestID)
+		for i := range requests {
+			l.endDestroy(requests[i].id)
 		}
 
 		l.mu.Unlock()
@@ -280,7 +282,7 @@ func (l *Listener) destroyAll(
 
 	var (
 		mu   sync.Mutex
-		done = make(map[int64]bool, len(requests))
+		done = make(map[workID]bool, len(requests))
 		wg   sync.WaitGroup
 		slot = make(chan struct{}, teardownConcurrency)
 	)
@@ -288,8 +290,9 @@ func (l *Listener) destroyAll(
 	for i := range requests {
 		wg.Add(1)
 
-		go func(job *dispatch.Job) {
+		go func(next *teardown) {
 			defer wg.Done()
+			id, job := next.id, &next.job
 			requestID := job.RequestID
 
 			// CHECKED BEFORE THE SELECT, because select picks uniformly among ready
@@ -317,8 +320,17 @@ func (l *Listener) destroyAll(
 				return
 			}
 
-			lease, outcome, _ := l.completionRelease(requestID)
+			known, _, _ := l.completionRelease(id, requestID)
+			lease, outcome, ok := l.leaseToEnd(ctx, id, *job)
+			if !ok {
+				return
+			}
 			err := l.destroyCompleted(ctx, *job, lease, outcome)
+			if errors.Is(err, errLeaseOver) {
+				l.settleOver(ctx, id, *job, lease)
+
+				return
+			}
 
 			// CUSTODY DISCHARGES THE OBLIGATION RATHER THAN FAILING IT.
 			//
@@ -351,27 +363,30 @@ func (l *Listener) destroyAll(
 			persisted := true
 			retired := true
 			if held {
-				retired = l.forgetCompletion(ctx, *job)
+				retired = l.forgetCompletion(ctx, id, *job)
 				if !retired {
-					l.parkRetirement(*job)
+					l.parkRetirement(id, *job)
 				}
 			} else if err == nil {
 				if lease == nil {
-					retired = l.forgetCompletion(ctx, *job)
+					retired = l.forgetCompletion(ctx, id, *job)
 					persisted = retired
 					if !retired {
-						l.parkRetirement(*job)
+						l.parkRetirement(id, *job)
 					}
 				} else if persistErr := l.recordReleaseOnly(ctx, *job, lease, outcome); persistErr != nil {
 					persisted = false
 					l.parkReleaseOnly(*job, lease, outcome)
 					l.log.Error("compute was confirmed absent, but its release-only obligation could not be made durable; capacity stays held until this is retried",
 						"tier", l.tier, "request", requestID, "lease", lease.ID, "error", persistErr)
+				} else if known == nil {
+					// HELD HERE FROM NOW ON, since releaseAll gives back only what the listener names.
+					l.parkReleaseOnly(*job, lease, outcome)
 				}
 			}
 
 			mu.Lock()
-			done[requestID] = (err == nil && persisted) || held
+			done[id] = (err == nil && persisted) || held
 			mu.Unlock()
 
 			if held {
@@ -391,13 +406,9 @@ func (l *Listener) destroyAll(
 					"tier", l.tier, "request", requestID)
 
 				l.mu.Lock()
-				delete(l.running, requestID)
-				delete(l.runningJobs, requestID)
+				l.stopHolding(id, requestID)
 				if retired {
-					if entry := l.cleanup[requestID]; entry == nil ||
-						entry.job.CompletionID == 0 || entry.job.CompletionID == job.CompletionID {
-						delete(l.cleanup, requestID)
-					}
+					l.dropWork(id)
 				}
 				l.mu.Unlock()
 
@@ -422,8 +433,8 @@ func (l *Listener) destroyAll(
 			// CAPACITY whose release never landed, and deleting it here dropped the
 			// last reference before releaseAll could see it — leaving the ledger
 			// charging for a job that never started.
-			if entry, ok := l.cleanup[requestID]; (!ok || entry.lease == nil) && retired {
-				delete(l.cleanup, requestID)
+			if entry := l.work(id); (entry == nil || entry.lease == nil) && retired {
+				l.dropWork(id)
 			}
 
 			l.mu.Unlock()
@@ -440,7 +451,7 @@ func (l *Listener) destroyAll(
 // Given a context that outlives cancellation, because the ordinary reason for
 // getting here is that the context was cancelled — and escrowed capacity that is
 // never released is capacity no tier can use until the reaper expires it.
-func (l *Listener) releaseAll(ctx context.Context, destroyed map[int64]bool) {
+func (l *Listener) releaseAll(ctx context.Context, destroyed map[workID]bool) {
 	// SNAPSHOT under the mutex, tear down OUTSIDE it.
 	//
 	// Destroy talks to a docker daemon or a remote node and has no bound. Holding
@@ -465,16 +476,19 @@ func (l *Listener) releaseAll(ctx context.Context, destroyed map[int64]bool) {
 	// PARKED OBLIGATIONS TOO. A failed launch whose release did not land keeps
 	// its lease here rather than in `running`, and shutdown is the last chance
 	// anything in this process has to hand that capacity back.
-	parked := make(map[int64]*pendingCleanup, len(l.cleanup))
-	retirements := make([]dispatch.Job, 0, len(l.cleanup))
+	//
+	// COPIED, since an attempt that outlasted the wait for it can still be writing them.
+	parked := make(map[workID]*pendingCleanup, len(l.cleanup))
+	retirements := make([]teardown, 0, len(l.cleanup))
 
-	for id, entry := range l.cleanup {
+	for id, entry := range l.allWork() {
 		if entry.retireOnly {
-			retirements = append(retirements, entry.job)
+			retirements = append(retirements, teardown{id: id, job: entry.job})
 		}
 		// NOT A HELD ONE, whose VM is still there and whose lease is still owed.
 		if entry.lease != nil && !entry.held {
-			parked[id] = entry
+			kept := *entry
+			parked[id] = &kept
 		}
 	}
 
@@ -482,7 +496,7 @@ func (l *Listener) releaseAll(ctx context.Context, destroyed map[int64]bool) {
 	l.acquiring = make(map[int64]*promise)
 	l.mu.Unlock()
 	for i := range retirements {
-		l.forgetCompletion(ctx, retirements[i])
+		l.forgetCompletion(ctx, retirements[i].id, retirements[i].job)
 	}
 
 	// WHAT DID NOT LAND IS PUT BACK, rather than dropped on the floor. These were
@@ -522,7 +536,8 @@ func (l *Listener) releaseAll(ctx context.Context, destroyed map[int64]bool) {
 	// The entries that DO arrive here confirmed are the ones an operator forced,
 	// and completions whose destroy this shutdown owed.
 	for requestID, lease := range running {
-		if !destroyed[requestID] {
+		work := workID(lease.ID)
+		if !destroyed[work] {
 			// NOT AN ERROR, and it used to be logged as one. On every ordinary
 			// shutdown this is the normal path for every running job, and calling
 			// it "needs manual cleanup" sent operators looking for containers to
@@ -544,8 +559,8 @@ func (l *Listener) releaseAll(ctx context.Context, destroyed map[int64]bool) {
 
 			continue
 		}
-		if entry := parked[requestID]; entry != nil {
-			l.forgetCompletion(ctx, entry.job)
+		if entry := parked[work]; entry != nil {
+			l.forgetCompletion(ctx, work, entry.job)
 		}
 	}
 
@@ -558,7 +573,8 @@ func (l *Listener) releaseAll(ctx context.Context, destroyed map[int64]bool) {
 
 	// And the parked ones, with the outcome they were parked with: a launch that
 	// never started did not finish, whatever the ordinary path records.
-	for id, entry := range parked {
+	for work, entry := range parked {
+		id := entry.job.RequestID
 		// THE SAME LEASE, ALREADY DECIDED ABOVE: a completion parked for the cleanup loop
 		// names the lease `running` still renews until its destroy returns.
 		if lease := running[id]; !entry.releaseOnly && lease != nil && lease.ID == entry.lease.ID {
@@ -569,7 +585,7 @@ func (l *Listener) releaseAll(ctx context.Context, destroyed map[int64]bool) {
 		// entry still needs destroyAll to confirm teardown or hand custody to the
 		// runner. In particular, a completion restored before its holder registers
 		// must keep its authoritative result and lease unchanged across shutdown.
-		if !entry.releaseOnly && !destroyed[id] {
+		if !entry.releaseOnly && !destroyed[work] {
 			if entry.launchUnsettled {
 				l.log.Warn("leaving a failed launch's lease to its expiry: the ledger has not said whether it "+
 					"registered a runner", "tier", l.tier, "request", id, "lease", entry.lease.ID)
@@ -610,7 +626,7 @@ func (l *Listener) releaseAll(ctx context.Context, destroyed map[int64]bool) {
 			}
 		}
 		if releaseSettled(err) {
-			l.settledRelease(ctx, entry)
+			l.settledRelease(ctx, workID(entry.lease.ID), entry)
 		}
 	}
 

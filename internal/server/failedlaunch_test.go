@@ -16,6 +16,7 @@ import (
 	"github.com/billet-dev/billet/internal/alloc"
 	"github.com/billet-dev/billet/internal/config"
 	"github.com/billet-dev/billet/internal/dispatch"
+	"github.com/billet-dev/billet/internal/provider"
 	"github.com/billet-dev/billet/internal/state"
 )
 
@@ -176,16 +177,13 @@ func (f *failedLaunch) readable(t *testing.T) {
 	}
 }
 
-// completes parks GitHub's completion of the launch's request, recorded first as a message's is.
-// One of a job that ran names its runner; a cancelled one names none.
+// completes parks GitHub's completion of a job on the launch's runner, recorded first as a message's is.
 func (f *failedLaunch) completes(t *testing.T, jobID, result string) {
 	t.Helper()
 
 	f.l.backgroundLaunches = true
-	job := dispatch.Job{RequestID: failedLaunchRequest, RunID: 101, JobID: jobID, Result: result, CompletionID: 5}
-	if result == "Succeeded" {
-		job.RunnerName = f.runner.name
-	}
+	job := dispatch.Job{RequestID: failedLaunchRequest, RunID: 101, JobID: jobID, Result: result, CompletionID: 5,
+		RunnerName: provider.InstanceName(f.lease.ID)}
 	if _, err := f.l.recordCompletion(t.Context(), job); err != nil {
 		t.Fatalf("recordCompletion: %v", err)
 	}
@@ -240,7 +238,7 @@ func (f *failedLaunch) stillHeld(t *testing.T, when string) {
 	if f.l.running[failedLaunchRequest] == nil {
 		t.Fatalf("%s nothing renews the lease", when)
 	}
-	if entry := f.l.cleanup[failedLaunchRequest]; entry == nil || !entry.launchUnsettled {
+	if entry := underNumber(f.l, failedLaunchRequest); entry == nil || !entry.launchUnsettled {
 		t.Fatalf("%s nothing will ask again: entry = %+v", when, entry)
 	}
 }
@@ -257,7 +255,7 @@ func (f *failedLaunch) settled(t *testing.T) {
 	f.l.mu.Lock()
 	defer f.l.mu.Unlock()
 
-	if f.l.running[failedLaunchRequest] != nil || f.l.cleanup[failedLaunchRequest] != nil {
+	if f.l.running[failedLaunchRequest] != nil || underNumber(f.l, failedLaunchRequest) != nil {
 		t.Error("the listener still holds the request, so it is refused for the life of the process")
 	}
 	if len(f.l.gone) != 0 {
@@ -414,7 +412,7 @@ func TestAFailedLaunchsReleaseThatDoesNotLandIsTriedAgain(t *testing.T) {
 			f.l.attempts.Wait()
 
 			f.l.mu.Lock()
-			held, entry := f.l.running[failedLaunchRequest], f.l.cleanup[failedLaunchRequest]
+			held, entry := f.l.running[failedLaunchRequest], underNumber(f.l, failedLaunchRequest)
 			f.l.mu.Unlock()
 			if held != nil {
 				t.Error("a launch proved to have started nothing is still counted as running")
@@ -475,7 +473,7 @@ func TestAFailedLaunchsRunnerThatCannotBeRetiredKeepsItsRoom(t *testing.T) {
 	f.settled(t)
 }
 
-// GitHub can cancel the job while the question is open, and that completion is settled too.
+// GITHUB CAN END the job while the question is open, and that completion is settled too.
 func TestACompletionThatFindsAFailedLaunchUnsettledIsSettledWithIt(t *testing.T) {
 	t.Parallel()
 
@@ -495,13 +493,17 @@ func TestACompletionThatFindsAFailedLaunchUnsettledIsSettledWithIt(t *testing.T)
 
 			f.readable(t)
 			f.settle(t)
-			if len(f.bound) != 0 || (!registered && len(f.runner.destroyed) != 0) {
-				t.Errorf("destroyed %v and %v by a request with no machine", f.bound, f.runner.destroyed)
+			// ONLY A RUNNER THAT REGISTERED CAN HAVE RUN THE JOB, and only its machine is asked for.
+			want, asked := alloc.PhaseFailed, 0
+			if registered {
+				want, asked = alloc.PhaseDone, 1
+			}
+			if len(f.bound) != asked || len(f.runner.destroyed) != 0 {
+				t.Errorf("asked %v of the holder and %v by request alone, want %d", f.bound, f.runner.destroyed, asked)
 			}
 
 			f.settled(t)
-			// NO JOB RAN, whichever way that was learned.
-			f.outcomes(t, alloc.PhaseFailed)
+			f.outcomes(t, want)
 			// RETIRED, NOT GONE, until its message is acknowledged.
 			if got := f.completion(t); !got.Retired {
 				t.Errorf("the completion on record = %+v, want it retired", got)
@@ -615,7 +617,7 @@ func TestAFailedLaunchsBusyRunnerIsRenewedAgain(t *testing.T) {
 				t.Fatal(err)
 			}
 			f.settle(t)
-			if entry := f.l.cleanup[failedLaunchRequest]; entry == nil || !entry.launchUnsettled {
+			if entry := underNumber(f.l, failedLaunchRequest); entry == nil || !entry.launchUnsettled {
 				t.Fatalf("the question was closed before anyone renewed the lease: %+v", entry)
 			}
 			if err := f.exec(`ALTER TABLE leases_away RENAME TO leases`); err != nil {
@@ -631,7 +633,7 @@ func TestAFailedLaunchsBusyRunnerIsRenewedAgain(t *testing.T) {
 			} else if lease == nil || lease.ID != f.lease.ID || lease.Node != f.node {
 				t.Errorf("the lease renewed here is %+v, want the ledger's %s on %s", lease, f.lease.ID, f.node)
 			}
-			if entry := f.l.cleanup[failedLaunchRequest]; entry != nil {
+			if entry := underNumber(f.l, failedLaunchRequest); entry != nil {
 				t.Errorf("the question is still open: %+v", entry)
 			}
 			if _, err := f.a.Lease(t.Context(), f.lease.ID); err != nil {
@@ -800,7 +802,7 @@ func TestAFailedLaunchsRunnerThatIsRunningAJobKeepsItsMachine(t *testing.T) {
 			if f.l.running[failedLaunchRequest] == nil {
 				t.Error("nothing renews the lease of a running job")
 			}
-			if entry := f.l.cleanup[failedLaunchRequest]; entry != nil {
+			if entry := underNumber(f.l, failedLaunchRequest); entry != nil {
 				t.Errorf("a cleanup is still owed for a running job: %+v", entry)
 			}
 			// OR ITS END WOULD NOT BE ASKED OF THE NODE THAT HOLDS IT, nor owed once its lease is lost.
@@ -825,8 +827,8 @@ func TestAFailedLaunchParkedOverAnOwedCleanupKeepsBoth(t *testing.T) {
 					f.completes(t, "", "Canceled")
 				} else {
 					f.l.mu.Lock()
-					f.l.cleanup = map[int64]*pendingCleanup{failedLaunchRequest: {
-						job: dispatch.Job{RequestID: failedLaunchRequest}}}
+					keepAll(f.l, map[int64]*pendingCleanup{failedLaunchRequest: {
+						job: dispatch.Job{RequestID: failedLaunchRequest}}})
 					f.l.mu.Unlock()
 				}
 
@@ -855,7 +857,7 @@ func TestAnAttemptListedBeforeItsCompletionStillAsks(t *testing.T) {
 	f.readable(t)
 	f.completes(t, "job-11", "Succeeded")
 
-	f.l.attempt(t.Context(), dispatch.Job{RequestID: failedLaunchRequest})
+	f.l.attempt(t.Context(), workNumbered(f.l, failedLaunchRequest))
 
 	want := holderAsk(failedLaunchRequest, f.lease.ID, f.node, f.lease.Epoch, alloc.PhaseDone, "Succeeded")
 	if !slices.Equal(f.bound, []string{want}) || len(f.runner.destroyed) != 0 {
@@ -884,14 +886,15 @@ func TestACompletionThatArrivesDuringTheQuestionIsSettled(t *testing.T) {
 	f.settle(t)
 
 	f.settled(t)
-	f.outcomes(t, alloc.PhaseFailed)
+	f.outcomes(t, alloc.PhaseDone)
 	if !f.completion(t).Retired {
 		t.Error("the completion that arrived during the question is still owed")
 	}
 }
 
 // THE JOB IT WAS BOUGHT FOR WAS CANCELLED, and its runner ends as an idle one does: only once GitHub
-// says it runs no other job, and never archived as a job that ran unless one did.
+// says it runs no other job. The pool finishes a retirement GitHub did not answer, and archives it as it
+// does every idle member's.
 func TestACancelledFailedLaunchsRunnerWaitsForGitHub(t *testing.T) {
 	t.Parallel()
 
@@ -901,14 +904,12 @@ func TestACancelledFailedLaunchsRunnerWaitsForGitHub(t *testing.T) {
 
 			f := newFailedLaunch(t, true, (*failedLaunch).unread)
 			f.readable(t)
-			want := alloc.PhaseFailed
 			if busy {
 				f.registry.busy = map[string]bool{f.runner.name: true}
-				want = alloc.PhaseDone
 			} else {
 				f.registry.err = errors.New("GitHub is unreachable")
 			}
-			f.completes(t, "", "Canceled")
+			f.delivers(t, dispatch.Job{RequestID: failedLaunchRequest, RunID: 101, JobID: "job-11", Result: "Canceled"})
 			f.settle(t)
 
 			if _, err := f.a.Lease(t.Context(), f.lease.ID); err != nil {
@@ -919,11 +920,19 @@ func TestACancelledFailedLaunchsRunnerWaitsForGitHub(t *testing.T) {
 			}
 
 			f.registry.busy, f.registry.err = nil, nil
+			if busy {
+				// IT RAN ANOTHER JOB, whose completion names it and is the one that ends it.
+				f.delivers(t, dispatch.Job{RequestID: 12, RunID: 102, JobID: "job-12", RunnerID: 91,
+					RunnerName: f.runner.name, Result: "Succeeded"})
+			} else if err := f.l.handle(t.Context(), &Message{MessageID: 6, Statistics: &Statistics{}}); err != nil {
+				t.Fatalf("the pool's next pass: %v", err)
+			}
 			f.settle(t)
 			f.settled(t)
-			f.outcomes(t, want)
-			if !f.completion(t).Retired {
-				t.Error("the completion is still owed")
+			f.outcomes(t, alloc.PhaseDone)
+			if pending, err := f.db.PendingCompletions(t.Context(), f.l.tier); err != nil ||
+				slices.ContainsFunc(pending, func(row state.PendingCompletion) bool { return row.JobID == "job-11" }) {
+				t.Errorf("a cancellation that named no runner is on record: %+v, %v", pending, err)
 			}
 		})
 	}
@@ -1020,8 +1029,13 @@ func TestAnUnansweredFailedLaunchBacksOff(t *testing.T) {
 			}
 
 			for _, want := range []time.Duration{time.Hour, 2 * time.Hour, 4 * time.Hour, 4 * time.Hour} {
-				f.l.attempt(t.Context(), dispatch.Job{RequestID: failedLaunchRequest})
-				if entry := f.l.cleanup[failedLaunchRequest]; entry == nil || entry.wait != want {
+				id := workNumbered(f.l, failedLaunchRequest)
+				if entry := f.l.work(id); entry != nil {
+					entry.at = time.Time{}
+				}
+				f.l.attempt(t.Context(), id)
+				f.l.endAttempt(id, time.Time{})
+				if entry := underNumber(f.l, failedLaunchRequest); entry == nil || entry.wait != want {
 					t.Fatalf("the next question waits as %+v, want %s", entry, want)
 				}
 			}
@@ -1058,7 +1072,7 @@ func TestAnEarlierCompletionDoesNotTakeAFailedLaunchBack(t *testing.T) {
 	f.completes(t, "", "Canceled")
 
 	f.l.mu.Lock()
-	earlier := f.l.cleanup[failedLaunchRequest].job
+	earlier := underNumber(f.l, failedLaunchRequest).job
 	f.l.mu.Unlock()
 
 	later := earlier
@@ -1095,7 +1109,7 @@ func TestAFailedLaunchParkedOverALostLeasesEntryIsAsked(t *testing.T) {
 			f := newFailedLaunch(t, false, func(f *failedLaunch) error {
 				entry.job = dispatch.Job{RequestID: failedLaunchRequest}
 				f.l.mu.Lock()
-				f.l.cleanup = map[int64]*pendingCleanup{failedLaunchRequest: &entry}
+				keepAll(f.l, map[int64]*pendingCleanup{failedLaunchRequest: &entry})
 				f.l.mu.Unlock()
 
 				return f.unread()
@@ -1106,11 +1120,11 @@ func TestAFailedLaunchParkedOverALostLeasesEntryIsAsked(t *testing.T) {
 			f.readable(t)
 			switch {
 			case released:
-				f.l.settledRelease(t.Context(), &entry)
+				f.l.settledRelease(t.Context(), workID(f.lease.ID), &entry)
 			case past:
-				f.l.retireParked(t.Context(), &entry, entry.job)
+				f.l.retireParked(t.Context(), workID(f.lease.ID), &entry, entry.job)
 			}
-			if own := f.l.cleanup[failedLaunchRequest]; past && (own == nil || own == &entry || !own.launchUnsettled) {
+			if own := underNumber(f.l, failedLaunchRequest); past && (own == nil || own == &entry || !own.launchUnsettled) {
 				t.Fatalf("the question is %+v, want it asked in an entry of its own", own)
 			}
 			f.settle(t)
@@ -1147,7 +1161,7 @@ func TestAFailedLaunchsLeaseLostDuringItsRetirementIsRenewedOnceBusy(t *testing.
 	f.readable(t)
 	f.l.registry = &losingRegistry{f: f}
 	f.settle(t)
-	if entry := f.l.cleanup[failedLaunchRequest]; entry == nil || !entry.launchUnsettled {
+	if entry := underNumber(f.l, failedLaunchRequest); entry == nil || !entry.launchUnsettled {
 		t.Fatalf("the question was closed with nobody renewing the lease: %+v", entry)
 	}
 
@@ -1184,8 +1198,8 @@ func TestAFailedLaunchAlreadyBusyIsKeptAtOnce(t *testing.T) {
 	if len(registry.names) != 0 || len(runner.destroyed) != 0 {
 		t.Errorf("removed %v and destroyed %v under a running job", registry.names, runner.destroyed)
 	}
-	if l.running[7] == nil || l.cleanup[7] != nil || len(l.gone) != 0 {
-		t.Errorf("renewed %v, owed %+v, gone %v, want it renewed and nothing else", l.running[7], l.cleanup[7], l.gone)
+	if l.running[7] == nil || underNumber(l, 7) != nil || len(l.gone) != 0 {
+		t.Errorf("renewed %v, owed %+v, gone %v, want it renewed and nothing else", l.running[7], underNumber(l, 7), l.gone)
 	}
 	if member, err := a.PoolRunnerByLease(t.Context(), lease.ID); err != nil || member.Status != alloc.PoolRunnerBusy {
 		t.Errorf("the runner is %q, %v, want busy", member.Status, err)
@@ -1205,47 +1219,32 @@ func (r *busyFailure) Launch(ctx context.Context, lease *alloc.Lease, job dispat
 	return failed
 }
 
-// A COMPLETION THAT SAYS A JOB RAN, however it names the runner, is asked of the node the ledger names,
-// though no start was heard of: only a cancellation is known to come for a job no runner took.
+// A COMPLETION THAT CARRIES ITS RUNNER'S OWN ID IS THAT RUNNER'S, name or not, and is asked of the node the
+// ledger names, though no start was heard of.
 func TestACompletionThatNamesNoRunnerNameStillAsksItsNode(t *testing.T) {
 	t.Parallel()
 
-	for name, job := range map[string]dispatch.Job{
-		"by the runner's id": {RunnerID: 91, Result: "Canceled"},
-		"not at all":         {Result: "Failed"},
-	} {
-		t.Run(name, func(t *testing.T) {
-			t.Parallel()
+	f := newFailedLaunch(t, true, (*failedLaunch).unread)
+	f.readable(t)
+	f.holder = dispatch.ErrHolderUnavailable
+	f.l.backgroundLaunches = true
+	f.delivers(t, dispatch.Job{RequestID: failedLaunchRequest, RunnerID: 91, Result: "Canceled"})
+	f.settle(t)
 
-			f := newFailedLaunch(t, true, (*failedLaunch).unread)
-			f.readable(t)
-			f.holder = dispatch.ErrHolderUnavailable
-			f.l.backgroundLaunches = true
-			job.RequestID, job.CompletionID = failedLaunchRequest, 5
-			if _, err := f.l.recordCompletion(t.Context(), job); err != nil {
-				t.Fatal(err)
-			}
-			if !f.l.parkCompletion(t.Context(), job) {
-				t.Fatal("the completion was not parked")
-			}
-			f.settle(t)
-
-			if _, err := f.a.Lease(t.Context(), f.lease.ID); err != nil {
-				t.Fatalf("the room was given back with the node away: %v", err)
-			}
-			if len(f.bound) == 0 || len(f.runner.destroyed) != 0 {
-				t.Errorf("asked %v of the holder and %v by request alone", f.bound, f.runner.destroyed)
-			}
-			if len(f.l.gone) != 0 {
-				t.Errorf("the machine of a job that ran is still taken for gone: %v", f.l.gone)
-			}
-
-			f.holder = nil
-			f.settle(t)
-			f.settled(t)
-			f.outcomes(t, alloc.PhaseDone)
-		})
+	if _, err := f.a.Lease(t.Context(), f.lease.ID); err != nil {
+		t.Fatalf("the room was given back with the node away: %v", err)
 	}
+	if len(f.bound) == 0 || len(f.runner.destroyed) != 0 {
+		t.Errorf("asked %v of the holder and %v by request alone", f.bound, f.runner.destroyed)
+	}
+	if len(f.l.gone) != 0 {
+		t.Errorf("the machine of a job that ran is still taken for gone: %v", f.l.gone)
+	}
+
+	f.holder = nil
+	f.settle(t)
+	f.settled(t)
+	f.outcomes(t, alloc.PhaseDone)
 }
 
 // A JOB'S COMPLETION THAT ARRIVES WHILE ITS RUNNER IS BEING RETIRED takes back that nothing ran, so the
@@ -1253,39 +1252,31 @@ func TestACompletionThatNamesNoRunnerNameStillAsksItsNode(t *testing.T) {
 func TestACompletionDuringARetirementIsAskedOfItsNode(t *testing.T) {
 	t.Parallel()
 
-	for name, named := range map[string]bool{"by its name": true, "by its id": false} {
-		t.Run(name, func(t *testing.T) {
-			t.Parallel()
+	f := newFailedLaunch(t, true, (*failedLaunch).unread)
+	f.readable(t)
+	f.holder = dispatch.ErrHolderUnavailable
+	f.l.registry = &completingRegistry{then: func() { f.completes(t, "job-11", "Succeeded") }}
+	// THE ONE ATTEMPT THE COMPLETION ARRIVES IN, before any that takes it up.
+	f.l.attempt(t.Context(), workNumbered(f.l, failedLaunchRequest))
 
-			f := newFailedLaunch(t, true, (*failedLaunch).unread)
-			f.readable(t)
-			f.holder = dispatch.ErrHolderUnavailable
-			f.l.backgroundLaunches = true
-			f.l.registry = &completingRegistry{then: func() {
-				job := dispatch.Job{RequestID: failedLaunchRequest, Result: "Succeeded", CompletionID: 5, RunnerID: 91}
-				if named {
-					job.RunnerID, job.RunnerName = 0, f.runner.name
-				}
-				if _, err := f.l.recordCompletion(t.Context(), job); err != nil {
-					t.Error(err)
-				}
-				f.l.parkCompletion(t.Context(), job)
-			}}
-			// THE ONE ATTEMPT THE COMPLETION ARRIVES IN, before any that takes it up.
-			f.l.attempt(t.Context(), dispatch.Job{RequestID: failedLaunchRequest})
-
-			if _, err := f.a.Lease(t.Context(), f.lease.ID); err != nil {
-				t.Fatalf("the room was given back with the node away: %v", err)
-			}
-			if len(f.bound) == 0 || len(f.runner.destroyed) != 0 {
-				t.Errorf("asked %v of the holder and %v by request alone", f.bound, f.runner.destroyed)
-			}
-
-			f.holder = nil
-			f.settle(t)
-			f.settled(t)
-		})
+	// THE COMPLETION DESTROYS IT, with the result its caches are published by.
+	if len(f.bound) != 0 || len(f.runner.destroyed) != 0 {
+		t.Errorf("the retirement asked %v of the holder and %v by request alone, over the completion",
+			f.bound, f.runner.destroyed)
 	}
+
+	f.settle(t)
+
+	if _, err := f.a.Lease(t.Context(), f.lease.ID); err != nil {
+		t.Fatalf("the room was given back with the node away: %v", err)
+	}
+	if len(f.bound) == 0 || len(f.runner.destroyed) != 0 {
+		t.Errorf("asked %v of the holder and %v by request alone", f.bound, f.runner.destroyed)
+	}
+
+	f.holder = nil
+	f.settle(t)
+	f.settled(t)
 }
 
 // A REQUEST IS REFUSED until its runner's row is settled too, which is found by the request.
@@ -1295,19 +1286,19 @@ func TestARequestStaysRefusedUntilItsRunnersRowIsSettled(t *testing.T) {
 	f := newFailedLaunch(t, false, (*failedLaunch).unread)
 	f.readable(t)
 	f.completes(t, "", "Canceled")
-	entry := f.l.cleanup[failedLaunchRequest]
+	entry := underNumber(f.l, failedLaunchRequest)
 	f.l.mu.Lock()
 	entry.launchUnsettled, entry.releaseOnly, entry.registeredNone = false, true, true
 	f.l.mu.Unlock()
 
-	if handled, settled := f.l.releaseParked(t.Context(), failedLaunchRequest); !handled || !settled {
+	if handled, settled := f.l.releaseParked(t.Context(), workNumbered(f.l, failedLaunchRequest)); !handled || !settled {
 		t.Fatalf("the release = %v, %v, want it settled", handled, settled)
 	}
-	if f.l.cleanup[failedLaunchRequest] != entry {
+	if underNumber(f.l, failedLaunchRequest) != entry {
 		t.Fatal("the request can be given another lease, whose runner this completion would mark retired")
 	}
 
-	f.l.settledRelease(t.Context(), entry)
+	f.l.settledRelease(t.Context(), workID(f.lease.ID), entry)
 	f.l.mu.Lock()
 	delete(f.l.running, failedLaunchRequest)
 	f.l.mu.Unlock()
@@ -1328,7 +1319,7 @@ func TestABusyRunnersLeaseLostAfterItsQuestionIsLeftToItsCompletion(t *testing.T
 	f.readable(t)
 	f.registry.err = errors.New("GitHub is unreachable")
 	f.settle(t)
-	if entry := f.l.cleanup[failedLaunchRequest]; entry != nil {
+	if entry := underNumber(f.l, failedLaunchRequest); entry != nil {
 		t.Fatalf("the pool's journal does not have it yet: %+v", entry)
 	}
 	delete(f.l.running, failedLaunchRequest)
@@ -1347,9 +1338,9 @@ func TestABusyRunnersLeaseLostAfterItsQuestionIsLeftToItsCompletion(t *testing.T
 	f.l.heartbeatPass(t.Context())
 	f.settle(t)
 
-	if f.l.running[failedLaunchRequest] != nil || f.l.cleanup[failedLaunchRequest] != nil {
+	if f.l.running[failedLaunchRequest] != nil || underNumber(f.l, failedLaunchRequest) != nil {
 		t.Errorf("renewed %+v and owed %+v, want the lease left alone", f.l.running[failedLaunchRequest],
-			f.l.cleanup[failedLaunchRequest])
+			underNumber(f.l, failedLaunchRequest))
 	}
 	if lease, err := f.a.Lease(t.Context(), f.lease.ID); err != nil || lease.Phase != alloc.PhaseQuarantine {
 		t.Fatalf("the lease is %+v, %v, want it quarantined and charged", lease, err)
@@ -1390,7 +1381,7 @@ func TestABusyFailedLaunchInCustodyIsNotRenewedHere(t *testing.T) {
 	if lease := f.l.running[failedLaunchRequest]; lease != nil {
 		t.Errorf("a lease its node renews is renewed here too: %+v", lease)
 	}
-	if entry := f.l.cleanup[failedLaunchRequest]; entry != nil {
+	if entry := underNumber(f.l, failedLaunchRequest); entry != nil {
 		t.Errorf("the question is still open: %+v", entry)
 	}
 }
@@ -1405,16 +1396,16 @@ func TestAFailedDestroyLeavesALaterDeliverysObligation(t *testing.T) {
 	f.holder = errors.New("the node is busy")
 	f.asked = func() {
 		f.asked = nil
-		later := f.l.cleanup[failedLaunchRequest].job
+		later := underNumber(f.l, failedLaunchRequest).job
 		later.CompletionID++
-		if _, err := f.l.recordCompletion(t.Context(), later); err != nil {
-			t.Error(err)
+		if got, err := f.l.recordCompletion(t.Context(), later); err != nil || got != state.PendingCompletionActionable {
+			t.Errorf("the later delivery is answered %v, %v", got, err)
 		}
 		f.l.parkCompletion(t.Context(), later)
 	}
 	f.settle(t)
-	if entry := f.l.cleanup[failedLaunchRequest]; entry == nil || entry.job.CompletionID != 6 {
-		t.Fatalf("the obligation is %+v, want the later delivery's", entry)
+	if entry := underNumber(f.l, failedLaunchRequest); entry == nil || entry.job.Result != "Succeeded" {
+		t.Fatalf("the obligation is %+v, want it still owed", entry)
 	}
 
 	f.holder = nil
@@ -1427,15 +1418,19 @@ func TestAFailedDestroyLeavesALaterDeliverysObligation(t *testing.T) {
 func TestAnOlderAttemptsEndLeavesAFailedLaunchsQuestion(t *testing.T) {
 	t.Parallel()
 
-	for name, end := range map[string]func(*Listener, dispatch.Job){
-		"settled":             (*Listener).deleteCompletionCleanup,
-		"its row not written": (*Listener).parkRetirement,
+	for name, end := range map[string]func(context.Context, *Listener, dispatch.Job){
+		"settled": func(ctx context.Context, l *Listener, job dispatch.Job) {
+			l.settleCompletion(ctx, workNumbered(l, job.RequestID), job)
+		},
+		"its row not written": func(_ context.Context, l *Listener, job dispatch.Job) {
+			l.parkRetirement(workNumbered(l, job.RequestID), job)
+		},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 
 			f := newFailedLaunch(t, true, (*failedLaunch).unread)
-			end(f.l, dispatch.Job{RequestID: failedLaunchRequest})
+			end(t.Context(), f.l, dispatch.Job{RequestID: failedLaunchRequest})
 			f.stillHeld(t, "after an older attempt ended")
 
 			f.readable(t)
@@ -1460,7 +1455,7 @@ func TestACompletionWaitsForAFailedLaunchsLeaseToBeRead(t *testing.T) {
 	}
 	f.settle(t)
 
-	later := f.l.cleanup[failedLaunchRequest].job
+	later := underNumber(f.l, failedLaunchRequest).job
 	later.CompletionID++
 	if _, err := f.l.recordCompletion(t.Context(), later); err == nil {
 		t.Error("a completion was recorded without the node its lease names")
@@ -1468,7 +1463,7 @@ func TestACompletionWaitsForAFailedLaunchsLeaseToBeRead(t *testing.T) {
 	if err := f.exec(`ALTER TABLE leases_away RENAME TO leases`); err != nil {
 		t.Fatal(err)
 	}
-	if entry := f.l.cleanup[failedLaunchRequest]; entry == nil || !entry.launchUnsettled {
+	if entry := underNumber(f.l, failedLaunchRequest); entry == nil || !entry.launchUnsettled {
 		t.Fatalf("the question was closed on a lease nobody could read: %+v", entry)
 	}
 
@@ -1487,7 +1482,7 @@ func TestAForceReachesAFailedLaunchStillUnsettled(t *testing.T) {
 	f.readable(t)
 	delete(f.l.running, failedLaunchRequest)
 
-	if done := f.l.destroyAll(t.Context(), true, map[int64]bool{failedLaunchRequest: true}); !done[failedLaunchRequest] {
+	if done := f.l.destroyAll(t.Context(), true, map[workID]bool{workNumbered(f.l, failedLaunchRequest): true}); !anyGone(done) {
 		t.Errorf("a force left it: %v", done)
 	}
 	if len(f.runner.destroyed)+len(f.bound) != 1 {
@@ -1500,7 +1495,7 @@ func TestAForceReachesAFailedLaunchStillUnsettled(t *testing.T) {
 func TestACompletionOfAFailedLaunchIsRecordedAsWhatBecameOfItsJob(t *testing.T) {
 	t.Parallel()
 
-	for result, want := range map[string]alloc.Phase{"Succeeded": alloc.PhaseDone, "canceled": alloc.PhaseFailed} {
+	for _, result := range []string{"Succeeded", "canceled"} {
 		t.Run(result, func(t *testing.T) {
 			t.Parallel()
 
@@ -1509,8 +1504,8 @@ func TestACompletionOfAFailedLaunchIsRecordedAsWhatBecameOfItsJob(t *testing.T) 
 			delete(f.l.running, failedLaunchRequest)
 			f.completes(t, "job-11", result)
 
-			if got := f.completion(t).Outcome; got != string(want) {
-				t.Errorf("recorded as %q, want %q", got, want)
+			if got := f.completion(t).Outcome; got != string(alloc.PhaseDone) {
+				t.Errorf("recorded as %q, want done", got)
 			}
 
 			restarted := NewListener(f.a, f.l.tier, &fakeSession{}, WithRunnerRegistry(f.registry),
@@ -1521,12 +1516,12 @@ func TestACompletionOfAFailedLaunchIsRecordedAsWhatBecameOfItsJob(t *testing.T) 
 			f.l = restarted
 			f.settle(t)
 			f.settled(t)
-			f.outcomes(t, want)
+			f.outcomes(t, alloc.PhaseDone)
 		})
 	}
 }
 
-// A CANCELLED JOB THAT NAMES ITS RUNNER RAN ON IT, by either name, so its completion ends the
+// A CANCELLED JOB THAT NAMES ITS RUNNER RAN ON IT, by its id or its name, so its completion ends the
 // machine through the node that holds it, though no start was recorded.
 func TestACancelledJobThatNamesTheFailedLaunchsRunnerRanOnIt(t *testing.T) {
 	t.Parallel()
@@ -1539,23 +1534,14 @@ func TestACancelledJobThatNamesTheFailedLaunchsRunnerRanOnIt(t *testing.T) {
 			f.readable(t)
 			f.l.backgroundLaunches = true
 
-			job := dispatch.Job{RequestID: failedLaunchRequest, RunID: 101, JobID: "job-11", Result: "Canceled",
-				CompletionID: 5}
+			job := dispatch.Job{RequestID: failedLaunchRequest, RunID: 101, JobID: "job-11", Result: "Canceled"}
 			if byID {
 				job.RunnerID = 91
 			} else {
 				job.RunnerName = f.runner.name
 			}
-			if cancelledUnstarted(job) {
-				t.Fatal("a job that names its runner is taken for one no runner took")
-			}
-
-			if _, err := f.l.recordCompletion(t.Context(), job); err != nil {
-				t.Fatalf("recordCompletion: %v", err)
-			}
-			if !f.l.parkCompletion(t.Context(), job) {
-				t.Fatal("the completion was not parked, so this proves nothing")
-			}
+			f.delivers(t, job)
+			f.stillHeld(t, "after the completion was parked")
 			f.settle(t)
 
 			want := holderAsk(failedLaunchRequest, f.lease.ID, f.node, f.lease.Epoch, alloc.PhaseDone, "Canceled")
@@ -1646,7 +1632,7 @@ func TestACompletionOfAnOpenQuestionIsBoundToItsHolder(t *testing.T) {
 		t.Errorf("recorded for node %q as %s, want %q as done", got.LeaseNode, got.Outcome, f.node)
 	}
 
-	lease, outcome, _ := f.l.completionRelease(failedLaunchRequest)
+	lease, outcome, _ := f.l.completionRelease(workNumbered(f.l, failedLaunchRequest), failedLaunchRequest)
 	if lease == nil || lease.Node != f.node || outcome != alloc.PhaseDone {
 		t.Fatalf("held for a destroy: %+v as %s, want node %q as done", lease, outcome, f.node)
 	}
@@ -1688,7 +1674,8 @@ func TestASettledFailedLaunchFreesItsRequestInTheSameAttempt(t *testing.T) {
 		f := newFailedLaunch(t, false, (*failedLaunch).unread)
 		f.readable(t)
 
-		job := dispatch.Job{RequestID: failedLaunchRequest, RunID: 101, Result: "Canceled", CompletionID: 5}
+		job := dispatch.Job{RequestID: failedLaunchRequest, RunID: 101, Result: "Canceled", CompletionID: 5,
+			RunnerName: provider.InstanceName(f.lease.ID)}
 		if _, err := f.l.recordCompletion(t.Context(), job); err != nil {
 			t.Fatalf("recordCompletion: %v", err)
 		}
@@ -1697,8 +1684,8 @@ func TestASettledFailedLaunchFreesItsRequestInTheSameAttempt(t *testing.T) {
 		f.l.mu.Lock()
 		delete(f.l.running, failedLaunchRequest)
 		delete(f.l.gone, f.lease.ID)
-		f.l.cleanup[failedLaunchRequest] = &pendingCleanup{job: job, lease: f.lease,
-			outcome: alloc.PhaseFailed, releaseOnly: true}
+		keepUnder(f.l, failedLaunchRequest, &pendingCleanup{job: job, lease: f.lease,
+			outcome: alloc.PhaseFailed, releaseOnly: true})
 		f.l.mu.Unlock()
 
 		f.l.complete(t.Context(), job)
@@ -1761,7 +1748,7 @@ func TestAFailedLaunchDoesNotReplaceAnotherLeasesOwedRelease(t *testing.T) {
 	owed := &pendingCleanup{job: dispatch.Job{RequestID: failedLaunchRequest}, lease: &other, releaseOnly: true}
 	f.l.mu.Lock()
 	delete(f.l.running, failedLaunchRequest)
-	f.l.cleanup[failedLaunchRequest] = owed
+	keepUnder(f.l, failedLaunchRequest, owed)
 	f.l.mu.Unlock()
 
 	f.l.parkFailedLaunch(dispatch.Job{RequestID: failedLaunchRequest}, f.lease, false)
@@ -1769,8 +1756,11 @@ func TestAFailedLaunchDoesNotReplaceAnotherLeasesOwedRelease(t *testing.T) {
 	f.l.mu.Lock()
 	defer f.l.mu.Unlock()
 
-	if got := f.l.cleanup[failedLaunchRequest]; got != owed || !got.releaseOnly || got.lease.ID != other.ID {
+	if got := f.l.work(workID(other.ID)); got != owed || !got.releaseOnly || got.lease.ID != other.ID {
 		t.Fatalf("what is owed is now %+v, want the other lease's release", got)
+	}
+	if got := f.l.work(workID(f.lease.ID)); got == nil || !got.launchUnsettled {
+		t.Fatalf("the failed launch's question is kept as %+v, want it asked as well", got)
 	}
 }
 
@@ -1800,7 +1790,7 @@ func TestAFailedLaunchIsKnownAsOneUntilItsLeaseIsLetGo(t *testing.T) {
 	f.readable(t)
 
 	f.l.mu.Lock()
-	delete(f.l.cleanup, failedLaunchRequest)
+	f.l.dropWork(workNumbered(f.l, failedLaunchRequest))
 	f.l.mu.Unlock()
 
 	// LOOKED AT INSIDE THE RELEASE, the last thing before the lease leaves the book, which reads
@@ -1851,7 +1841,7 @@ func TestAFailedLaunchIsNotParkedOverTheRequestsNewerLease(t *testing.T) {
 			}
 
 			f.l.mu.Lock()
-			delete(f.l.cleanup, failedLaunchRequest)
+			f.l.dropWork(workNumbered(f.l, failedLaunchRequest))
 			f.l.mu.Unlock()
 
 			f.l.parkFailedLaunch(dispatch.Job{RequestID: failedLaunchRequest}, &older, false)
@@ -1859,7 +1849,7 @@ func TestAFailedLaunchIsNotParkedOverTheRequestsNewerLease(t *testing.T) {
 			f.l.mu.Lock()
 			defer f.l.mu.Unlock()
 
-			if _, parked := f.l.cleanup[failedLaunchRequest]; parked == newer {
+			if parked := underNumber(f.l, failedLaunchRequest) != nil; parked == newer {
 				t.Fatalf("parked %t with a newer lease %t", parked, newer)
 			}
 			if held := f.l.running[failedLaunchRequest]; held == nil || held.ID != f.lease.ID {

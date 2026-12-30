@@ -98,7 +98,7 @@ func TestAGeneratedDockerConfigLaunchesAnAllowedJob(t *testing.T) {
 	s.awaitOneRunning(t)
 
 	s.plane.queue(fakeactions.StatisticsJSON(0, 0),
-		fakeactions.JobJSON("JobCompleted", 5001, "push", testTier))
+		finishedJSON(t, s.alloc, 5001, testTier))
 
 	s.awaitGone(t)
 }

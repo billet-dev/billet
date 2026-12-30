@@ -361,7 +361,7 @@ func (l *Listener) reserve(available []resolvedJob) []int64 {
 		// container and release the new job's lease. Request id alone cannot tell
 		// two incarnations apart, so the id stays occupied until the first one is
 		// discharged.
-		if entry, ok := l.cleanup[job.RequestID]; ok {
+		if entry := l.owedUnder(job.RequestID); entry != nil {
 			// SAID ONCE. GitHub re-offers a job nobody acquires for as long as it is
 			// queued, so warning per offer turns one stuck obligation into a line
 			// every poll for as long as the node stays away.
@@ -413,12 +413,12 @@ func (l *Listener) unreserve(ids []int64) {
 
 // releasePromise returns request-scoped escrow once an existing anonymous pool
 // member already backs the assignment. Keeping it would reserve a second
-// machine for one desired runner.
-func (l *Listener) releasePromise(id int64) {
+// machine for one desired runner. ONLY WHAT WAS PROMISED TO THIS JOB: a request can be another's.
+func (l *Listener) releasePromise(id int64, actual actualJobIdentity) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 
-	if promised, ok := l.acquiring[id]; ok {
+	if promised, ok := l.acquiring[id]; ok && sameActualJob(promised.actual, actual) {
 		delete(l.acquiring, id)
 		l.held = append(l.held, promised.lease)
 		l.sortHeld()
