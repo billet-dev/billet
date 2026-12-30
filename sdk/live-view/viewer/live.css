@@ -222,8 +222,9 @@ body {
   -webkit-text-fill-color: #111;
 }
 
-/* Presses are not reaching the page (#2452). It takes none itself, and lies over the picture. */
-#unheard {
+/* Presses are not reaching the page (#2452), or something typed did not. Each takes none itself, and lies over
+   the picture. */
+#unheard, #lost {
   display: none;
   position: absolute;
   top: 0;
@@ -238,6 +239,17 @@ body {
 
 .unheard #unheard {
   display: block;
+}
+
+/* ALWAYS THERE, though unseen while it says nothing: a screen reader hears no words that come with their
+   element. */
+#lost {
+  display: block;
+  clip-path: inset(50%);
+}
+
+.lost:not(.unheard) #lost {
+  clip-path: none;
 }
 
 /* The dialog the page's script has open, which Chrome draws outside the picture (#2452). It covers

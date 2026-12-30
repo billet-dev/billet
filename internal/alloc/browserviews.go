@@ -468,6 +468,21 @@ var ErrBrowserViewNotRunning = errors.New("alloc: the live view's session is not
 // that began running on a golden found not to refuse passkeys.
 func (a *Allocator) AdmitBrowserView(ctx context.Context, applicationID, id, sessionID, computeID string,
 ) (browser.Session, error) {
+	return a.judgeBrowserView(ctx, applicationID, id, sessionID, computeID, (*browser.LiveView).OpensAt)
+}
+
+// BrowserViewStands is AdmitBrowserView of a view already open, whose token's time to open one may be over:
+// everything else is judged alike, so a revocation of the token or its key committed before it is seen.
+func (a *Allocator) BrowserViewStands(ctx context.Context, applicationID, id, sessionID, computeID string,
+) (browser.Session, error) {
+	return a.judgeBrowserView(ctx, applicationID, id, sessionID, computeID,
+		func(v *browser.LiveView, _ time.Time) bool { return v.RevokedAt.IsZero() })
+}
+
+// judgeBrowserView is one read of token id with its session and its key, whose token holds as holds says.
+func (a *Allocator) judgeBrowserView(ctx context.Context, applicationID, id, sessionID, computeID string,
+	holds func(*browser.LiveView, time.Time) bool,
+) (browser.Session, error) {
 	if !edgeSessionID.MatchString(id) || !edgeSessionID.MatchString(applicationID) {
 		return browser.Session{}, ErrBrowserLiveViewNotFound
 	}
@@ -484,7 +499,7 @@ func (a *Allocator) AdmitBrowserView(ctx context.Context, applicationID, id, ses
 		v, k, s := &adm.View, &adm.Key, &adm.Session
 
 		switch {
-		case v.ApplicationID != applicationID || v.SessionID != sessionID || !v.Mode.Valid() || !v.OpensAt(now) ||
+		case v.ApplicationID != applicationID || v.SessionID != sessionID || !v.Mode.Valid() || !holds(v, now) ||
 			k.ApplicationID != v.ApplicationID || !k.StandsAt(now) || s.ApplicationID != v.ApplicationID:
 			return ErrBrowserLiveViewNotFound
 		case s.State != browser.StateRunning || s.ComputeID != computeID:

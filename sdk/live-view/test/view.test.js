@@ -4,7 +4,7 @@
 import { test, beforeEach, afterEach, mock } from "node:test";
 import assert from "node:assert/strict";
 
-import { DECODE_GRACE, DISPLAY_WAIT, KIND, SENTINEL, decodeFrame, encodeFrame, mirrorFor, readJSON } from "../viewer/core.js";
+import { DECODE_GRACE, DISPLAY_WAIT, KIND, Place, SENTINEL, decodeFrame, encodeFrame, mirrorFor, readJSON, textFrames } from "../viewer/core.js";
 import { LiveView } from "../viewer/view.js";
 
 let now = 0;
@@ -245,7 +245,7 @@ function connected() {
 
 const META = { page: "p", doc: 1, width: 10, height: 10 };
 
-const screen = () => ({ jpeg: new Uint8Array([0xff, 0xd8]), meta: { ...META } });
+const screen = (meta = META) => ({ jpeg: new Uint8Array([0xff, 0xd8]), meta: { ...meta } });
 
 // message is a frame of kind carrying value, as the socket delivers it.
 const message = (kind, value) => {
@@ -921,6 +921,11 @@ test("a site's sign-in is asked for and answered with a user name and a password
   assert.equal(view.dialogMessage.textContent,
     "The site did not accept that user name and password. Your connection to this site is not private.");
   assert.deepEqual([view.dialogUser.value, view.dialogPassword.value], ["", ""]);
+
+  // STOPPED BEFORE ITS PASSWORD WAS GIVEN, that is what a person reads, and not that the site refused it.
+  view.onMessage(ask({ ...SIGN_IN, id: 11, url: "https://shop.example", again: true, stopped: true }));
+  assert.match(view.dialogMessage.textContent, /^The last sign-in was stopped, and its password was not given to the site/);
+  assert.doesNotMatch(view.dialogMessage.textContent, /did not accept/);
 
   // NOTHING TYPED OUTLIVES HOLDING INPUT, OR THE SIGN-IN.
   view.dialogPassword.value = "secret";
@@ -2812,6 +2817,989 @@ test("a key after a tap on what is no field is the page's", () => {
   const before = sent().length;
   view.root.dispatch("keydown", { type: "keydown", key: "x", code: "KeyX", target: doc.body, preventDefault() {} });
   assert.ok(sent().length > before);
+});
+
+// counting is touching with an engine that counts what is typed: says makes its report of the field, by how far it
+// was and what was lost last, typed is each thing sent as what it is, its number, and "!" where it goes to a field
+// that hides it or nowhere, and told what the person reads of what was lost.
+function counting() {
+  const t = touching();
+  const { view } = t;
+  view.surface.setPointerCapture = () => {};
+  view.root.querySelector("#lost");
+  view.place.shows(`${META.page} ${META.doc}`);
+  // THE LAST CHOICE AND THE LAST ENTER by what was sent and not said to be lost, as an engine that had them says.
+  const says = (v, keys, refused, more = {}) => {
+    const last = (is) => Math.max(0, ...sent().filter((f) => f.value && f.value.n <= keys && !(refused >= f.value.n) && is(f)).map((f) => f.value.n));
+    t.report({ ...v, touches: view.touches, keys, ...(refused ? { refused } : {}),
+      chosen: last((f) => f.kind === KIND.pointer || f.kind === KIND.touch || f.value.key === "Tab"),
+      entered: last((f) => f.value.key === "Enter" && f.value.hidden === true), ...more });
+  };
+  const key = (k, more = {}) => view.root.dispatch("keydown", { type: "keydown", key: k,
+    code: /^[a-z]$/.test(k) ? `Key${k.toUpperCase()}` : k, target: doc.body, preventDefault() {}, ...more });
+  const click = (x, y) => {
+    const ev = (buttons) => ({ pointerId: 1, pointerType: "mouse", button: 0, buttons, clientX: x, clientY: y, preventDefault() {} });
+    view.surface.dispatch("pointerdown", ev(1));
+    view.surface.dispatch("pointerup", ev(0));
+  };
+  const all = () => sent().filter((f) => f.value && f.value.n !== undefined)
+    .map(({ kind, value: v }) => `${kind === KIND.text ? v.text : v.type === "up" ? "^" : v.key || v.type}${v.n}${v.hidden ? "!" : ""}`);
+  const told = () => {
+    assert.equal(view.root.classList.contains("lost"), view.lostNote.textContent !== "", "shown and said together");
+    return view.lostNote.textContent;
+  };
+  says(PASSWORD, 0);
+  return { ...t, says, key, click, all, told };
+}
+
+const NOWHERE = { tag: "" };
+
+test("what is typed is numbered for an engine that counts, and marked while the page's word is a field that hides it", () => {
+  const t = counting();
+  t.key("a");
+  t.key("Backspace");
+  t.view.root.dispatch("paste", { target: doc.body, preventDefault() {}, clipboardData: { getData: () => "p" } });
+  assert.deepEqual(t.all(), ["a1!", "Backspace2!", "^2!", "p3!"]);
+  t.key("Tab");
+  t.says(PLAIN, 4);
+  t.key("b");
+  assert.equal(t.all().at(-1), "b5", "nor of another field");
+  t.view.meta = { ...t.view.meta, doc: 99 };
+  t.view.place.shows(`${META.page} 99`);
+  t.says(PASSWORD, 5);
+  t.key("c");
+  assert.equal(t.all().at(-1), "c6", "nor on a picture of another page than the field's");
+});
+
+test("after Tab, Enter, a press or a tap nothing is marked until the page's next word", () => {
+  for (const [name, act, n] of [
+    ["Tab", (t) => t.key("Tab"), 1],
+    ["Enter", (t) => t.key("Enter"), 1],
+    ["a press", (t) => t.click(200, 600), 2],
+  ]) {
+    const t = counting();
+    act(t);
+    t.key("b");
+    assert.equal(t.all().at(-1), `b${n + 1}`, name);
+    t.says(PASSWORD, n - 1);
+    t.key("c");
+    assert.equal(t.all().at(-1), `c${n + 2}`, `${name}: a report from before it says nothing`);
+    t.says(PASSWORD, n);
+    t.key("d");
+    assert.equal(t.all().at(-1), `d${n + 3}!`, name);
+  }
+  // A SHORTCUT leaves no field.
+  const t = counting();
+  t.key("Enter", { ctrlKey: true });
+  t.key("b");
+  assert.equal(t.all().at(-1), "b2!");
+  // THE ENTER ITSELF is for the field it is pressed in, and a Tab, which chooses, is never.
+  assert.equal(t.all()[0], "Enter1!");
+  t.key("Tab");
+  assert.deepEqual(t.all().slice(-2), ["Tab3", "^3"]);
+});
+
+test("a tap is numbered as it ends, what waited for its answer after it, and a scroll and a cancel are not", () => {
+  const t = counting();
+  t.swipe();
+  assert.deepEqual(t.all(), [], "or it would choose where to type");
+  t.tap(40, 40);
+  write(t.view.field, "s");
+  assert.deepEqual(t.all(), ["end1"]);
+  t.says(PASSWORD, 1);
+  assert.deepEqual(t.all(), ["end1", "s2!"]);
+  t.click(200, 600);
+  assert.deepEqual(t.all().slice(2), ["down3", "^4"], "a press, and its release, by which a page may do what it asks");
+  // HELD TOO LONG for a tap.
+  const at = { clientX: 40, clientY: 40, identifier: 1 };
+  t.view.onTouch({ preventDefault() {}, touches: [at], changedTouches: [at] }, "start");
+  tick(700);
+  t.view.onTouch({ preventDefault() {}, touches: [], changedTouches: [at] }, "end");
+  assert.equal(t.all().length, 4);
+});
+
+test("a person is told once of what was lost, until they choose where to type and ten seconds longer", () => {
+  for (const [name, choose] of [["a press", (t) => t.click(200, 600)], ["a tap", (t) => t.tap(200, 505)], ["Tab", (t) => t.key("Tab")]]) {
+    const t = counting();
+    t.key("a");
+    t.says(PASSWORD, 1);
+    assert.equal(t.told(), "");
+    t.key("b");
+    t.says(PLAIN, 2, 2);
+    const words = t.told();
+    assert.equal(words, "Some of what you typed did not reach the page. Click the field, clear it, and type it again.");
+    let said = 0;
+    Object.defineProperty(t.view.lostNote, "textContent", { configurable: true, get: () => words, set: () => { said++; } });
+    t.key("c");
+    t.says(PLAIN, 2, 2);
+    assert.equal(said, 0, "a screen reader would say it for every key");
+    delete t.view.lostNote.textContent;
+    t.view.lostNote.textContent = words;
+    tick(60000);
+    assert.equal(t.told(), words, `${name}: they have not chosen yet`);
+    choose(t);
+    tick(9900);
+    assert.equal(t.told(), words, name);
+    tick(200);
+    assert.equal(t.told(), "", name);
+    t.says(PLAIN, 4, 2);
+    assert.equal(t.told(), "", `${name}: the same loss is not said twice`);
+  }
+});
+
+test("a loss heard of only after they chose is said for its ten seconds, and a new one keeps it", () => {
+  const t = counting();
+  t.key("a");
+  t.click(200, 600);
+  t.says(PLAIN, 3, 1);
+  assert.notEqual(t.told(), "");
+  tick(5000);
+  // THE NEXT CHOICE NEVER REACHED THE PAGE, by its engine's word.
+  t.click(200, 600);
+  t.says(PLAIN, 5, 5);
+  tick(60000);
+  assert.notEqual(t.told(), "");
+  t.view.onMessage(message(KIND.input, { held: false }));
+  assert.equal(t.told(), "", "nothing is asked of one who only watches");
+  t.says(PLAIN, 6, 6);
+  assert.equal(t.told(), "");
+});
+
+test("what is lost while a button is down is asked for though they let it go", () => {
+  const t = counting();
+  const ev = (type, buttons) => t.view.surface.dispatch(type, { pointerId: 1, pointerType: "mouse", button: 0, buttons,
+    clientX: 200, clientY: 600, preventDefault() {} });
+  ev("pointerdown", 1);
+  t.says(PASSWORD, 1);
+  t.key("a");
+  ev("pointerup", 0);
+  assert.deepEqual(t.all(), ["down1", "a2!", "^3"]);
+  t.says(PLAIN, 3, 2);
+  tick(60000);
+  assert.notEqual(t.told(), "");
+  t.click(200, 600);
+  tick(10100);
+  assert.equal(t.told(), "");
+});
+
+test("a finger is told to tap, and an ended view tells nothing of what was lost", () => {
+  const t = counting();
+  window.matchMedia = (q) => ({ matches: q === "(pointer: coarse)" });
+  t.says(PLAIN, 1, 1);
+  assert.match(t.told(), /Tap the field, clear it/);
+  t.view.finish("ended", "", 0);
+  assert.equal(t.told(), "");
+});
+
+test("what the platform fills in is always marked", () => {
+  const fill = (field) => {
+    field.value = "secret";
+    field.dispatch("input", {});
+  };
+  for (const [name, act] of [
+    ["at once", () => {}],
+    ["after Enter", (t) => t.view.field.dispatch("keydown", { key: "Enter", isComposing: false, preventDefault() {} })],
+    ["after Tab", (t) => t.view.field.dispatch("keydown", { key: "Tab", isComposing: false, preventDefault() {} })],
+  ]) {
+    for (const how of [fill, (field) => { field.value = "secret"; field.dispatch("change"); }]) {
+      const t = counting();
+      t.tap(40, 40);
+      t.says(PASSWORD, 1);
+      act(t);
+      how(t.view.field);
+      assert.match(t.all().at(-1), /^secret\d!$/, name);
+      act(t);
+      write(t.view.field, "b");
+      assert.equal(t.all().at(-1).endsWith("!"), name === "at once", `${name}: what they type themselves goes on`);
+    }
+  }
+  const t = counting();
+  t.tap(40, 505);
+  t.says(PLAIN, 1);
+  fill(t.view.field);
+  assert.equal(t.all().at(-1), "secret2", "a field that shows it takes it as it is typed");
+});
+
+// text is what the page was sent as text, in order.
+const texts = (t) => t.all().filter((w) => !/^(\^|down|end|Enter|Tab|Backspace)/.test(w));
+
+test("what is typed once their field has gone is thrown away, never kept and sent later", () => {
+  for (const [name, goes] of [
+    ["the focus to another field", (t) => t.says(PLAIN, 1)],
+    ["the focus to none", (t) => t.says(NOWHERE, 1)],
+    ["another page", (t) => { t.view.meta = { ...t.view.meta, doc: 2 }; t.view.place.shows(`${META.page} 2`); }],
+    ["a report that names no page whole", (t) => t.view.onFocus({ ...PLAIN, page: META.page, keys: 1 })],
+  ]) {
+    const t = counting();
+    t.key("a");
+    goes(t);
+    t.key("b");
+    t.key("Enter");
+    t.key("Backspace");
+    t.view.root.dispatch("paste", { target: doc.body, preventDefault() {}, clipboardData: { getData: () => "what they pasted" } });
+    assert.deepEqual(t.all(), ["a1!"], name);
+    assert.match(t.told(), /did not reach the page/, name);
+    assert.ok(!t.told().includes("what they pasted"));
+    tick(60000);
+    assert.notEqual(t.told(), "", `${name}: until they chose`);
+  }
+  for (const [name, choose, n] of [["a press", (t) => t.click(200, 600), 3], ["Tab", (t) => t.key("Tab"), 2], ["a tap", (t) => t.tap(200, 505), 2]]) {
+    const t = counting();
+    t.key("a");
+    t.says(PLAIN, 1);
+    t.key("b");
+    choose(t);
+    t.says(PLAIN, n);
+    t.key("c");
+    assert.deepEqual(texts(t), ["a1!", `c${n + 1}`], name);
+    tick(10100);
+    assert.equal(t.told(), "", name);
+  }
+});
+
+test("a choice that never reached the page chooses nothing", () => {
+  const t = counting();
+  t.key("a");
+  t.says(PLAIN, 1);
+  t.key("Tab");
+  t.says(PLAIN, 2, 0, { chosen: 0 });
+  t.key("b");
+  assert.deepEqual(texts(t), ["a1!"]);
+});
+
+test("what is typed before the answer to a choice waits for it, and is sent once in order or thrown away", () => {
+  const begins = () => {
+    const t = counting();
+    t.key("a");
+    t.says(PLAIN, 1);
+    t.key("Tab");
+    t.key("b");
+    t.key("c");
+    assert.deepEqual(texts(t), ["a1!"]);
+    assert.equal(t.told(), "", "nothing was lost yet");
+    return t;
+  };
+  let t = begins();
+  t.says(PASSWORD, 2);
+  t.key("d");
+  assert.deepEqual(texts(t), ["a1!", "b3!", "c4!", "d5!"]);
+  tick(3000);
+  assert.equal(t.told(), "");
+  for (const [name, then] of [
+    ["no answer in time", () => tick(2600)],
+    ["their choice was lost", (u) => u.says(PLAIN, 2, 0, { chosen: 0 })],
+    ["another choice", (u) => u.click(200, 600)],
+    ["another page", (u) => { u.view.meta = { ...u.view.meta, doc: 2 }; u.view.place.shows(`${META.page} 2`); u.says(PLAIN, 2); }],
+  ]) {
+    t = begins();
+    then(t);
+    assert.notEqual(t.told(), "", name);
+    t.says(PLAIN, 9);
+    assert.deepEqual(texts(t), ["a1!"], name);
+  }
+});
+
+test("a sign-in sent by Enter asks nothing of them, whatever page comes", () => {
+  const t = counting();
+  t.key("a");
+  t.key("Enter");
+  t.says(PASSWORD, 2);
+  t.says(NOWHERE, 2);
+  t.view.meta = { ...t.view.meta, doc: 2 };
+  t.view.place.shows(`${META.page} 2`);
+  t.key("b");
+  assert.deepEqual(t.all().slice(-1), ["b3"]);
+  assert.equal(t.told(), "");
+});
+
+test("what their platform fills in and the view cannot give the page is said to be lost", () => {
+  for (const [name, then] of [
+    ["another page came", (t) => { t.view.meta = { ...t.view.meta, doc: 2 }; }],
+    ["its tap was never answered", () => tick(2600)],
+  ]) {
+    const t = counting();
+    t.tap(40, 40);
+    if (name === "another page came") {
+      t.says(PASSWORD, 1);
+      then(t);
+      fills(t.view.field);
+    } else {
+      fills(t.view.field);
+      then(t);
+    }
+    assert.notEqual(t.told(), "", name);
+    assert.deepEqual(texts(t), [], name);
+  }
+  // AND WHAT WAS HELD FOR A TAP as they touch again.
+  const t = counting();
+  t.tap(40, 40);
+  fills(t.view.field);
+  t.tap(200, 600);
+  assert.notEqual(t.told(), "");
+  assert.deepEqual(texts(t), []);
+});
+
+test("the same words are said a second time from nothing", () => {
+  const t = counting();
+  t.key("a");
+  t.says(PLAIN, 1, 1);
+  const words = t.told();
+  t.click(200, 600);
+  t.says(PLAIN, 3, 1);
+  t.key("b");
+  t.says(PLAIN, 4, 4);
+  assert.equal(t.view.lostNote.textContent, "");
+  tick(110);
+  assert.equal(t.told(), words);
+});
+
+// moved is another page's document shown in the place of theirs.
+const moved = (t, n = 2) => {
+  t.view.meta = { ...t.view.meta, doc: n };
+  t.view.place.shows(`${META.page} ${n}`);
+};
+const fills = (field) => { field.value = "secret"; field.dispatch("input", {}); };
+// stopped is a view whose person was in the middle of such a field as the page moved on.
+const stopped = () => {
+  const t = counting();
+  t.key("a");
+  t.says(PLAIN, 1);
+  return t;
+};
+
+test("a picture of another page ends the field they were in", async () => {
+  const t = counting();
+  t.key("a");
+  t.view.draw(screen({ ...META, doc: 2 }));
+  await settle();
+  t.key("b");
+  assert.deepEqual(texts(t), ["a1!"]);
+});
+
+test("a report of the next page that comes before its picture is of the next page", () => {
+  const t = counting();
+  t.key("a");
+  t.view.onFocus({ ...PASSWORD, page: META.page, doc: 2, touches: 0, keys: 1, chosen: 0, entered: 0 });
+  t.key("b");
+  assert.deepEqual(texts(t), ["a1!"], "their field has gone, though the next page has one like it");
+});
+
+test("a button's release is a choice of its own, and its answer is waited for", () => {
+  const t = stopped();
+  t.click(200, 600);
+  t.says(PLAIN, 2, 0, { chosen: 0 });
+  t.key("b");
+  assert.equal(t.told(), "", "the release may still have reached the page");
+  t.says(PLAIN, 3, 0, { chosen: 3 });
+  assert.deepEqual(texts(t), ["a1!", "b4"]);
+});
+
+test("what waited for a tap is said to be lost however its time ends", () => {
+  // TYPED ONCE ITS TIME IS OVER, its timer late.
+  let t = counting();
+  t.tap(40, 40);
+  t.view.arm.state.at = now - 2600;
+  t.view.type(textFrames(t.view.meta, "b"));
+  assert.notEqual(t.told(), "");
+  // ANSWERED ONCE ITS TIME IS OVER.
+  t = counting();
+  t.tap(40, 40);
+  fills(t.view.field);
+  t.view.arm.state.at = now - 2600;
+  t.says(PASSWORD, 1);
+  assert.notEqual(t.told(), "");
+  assert.deepEqual(texts(t), []);
+  // ANSWERED BY ANOTHER KIND OF FIELD than the one they tapped again.
+  t = counting();
+  t.tap(40, 40);
+  t.says(PASSWORD, 1);
+  t.tap(40, 40);
+  fills(t.view.field);
+  assert.equal(t.view.unsaid.length, 1);
+  t.says({ ...PLAIN, boxes: PASSWORD.boxes }, 2);
+  assert.notEqual(t.told(), "");
+  assert.deepEqual(texts(t), []);
+  // THE KEYBOARD BUTTON pressed meanwhile.
+  t = counting();
+  t.tap(40, 40);
+  fills(t.view.field);
+  t.view.focusMirror();
+  assert.notEqual(t.told(), "");
+  // INPUT TAKEN FROM THEM: what else they typed is not told of.
+  t = counting();
+  t.tap(40, 40);
+  fills(t.view.field);
+  t.view.onMessage(message(KIND.input, { held: false }));
+  assert.equal(t.told(), "");
+});
+
+test("what waits for the answer to a choice waits its own time, and no longer than its first letter's", () => {
+  let t = stopped();
+  t.key("Tab");
+  t.key("b");
+  tick(2000);
+  t.key("c");
+  tick(600);
+  assert.notEqual(t.told(), "", "counted from the first");
+  assert.equal(t.view.waiting.length, 0);
+
+  // THE NEXT WAIT'S TIME IS ITS OWN, whatever the last had left.
+  t = stopped();
+  t.key("Tab");
+  t.key("b");
+  tick(2000);
+  t.says(PASSWORD, 2);
+  t.says(PLAIN, 3);
+  t.key("Tab");
+  t.key("c");
+  tick(1000);
+  t.says(PLAIN, 4);
+  assert.deepEqual(texts(t), ["a1!", "b3!", "c5"]);
+
+  // AND SO IS ONE AFTER ENTER, which is no choice.
+  t = stopped();
+  t.key("Tab");
+  t.key("b");
+  tick(100);
+  t.key("c");
+  tick(1900);
+  t.says(PASSWORD, 2);
+  t.key("Enter");
+  moved(t);
+  t.key("d");
+  tick(1000);
+  assert.equal(t.told(), "");
+  t.says(NOWHERE, 5);
+  assert.deepEqual(texts(t), ["a1!", "b3!", "c4!", "d6"]);
+
+  // ANOTHER TAB is another choice.
+  t = stopped();
+  t.key("Tab");
+  t.key("b");
+  t.key("Tab");
+  assert.notEqual(t.told(), "");
+  t.says(PLAIN, 3);
+  assert.deepEqual(texts(t), ["a1!"]);
+});
+
+test("what waited goes before what is typed next, though the answer names no page whole", () => {
+  const t = stopped();
+  t.key("Tab");
+  t.key("b");
+  t.view.onFocus({ ...PLAIN, page: META.page, touches: 0, keys: 2, chosen: 2, entered: 0 });
+  t.key("c");
+  assert.deepEqual(texts(t), ["a1!", "b3", "c4"]);
+});
+
+test("an older picture drawn after the next page's report ends nothing", async () => {
+  const t = counting();
+  t.key("a");
+  t.key("Enter");
+  const decoded = [];
+  decode = () => new Promise((resolve) => decoded.push(() => resolve({ width: 10, height: 10, close() {} })));
+  t.view.draw(screen());
+  t.view.onFocus({ ...PASSWORD, page: META.page, doc: 2, touches: 0, keys: 2, chosen: 0, entered: 2 });
+  t.view.draw(screen({ ...META, doc: 2 }));
+  decoded[0]();
+  await settle();
+  assert.equal(t.view.meta.doc, 1);
+  decoded[1]();
+  await settle();
+  assert.equal(t.view.meta.doc, 2);
+  t.key("b");
+  assert.deepEqual(texts(t), ["a1!", "b3!"]);
+  assert.equal(t.told(), "");
+});
+
+test("a page keeps its own number however often it is shown", async () => {
+  const t = counting();
+  t.view.place = new Place();
+  t.view.draw(screen({ ...META, doc: 5, made: 5 }));
+  await settle();
+  const at = (doc, more) => t.view.onFocus({ ...PASSWORD, page: META.page, doc, made: 5, touches: 0, keys: 0, ...more });
+  at(5);
+  t.key("a");
+  t.view.draw(screen({ ...META, doc: 6, made: 5 }));
+  await settle();
+  t.key("b");
+  at(6, { keys: 2 });
+  t.key("c");
+  assert.deepEqual(texts(t), ["a1!", "b2!", "c3!"], "nor is anything unmarked before its next report");
+  t.view.draw(screen({ ...META, doc: 7, made: 7 }));
+  await settle();
+  t.key("d");
+  assert.deepEqual(texts(t), ["a1!", "b2!", "c3!"]);
+});
+
+test("an Enter pressed again after a sign-in is not for the field they finished", () => {
+  const t = counting();
+  t.key("a");
+  t.key("Enter");
+  t.says(PASSWORD, 2);
+  t.key("Enter");
+  assert.deepEqual(t.all().filter((w) => w.startsWith("Enter")), ["Enter2!", "Enter3"]);
+  t.says(PASSWORD, 3);
+  t.key("b");
+  t.key("Enter");
+  assert.deepEqual(t.all().slice(-3).filter((w) => !w.startsWith("^")), ["b4!", "Enter5!"], "but one after more is");
+});
+
+test("a tap is answered only once what it focused has settled", () => {
+  const t = counting();
+  t.key("a");
+  t.tap(200, 600);
+  // READ BEFORE THE PAGE MOVED THE FOCUS, then after it did.
+  t.report({ ...PASSWORD, touches: 0, keys: 2, chosen: 2, entered: 0 });
+  t.report({ ...PLAIN, touches: 1, keys: 2, chosen: 2, entered: 0 });
+  t.key("b");
+  assert.deepEqual(texts(t), ["a1!", "b3"]);
+  assert.equal(t.told(), "");
+});
+
+test("what is typed while a tap has not settled waits for it, though the engine has written the tap", () => {
+  const t = counting();
+  t.key("a");
+  t.tap(200, 600);
+  t.view.endMirror();
+  t.report({ ...NOWHERE, touches: 0, keys: 2, chosen: 2, entered: 0 });
+  t.key("b");
+  assert.deepEqual(texts(t), ["a1!"]);
+  t.report({ ...PLAIN, touches: 1, keys: 2, chosen: 2, entered: 0 });
+  assert.deepEqual(texts(t), ["a1!", "b3"]);
+  assert.equal(t.told(), "");
+});
+
+test("a correction in the field they finished begins it again", () => {
+  const t = counting();
+  t.key("a");
+  t.key("Enter");
+  t.says(PASSWORD, 2);
+  t.key("Backspace");
+  moved(t);
+  t.key("b");
+  assert.deepEqual(texts(t), ["a1!"]);
+});
+
+test("an Enter no report covers ends what is typed after it, until one comes", () => {
+  const t = counting();
+  t.key("a");
+  t.key("Enter");
+  tick(1990);
+  t.key("b");
+  assert.deepEqual(texts(t), ["a1!", "b3"], "a page that answers takes less");
+  t.key("Enter");
+  tick(20);
+  const sent = t.all().length;
+  t.key("c");
+  t.key("Enter");
+  assert.equal(t.all().length, sent, "an Enter pressed since begins no new wait");
+  assert.notEqual(t.told(), "");
+  tick(20000);
+  assert.notEqual(t.told(), "", "for as long as it is so");
+  // BEFORE THE ENTER, so no answer to it.
+  t.says(PASSWORD, 1);
+  t.key("d");
+  assert.equal(t.all().length, sent);
+  t.says(PLAIN, 4, 0, { entered: 2 });
+  t.key("e");
+  assert.equal(texts(t).at(-1), "e5");
+  tick(10100);
+  assert.equal(t.told(), "");
+});
+
+test("a Tab no report covers ends what is typed after it too", () => {
+  const t = counting();
+  t.key("a");
+  t.key("Tab");
+  tick(1990);
+  t.key("b");
+  assert.deepEqual(texts(t), ["a1!", "b3"]);
+  tick(20);
+  t.key("c");
+  assert.deepEqual(texts(t), ["a1!", "b3"]);
+  assert.notEqual(t.told(), "");
+  // THEIR NEXT TAB GOES, and is no answer to the first.
+  t.key("Tab");
+  t.key("c");
+  assert.deepEqual(texts(t), ["a1!", "b3"]);
+  t.says(PLAIN, 4);
+  t.key("d");
+  assert.equal(texts(t).at(-1), "d5");
+});
+
+test("an Enter typed ahead of the answer to a Tab is waited for as long, from when it was pressed", () => {
+  const t = counting();
+  t.key("Tab");
+  t.key("b");
+  t.key("Enter");
+  tick(1500);
+  t.says(PASSWORD, 1, 0, { chosen: 1 });
+  t.key("c");
+  assert.equal(texts(t).at(-1), "c4");
+  tick(510);
+  const sent = t.all().length;
+  t.key("d");
+  assert.equal(t.all().length, sent, "from the Enter, and not from the report");
+  assert.notEqual(t.told(), "");
+  t.says(PLAIN, 4, 0, { chosen: 1, entered: 3 });
+  t.key("e");
+  assert.equal(texts(t).at(-1), "e5");
+});
+
+test("a Tab typed ahead of the answer to an Enter is waited for as long", () => {
+  const t = counting();
+  t.key("a");
+  t.key("Enter");
+  t.key("Tab");
+  t.says(PASSWORD, 2, 0, { chosen: 0, entered: 2 });
+  // TOLD THE SAME AGAIN, which answers nothing more.
+  t.says(PASSWORD, 2, 0, { chosen: 0, entered: 2 });
+  tick(2010);
+  const sent = t.all().length;
+  t.key("b");
+  assert.equal(t.all().length, sent);
+  assert.notEqual(t.told(), "");
+});
+
+test("a Tab after an Enter is waited for as long though one report answers all before it", () => {
+  const t = counting();
+  t.key("Tab");
+  t.key("b");
+  t.key("Enter");
+  t.key("Tab");
+  t.says(PASSWORD, 3, 0, { chosen: 1, entered: 3 });
+  tick(2010);
+  const sent = t.all().length;
+  t.key("c");
+  assert.equal(t.all().length, sent);
+  assert.notEqual(t.told(), "");
+});
+
+test("an Enter in a field that shows what is typed waits for nothing though one report answers all before it", () => {
+  const t = counting();
+  t.key("a");
+  t.key("Enter");
+  t.key("Tab");
+  t.key("b");
+  t.key("Enter");
+  t.says(PLAIN, 3, 0, { chosen: 3, entered: 2 });
+  tick(20000);
+  t.key("c");
+  assert.equal(texts(t).at(-1), "c6");
+  assert.equal(t.told(), "");
+});
+
+test("an Enter after a click elsewhere waits for nothing once the click is answered", () => {
+  const t = counting();
+  t.key("a");
+  t.tap(200, 600);
+  t.view.endMirror();
+  t.key("b");
+  t.key("Enter");
+  t.report({ ...PASSWORD, touches: 0, keys: 1, chosen: 0, entered: 0 });
+  t.report({ ...PLAIN, touches: 1, keys: 2, chosen: 2, entered: 0 });
+  tick(20000);
+  t.key("c");
+  assert.equal(texts(t).at(-1), "c5");
+  assert.equal(t.told(), "");
+});
+
+test("an Enter in the next page's field waits for nothing, however long ago they signed in", () => {
+  const t = counting();
+  t.key("a");
+  t.key("Enter");
+  t.says(PLAIN, 2, 0, { entered: 2 });
+  t.key("Enter");
+  t.key("Enter");
+  t.says(PLAIN, 3, 0, { entered: 2 });
+  tick(20000);
+  t.key("c");
+  assert.equal(texts(t).at(-1), "c5");
+  assert.equal(t.told(), "");
+});
+
+test("an Enter or a Tab after a field that shows what is typed waits for nothing, whatever came before", () => {
+  const t = counting();
+  t.key("a");
+  t.key("Enter");
+  t.key("Tab");
+  t.key("b");
+  t.key("Enter");
+  t.key("Tab");
+  t.says(PASSWORD, 2, 0, { chosen: 0, entered: 2 });
+  t.says(PLAIN, 3, 0, { chosen: 3, entered: 2 });
+  t.says(PLAIN, 5, 0, { chosen: 3, entered: 2 });
+  tick(20000);
+  t.key("c");
+  assert.equal(texts(t).at(-1), "c7");
+  assert.equal(t.told(), "");
+});
+
+test("an Enter typed ahead for a field that shows what is typed waits for nothing", () => {
+  const t = counting();
+  t.key("Tab");
+  t.key("b");
+  t.key("Enter");
+  t.says(PLAIN, 1, 0, { chosen: 1 });
+  tick(20000);
+  t.key("c");
+  assert.equal(texts(t).at(-1), "c4");
+  assert.equal(t.told(), "");
+});
+
+test("an Enter in a field that shows what is typed waits for nothing", () => {
+  const t = counting();
+  t.key("Tab");
+  t.says(PLAIN, 1);
+  t.key("Enter");
+  tick(20000);
+  t.key("a");
+  assert.equal(texts(t).at(-1), "a3");
+  assert.equal(t.told(), "");
+});
+
+test("a letter not marked for a field puts them in none", () => {
+  const t = counting();
+  t.key("a");
+  t.key("Enter");
+  t.says(PASSWORD, 2);
+  t.key("Enter");
+  t.key("b");
+  t.says(NOWHERE, 4, 0, { entered: 2 });
+  t.key("c");
+  assert.equal(texts(t).at(-1), "c5");
+  assert.equal(t.told(), "");
+});
+
+test("a choice made before a tap is answered though the tap has not settled", () => {
+  const t = stopped();
+  t.key("Tab");
+  t.tap(200, 600);
+  t.view.endMirror();
+  t.report({ ...PLAIN, touches: 0, keys: 3, chosen: 2, entered: 0 });
+  t.key("b");
+  assert.equal(texts(t).at(-1), "b4");
+});
+
+test("a second tap leaves the first unsettled", () => {
+  const t = counting();
+  t.key("a");
+  t.tap(200, 600);
+  t.tap(200, 600);
+  t.view.endMirror();
+  t.report({ ...PASSWORD, touches: 0, keys: 2, chosen: 2, entered: 0 });
+  t.report({ ...NOWHERE, touches: 2, keys: 3, chosen: 2, entered: 0 });
+  t.key("b");
+  assert.equal(texts(t).at(-1), "b4");
+  assert.equal(t.told(), "");
+});
+
+test("a word being composed is said to be lost as another field takes its field's place", () => {
+  const t = counting();
+  t.view.focusMirror();
+  t.view.showMirror(t.view.focus);
+  t.view.field.dispatch("compositionstart", {});
+  t.view.field.value = `${SENTINEL}hun`;
+  t.view.makeField({ element: "textarea", type: "", inputMode: "", autocomplete: "", label: "" });
+  assert.notEqual(t.told(), "");
+});
+
+test("what waited goes nowhere where the page is shown again before it", () => {
+  const t = stopped();
+  t.key("Tab");
+  t.key("b");
+  t.view.onFocus({ ...PLAIN, page: META.page, doc: 9, made: t.view.meta.made || t.view.meta.doc, touches: 0, keys: 2, chosen: 2, entered: 0 });
+  assert.deepEqual(texts(t), ["a1!"]);
+  assert.notEqual(t.told(), "");
+});
+
+test("a key that types nothing begins no field again", () => {
+  const t = counting();
+  t.key("a");
+  t.key("Enter");
+  t.says(PASSWORD, 2);
+  t.key("Escape");
+  t.key("ArrowLeft");
+  moved(t);
+  t.key("b");
+  assert.equal(t.told(), "");
+  assert.equal(texts(t).at(-1), "b5");
+});
+
+test("what waited goes nowhere once a dialog opens or its page was left", () => {
+  let t = stopped();
+  t.key("Tab");
+  t.key("b");
+  t.view.onDialog({ page: META.page, id: 1, from: "a page", message: "?", text: null, cancel: "", ok: "OK", accounts: [] });
+  assert.notEqual(t.told(), "");
+  assert.equal(t.view.waiting.length, 0);
+  // THE NEXT PAGE'S REPORT, before its picture.
+  t = stopped();
+  t.key("Tab");
+  t.key("b");
+  t.view.onFocus({ ...PLAIN, page: META.page, doc: 2, touches: 0, keys: 2, chosen: 2, entered: 0 });
+  assert.notEqual(t.told(), "");
+  assert.deepEqual(texts(t), ["a1!"]);
+});
+
+test("a person is told for as long as they have to choose, whatever became of their last choice", () => {
+  const t = stopped();
+  t.key("b");
+  t.key("Tab");
+  tick(1000);
+  t.says(PLAIN, 2, 0, { chosen: 0 });
+  tick(20000);
+  assert.notEqual(t.told(), "");
+  t.key("Tab");
+  t.says(PLAIN, 3);
+  tick(10100);
+  assert.equal(t.told(), "");
+});
+
+test("a report that cannot be read names no field, and ends the one they were in", () => {
+  for (const [name, comes] of [
+    ["not words", (t) => t.view.onFocus(null)],
+    ["too long", (t) => t.view.onMessage(message(KIND.focus, { ...PASSWORD, pad: "x".repeat(5000) }))],
+  ]) {
+    const t = counting();
+    t.key("a");
+    comes(t);
+    t.key("b");
+    assert.deepEqual(texts(t), ["a1!"], name);
+    assert.notEqual(t.told(), "", name);
+  }
+});
+
+test("a word being composed as its field changes or goes is said to be lost", () => {
+  for (const [name, then] of [
+    ["the page names a field of another kind", (t) => t.says(PASSWORD, 1)],
+    ["they tap elsewhere", (t) => t.tap(200, 600)],
+    ["its field goes", (t) => t.view.endMirror()],
+  ]) {
+    const t = counting();
+    t.tap(40, 40);
+    t.view.field.dispatch("compositionstart", {});
+    t.view.field.value = `${SENTINEL}hun`;
+    then(t);
+    assert.notEqual(t.told(), "", name);
+    assert.ok(!t.told().includes("hun"));
+  }
+  const t = counting();
+  t.tap(40, 40);
+  t.view.field.dispatch("compositionstart", {});
+  t.view.endMirror();
+  assert.equal(t.told(), "", "nothing was in it");
+});
+
+test("a word lost as another page comes is told of until they choose", async () => {
+  const t = counting();
+  t.tap(40, 40);
+  t.says(PASSWORD, 1);
+  t.view.field.dispatch("compositionstart", {});
+  t.view.field.value = `${SENTINEL}hun`;
+  t.view.draw(screen({ ...META, doc: 2 }));
+  await settle();
+  tick(20000);
+  assert.notEqual(t.told(), "");
+});
+
+test("nothing that waited outlives their input or the view", () => {
+  const t = stopped();
+  t.key("Tab");
+  t.key("b");
+  t.view.onMessage(message(KIND.input, { held: false }));
+  assert.equal(t.told(), "");
+  t.view.onMessage(message(KIND.input, { held: true }));
+  t.says(PLAIN, 2);
+  assert.deepEqual(texts(t), ["a1!"]);
+  const u = stopped();
+  u.key("Tab");
+  u.key("b");
+  u.view.finish("ended", "over", 0);
+  assert.equal(u.view.waiting.length, 0);
+});
+
+test("a field their platform filled, or they typed in again after Enter, is one they are in", () => {
+  let t = counting();
+  t.says(NOWHERE, 0);
+  t.tap(40, 40);
+  t.says(PASSWORD, 1);
+  t.key("Enter");
+  t.says(PASSWORD, 2);
+  t.view.sendTyped({ frames: textFrames(t.view.meta, "secret"), key: "", fill: true });
+  moved(t);
+  t.key("b");
+  assert.deepEqual(texts(t), ["secret3!"]);
+  t = counting();
+  t.key("a");
+  t.key("Enter");
+  t.says(PASSWORD, 2);
+  t.key("b");
+  moved(t);
+  t.key("c");
+  assert.deepEqual(texts(t), ["a1!", "b3!"]);
+  // THEIR PLATFORM'S, as the page says no such field has the focus.
+  t = counting();
+  t.key("Tab");
+  t.says(NOWHERE, 1);
+  t.view.sendTyped({ frames: textFrames(t.view.meta, "secret"), key: "", fill: true });
+  moved(t);
+  t.key("c");
+  assert.deepEqual(texts(t), ["secret2!"]);
+  // THEIR PLATFORM'S, before the page said the field hides anything.
+  t = counting();
+  t.key("Tab");
+  t.view.sendTyped({ frames: textFrames(t.view.meta, "secret"), key: "", fill: true });
+  t.says(PLAIN, 0);
+  moved(t);
+  t.key("c");
+  assert.deepEqual(texts(t), ["secret2!"]);
+});
+
+test("words taken away are not said again by themselves", () => {
+  const t = counting();
+  t.key("a");
+  t.says(PLAIN, 1, 1);
+  t.click(200, 600);
+  t.says(PLAIN, 3, 1);
+  t.key("b");
+  t.says(PLAIN, 4, 4);
+  t.view.onMessage(message(KIND.input, { held: false }));
+  tick(200);
+  assert.equal(t.told(), "");
+});
+
+test("an engine that counts nothing is sent no number, and nobody is told of a loss", () => {
+  const t = counting();
+  // IT NEVER COUNTED, not even in the helper's first report.
+  t.view.place = new Place();
+  t.view.place.shows(`${META.page} ${META.doc}`);
+  const old = (v) => t.report({ ...v, touches: t.view.touches, refused: 3 });
+  old(PASSWORD);
+  t.key("a");
+  t.key("Enter");
+  t.click(200, 600);
+  t.tap(200, 600);
+  old(NOWHERE);
+  assert.deepEqual(t.all(), []);
+  // WHAT WAS HELD FOR A TAP and is dropped is dropped as it always was.
+  t.tap(40, 40);
+  fills(t.view.field);
+  t.view.focusMirror();
+  assert.equal(t.told(), "");
+  t.view.endMirror();
+  old(PASSWORD);
+  t.key("b");
+  moved(t);
+  assert.equal(t.view.place.may(), "yes", "nor asked to choose");
+  assert.ok(sent().every(({ value: v }) => !v || !("hidden" in v)));
+  assert.equal(sent().filter((f) => f.kind === KIND.text).length, 2);
+  assert.equal(t.told(), "");
+  // A FIELD FILLED BY THEIR PLATFORM, and the page gone on after it.
+  t.view.sendTyped({ frames: [encodeFrame(KIND.text, { page: META.page, doc: 1, text: "f" })], key: "", fill: true });
+  t.view.place.shows(`${META.page} 7`);
+  assert.equal(t.view.may(), "yes");
+  t.view.place.shows(`${META.page} 1`);
 });
 
 // pictureOf is a picture as its engine sends it, or one no viewer can read.

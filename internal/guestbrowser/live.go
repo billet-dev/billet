@@ -16,6 +16,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 	"unicode/utf8"
 )
@@ -43,17 +44,20 @@ const (
 	kindEnded   byte = 'e' // no payload: there is no browser, or it has ended
 	kindRefused byte = 'r' // no payload: too many viewers
 	kindDialog  byte = 'd' // {"dialog": the watched page's open dialog, or null}
+	kindConfirm byte = 'q' // a question's word: the edge's alone, whether its viewer may still act (confirm.go)
 	// From any viewer, whose pictures say that they are counted (confirmed.go).
 	kindHas byte = 'g' // {"pictures": how many it was sent so far}
 	// From a viewer on InputPort holding input; dropped from any other.
 	kindHold    byte = 'h' // no payload: the node's, first on an input connection the edge will say is admitted
-	kindJoin    byte = 'j' // no payload: the edge's, on an input connection it admitted
+	kindJoin    byte = 'j' // joinWord, or no payload: the edge's, on an input connection it admitted
 	kindSelect  byte = 's' // {"id": page}
 	kindPointer byte = 'p'
 	kindTouch   byte = 'o'
 	kindKey     byte = 'k'
 	kindText    byte = 'x' // {"page": page, "text": "..."}
 	kindAnswer  byte = 'a' // {"page": page, "id": dialog, "accept": bool, "text": "...", "user": "...", "password": "..."}
+	// The edge's, first on an input connection of its own.
+	kindConfirmed byte = 'y' // the word of the question it says yes to
 )
 
 // The live view's bounds. A view and an input connection are counted apart, so views
@@ -203,9 +207,16 @@ const (
 // each arrive (whether it holds input, that the browser ended).
 type viewer struct {
 	input bool
+	// confirms is whether its edge answers whether it may still act.
+	confirms bool
 	// act is its leave to act on the page, which ends before its connection does.
 	act act
-	seq uint64
+	// asking is how many passwords of its person are being asked about, and asked wakes its writer as one is over.
+	// holds counts the times it was the first.
+	asking atomic.Int32
+	holds  atomic.Uint64
+	asked  chan struct{}
+	seq    uint64
 	// endBy is when an ended viewer's last writes must be done, or zero while it lasts;
 	// deadlineMu orders choosing a write's deadline with setting it, so an end's never
 	// gives way to a write's longer one.
@@ -222,6 +233,9 @@ type viewer struct {
 	// settled how many of them had settled when the focus was last read (#1347). Under the hub's lock.
 	touches, settled touchCount
 	touchedAt        time.Time
+	// keys is how far the engine is with what it typed, and read how far it was when the focus was last read.
+	// Under the hub's lock.
+	keys, read keyCount
 	// confirmed is how many pictures it was sent and has.
 	confirmed *confirmed
 }
@@ -231,8 +245,8 @@ type viewer struct {
 type touchCount struct{ ended, dropped uint64 }
 
 func newViewer(input bool) *viewer {
-	return &viewer{input: input, frame: make(chan []byte, 1), pages: make(chan []byte, 1),
-		focus: make(chan []byte, 1), dialog: make(chan []byte, 1), ctrl: make(chan []byte, viewerControl), done: make(chan struct{}),
+	return &viewer{input: input, act: act{gone: make(chan struct{})}, frame: make(chan []byte, 1), pages: make(chan []byte, 1),
+		focus: make(chan []byte, 1), dialog: make(chan []byte, 1), ctrl: make(chan []byte, viewerControl), asked: make(chan struct{}, 1), done: make(chan struct{}),
 		confirmed: newConfirmed()}
 }
 
@@ -274,9 +288,11 @@ func (v *viewer) sendCtrl(msg []byte) {
 // holds the input does not wait for it: it ends the last holder's act, after which nothing more of
 // theirs is written.
 type hub struct {
-	cdp  cdpCaller
-	log  *slog.Logger
-	kick chan struct{}
+	cdp cdpCaller
+	// questions are what viewers' edges were asked, under a lock of their own.
+	questions questions
+	log       *slog.Logger
+	kick      chan struct{}
 	// left asks for the presses and touches left on a page to be ended.
 	left chan struct{}
 	// look asks for the focus to be read now, and settle is the one timer that does once the
@@ -445,6 +461,7 @@ func (h *hub) forgetDocumentLocked() {
 
 	count := h.settledLocked()
 	h.focus, h.presses = Focus{Touches: count.ended, Dropped: count.dropped}, presses{}
+	h.focus.Typed = h.readKeysLocked()
 	h.tellFocusLocked()
 }
 
@@ -726,13 +743,6 @@ func callIfBounded(ctx context.Context, c cdpCaller, w *commit, session, method 
 	return c.CallIf(ctx, w, session, method, params, nil)
 }
 
-func callResult(ctx context.Context, c cdpCaller, session, method string, params, result any) error {
-	ctx, cancel := context.WithTimeout(ctx, castCallBound)
-	defer cancel()
-
-	return c.Call(ctx, session, method, params, result)
-}
-
 func mustJSON(v any) []byte {
 	b, err := json.Marshal(v)
 	if err != nil {
@@ -803,7 +813,7 @@ func (h *hub) tellFocusLocked() {
 func (h *hub) focusFrameLocked(v *viewer) []byte {
 	f := h.focus
 	if v != h.holder {
-		f.Touches, f.Dropped = 0, 0
+		f.Touches, f.Dropped, f.Typed = 0, 0, Typed{}
 	}
 
 	return frameBytes(kindFocus, mustJSON(f))
@@ -1045,8 +1055,10 @@ type screencastFrame struct {
 // frameMeta is what a viewer is told of a frame: the page and the document it shows,
 // which an input event names back, and how it maps onto the page.
 type frameMeta struct {
-	Page      string  `json:"page"`
-	Doc       uint64  `json:"doc"`
+	Page string `json:"page"`
+	Doc  uint64 `json:"doc"`
+	// Made is the number the document had as it was made: Doc may be another for each showing of it.
+	Made      uint64  `json:"made"`
 	OffsetTop float64 `json:"offset_top"`
 	PageScale float64 `json:"page_scale"`
 	Width     float64 `json:"width"`
@@ -1091,7 +1103,7 @@ func (h *hub) onFrame(ctx context.Context, session string, params json.RawMessag
 
 	page := h.pages[i]
 
-	meta := mustJSON(frameMeta{Page: page.target, Doc: page.doc, OffsetTop: f.Metadata.OffsetTop,
+	meta := mustJSON(frameMeta{Page: page.target, Doc: page.doc, Made: page.made, OffsetTop: f.Metadata.OffsetTop,
 		PageScale: f.Metadata.PageScaleFactor, Width: f.Metadata.DeviceWidth, Height: f.Metadata.DeviceHeight,
 		ScrollX: f.Metadata.ScrollOffsetX, ScrollY: f.Metadata.ScrollOffsetY, Timestamp: f.Metadata.Timestamp, Counted: true})
 
@@ -1153,35 +1165,16 @@ func (h *hub) pollFocus(ctx context.Context) {
 	}
 
 	if world == 0 {
-		var tree struct {
-			FrameTree struct {
-				Frame struct {
-					ID string `json:"id"`
-				} `json:"frame"`
-			} `json:"frameTree"`
-		}
+		var err error
 
-		if callResult(ctx, h.cdp, session, "Page.getFrameTree", nil, &tree) != nil || tree.FrameTree.Frame.ID == "" {
+		making, cancel := context.WithTimeout(ctx, castCallBound)
+		world, err = h.makeWorld(making, session)
+
+		cancel()
+
+		if err != nil {
 			return
 		}
-
-		var made struct {
-			ExecutionContextID int64 `json:"executionContextId"`
-		}
-
-		if callResult(ctx, h.cdp, session, "Page.createIsolatedWorld",
-			map[string]any{"frameId": tree.FrameTree.Frame.ID, "worldName": liveWorld}, &made) != nil ||
-			made.ExecutionContextID == 0 {
-			return
-		}
-
-		world = made.ExecutionContextID
-	}
-
-	var answer struct {
-		Result struct {
-			Value string `json:"value"`
-		} `json:"result"`
 	}
 
 	asked := time.Now()
@@ -1189,8 +1182,9 @@ func (h *hub) pollFocus(ctx context.Context) {
 	// THE TOUCHES SETTLED BEFORE IT WAS ASKED: one that ends while the page is read is the next
 	// reading's.
 	h.mu.Lock()
-	holder, settled := h.holder, touchCount{}
+	holder, settled, keys := h.holder, touchCount{}, keyCount{}
 	if holder != nil {
+		keys = holder.keys
 		settled = holder.settled
 		if asked.Sub(holder.touchedAt) >= touchSettle {
 			settled = holder.touches
@@ -1198,8 +1192,10 @@ func (h *hub) pollFocus(ctx context.Context) {
 	}
 	h.mu.Unlock()
 
-	err := callResult(ctx, h.cdp, session, "Runtime.evaluate",
-		map[string]any{"expression": focusExpression, "contextId": world, "returnByValue": true}, &answer)
+	reading, cancel := context.WithTimeout(ctx, castCallBound)
+	value, err := h.readFocus(reading, session, world)
+
+	cancel()
 
 	h.mu.Lock()
 	defer h.mu.Unlock()
@@ -1221,24 +1217,73 @@ func (h *hub) pollFocus(ctx context.Context) {
 
 	// THE FIELD NAMES ITS DOCUMENT: a new document's field is told even when it is of the
 	// same kind as the last one's.
-	f := parseFocus(answer.Result.Value)
+	f := parseFocus(value)
 	if f.Tag != "" {
-		f.Page, f.Doc = page.target, page.doc
+		f.Page, f.Doc, f.Made = page.target, page.doc, page.made
 	}
 
 	// A HOLDER REPLACED WHILE IT WAS READ leaves the next one's own count.
 	if holder != nil && holder == h.holder {
-		holder.settled = settled
+		holder.settled, holder.read = settled, keys
 	}
 
 	count := h.settledLocked()
 	f.Touches, f.Dropped = count.ended, count.dropped
-	f.Unheard = h.presses.look(world, answer.Result.Value, asked, time.Now())
+	f.Typed = h.readKeysLocked()
+	f.Unheard = h.presses.look(world, value, asked, time.Now())
 
 	if f != h.focus {
 		h.focus = f
 		h.tellFocusLocked()
 	}
+}
+
+// makeWorld makes the engine's own world on session's page, waited for as long as ctx lasts.
+func (h *hub) makeWorld(ctx context.Context, session string) (int64, error) {
+	var tree struct {
+		FrameTree struct {
+			Frame struct {
+				ID string `json:"id"`
+			} `json:"frame"`
+		} `json:"frameTree"`
+	}
+
+	if err := h.cdp.Call(ctx, session, "Page.getFrameTree", nil, &tree); err != nil {
+		return 0, err
+	}
+
+	var made struct {
+		ExecutionContextID int64 `json:"executionContextId"`
+	}
+
+	if tree.FrameTree.Frame.ID == "" {
+		return 0, errNoWorld
+	}
+
+	if err := h.cdp.Call(ctx, session, "Page.createIsolatedWorld",
+		map[string]any{"frameId": tree.FrameTree.Frame.ID, "worldName": liveWorld}, &made); err != nil {
+		return 0, err
+	}
+
+	if made.ExecutionContextID == 0 {
+		return 0, errNoWorld
+	}
+
+	return made.ExecutionContextID, nil
+}
+
+// readFocus is one reading of what session's page has in focus, made in world, waited for as long as ctx lasts.
+func (h *hub) readFocus(ctx context.Context, session string, world int64) (string, error) {
+	var answer struct {
+		Result struct {
+			Value string `json:"value"`
+		} `json:"result"`
+	}
+
+	err := h.cdp.Call(ctx, session, "Runtime.evaluate",
+		map[string]any{"expression": focusExpression, "contextId": world, "returnByValue": true}, &answer)
+
+	return answer.Result.Value, err
 }
 
 // join adds a viewer in room of its own port's, answering it or why it was turned away
@@ -1306,7 +1351,7 @@ func (h *hub) join(input bool) (*viewer, byte) {
 		}
 
 		h.holder = v
-		h.focus.Touches, h.focus.Dropped = 0, 0
+		h.focus.Touches, h.focus.Dropped, h.focus.Typed = 0, 0, Typed{}
 	}
 
 	v.sendCtrl(frameBytes(kindInput, mustJSON(map[string]bool{"held": input})))
@@ -1388,16 +1433,18 @@ func (h *hub) choose(v *viewer, target string) {
 	}
 }
 
-// dispatch sends one input event from v to the page and document it names, if v holds
-// input and that document is the one being watched, as the event is written.
-func (h *hub) dispatch(ctx context.Context, v *viewer, ev inputTarget, method string, params any) {
+// dispatchTyped sends one input event from v to the page and document it names, if v holds
+// input and that document is the one being watched, as the event is written. k is what it says of itself.
+func (h *hub) dispatchTyped(ctx context.Context, v *viewer, ev inputTarget, method string, params any, k typedKey) {
 	// COUNTED HOWEVER IT GOES, as its viewer counts each it sends: one dropped is over too, and is
 	// said to be.
-	reached := false
+	reached, hides := false, false
 
 	if p, ok := params.(map[string]any); ok && p["type"] == "touchEnd" {
 		defer func() { h.touched(v, reached) }()
 	}
+
+	defer func() { h.typed(v, k, reached, hides) }()
 
 	h.lockInput()
 	defer h.unlockInput()
@@ -1418,6 +1465,10 @@ func (h *hub) dispatch(ctx context.Context, v *viewer, ev inputTarget, method st
 
 		return ok && !gone && p.session == session && p.shown && p.dialog == nil && v.input && h.holdsLocked(v) &&
 			ev.page == p.target && ev.doc == p.doc
+	}
+
+	if !h.mayType(v, k) {
+		return
 	}
 
 	if !still() {
@@ -1468,7 +1519,31 @@ func (h *hub) dispatch(ctx context.Context, v *viewer, ev inputTarget, method st
 	})
 	defer done()
 
-	wrote, err := send(session, method, params)
+	var (
+		wrote bool
+		err   error
+	)
+
+	switch text, ok := p["text"].(string); {
+	case k.Hidden && ok && method == "Input.insertText":
+		wrote, err = h.writeHidden(cctx, session, text, send)
+	default:
+		// A KEY IS LOOKED AT FIRST and written after, since it is Chrome's to press: it holds nothing they typed.
+		switch {
+		case k.Hidden && !k.up:
+			if hides = h.hidesTyping(cctx, session); !hides {
+				return
+			}
+		case k.enters && !k.up && k.N != 0:
+			look, over := context.WithTimeout(cctx, lookBound)
+			hides = h.hidesTyping(look, session)
+
+			over()
+		}
+
+		wrote, err = send(session, method, params, nil)
+	}
+
 	reached = wrote && !errors.Is(err, errCDPRefused)
 	h.followGesture(v, now, ev, method, params, reached, told)
 
@@ -1487,7 +1562,7 @@ func (h *hub) dispatch(ctx context.Context, v *viewer, ev inputTarget, method st
 // answers the context its writes have, how each is sent, to that session or one of its frames', and
 // what ends it. by is whose doing it is, nil for the engine's own. Under the input lock.
 func (h *hub) sending(ctx context.Context, by *act, session string, ev inputTarget, bound time.Duration, still func() bool) (
-	context.Context, func(string, string, any) (bool, error), func(),
+	context.Context, func(string, string, any, any) (bool, error), func(),
 ) {
 	// CHECKED AGAIN WHEN IT IS WRITTEN: a commit the engine read while the event waited
 	// for the pipe has made it the last document's.
@@ -1511,7 +1586,7 @@ func (h *hub) sending(ctx context.Context, by *act, session string, ev inputTarg
 	}
 
 	// send says whether the event was written, whatever became of its reply: still is asked as it is.
-	send := func(to, method string, params any) (bool, error) {
+	send := func(to, method string, params, answer any) (bool, error) {
 		var (
 			wrote bool
 			at    time.Time
@@ -1534,7 +1609,7 @@ func (h *hub) sending(ctx context.Context, by *act, session string, ev inputTarg
 			if wrote = whole; !whole && pressing {
 				h.notePress(ev, func(p *presses) { p.unsend(at) })
 			}
-		}}, to, method, params, nil)
+		}}, to, method, params, answer)
 
 		// NOR WILL THE PAGE HEAR A PRESS CHROME REFUSED, which is none it lost.
 		if pressing && errors.Is(err, errCDPRefused) {
@@ -1554,10 +1629,7 @@ func serveLive(ctx context.Context, l net.Listener, source func() *hub, input bo
 	conns := newConnSet(ctx, l)
 	defer conns.wait()
 
-	limit := maxViewers + pendingViewers
-	if input {
-		limit = maxInputViewers + pendingViewers
-	}
+	places := &inputPlaces{}
 
 	for {
 		conn, err := l.Accept()
@@ -1580,28 +1652,58 @@ func serveLive(ctx context.Context, l net.Listener, source func() *hub, input bo
 		// connection never joins a browser started after it came.
 		h := source()
 
-		conns.serveUpTo(conn, limit, func() { serveViewer(ctx, conn, h, input, log) })
+		if !input {
+			conns.serveUpTo(conn, maxViewers+pendingViewers, func() { serveViewer(ctx, conn, h, arrival{}, log) })
+
+			continue
+		}
+
+		place := places.take()
+		if place == nil {
+			_ = conn.Close()
+
+			continue
+		}
+
+		// ITS PLACE IS ITS OWN UNTIL IT IS OVER, a connection turned away as the port ends among them.
+		conns.serve(conn, func() {
+			defer place.leave()
+			serveInput(ctx, conn, h, place, log)
+		})
 	}
 }
 
-// serveViewer is one viewer's connection, until either end goes.
-func serveViewer(ctx context.Context, conn net.Conn, h *hub, input bool, log *slog.Logger) {
+// serveInput is one connection to the input port: a viewer's, or an answer's (confirm.go).
+func serveInput(ctx context.Context, conn net.Conn, h *hub, place *inputPlace, log *slog.Logger) {
 	if h == nil {
 		turnAway(conn, kindEnded, log)
 
 		return
 	}
 
-	if input {
-		let := admitted(conn)
-		if let == nil {
-			_ = conn.Close()
+	come := admitted(conn, place)
 
-			return
-		}
+	switch {
+	case come == nil:
+		_ = conn.Close()
+	case come.answer:
+		h.answered(come.conn)
 
-		conn = let
+		_ = conn.Close()
+	default:
+		serveViewer(ctx, come.conn, h, *come, log)
 	}
+}
+
+// serveViewer is one viewer's connection, until either end goes: of input when come is an admitted one's.
+func serveViewer(ctx context.Context, conn net.Conn, h *hub, come arrival, log *slog.Logger) {
+	if h == nil {
+		turnAway(conn, kindEnded, log)
+
+		return
+	}
+
+	input := come.conn != nil
 
 	v, why := h.join(input)
 	if v == nil {
@@ -1611,6 +1713,7 @@ func serveViewer(ctx context.Context, conn net.Conn, h *hub, input bool, log *sl
 	}
 	defer h.leave(v)
 
+	v.confirms = come.confirms
 	written := make(chan struct{})
 
 	// THE WRITER CLOSES THE CONNECTION, once what must arrive (the ended frame among it)
@@ -1627,32 +1730,49 @@ func serveViewer(ctx context.Context, conn net.Conn, h *hub, input bool, log *sl
 	<-written
 }
 
-// admitted waits until an input connection's view was admitted, and answers the connection to go on
-// with, or nil once it never will be. THE EDGE OPENS A STREAM BEFORE IT READS ITS VIEW'S TOKEN FOR THE
-// LAST TIME (#2500), and resets it if that refuses the view, so a connection that joined as it came
-// would take the input from the person who has it for a view nobody gets. kindHold, which the
-// node sends for it (nodeapi.BrowserInputHold; the plane for a node below that wire, #2506), says that
-// the edge's word will come, which is then waited for until the connection ends, since the edge bounds
-// its own admission; its kindJoin is that word. An edge from before them says neither: its viewer's
-// first byte lets a connection in, and so does AdmitWait without one. ONE BYTE IS READ at a time, so
+// arrival is what came on a connection to the input port: a view's, once it was admitted, whose edge says
+// whether it answers (confirms), or an answer to be read.
+type arrival struct {
+	conn             net.Conn
+	confirms, answer bool
+}
+
+// admitted waits until an input connection's view was admitted, or it says that it is an answer, and tells
+// which with the connection to go on with, or nil once it never will be either. THE EDGE OPENS A STREAM
+// BEFORE IT READS ITS VIEW'S TOKEN FOR THE LAST TIME (#2500), and resets it if that refuses the view, so a
+// connection that joined as it came would take the input from the person who has it for a view nobody gets.
+// kindHold, which the node sends for it (nodeapi.BrowserInputHold; the plane for a node below that wire,
+// #2506), says that the edge's word will come, which is then waited for until the connection ends, since the
+// edge bounds its own admission; its kindJoin is that word. An edge from before them says neither: its
+// viewer's first byte lets a connection in, and so does AdmitWait without one. ONE BYTE IS READ at a time, so
 // a wait that ends never ends inside a frame.
-func admitted(conn net.Conn) net.Conn {
-	if err := conn.SetReadDeadline(time.Now().Add(AdmitWait)); err != nil {
+//
+// ONE IN AN ANSWER'S PLACE has confirmHolds for all of it, after which no question would take it, and is a
+// view's in no case.
+func admitted(conn net.Conn, place *inputPlace) *arrival {
+	wait := AdmitWait
+	if place.answer {
+		wait = confirmHolds
+	}
+
+	if err := conn.SetReadDeadline(time.Now().Add(wait)); err != nil {
 		return nil
 	}
 
 	first := make([]byte, 1)
 
 	n, err := conn.Read(first)
-	if n == 0 && !errors.Is(err, os.ErrDeadlineExceeded) {
+	if n == 0 && (place.answer || !errors.Is(err, os.ErrDeadlineExceeded)) {
 		return nil
 	}
 
-	if err := conn.SetReadDeadline(time.Time{}); err != nil {
-		return nil
+	if !place.answer {
+		if err := conn.SetReadDeadline(time.Time{}); err != nil {
+			return nil
+		}
 	}
 
-	// THE WAIT FOR THE EDGE'S WORD HAS NO BOUND HERE, the rest of kindHold's own frame included.
+	// THE WAIT FOR THE EDGE'S WORD HAS NO BOUND HERE for a view, the rest of kindHold's own frame included.
 	if n == 1 && first[0] == kindHold {
 		if _, err := io.ReadFull(conn, make([]byte, 4)); err != nil {
 			return nil
@@ -1663,7 +1783,28 @@ func admitted(conn net.Conn) net.Conn {
 		}
 	}
 
-	return &begunConn{Conn: conn, r: io.MultiReader(bytes.NewReader(first[:n]), conn)}
+	begun := &begunConn{Conn: conn, r: io.MultiReader(bytes.NewReader(first[:n]), conn)}
+
+	switch {
+	case n == 1 && first[0] == kindConfirmed:
+		// IT NEVER HOLDS A VIEW'S PLACE while it says the rest, nor its own for longer than a yes could count.
+		if !place.answers() || conn.SetReadDeadline(time.Now().Add(confirmHolds)) != nil {
+			return nil
+		}
+
+		return &arrival{conn: begun, answer: true}
+	case place.answer:
+		return nil
+	case n == 1 && first[0] == kindJoin:
+		confirms, err := joins(begun)
+		if err != nil {
+			return nil
+		}
+
+		return &arrival{conn: conn, confirms: confirms}
+	}
+
+	return &arrival{conn: begun}
 }
 
 // begunConn is a connection whose first byte was read already, which its reads begin with.
@@ -1703,17 +1844,75 @@ func writeViewer(conn net.Conn, v *viewer) {
 		return err == nil
 	}
 
+	// must writes what must arrive, and says whether anything follows it.
+	must := func(b []byte) bool {
+		if !write(b, viewerWriteBound) {
+			v.end()
+
+			return false
+		}
+
+		// THE END IS THE LAST THING SENT: nothing of the page follows it.
+		return b[0] != kindEnded
+	}
+
+	// next is when a picture may go while a password is asked about, or zero while none is.
+	var (
+		next time.Time
+		hold uint64
+	)
+
+	due := time.NewTimer(pictureHeld)
+	defer due.Stop()
+
 	look := time.NewTicker(silentLook)
 	defer look.Stop()
 
 	for {
-		// THE NEWEST PICTURE WAITS while its viewer has yet to confirm those before it.
+		// IT GOES BEFORE ANY PICTURE, or a slow link would bring a question to the edge too late.
+		select {
+		case b := <-v.ctrl:
+			if !must(b) {
+				return
+			}
+
+			continue
+		default:
+		}
+
+		// NO PICTURE WHILE A PASSWORD IS ASKED ABOUT, so those already on their way to a slow viewer pass and the
+		// question after them reaches the edge in time. The newest one waits and goes next. NOR IS THE PERSON
+		// LEFT WITH A STILL PICTURE: after pictureHeld one goes, and then one every pictureEvery.
 		pictures := v.frame
+
+		due.Stop()
+
+		// ANOTHER PASSWORD HOLDS THEM ANEW, though the last was over while a write went on.
+		if n := v.holds.Load(); n != hold {
+			hold, next = n, time.Time{}
+		}
+
+		switch now := time.Now(); {
+		case v.asking.Load() == 0:
+			next = time.Time{}
+		case next.IsZero():
+			next = now.Add(pictureHeld)
+
+			fallthrough
+		case now.Before(next):
+			pictures = nil
+
+			due.Reset(next.Sub(now))
+		}
+
+		// NOR WHILE ITS VIEWER HAS YET TO CONFIRM those before it.
 		if !v.confirmed.may() {
 			pictures = nil
 		}
 
 		select {
+		case <-v.asked:
+		case <-due.C:
 		case <-v.confirmed.room:
 		case now := <-look.C:
 			if len(v.frame) > 0 && v.confirmed.silent(now) {
@@ -1735,14 +1934,7 @@ func writeViewer(conn net.Conn, v *viewer) {
 				}
 			}
 		case b := <-v.ctrl:
-			if !write(b, viewerWriteBound) {
-				v.end()
-
-				return
-			}
-
-			// THE END IS THE LAST THING SENT: nothing of the page follows it.
-			if b[0] == kindEnded {
+			if !must(b) {
 				return
 			}
 		case b := <-v.pages:
@@ -1770,6 +1962,10 @@ func writeViewer(conn net.Conn, v *viewer) {
 				v.end()
 
 				return
+			}
+
+			if !next.IsZero() {
+				next = time.Now().Add(pictureEvery)
 			}
 		}
 	}
@@ -1878,7 +2074,7 @@ func readViewer(ctx context.Context, conn net.Conn, h *hub, v *viewer) {
 			continue
 		}
 
-		h.dispatch(ctx, v, target, method, params)
+		h.dispatchTyped(ctx, v, target, method, params, typedOf(kind, payload))
 	}
 }
 
@@ -1979,6 +2175,7 @@ type pointerEvent struct {
 	DeltaX    float64 `json:"dx"`
 	DeltaY    float64 `json:"dy"`
 	Modifiers int     `json:"modifiers"`
+	numbered
 }
 
 type touchPoint struct {
@@ -1993,6 +2190,7 @@ type touchEvent struct {
 	Type      string       `json:"type"`
 	Points    []touchPoint `json:"points"`
 	Modifiers int          `json:"modifiers"`
+	numbered
 }
 
 type keyEvent struct {
@@ -2005,12 +2203,14 @@ type keyEvent struct {
 	KeyCode   int    `json:"key_code"`
 	Location  int    `json:"location"`
 	Modifiers int    `json:"modifiers"`
+	numbered
 }
 
 type textEvent struct {
 	Page string `json:"page"`
 	Doc  uint64 `json:"doc"`
 	Text string `json:"text"`
+	numbered
 }
 
 // inputTarget is the page and document an input event names.

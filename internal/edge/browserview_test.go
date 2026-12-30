@@ -90,6 +90,12 @@ type fakeViews struct {
 	// says, and originsDone counts the reads that returned.
 	originsGate chan struct{}
 	originsDone int
+	// confirm answers a ConfirmView.
+	confirm func(ctx context.Context, ref ViewRef, word []byte, still func() bool) error
+}
+
+func (f *fakeViews) ConfirmView(ctx context.Context, ref ViewRef, word []byte, still func() bool) error {
+	return f.confirm(ctx, ref, word, still)
 }
 
 func (f *fakeViews) EmbedOrigins(_ context.Context, id string) ([]string, error) {
@@ -494,7 +500,7 @@ func TestAViewCarriesItsFramesByItsTokensMode(t *testing.T) {
 		select {
 		case b := <-read:
 			if want := map[bool]string{false: string(has),
-				true: "j\x00\x00\x00\x00" + string(typed) + string(has) + string(long)}[input]; string(b) != want {
+				true: string(joinFrame) + string(typed) + string(has) + string(long)}[input]; string(b) != want {
 				t.Errorf("input %t: the engine was sent %q, want %q", input, b, want)
 			}
 		case <-time.After(10 * time.Second):
@@ -1085,7 +1091,7 @@ func TestAnEngineIsToldOnlyOfAViewThatWasAdmitted(t *testing.T) {
 			sent := make(chan []byte, 1)
 
 			go func() {
-				b := make([]byte, 5)
+				b := make([]byte, len(joinFrame))
 				n, _ := io.ReadFull(engine, b) //nolint:errcheck // what it read is the assertion
 				sent <- b[:n]
 			}()
@@ -1104,7 +1110,7 @@ func TestAnEngineIsToldOnlyOfAViewThatWasAdmitted(t *testing.T) {
 				waitFor(t, func() bool { _, _, aborted, _ := vr.views.counts(); return aborted == 1 })
 			}
 
-			want := map[bool]string{true: "j\x00\x00\x00\x00"}[refused == nil]
+			want := map[bool]string{true: string(joinFrame)}[refused == nil]
 
 			select {
 			case b := <-sent:
@@ -1209,7 +1215,7 @@ func TestAnInputViewWhoseWriteFailsSaysTheRelayWasLost(t *testing.T) {
 	}
 
 	// ADMITTED BEFORE ITS RELAY IS LOST, so what fails is the viewer's own frame.
-	join := make([]byte, 5)
+	join := make([]byte, len(joinFrame))
 	if _, err := io.ReadFull(vr.engineEnd(t), join); err != nil || join[0] != kindJoin {
 		t.Fatalf("the engine was first sent %q (%v)", join, err)
 	}
@@ -1702,7 +1708,7 @@ func TestAViewersInputIsHeldToItsOwnBudget(t *testing.T) {
 		}
 	}
 
-	if want := 5 + len(tiny); sent != want {
+	if want := len(joinFrame) + len(tiny); sent != want {
 		t.Errorf("the engine was sent %d bytes while its viewer waited, want the %d before the wait", sent, want)
 	}
 
