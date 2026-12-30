@@ -389,6 +389,8 @@ type Listener struct {
 	// Work a cleanup retry is inside a Destroy for right now. The shutdown
 	// pass skips them rather than spending its budget on work already happening.
 	destroying map[workID]bool
+	// releasingWork is what a release is being written for without the lock (releaseOut).
+	releasingWork map[workID]bool
 	// commands are the destroys out to a node right now (sendCommand).
 	commands map[commandID]bool
 	// attempting is each cleanup attempt out beside the cleanup loop, attemptsWaiting

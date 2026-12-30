@@ -159,6 +159,23 @@ func (l *Listener) endDestroy(id workID) {
 	delete(l.destroying, id)
 }
 
+// releaseOut says whether the release of this lease is being written without the lock. The
+// ledger can say the lease is over before this listener does, and what is left of it is that release's.
+func (l *Listener) releaseOut(leaseID string) bool {
+	return l.releasingWork[workID(leaseID)]
+}
+
+func (l *Listener) beginRelease(id workID) {
+	if l.releasingWork == nil {
+		l.releasingWork = make(map[workID]bool)
+	}
+	l.releasingWork[id] = true
+}
+
+func (l *Listener) endRelease(id workID) {
+	delete(l.releasingWork, id)
+}
+
 // sendCommand marks a destroy as out, false where one with the same request is out to the same node:
 // the node could take either for the other.
 func (l *Listener) sendCommand(id commandID) bool {

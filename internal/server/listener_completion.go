@@ -93,12 +93,44 @@ func (l *Listener) resolveQuarantine(ctx context.Context, lease *alloc.Lease, ou
 	return l.alloc.ResolveQuarantine(ctx, lease.ID, outcome)
 }
 
+// releaseMarked gives back a lease whose machine is proved gone, with the outcome its caller knows,
+// also one the reaper quarantined first. It is called with l.mu held and returns with it held.
+//
+// WRITTEN WITHOUT THE LOCK: the ledger can keep a write waiting for as long as another holds its
+// writer, and every other lease of the tier is renewed under it. A finished job's lease stays in
+// running meanwhile, as it did while its machine was destroyed, and the mark leaves a renewal's "over"
+// to this release.
+//
+// THE MARK ENDS HERE, however the write does: whether the release landed, failed, or nobody can say,
+// in the same hold of the lock in which the caller records which, and before a panic goes on, which
+// leaves the lock free too. What did not land the caller keeps as releaseOnly; a retry's lease that is
+// still in running then stays there, and a renewal can find it over before the next retry does.
+func (l *Listener) releaseMarked(ctx context.Context, id workID, requestID int64, lease *alloc.Lease,
+	outcome alloc.Phase, why explained,
+) error {
+	l.beginRelease(id)
+	l.mu.Unlock()
+
+	returned := false
+	defer func() {
+		l.mu.Lock()
+		l.endRelease(id)
+		if !returned {
+			l.mu.Unlock()
+		}
+	}()
+
+	err := l.releaseAbsent(ctx, requestID, lease, outcome, why)
+	returned = true
+
+	return err
+}
+
 // releaseParked retries the local half of cleanup after the runner has proved no
 // compute exists. It reports whether it found and handled a release-only entry.
 //
-// The allocator call stays outside the listener mutex. A SQLite writer can be
-// busy behind an operator command, and holding the mutex there would stall lease
-// renewal for every unrelated job in this tier.
+// MARKED LIKE A FIRST RELEASE (releaseMarked), since its lease can still be in running: a release
+// whose obligation could not be recorded was parked before it was taken out.
 func (l *Listener) releaseParked(ctx context.Context, id workID) (bool, bool) {
 	l.mu.Lock()
 	entry := l.work(id)
@@ -130,9 +162,8 @@ func (l *Listener) releaseParked(ctx context.Context, id workID) (bool, bool) {
 		return true, false
 	}
 
-	relErr := l.releaseAbsent(ctx, requestID, lease, outcome, why)
-
 	l.mu.Lock()
+	relErr := l.releaseMarked(ctx, id, requestID, lease, outcome, why)
 	defer l.mu.Unlock()
 
 	if l.work(id) != entry {
@@ -1180,39 +1211,7 @@ func (l *Listener) completeWork(ctx context.Context, id workID, job dispatch.Job
 		return
 	}
 
-	relErr := l.alloc.Release(ctx, lease.ID, lease.Epoch, outcome)
-
-	// FENCED NO LONGER PROVES THE CAPACITY CAME BACK.
-	//
-	// It used to: the reaper terminalized whatever it took, so a stale epoch
-	// meant the lease was already finished. Quarantine changed that — a lease
-	// with compute behind it is moved aside and KEPT CHARGED, so a release
-	// refused for a stale epoch may be refused by a lease that is still holding
-	// its host's capacity.
-	//
-	// This listener can settle it, because it has the one thing the quarantine is
-	// waiting for: the destroy above SUCCEEDED, so the compute is confirmed gone.
-	// That is the same proof a node offers, and it goes through the same door.
-	// Terminalizing at the current epoch instead would be the dangerous version
-	// of this — it would free the capacity on the strength of the epoch alone,
-	// which says nothing about whether a container exists.
-	if errors.Is(relErr, alloc.ErrFenced) {
-		// WITH THE OUTCOME THIS PATH ALREADY KNOWS. The job finished and its
-		// compute is confirmed gone; archiving it as failed because the reaper got
-		// to the lease first would record a job GitHub reported completed as one
-		// that did not.
-		if err := l.alloc.ResolveQuarantine(ctx, lease.ID, outcome); err == nil {
-			l.log.Warn("a finished job's lease had been quarantined before its release "+
-				"landed; its compute is confirmed gone, so the capacity is back",
-				"tier", l.tier, "request", job.RequestID, "lease", lease.ID)
-
-			relErr = nil
-		} else if !errors.Is(err, alloc.ErrLeaseNotFound) {
-			// Not quarantined, or the ledger could not answer. Either way this is
-			// not settled by us.
-			relErr = err
-		}
-	}
+	relErr := l.releaseMarked(ctx, id, job.RequestID, lease, outcome, explained{})
 
 	if err := relErr; !releaseSettled(err) {
 		// PARKED AND NOT RETURNED, because of who is calling.
