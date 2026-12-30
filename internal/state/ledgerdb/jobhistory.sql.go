@@ -190,6 +190,24 @@ func (q *Queries) BackfillFailureReason(ctx context.Context, arg BackfillFailure
 	return err
 }
 
+const concludeWithdrawnLaunch = `-- name: ConcludeWithdrawnLaunch :exec
+UPDATE job_history SET conclusion = 'withdrawn'
+ WHERE lease_id = $1 AND conclusion = 'failed'
+   AND failure_reason = 'billet:launch-failed' AND disruption = ''
+   AND COALESCE(started_at, '') = ''
+`
+
+// Conclude a launch taken back before any host took it as withdrawn, not failed (#2775).
+//
+// THE REASON STAYS launch-failed, which jobstranded.sql and its index find these rows by:
+// a job GitHub stopped offering is most often one whose launch was withdrawn. ONLY WHERE
+// NOTHING SAYS OTHERWISE: a job's start, a disruption or another reason is the truth of
+// the row. The lease's own phase is failed whichever this says.
+func (q *Queries) ConcludeWithdrawnLaunch(ctx context.Context, leaseID string) error {
+	_, err := q.db.ExecContext(ctx, concludeWithdrawnLaunch, leaseID)
+	return err
+}
+
 const listAttributedFailures = `-- name: ListAttributedFailures :many
 SELECT lease_id, tier, COALESCE(node, '') AS node, COALESCE(run_id, 0) AS run_id,
        result, failure_reason, disruption, disrupted_at, result_at, rerun_decision, rerun_attempt
@@ -1355,7 +1373,8 @@ SELECT result FROM job_history WHERE lease_id = $1
 // Job history: what GitHub concluded, kept apart from what billet's lifecycle
 // did.
 //
-// result IS GITHUB'S OWN WORD AND conclusion IS THE LEASE'S TERMINAL PHASE, and
+// result IS GITHUB'S OWN WORD AND conclusion IS THE LEASE'S TERMINAL PHASE (or
+// `withdrawn`, for a failed one no host ever took, ConcludeWithdrawnLaunch), and
 // they answer different questions. A job GitHub reports as failed on a lease
 // billet tore down perfectly is `done` in conclusion, and always was -- so nothing
 // in the ledger could tell an operator their build failed until result existed.

@@ -8586,6 +8586,44 @@ func TestAConclusiveLaunchFailureIsArchivedWithItsReason(t *testing.T) {
 	}
 }
 
+// A LAUNCH TAKEN BACK BEFORE ANY HOST TOOK IT IS CONCLUDED AS WITHDRAWN (#2775), at once
+// and on a parked release's retry, under the reason a stranded job is found by.
+func TestAWithdrawnLaunchIsConcludedAsWithdrawn(t *testing.T) {
+	tiers := []config.Tier{tier("billet-4vcpu-a")}
+	a := newAllocator(t, alloc.Limits{MaxVCPU: 8, MaxMemory: 32 * config.GiB}, tiers)
+	runner := &fakeRunner{onLaunch: func(int64) error { return dispatch.ErrWithdrawn }}
+	l := NewListener(a, tiers[0].Label, &fakeSession{}, WithRunner(runner), WithCleanupRetryPacing(0, 0))
+
+	concluded := func(when string, lease *alloc.Lease) {
+		t.Helper()
+
+		if outcome, err := a.HistoryOutcome(t.Context(), lease.ID); err != nil || outcome != alloc.ConclusionWithdrawn {
+			t.Fatalf("%s: history outcome = %q err=%v, want withdrawn", when, outcome, err)
+		}
+		if reason, err := a.HistoryFailureReason(t.Context(), lease.ID); err != nil || reason != alloc.LaunchFailedReason {
+			t.Fatalf("%s: history reason = %q err=%v, want %q", when, reason, err, alloc.LaunchFailedReason)
+		}
+	}
+
+	direct := holdRunning(t, l, a, tiers[0].Label, 7)
+	if err := l.launch(t.Context(), direct, dispatch.Job{RequestID: 7, RunID: 7}); err != nil {
+		t.Fatalf("launch: %v", err)
+	}
+	concluded("released at once", direct)
+
+	parked := holdRunning(t, l, a, tiers[0].Label, 8)
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	if err := l.launch(ctx, parked, dispatch.Job{RequestID: 8, RunID: 8}); err != nil {
+		t.Fatalf("launch: %v", err)
+	}
+	if _, err := a.Lease(t.Context(), parked.ID); err != nil {
+		t.Fatalf("the parked release landed on a cancelled context: %v", err)
+	}
+	l.retryCleanup(t.Context())
+	concluded("released on the retry", parked)
+}
+
 // AND THE REASON SURVIVES THE REAPER GETTING THERE FIRST (round five). A parked
 // launch failure whose retry lands after the lease expired meets one of two
 // rows: an escrow-only lease the reaper failed outright, with no reason, or a
@@ -8593,6 +8631,18 @@ func TestAConclusiveLaunchFailureIsArchivedWithItsReason(t *testing.T) {
 // the first and resolves the second, and the history carries the reason either
 // way.
 func TestAParkedLaunchFailureKeepsItsReasonAcrossTheReaper(t *testing.T) {
+	t.Run("failed", func(t *testing.T) {
+		parkedLaunchAcrossTheReaper(t, errors.New("no space left on device"), string(alloc.PhaseFailed))
+	})
+	// SO DOES ONE TAKEN BACK BEFORE ANY HOST TOOK IT, which is concluded as withdrawn.
+	t.Run("withdrawn", func(t *testing.T) {
+		parkedLaunchAcrossTheReaper(t, dispatch.ErrWithdrawn, alloc.ConclusionWithdrawn)
+	})
+}
+
+func parkedLaunchAcrossTheReaper(t *testing.T, launchErr error, want string) {
+	t.Helper()
+
 	for _, launching := range []bool{false, true} {
 		name := "an escrow-only lease the reaper failed"
 		if launching {
@@ -8604,7 +8654,7 @@ func TestAParkedLaunchFailureKeepsItsReasonAcrossTheReaper(t *testing.T) {
 			tiers := []config.Tier{tier("billet-4vcpu-a")}
 			a := newAllocator(t, alloc.Limits{MaxVCPU: 8, MaxMemory: 32 * config.GiB}, tiers,
 				alloc.WithClock(func() time.Time { return now }), alloc.WithLeaseTTL(30*time.Second))
-			runner := &fakeRunner{onLaunch: func(int64) error { return errors.New("no space left on device") }}
+			runner := &fakeRunner{onLaunch: func(int64) error { return launchErr }}
 			l := NewListener(a, tiers[0].Label, &fakeSession{}, WithRunner(runner),
 				WithCleanupRetryPacing(0, 0))
 
@@ -8645,8 +8695,8 @@ func TestAParkedLaunchFailureKeepsItsReasonAcrossTheReaper(t *testing.T) {
 
 			l.retryCleanup(t.Context())
 
-			if outcome, err := a.HistoryOutcome(t.Context(), lease.ID); err != nil || outcome != string(alloc.PhaseFailed) {
-				t.Fatalf("history outcome = %q err=%v, want failed", outcome, err)
+			if outcome, err := a.HistoryOutcome(t.Context(), lease.ID); err != nil || outcome != want {
+				t.Fatalf("history outcome = %q err=%v, want %s", outcome, err, want)
 			}
 			if reason, err := a.HistoryFailureReason(t.Context(), lease.ID); err != nil ||
 				reason != alloc.LaunchFailedReason {

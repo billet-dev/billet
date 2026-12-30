@@ -19,7 +19,7 @@ import (
 
 // usageRecordSchema names the record format docs/reference/usage-export.md
 // describes. A change a consumer would have to read differently is a new number.
-const usageRecordSchema = 1
+const usageRecordSchema = 2
 
 const (
 	// usageDefaultLimit is one run's page when --limit is not given, and
@@ -508,9 +508,15 @@ func (r *usageRecord) setIntervals(row *state.UsageRow) {
 // CUSTODY IS NOT CLEAN, whatever it ended as: a node holding a guest across a control
 // plane's restart can finish with `done` while the JobStarted that restart delayed is
 // still to come.
+//
+// A WITHDRAWN LAUNCH IS, though its lease failed for a reason: no host ever took it.
 func endedCleanly(row *state.UsageRow) bool {
-	return row.Conclusion == string(alloc.PhaseDone) && row.FailureReason == "" && row.Disruption == "" &&
-		row.CustodyAt == ""
+	if row.Disruption != "" || row.CustodyAt != "" {
+		return false
+	}
+
+	return row.Conclusion == alloc.ConclusionWithdrawn ||
+		row.Conclusion == string(alloc.PhaseDone) && row.FailureReason == ""
 }
 
 // setWeight is what one of those minutes counts as, from the tier if it names a

@@ -2129,6 +2129,12 @@ const (
 	ForceReleasedReason = "billet:force-released"
 )
 
+// ConclusionWithdrawn is how job_history says a launch ended that was taken back before
+// any host took it: nothing was wrong with it, and nothing ran. Its lease's own phase is
+// failed, and its reason LaunchFailedReason, by which a job GitHub stopped offering is
+// found (jobstranded.sql).
+const ConclusionWithdrawn = "withdrawn"
+
 // disruptionFor maps a failure reason to the token recorded beside it, if any.
 //
 // EXACT MATCHES ONLY. Anything not on this list is an external party's reason
@@ -2299,6 +2305,17 @@ func (a *Allocator) Release(ctx context.Context, leaseID string, epoch int64, ou
 // row stands, because the earlier fact is the one that can still have been
 // causal.
 func (a *Allocator) ReleaseFailed(ctx context.Context, leaseID string, epoch int64, reason string) error {
+	return a.releaseFailed(ctx, leaseID, epoch, reason, false)
+}
+
+// ReleaseWithdrawn is ReleaseFailed for a launch taken back before any host took it, which
+// job_history concludes as ConclusionWithdrawn.
+func (a *Allocator) ReleaseWithdrawn(ctx context.Context, leaseID string, epoch int64) error {
+	return a.releaseFailed(ctx, leaseID, epoch, LaunchFailedReason, true)
+}
+
+func (a *Allocator) releaseFailed(ctx context.Context, leaseID string, epoch int64, reason string, withdrawn bool,
+) error {
 	reason = strings.TrimSpace(reason)
 	if reason == "" {
 		return errors.New("alloc: a failure reason must not be empty")
@@ -2326,15 +2343,7 @@ func (a *Allocator) ReleaseFailed(ctx context.Context, leaseID string, epoch int
 			// as it was a TTL ago. Written onto both rows where nothing explains
 			// the failure yet; a reason already there stands.
 			if lease.FailureReason == "" {
-				q := state.WriteQueries(tx)
-				if err := q.BackfillFailureReason(ctx,
-					ledgerdb.BackfillFailureReasonParams{FailureReason: reason, ID: leaseID}); err != nil {
-					return fmt.Errorf("alloc: explain the failure of lease %s: %w", leaseID, err)
-				}
-				if err := q.BackfillLeaseFailureReason(ctx,
-					ledgerdb.BackfillLeaseFailureReasonParams{FailureReason: reason, ID: leaseID}); err != nil {
-					return fmt.Errorf("alloc: explain the failure of lease %s: %w", leaseID, err)
-				}
+				return explainFailureTx(ctx, tx, leaseID, reason, withdrawn)
 			}
 
 			return nil
@@ -2354,8 +2363,40 @@ func (a *Allocator) ReleaseFailed(ctx context.Context, leaseID string, epoch int
 			return fmt.Errorf("alloc: release lease %s: %w", leaseID, err)
 		}
 
-		return a.archive(ctx, tx, lease, PhaseFailed)
+		if err := a.archive(ctx, tx, lease, PhaseFailed); err != nil {
+			return err
+		}
+
+		return concludeTx(ctx, tx, leaseID, withdrawn)
 	})
+}
+
+// explainFailureTx records why a lease failed that the reaper archived without a reason,
+// on both of its rows.
+func explainFailureTx(ctx context.Context, tx *sql.Tx, leaseID, reason string, withdrawn bool) error {
+	q := state.WriteQueries(tx)
+	if err := q.BackfillFailureReason(ctx,
+		ledgerdb.BackfillFailureReasonParams{FailureReason: reason, ID: leaseID}); err != nil {
+		return fmt.Errorf("alloc: explain the failure of lease %s: %w", leaseID, err)
+	}
+	if err := q.BackfillLeaseFailureReason(ctx,
+		ledgerdb.BackfillLeaseFailureReasonParams{FailureReason: reason, ID: leaseID}); err != nil {
+		return fmt.Errorf("alloc: explain the failure of lease %s: %w", leaseID, err)
+	}
+
+	return concludeTx(ctx, tx, leaseID, withdrawn)
+}
+
+// concludeTx concludes an archived failure as a withdrawn launch, where it was one.
+func concludeTx(ctx context.Context, tx *sql.Tx, leaseID string, withdrawn bool) error {
+	if !withdrawn {
+		return nil
+	}
+	if err := state.WriteQueries(tx).ConcludeWithdrawnLaunch(ctx, leaseID); err != nil {
+		return fmt.Errorf("alloc: conclude lease %s as withdrawn: %w", leaseID, err)
+	}
+
+	return nil
 }
 
 // NodeRegistration is what a host tells the ledger about itself.

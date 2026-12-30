@@ -2119,6 +2119,7 @@
             "$ref": "#/components/schemas/api.CacheSummary"
           },
           "conclusion": {
+            "description": "Conclusion is how billet's lease for it ended: done, failed, or withdrawn, for a job GitHub took back before a machine was started for it; empty while the lease is open.",
             "type": "string"
           },
           "disruption": {
@@ -7515,6 +7516,7 @@
             "description": "Cache is what each cache did for the job, as the node observed it; an empty token was not observed."
           },
           "conclusion": {
+            "description": "Conclusion is how billet's lease for it ended: done, failed, or withdrawn, for a job GitHub took back before a machine was started for it; empty while the lease is open.",
             "type": "string"
           },
           "custody_at": {
@@ -7838,6 +7840,7 @@
             "description": "Cache is what each cache did for the job, as the node observed it; an empty token was not observed."
           },
           "conclusion": {
+            "description": "Conclusion is how billet's lease for it ended: done, failed, or withdrawn, for a job GitHub took back before a machine was started for it; empty while the lease is open.",
             "type": "string"
           },
           "custody_at": {

@@ -1,7 +1,9 @@
 package alloc
 
 import (
+	"context"
 	"database/sql"
+	"slices"
 	"testing"
 	"time"
 
@@ -66,6 +68,63 @@ func TestALaunchMissIsListedUntilItIsDecidedOnce(t *testing.T) {
 
 	if misses, err := a.LaunchMisses(t.Context(), ended.Add(-time.Hour), LaunchMissCursor{}, 10); err != nil || len(misses) != 0 {
 		t.Fatalf("a decided launch is still listed: %+v, %v", misses, err)
+	}
+}
+
+// A WITHDRAWN LAUNCH IS LISTED WHICHEVER RELEASE CONCLUDED IT (#2775): one as earlier ones
+// did, failed, and one as this one does, withdrawn, side by side as an upgrade leaves them.
+func TestAWithdrawnLaunchIsListedWhicheverReleaseConcludedIt(t *testing.T) {
+	t.Parallel()
+
+	tiers := []config.Tier{tier("billet-4vcpu", 4, 8*config.GiB)}
+	a := newAllocator(t, Limits{MaxVCPU: 16, MaxMemory: 64 * config.GiB}, tiers)
+
+	want := make([]string, 0, 2)
+	for _, conclusion := range []string{string(PhaseFailed), ConclusionWithdrawn} {
+		lease := launchingLease(t, a, tiers[0].Label)
+		release := a.ReleaseWithdrawn
+		if conclusion == string(PhaseFailed) {
+			release = func(ctx context.Context, id string, epoch int64) error {
+				return a.ReleaseFailed(ctx, id, epoch, LaunchFailedReason)
+			}
+		}
+		if err := release(t.Context(), lease.ID, lease.Epoch); err != nil {
+			t.Fatalf("release: %v", err)
+		}
+		if got, err := a.HistoryOutcome(t.Context(), lease.ID); err != nil || got != conclusion {
+			t.Fatalf("the row is concluded as %q (%v), want %q", got, err, conclusion)
+		}
+		// EACH A JOB OF ITS OWN: one offered again is not stranded.
+		if err := a.db.Tx(t.Context(), func(tx *sql.Tx) error {
+			_, err := tx.ExecContext(t.Context(), `UPDATE job_history SET job_name = $1 WHERE lease_id = $2`,
+				"job "+conclusion, lease.ID)
+
+			return err
+		}); err != nil {
+			t.Fatalf("name its job: %v", err)
+		}
+		want = append(want, lease.ID)
+	}
+
+	misses, err := a.LaunchMisses(t.Context(), time.Now().Add(-time.Hour), LaunchMissCursor{}, 10)
+	if err != nil {
+		t.Fatalf("LaunchMisses: %v", err)
+	}
+	got := make([]string, 0, len(misses))
+	for i := range misses {
+		got = append(got, misses[i].LeaseID)
+	}
+	slices.Sort(got)
+	slices.Sort(want)
+	if !slices.Equal(got, want) {
+		t.Fatalf("LaunchMisses lists %v, want both of %v", got, want)
+	}
+
+	// DECIDED, EACH ONCE.
+	for _, id := range want {
+		if decided, err := a.DecideStranded(t.Context(), id, StrandedJob, time.Now()); err != nil || !decided {
+			t.Fatalf("the decision on %s = %v, %v; want decided", id, decided, err)
+		}
 	}
 }
 

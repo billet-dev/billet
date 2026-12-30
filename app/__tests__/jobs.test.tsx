@@ -693,6 +693,16 @@ describe("a job's page", () => {
     }
   });
 
+  it("says of a job GitHub took back before a machine was started for it that it was, not that billet failed", async () => {
+    const cp = aControlPlane();
+    cp.stage(one, 200, aJobRecord({ result: "", conclusion: "withdrawn", failure_reason: "billet:launch-failed" }));
+    await render(<JobScreen lease={lease} api={cp.api} ask={(c) => answer(c)} />);
+
+    expect(await screen.findByText("GitHub took the job back before a machine was started for it")).toBeTruthy();
+    expect(screen.queryByText("Why billet failed its lease")).toBeNull();
+    expect(screen.queryByText("billet:launch-failed")).toBeNull();
+  });
+
   it("reads a job whose lease ended with no result again, seldom", async () => {
     jest.useFakeTimers();
     try {

@@ -125,7 +125,10 @@ func processName(s string) string {
 // `billet leases failures` says the same of the disruption.
 func describeFailure(rec alloc.JobRecord) string {
 	var parts []string
-	if rec.FailureReason != "" {
+	switch {
+	case rec.Conclusion == alloc.ConclusionWithdrawn:
+		parts = append(parts, "none: GitHub took the job back before a machine was started for it")
+	case rec.FailureReason != "":
 		parts = append(parts, "reason "+strconv.Quote(rec.FailureReason))
 	}
 	if rec.Disruption != "" {

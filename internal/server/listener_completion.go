@@ -32,14 +32,14 @@ func releaseSettled(err error) bool {
 // in flight; ResolveQuarantine is the only operation that turns that proof into
 // returned capacity.
 func (l *Listener) releaseAbsent(ctx context.Context, requestID int64, lease *alloc.Lease,
-	outcome alloc.Phase, reason string,
+	outcome alloc.Phase, why explained,
 ) error {
-	relErr := l.release(ctx, lease, outcome, reason)
+	relErr := l.release(ctx, lease, outcome, why)
 	if !errors.Is(relErr, alloc.ErrFenced) {
 		return relErr
 	}
 
-	if err := l.resolveQuarantine(ctx, lease, outcome, reason); err == nil {
+	if err := l.resolveQuarantine(ctx, lease, outcome, why); err == nil {
 		l.log.Warn("a cleanup release found its lease quarantined after compute was "+
 			"confirmed gone; the capacity is back",
 			"tier", l.tier, "request", requestID, "lease", lease.ID)
@@ -52,6 +52,13 @@ func (l *Listener) releaseAbsent(ctx context.Context, requestID int64, lease *al
 	return relErr
 }
 
+// explained is what a listener knows of why a lease failed, the zero value nothing.
+type explained struct {
+	reason string
+	// withdrawn is a launch taken back before any host took it.
+	withdrawn bool
+}
+
 // release terminalizes a lease with the outcome this listener decided, and
 // with its reason when the outcome is a failure this listener explains.
 //
@@ -60,9 +67,12 @@ func (l *Listener) releaseAbsent(ctx context.Context, requestID int64, lease *al
 // moment, and a reason written a call later would explain a history row that
 // has already closed. An ordinary release — a finished job, or a failure
 // somebody else already explained — is exactly what it was.
-func (l *Listener) release(ctx context.Context, lease *alloc.Lease, outcome alloc.Phase, reason string) error {
-	if outcome == alloc.PhaseFailed && reason != "" {
-		return l.alloc.ReleaseFailed(ctx, lease.ID, lease.Epoch, reason)
+func (l *Listener) release(ctx context.Context, lease *alloc.Lease, outcome alloc.Phase, why explained) error {
+	switch {
+	case outcome == alloc.PhaseFailed && why.withdrawn:
+		return l.alloc.ReleaseWithdrawn(ctx, lease.ID, lease.Epoch)
+	case outcome == alloc.PhaseFailed && why.reason != "":
+		return l.alloc.ReleaseFailed(ctx, lease.ID, lease.Epoch, why.reason)
 	}
 
 	return l.alloc.Release(ctx, lease.ID, lease.Epoch, outcome)
@@ -72,9 +82,12 @@ func (l *Listener) release(ctx context.Context, lease *alloc.Lease, outcome allo
 // decided, carrying its reason when the outcome is a failure it explains —
 // the reaper reaches a parked launch failure before the retry does, and the
 // reason must not be lost to the route the release took.
-func (l *Listener) resolveQuarantine(ctx context.Context, lease *alloc.Lease, outcome alloc.Phase, reason string) error {
-	if outcome == alloc.PhaseFailed && reason != "" {
-		return l.alloc.ResolveQuarantineFailed(ctx, lease.ID, reason)
+func (l *Listener) resolveQuarantine(ctx context.Context, lease *alloc.Lease, outcome alloc.Phase, why explained) error {
+	switch {
+	case outcome == alloc.PhaseFailed && why.withdrawn:
+		return l.alloc.ResolveQuarantineWithdrawn(ctx, lease.ID)
+	case outcome == alloc.PhaseFailed && why.reason != "":
+		return l.alloc.ResolveQuarantineFailed(ctx, lease.ID, why.reason)
 	}
 
 	return l.alloc.ResolveQuarantine(ctx, lease.ID, outcome)
@@ -98,7 +111,7 @@ func (l *Listener) releaseParked(ctx context.Context, requestID int64) (bool, bo
 	lease := entry.lease
 	job := entry.job
 	outcome := entry.outcome
-	reason := entry.failureReason
+	why := entry.explained()
 	if outcome == "" {
 		outcome = alloc.PhaseDone
 	}
@@ -117,7 +130,7 @@ func (l *Listener) releaseParked(ctx context.Context, requestID int64) (bool, bo
 		return true, false
 	}
 
-	relErr := l.releaseAbsent(ctx, requestID, lease, outcome, reason)
+	relErr := l.releaseAbsent(ctx, requestID, lease, outcome, why)
 
 	l.mu.Lock()
 	defer l.mu.Unlock()

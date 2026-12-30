@@ -25,6 +25,9 @@ type pendingCleanup struct {
 	// release that lands on a later attempt records the same reason the first
 	// attempt would have. Empty for every other obligation.
 	failureReason string
+	// withdrawn means that failure was a launch taken back before any host took it, which
+	// the history concludes as withdrawn.
+	withdrawn bool
 	// releaseOnly means the runner has already proved there is no compute to
 	// destroy: either Launch failed without custody, or a previous Destroy
 	// succeeded. Retrying a remote destroy in either case can only delay the
@@ -347,4 +350,9 @@ func (l *Listener) seal() {
 	defer l.mu.Unlock()
 
 	l.sealed = true
+}
+
+// explained is why this obligation's lease failed, as far as this listener knows.
+func (p *pendingCleanup) explained() explained {
+	return explained{reason: p.failureReason, withdrawn: p.withdrawn}
 }
