@@ -233,6 +233,9 @@ const proveSamples = 2
 // Provider launches tart VMs through the tart CLI.
 type Provider struct {
 	log *slog.Logger
+	// keptSaid is each renamed, stopped VM already logged (sayKept).
+	keptMu   sync.Mutex
+	keptSaid map[string]bool
 	// cfg is the node's tart block: what isolates an untrusted guest, and what
 	// that guest resolves through once isolated.
 	cfg config.TartConfig
@@ -836,7 +839,8 @@ func (p *Provider) Launch(ctx context.Context, spec provider.Spec) (*Instance, e
 	unlock := p.lockName(spec.Name)
 	defer unlock()
 
-	if existing, ok, err := p.Find(ctx, spec.Name); err != nil {
+	// ONE THAT SAYS NO LEASE IS NO REASON TO REFUSE: a lease is launched once, and such a VM is an earlier billet's.
+	if existing, ok, err := p.Find(ctx, spec.Name); err != nil && !errors.Is(err, errUnknownLease) {
 		return nil, fmt.Errorf("tart: launch %s: %w", spec.Name, err)
 	} else if ok {
 		if existing.Running {
@@ -927,6 +931,13 @@ func (p *Provider) Launch(ctx context.Context, spec provider.Spec) (*Instance, e
 		return nil, fmt.Errorf("tart: launch %s: %w", spec.Name, err)
 	}
 
+	// AND WHICH LEASE IT IS, for whatever it is called later.
+	if err := p.writeLease(staging, spec.Name); err != nil {
+		p.discardStaging(ctx, staging)
+
+		return nil, fmt.Errorf("tart: launch %s: %w", spec.Name, err)
+	}
+
 	if err := p.applyShape(ctx, staging, spec); err != nil {
 		p.discardStaging(ctx, staging)
 
@@ -989,6 +1000,12 @@ func (p *Provider) Launch(ctx context.Context, spec provider.Spec) (*Instance, e
 
 	if err := p.proveStarted(ctx, spec.Name); err != nil {
 		return nil, fmt.Errorf("tart: launch %s: %w", spec.Name, err)
+	}
+
+	// WITHOUT IT ITS JOB HOLDS A DRAIN until a completion comes, which is no reason to fail a launch.
+	if err := p.writeMarker(spec.Name, startedMarker, "started"); err != nil {
+		p.log.Warn("could not record that a VM has started; once it stops, a drain waits for its job's completion",
+			"vm", spec.Name, "error", err)
 	}
 
 	// BEFORE THE REGISTRATION, because the registration is single-use: a runner
@@ -1185,6 +1202,10 @@ func (p *Provider) prepareStaging(ctx context.Context, staging string) error {
 		return fmt.Errorf("a staging clone already exists at %s and its ownership cannot be "+
 			"proved (%w); remove it by hand with `tart delete %s` if it is this deployment's",
 			dir, err, staging)
+	}
+
+	if err := p.checkLease(staging); err != nil {
+		return fmt.Errorf("a VM is at %s, and %w", dir, err)
 	}
 
 	if owner != p.owner {
@@ -2556,6 +2577,16 @@ func (p *Provider) Destroy(ctx context.Context, id string) (provider.Teardown, e
 			}
 		}
 
+		// UNDER ANOTHER NAME IT IS NOT GONE.
+		away, err := p.straysOf(vms)
+		if err != nil {
+			return provider.TeardownRequested, fmt.Errorf("tart: destroy %s: %w", id, err)
+		}
+
+		if err := away.about(id); err != nil {
+			return provider.TeardownRequested, fmt.Errorf("tart: destroy %s: %w", id, err)
+		}
+
 		// THE STORE STILL THE ONE THE NODE STARTED WITH after the directory was missed and the listing agreed, or
 		// the absence is no proof (#1460).
 		if err := p.checkStore(); err != nil {
@@ -2580,6 +2611,10 @@ func (p *Provider) Destroy(ctx context.Context, id string) (provider.Teardown, e
 	if owner != p.owner {
 		return provider.TeardownRequested, fmt.Errorf("tart: destroy %s: it belongs to another "+
 			"billet deployment", id)
+	}
+
+	if err := p.checkLease(id); err != nil {
+		return provider.TeardownRequested, fmt.Errorf("tart: destroy %s: %w", id, err)
 	}
 
 	if _, err := p.run(ctx, "stop", id); err != nil && !isNotRunning(err) && !isMissingVM(err) {
@@ -2635,7 +2670,7 @@ func (p *Provider) Destroy(ctx context.Context, id string) (provider.Teardown, e
 			}
 
 			listed, state = true, vm.State
-			proved = !vm.Running && strings.EqualFold(vm.State, "stopped")
+			proved = vm.stopped()
 		}
 
 		switch {
@@ -2755,14 +2790,20 @@ func (p *Provider) stillOurs(id string) error {
 			"stop; it now belongs to another billet deployment", id)
 	}
 
+	if err := p.checkLease(id); err != nil {
+		return fmt.Errorf("%s changed while billet waited for it to stop: %w", id, err)
+	}
+
 	return nil
 }
 
 // Find reports the VM with that name, and whether there was one. Only a VM this
 // deployment owns is reported — adoption is the dangerous direction, because
 // the caller may go on to destroy what it adopts.
+//
+// NONE IS AN ANSWER ONLY WHERE NO VM UNDER ANOTHER NAME MAY BE IT (strays).
 func (p *Provider) Find(ctx context.Context, name string) (*Instance, bool, error) {
-	instances, err := p.List(ctx)
+	instances, away, err := p.inventory(ctx)
 	if err != nil {
 		return nil, false, err
 	}
@@ -2771,6 +2812,10 @@ func (p *Provider) Find(ctx context.Context, name string) (*Instance, bool, erro
 		if inst.Name == name {
 			return inst, true, nil
 		}
+	}
+
+	if err := away.about(name); err != nil {
+		return nil, false, fmt.Errorf("tart: look for %s: %w", name, err)
 	}
 
 	return nil, false, nil
@@ -2790,16 +2835,52 @@ func (p *Provider) Find(ctx context.Context, name string) (*Instance, bool, erro
 // launching, so reconciliation cannot free capacity whose launch is mid-flight.
 // Serializing List against Launch instead would block inventory for the minutes
 // a registration delivery legitimately takes.
+//
+// A lease's VM under another name that may run is named in the error, a
+// provider.UnprovedError, which comes with the rest.
 func (p *Provider) List(ctx context.Context) ([]*Instance, error) {
+	instances, away, err := p.inventory(ctx)
+	if err != nil {
+		return nil, err
+	}
+
+	for _, name := range away.unknown {
+		p.log.Warn("a VM of this deployment's, or one that may be, is not stopped, has a name that is not billet's and "+
+			"does not say its lease; while it is there no job's VM is taken for gone. Give it back its name, or stop it "+
+			"if its job is over", "vm", name)
+	}
+
+	p.sayKept(away.kept)
+
+	if len(away.mayRun) > 0 {
+		return instances, &provider.UnprovedError{Why: away.mayRun}
+	}
+
+	return instances, nil
+}
+
+// inventory is every VM of this deployment's under the name billet gave it, and what is there under other names.
+func (p *Provider) inventory(ctx context.Context) ([]*Instance, strays, error) {
 	// THE STORE'S VOLUME STILL THE ONE THE NODE STARTED WITH (#1460), or an error: a volume gone would list as no
 	// guests, and reconciliation frees every lease absent from a list.
 	if err := p.checkStore(); err != nil {
-		return nil, err
+		return nil, strays{}, err
+	}
+
+	// BEFORE THE LIST, so that one started since is not taken for one that has ended.
+	started, err := p.startedVMs()
+	if err != nil {
+		return nil, strays{}, err
 	}
 
 	vms, err := p.list(ctx)
 	if err != nil {
-		return nil, err
+		return nil, strays{}, err
+	}
+
+	away, err := p.straysOf(vms)
+	if err != nil {
+		return nil, strays{}, err
 	}
 
 	var instances []*Instance
@@ -2830,7 +2911,7 @@ func (p *Provider) List(ctx context.Context) ([]*Instance, error) {
 			// and guessing in either direction is wrong: omitting it lets its
 			// capacity be resold while it runs, adopting it may destroy another
 			// deployment's guest. Stop reconciliation and say so.
-			return nil, fmt.Errorf("tart: %s carries a billet lease name (%s) but its ownership "+
+			return nil, strays{}, fmt.Errorf("tart: %s carries a billet lease name (%s) but its ownership "+
 				"marker cannot be read (%w); refusing to reconcile against an inventory billet "+
 				"cannot vouch for", vm.Name, lease, err)
 		case owner != p.owner:
@@ -2844,6 +2925,11 @@ func (p *Provider) List(ctx context.Context) ([]*Instance, error) {
 			continue
 		}
 
+		// ANOTHER LEASE'S, renamed to this one's name, is not this lease's.
+		if away.taken[vm.Name] != nil {
+			continue
+		}
+
 		instances = append(instances, &Instance{
 			ID:   vm.Name,
 			Name: vm.Name,
@@ -2851,17 +2937,36 @@ func (p *Provider) List(ctx context.Context) ([]*Instance, error) {
 			// custody it counts as running: treating it as finished destroys the
 			// frozen job. An unrecognised state counts as running for the same
 			// reason — the caller destroys what is not.
-			Running: vm.Running || !strings.EqualFold(vm.State, "stopped"),
+			Running: !vm.stopped(),
+			Ended:   vm.stopped() && started[vm.Name],
 		})
 	}
 
 	// AND AFTER THE LISTING, which may have waited on the start gate and read the markers since (#1460): a list is
 	// answered only for the store the node started with, whatever came of it meanwhile.
 	if err := p.checkStore(); err != nil {
-		return nil, err
+		return nil, strays{}, err
 	}
 
-	return instances, nil
+	return instances, away, nil
+}
+
+// startedVMs is each VM whose launch saw it running. One that an earlier billet launched is not among them.
+func (p *Provider) startedVMs() (map[string]bool, error) {
+	entries, err := os.ReadDir(filepath.Join(p.home, "vms"))
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
+		return nil, fmt.Errorf("tart: read which VMs have started: %w", err)
+	}
+
+	started := make(map[string]bool, len(entries))
+
+	for _, entry := range entries {
+		if _, err := os.Lstat(filepath.Join(p.vmDir(entry.Name()), startedMarker)); err == nil {
+			started[entry.Name()] = true
+		}
+	}
+
+	return started, nil
 }
 
 // listedVM is one entry of `tart list --format json`, pinned to the tool's own
@@ -3131,33 +3236,36 @@ func (p *Provider) reportCorpse(name string) {
 // Synced — file then directory — because the marker is the fact List trusts
 // when it decides whose compute a VM is, and the rename that exposes the VM
 // under its lease name must not become durable before the marker does.
-func (p *Provider) writeOwner(name string) error {
+func (p *Provider) writeOwner(name string) error { return p.writeMarker(name, ownerMarker, p.owner) }
+
+// writeMarker writes and syncs one of billet's files into a VM directory.
+func (p *Provider) writeMarker(name, file, content string) error {
 	// A MARKER IN THE STORE THE NODE STARTED WITH (#1460), never one written beside a guest of another volume.
 	if err := p.checkStore(); err != nil {
 		return err
 	}
 
-	path := filepath.Join(p.vmDir(name), ownerMarker)
+	path := filepath.Join(p.vmDir(name), file)
 
 	f, err := os.OpenFile(path, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
 	if err != nil {
-		return fmt.Errorf("create ownership marker: %w", err)
+		return fmt.Errorf("create %s: %w", file, err)
 	}
 
-	if _, err := f.WriteString(p.owner + "\n"); err != nil {
+	if _, err := f.WriteString(content + "\n"); err != nil {
 		_ = f.Close()
 
-		return fmt.Errorf("write ownership marker: %w", err)
+		return fmt.Errorf("write %s: %w", file, err)
 	}
 
 	if err := f.Sync(); err != nil {
 		_ = f.Close()
 
-		return fmt.Errorf("sync ownership marker: %w", err)
+		return fmt.Errorf("sync %s: %w", file, err)
 	}
 
 	if err := f.Close(); err != nil {
-		return fmt.Errorf("close ownership marker: %w", err)
+		return fmt.Errorf("close %s: %w", file, err)
 	}
 
 	if err := syncDir(p.vmDir(name)); err != nil {
