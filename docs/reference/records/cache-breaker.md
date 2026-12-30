@@ -107,6 +107,8 @@ The breaker of a reference deployment's Ceph node opened nine times in seven day
 
 **Later (2026-12-29, #2736).** The five seconds became one, because a job on another node is in no line the evicting process can see and waited out whole holds. And between holds background work now asks for the lock again only once it has seen it free for a whole second, two where it had the lock last and met another holder, or has waited ten seconds, because two nodes' sweeps took each other's gaps.
 
+**Measured with that change (2026-12-29 and 30).** On a throwaway Ceph 20.2.3 cluster with 5,000 cache keys, a job on another node waited 8.3 s at the longest while two nodes cleared at once, where it had waited 108.6 s before, and its median wait was 0.7 to 1.0 s. While three nodes cleared at once it waited 11.0 s at the longest, on a test host that other work was using too, and there is no three-node run of the older code to compare with. So keeping a job's wait under ten seconds holds for two nodes and not for three (#2792), and not for a pool nearly full, which is cleared at the jobs' cost.
+
 **Not yet seen.** The change has not run on that site, so that its openings stop is expected and not measured.
 
 ## What this does not establish
