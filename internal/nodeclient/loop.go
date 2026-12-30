@@ -108,6 +108,44 @@ type Compute interface {
 	Superseded()
 }
 
+// awaitedCompute names what a drain waits for, each lease and what is known of it (#2655). Optional: a drain waits the
+// same without it, and says less. What it saw and could not place, no drain waits for.
+type awaitedCompute interface {
+	Awaited() []string
+	Unplaced() []string
+}
+
+func awaitedOf(compute Compute) []string {
+	if named, ok := compute.(awaitedCompute); ok {
+		return named.Awaited()
+	}
+
+	return nil
+}
+
+// seenOf is what a stop that could not tell saw: what it answers for and what it could not place.
+func seenOf(compute Compute) []string {
+	if named, ok := compute.(awaitedCompute); ok {
+		return append(named.Awaited(), named.Unplaced()...)
+	}
+
+	return nil
+}
+
+// knownGone is what an operator may do for a machine named as waited for that no host will ever say is gone. NEVER OF A
+// LEASE THAT IS ONLINE, which the command refuses; and it asks nobody to start this process again, which a superseded one
+// would do in its successor's place.
+const knownGone = "only where you know that a machine named here is gone: `billet leases release <lease> --force`, once its " +
+	"lease is held or quarantined. If this goes on waiting for it once that lease is over, end the wait as stop_waiting says; " +
+	"the next process here is told nothing of a job whose lease is over"
+
+// sayUntold is a stop of a process that never had one good list of its host, one good reading of what the control plane
+// charges it, and that list accepted. It ends, and is no drain.
+func sayUntold(log *slog.Logger, compute Compute) {
+	log.Warn("stopping, and this is not a drain: this process never learned what its host runs, so jobs of an "+
+		"earlier one may still run here; the next node process adopts what it finds", "seen", seenOf(compute))
+}
+
 type completionAwareCompute interface {
 	DestroyCompleted(ctx context.Context, requestID int64, result string,
 		authority dispatch.CacheAuthority) error
@@ -1364,8 +1402,10 @@ func stopGracefully(
 		case supersededBefore:
 			opts.ended(nodeending.Superseded, drainRequested)
 		case !c.EverRegistered():
+			sayUntold(log, compute)
 			opts.ended(nodeending.Idle, drainRequested)
 		default:
+			sayUntold(log, compute)
 			opts.ended(nodeending.LeftRunning, drainRequested)
 		}
 
@@ -1562,11 +1602,20 @@ func stopGracefully(
 	case superseded.Load():
 		opts.ended(nodeending.Superseded, drainRequested)
 	default:
+		if !recovered {
+			sayUntold(log, compute)
+		}
+
 		opts.ended(nodeending.LeftRunning, drainRequested)
 	}
 
 	if drained {
-		log.Info("everything running here has finished; stopping")
+		switch {
+		case recovered:
+			log.Info("everything running here has finished; stopping")
+		case superseded.Load():
+			log.Info("everything this process held has finished; stopping")
+		}
 
 		// NIL, NOT ctx.Err(). A cancelled context is how this stops ON PURPOSE, and
 		// returning it makes the process exit 1 for a shutdown that did exactly what
@@ -1850,7 +1899,7 @@ func waitForHolding(
 				"time out: a node waits for as long as the work runs. Nothing is "+
 				"destroyed by waiting",
 				"waited", waited.Truncate(time.Second), "report_after", reportAfter,
-				"stop_waiting", stopHint)
+				"waits_for", awaitedOf(compute), "stop_waiting", stopHint, "machine_known_gone", knownGone)
 		}
 
 		if !sleep(ctx, check) {

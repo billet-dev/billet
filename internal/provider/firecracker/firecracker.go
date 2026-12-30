@@ -55,6 +55,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"golang.org/x/sync/errgroup"
 	"golang.org/x/sync/semaphore"
 	"golang.org/x/sys/unix"
 
@@ -4039,7 +4040,7 @@ func (p *Provider) List(ctx context.Context) ([]*Instance, error) {
 		return nil, err
 	}
 
-	var instances []*Instance
+	var ours []jail
 	jails := make(map[string]struct{})
 
 	// A REMOVAL'S EMPTY REMAINDER (#1383), removed, and the names a jail of any exec directory still
@@ -4105,17 +4106,13 @@ func (p *Provider) List(ctx context.Context) ([]*Instance, error) {
 				continue
 			}
 
-			run, err := p.observeRun(ctx, j)
-			if err != nil {
-				return nil, err
-			}
-
-			inst := &Instance{ID: name, Name: name, Running: run.running, RunningObserved: run.observed,
-				Ended: run.ended, Paused: run.paused}
-			inst.Interface, inst.InterfaceRouted = recordedInterface(j)
-
-			instances = append(instances, inst)
+			ours = append(ours, j)
 		}
+	}
+
+	instances, err := p.observeAll(ctx, ours)
+	if err != nil {
+		return nil, err
 	}
 
 	for name := range remainders {
@@ -4133,6 +4130,51 @@ func (p *Provider) List(ctx context.Context) ([]*Instance, error) {
 	// caller that does not ask what was passed over reads a failed List.
 	if len(unproved) > 0 {
 		return instances, &provider.UnprovedError{Why: unproved}
+	}
+
+	return instances, nil
+}
+
+// listAsks is how many VMMs a List asks at once: one that does not answer takes its whole apiTimeout, and asked one after
+// another a few of those used up the time a node gives the list (#2655).
+const listAsks = 8
+
+// observeAll is what List says of each of jails, in their order; the first that cannot be told fails it.
+func (p *Provider) observeAll(ctx context.Context, jails []jail) ([]*Instance, error) {
+	instances := make([]*Instance, len(jails))
+
+	asks, asked := errgroup.WithContext(ctx)
+	asks.SetLimit(listAsks)
+
+	for i, j := range jails {
+		asks.Go(func() error {
+			// ONCE ONE HAS FAILED NO MORE ARE ASKED: the list is lost, and a jail's files are read without the context while
+			// the host's lifecycle lock is held.
+			if err := asked.Err(); err != nil {
+				return err
+			}
+
+			run, err := p.observeRun(asked, j)
+			if err != nil {
+				return err
+			}
+
+			inst := &Instance{ID: j.id, Name: j.id, Running: run.running, RunningObserved: run.observed,
+				Ended: run.ended, Paused: run.paused}
+			inst.Interface, inst.InterfaceRouted = recordedInterface(j)
+			instances[i] = inst
+
+			return nil
+		})
+	}
+
+	if err := asks.Wait(); err != nil {
+		return nil, err
+	}
+
+	// A LIST ITS CALLER GAVE UP ON ANSWERS NOTHING: a VMM asked under an ended context reads as one that did not answer.
+	if err := ctx.Err(); err != nil {
+		return nil, fmt.Errorf("firecracker: list the microVMs here: %w", err)
 	}
 
 	return instances, nil

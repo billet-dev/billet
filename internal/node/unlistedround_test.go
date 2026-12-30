@@ -684,3 +684,166 @@ func TestAJobAnotherProcessHoldsIsNotNothing(t *testing.T) {
 		t.Errorf("the node holds %v once that process ended, want the job", held)
 	}
 }
+
+// A LIST THAT KEEPS FAILING IS NAMED WITH HOW MANY JOBS ARE MISSING (#2655), and no more once it answers; what its caller
+// gave up on says nothing of the host.
+func TestADrainNamesAListThatKeepsFailing(t *testing.T) {
+	t.Parallel()
+
+	now := time.Date(2026, 12, 28, 9, 0, 0, 0, time.UTC)
+	p, _, r, _ := lost(t, clockOf(func() time.Time { return now }))
+
+	named := func() string {
+		for _, said := range r.Awaited() {
+			if strings.HasPrefix(said, "this host's list has failed") {
+				return said
+			}
+		}
+
+		return ""
+	}
+
+	over, stop := context.WithCancel(t.Context())
+	stop()
+	p.listing(func() error { return over.Err() })
+
+	for range 2 {
+		if err := r.Sweep(over); err == nil {
+			t.Fatal("a sweep given up on answered nothing")
+		}
+	}
+
+	if got := named(); got != "" {
+		t.Errorf("sweeps that were given up on are named %q", got)
+	}
+
+	p.listing(func() error { return errListBroke })
+
+	for i := range 3 {
+		if err := r.Sweep(t.Context()); !errors.Is(err, errListBroke) {
+			t.Fatalf("Sweep = %v", err)
+		}
+
+		if got := named(); (got != "") != (i > 0) {
+			t.Errorf("after %d failed lists it names %q", i+1, got)
+		}
+
+		now = now.Add(5 * time.Minute)
+	}
+
+	want := "this host's list has failed 3 times in a row since 2026-12-28T09:00:00Z, with 1 job(s) missing: " +
+		errListBroke.Error()
+	if got := named(); got != want {
+		t.Errorf("it names %q, want %q", got, want)
+	}
+
+	p.listing(nil)
+
+	if err := r.Sweep(t.Context()); err != nil || named() != "" {
+		t.Errorf("once it answered (%v) it names %q", err, named())
+	}
+}
+
+// THE WAY OUT OF A WAIT FOR A JOB WHOSE HOST SAYS NOTHING MORE (#2655), its lease released by force: this process goes on
+// waiting and names it, and the next one, which was told nothing of it, does not.
+func TestOnlyTheNextProcessLetsASilentHostsJobGo(t *testing.T) {
+	t.Parallel()
+
+	a, host := newAllocatorWithHost(t)
+	p := &jaillessHost{fakeProvider: &fakeProvider{kind: config.ProviderDocker}}
+	r := New(a, host, &fakeJIT{setID: 7}, p, nil)
+	lease := assignedLease(t, a)
+	name := provider.InstanceName(lease.ID)
+
+	if err := r.Launch(t.Context(), lease, dockerSpec(), Job{RequestID: 11, Event: "push"}); err != nil {
+		t.Fatalf("Launch: %v", err)
+	}
+
+	p.live = nil
+	p.say(name, errListBroke)
+
+	// ONLINE, IT IS REFUSED. Once its completion is dealt with nobody renews it, so it is quarantined, and is then released on
+	// the spot.
+	if _, err := a.ForceRelease(t.Context(), lease.ID); !errors.Is(err, alloc.ErrBadTransition) {
+		t.Fatalf("ForceRelease of a lease that is online = %v, want it refused", err)
+	}
+
+	if err := a.ExpireForTest(t.Context(), lease.ID); err != nil {
+		t.Fatalf("expire: %v", err)
+	}
+
+	if _, err := a.Reap(t.Context()); err != nil {
+		t.Fatalf("Reap: %v", err)
+	}
+
+	if said, err := a.ForceRelease(t.Context(), lease.ID); err != nil || said.Pending {
+		t.Fatalf("ForceRelease = %+v, %v; want it released", said, err)
+	}
+
+	if err := errors.Join(r.Sweep(t.Context()), r.Tend(t.Context())); err != nil {
+		t.Fatalf("Sweep and Tend: %v", err)
+	}
+
+	if got := r.Awaited(); !r.Holding() || len(got) != 1 || !strings.HasPrefix(got[0], lease.ID+" (request 11) held here") {
+		t.Errorf("holding %v and waiting for %q, want the job named", r.Holding(), got)
+	}
+
+	next := New(a, host, &fakeJIT{setID: 7}, p, nil)
+	if err := next.Recover(t.Context()); err != nil {
+		t.Fatalf("Recover: %v", err)
+	}
+
+	if got := next.Awaited(); next.Holding() || len(got) != 0 {
+		t.Errorf("the next process holds %v and waits for %q, want nothing", next.Holding(), got)
+	}
+}
+
+// A RUNNING JOB IS NAMED WITH WHAT ITS HOST SAYS OF ITS MACHINE (#2655), and none of it ends the wait: only its completion
+// or its custody does.
+func TestARunningJobIsNamedAsItsHostAnswers(t *testing.T) {
+	t.Parallel()
+
+	for name, tc := range map[string]struct {
+		says error
+		want string
+	}{
+		"not there": {want: ", and its host has nothing by its name"},
+		"no answer": {
+			says: errListBroke, want: ", and its host has not said whether its machine is gone, first lost sight of at 2026-12-28T09:00:00Z",
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			now := time.Date(2026, 12, 28, 9, 0, 0, 0, time.UTC)
+			a, host := newAllocatorWithHost(t)
+			p := &jaillessHost{fakeProvider: &fakeProvider{kind: config.ProviderDocker}}
+			r := New(a, host, &fakeJIT{setID: 7}, p, nil, clockOf(func() time.Time { return now }))
+			lease := assignedLease(t, a)
+
+			if err := r.Launch(t.Context(), lease, dockerSpec(), Job{RequestID: 11, Event: "push"}); err != nil {
+				t.Fatalf("Launch: %v", err)
+			}
+
+			if got := r.RunningLeases(); !slices.Equal(got, []string{lease.ID}) {
+				t.Fatalf("running %v, want the job", got)
+			}
+
+			p.live = nil
+			p.say(provider.InstanceName(lease.ID), tc.says)
+
+			if err := r.Sweep(t.Context()); err != nil {
+				t.Fatalf("Sweep: %v", err)
+			}
+
+			if got := r.RunningLeases(); !slices.Equal(got, []string{lease.ID}) {
+				t.Errorf("running %v, want the job", got)
+			}
+
+			want := []string{lease.ID + " (request 11) held here" + tc.want}
+			if got := r.Awaited(); !slices.Equal(got, want) || !r.Holding() {
+				t.Errorf("holding %v and waiting for %q, want %q", r.Holding(), got, want)
+			}
+		})
+	}
+}

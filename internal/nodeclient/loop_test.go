@@ -77,6 +77,10 @@ type fakeCompute struct {
 
 	// holding reports compute this node is still responsible for.
 	holding bool
+	// awaited is what it names as waited for.
+	awaited []string
+	// unplaced is what it names as seen and not placed.
+	unplaced []string
 
 	// instances is what this host reports running at registration.
 	instances []string
@@ -180,6 +184,20 @@ func (f *fakeCompute) Holding() bool {
 	defer f.mu.Unlock()
 
 	return f.holding
+}
+
+func (f *fakeCompute) Awaited() []string {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+
+	return f.awaited
+}
+
+func (f *fakeCompute) Unplaced() []string {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+
+	return f.unplaced
 }
 
 // Superseded records that the loop converted running work into custody, which
