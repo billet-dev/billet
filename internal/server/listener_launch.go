@@ -328,7 +328,8 @@ func (l *Listener) launchSettled(ctx context.Context, lease *alloc.Lease, job di
 	}
 	l.forgetRetired(lease.ID)
 
-	if errors.Is(err, dispatch.ErrWithdrawn) {
+	withdrawn := errors.Is(err, dispatch.ErrWithdrawn)
+	if withdrawn {
 		l.log.Info("handing back the capacity of a launch withdrawn before any node took it",
 			"tier", l.tier, "request", job.RequestID, "run", job.RunID, "lease", lease.ID)
 	} else {
@@ -354,7 +355,8 @@ func (l *Listener) launchSettled(ctx context.Context, lease *alloc.Lease, job di
 	if job.JobID != "" {
 		l.recordJobIdentity(ctx, lease.ID, job, job.RunID)
 	}
-	relErr := l.alloc.ReleaseFailed(ctx, lease.ID, lease.Epoch, alloc.LaunchFailedReason)
+	why := explained{reason: alloc.LaunchFailedReason, withdrawn: withdrawn}
+	relErr := l.release(ctx, lease, alloc.PhaseFailed, why)
 	if relErr != nil {
 		l.log.Warn("could not release the lease of a job that failed to start",
 			"tier", l.tier, "lease", lease.ID, "error", relErr)
@@ -400,7 +402,7 @@ func (l *Listener) launchSettled(ctx context.Context, lease *alloc.Lease, job di
 		if _, pending := l.cleanup[job.RequestID]; !pending {
 			l.cleanup[job.RequestID] = &pendingCleanup{
 				job: job, lease: lease, outcome: alloc.PhaseFailed, releaseOnly: true,
-				failureReason: alloc.LaunchFailedReason, registeredNone: true,
+				failureReason: why.reason, withdrawn: why.withdrawn, registeredNone: true,
 			}
 		}
 	}

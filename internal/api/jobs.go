@@ -85,8 +85,10 @@ type JobSummary struct {
 	WaitMillis *int64 `json:"wait_ms"`
 	// RunMillis is how long it ran, from its start to GitHub's result reaching
 	// billet; null until both are recorded, and for two out of order.
-	RunMillis  *int64 `json:"run_ms"`
-	Result     string `json:"result"`
+	RunMillis *int64 `json:"run_ms"`
+	Result    string `json:"result"`
+	// Conclusion is how billet's lease for it ended: done, failed, or withdrawn, for a job
+	// GitHub took back before a machine was started for it; empty while the lease is open.
 	Conclusion string `json:"conclusion"`
 	Disruption string `json:"disruption"`
 	QueuedAt   string `json:"queued_at"`

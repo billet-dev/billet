@@ -48,7 +48,7 @@ Times are RFC 3339, on billet's clock except where a field says otherwise, and d
 
 | Field | Meaning |
 |---|---|
-| `schema` | this format's number, 1. A change a consumer would have to read differently is a new number |
+| `schema` | this format's number, 2. A change a consumer would have to read differently is a new number, except a new word in `conclusion`, below. Format 1, up to v0.93, had only `done` and `failed` there, and nothing else in it differs: a consumer that takes format 2 needs only to accept the number and to read every `conclusion` but `done` as not done |
 | `cursor` | what to pass to `--since` to read past this record |
 | `sequence` | the lease's place in the order leases were numbered in |
 | `lease_id` | the lease |
@@ -70,7 +70,7 @@ Times are RFC 3339, on billet's clock except where a field says otherwise, and d
 | `instance_type` | the type bought, empty on an owned machine |
 | `price_micros_per_hour` | what that type was charged at when the shape was charged, in millionths of a dollar; never today's catalogue. `null` and not in `unknown` on an owned machine, which bought nothing: `ownership: owned` says so |
 | `cost_micros` | that price across `held`, rounded up to a whole millionth of a dollar. `null` and not in `unknown` on an owned machine, as above |
-| `conclusion` | how billet's lifecycle ended the lease: `done` or `failed` |
+| `conclusion` | how billet's lifecycle ended the lease: `done`, `failed`, or, from v0.94.0 on, `withdrawn`: GitHub took the job back before a machine was started for it. A later release may add a word without a new `schema`, so read one you do not know as not done. A lease that ended before the update keeps the word it was given, which for a withdrawn launch was `failed` |
 | `result` | what GitHub said about the job, verbatim |
 | `unknown` | each field above that the ledger does not know, and why |
 
@@ -91,6 +91,7 @@ The weight is read from the config when the record is read, so editing a weight 
 A value the ledger does not know is `null` or empty, and `unknown` names it with the reason. The one `null` that is not unknown is a price on an owned machine, where there is none to know. It is never zero, because a billing system summing a column of zeros has quietly given minutes away. The cases, none of which is an error:
 
 - **A lease that ran no job** and finished cleanly bills a known `billed_minutes: 0`, and `job` is empty with the reason. Its `held` is still there: it held capacity.
+- **A lease whose launch was withdrawn** bills a known `billed_minutes: 0` too: no host ever took it, so no job can have run.
 - **A lease that failed, was disrupted or passed through a node's custody with no start recorded** has an unknown `billed_minutes`. A `JobStarted` arrives tens of seconds late, so a lease that ended this way may have been running a job, and GitHub can still report one.
 - **A job with no result yet**, which ended with the lease before GitHub reported one: `billed_minutes` is unknown and `held` says how long the lease lasted. What to charge is the consumer's decision, and billet does not guess one.
 - **A result with no start**: GitHub reported a result and billet never saw the job start, so it has no length.

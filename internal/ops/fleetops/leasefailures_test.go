@@ -349,6 +349,11 @@ func TestDescribeFailureSaysTheRerun(t *testing.T) {
 	if got != want {
 		t.Errorf("describeFailure = %q, want %q", got, want)
 	}
+	// A WITHDRAWN LAUNCH IS NO FAILURE, whatever reason its row is found by (#2775).
+	got = describeFailure(alloc.JobRecord{Conclusion: alloc.ConclusionWithdrawn, FailureReason: alloc.LaunchFailedReason})
+	if want := "none: GitHub took the job back before a machine was started for it"; got != want {
+		t.Errorf("describeFailure = %q, want %q", got, want)
+	}
 	if got := describeFailure(alloc.JobRecord{}); got != "none recorded" {
 		t.Errorf("a job with nothing recorded = %q", got)
 	}
