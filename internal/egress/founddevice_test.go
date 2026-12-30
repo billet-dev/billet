@@ -436,13 +436,25 @@ func TestAGuestKeptForItsDeviceIsSaidOnce(t *testing.T) {
 }
 
 // RULES THAT WOULD NOT COME OFF ON A DEVICE'S ABSENCE COME OFF LATER ONLY ON THE SAME PROOF, for the device can be back by
-// then: of a guest this process only found, and of one it lost.
+// then: of a guest this process served for an earlier one, of one it only found, and of one it lost.
 func TestAFailedRemovalLooksForTheDeviceAgain(t *testing.T) {
 	t.Parallel()
 
 	const removal = "delete chain bridge billet_egress job_" + guestKey
 
 	for name, leave := range map[string]func(t *testing.T, f *fakeNft, h *Host){
+		"served": func(t *testing.T, f *fakeNft, h *Host) {
+			t.Helper()
+
+			aFoundGuest(f, 0xb1e70009)
+			keepFile(t, h, aGuest(), listed(t, "example.com"))
+			h.Prepare(t.Context())
+			h.Reconcile(t.Context(), map[string]bool{guestKey: true})
+
+			if a := h.live[guestKey]; a == nil || a.lost {
+				t.Fatalf("live = %+v, want it served, so this proves nothing", a)
+			}
+		},
 		"found": func(t *testing.T, f *fakeNft, h *Host) {
 			t.Helper()
 

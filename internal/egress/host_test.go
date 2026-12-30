@@ -1,6 +1,7 @@
 package egress
 
 import (
+	"bytes"
 	"cmp"
 	"context"
 	"encoding/json"
@@ -1420,6 +1421,177 @@ func TestReconcileRemovesOnlyWhatIsGoneAndHasAFile(t *testing.T) {
 	script := scriptWith(t, f, "delete chain bridge billet_egress job_"+guestKey)
 	if !strings.Contains(script, "delete set") {
 		t.Fatalf("a list's objects were left:\n%s", script)
+	}
+}
+
+// A GUEST ADOPTED BECAUSE NOTHING ANSWERED ABOUT IT is judged again by every later answer: once it is gone and so is its
+// device, nothing of it stays, though no detach is ever asked (#2756).
+func TestAnInheritedGuestThatHasEndedLeavesNothingBehind(t *testing.T) {
+	t.Parallel()
+
+	for name, rules := range map[string]bool{"adopted from its rules": true, "restored from its file": false} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			f := newFakeNft()
+			if rules {
+				aFoundGuest(f, 0xb1e70009)
+			}
+
+			present, unread := true, error(nil)
+
+			h := aHost(t, f, WithLinkProbe(func(string) (bool, error) { return present, unread }))
+			keepFile(t, h, aGuest(), listed(t, "example.com"))
+			h.Prepare(t.Context())
+			h.Reconcile(t.Context(), map[string]bool{guestKey: true})
+
+			a := h.live[guestKey]
+			if a == nil || a.lost || a.fwd == nil {
+				t.Fatalf("live = %+v, want it served, so this proves nothing", a)
+			}
+
+			var said bytes.Buffer
+			h.log = slog.New(slog.NewTextHandler(&said, nil))
+
+			// ITS DEVICE THERE, OR NOT LOOKED FOR, is no proof, and is said once however long it lasts.
+			h.Reconcile(t.Context(), map[string]bool{})
+
+			present, unread = false, errors.New("could not look")
+
+			h.Reconcile(t.Context(), map[string]bool{})
+
+			if n := strings.Count(said.String(), "whose interface a device still holds"); n != 1 {
+				t.Errorf("that it is kept was said %d times, want once:\n%s", n, said.String())
+			}
+
+			// AND A RUNNING ONE KEEPS THEM, whatever its device says.
+			unread = nil
+
+			h.Reconcile(t.Context(), map[string]bool{guestKey: true})
+
+			if h.live[guestKey] != a {
+				t.Fatal("its rules came off with no proof that it is gone")
+			}
+
+			askUDP(t, a.fwd.port, aQuery(t, "refused.example.", dnsmessage.TypeA))
+			h.Reconcile(t.Context(), map[string]bool{})
+
+			// ITS RESOLVER IS CLOSED, on both protocols.
+			if err := a.fwd.udp.SetDeadline(time.Now()); !errors.Is(err, net.ErrClosed) {
+				t.Errorf("its resolver's UDP socket answers %v, want it closed", err)
+			}
+
+			if err := a.fwd.tcp.Close(); !errors.Is(err, net.ErrClosed) {
+				t.Errorf("its resolver's TCP socket answers %v, want it closed", err)
+			}
+
+			if h.live[guestKey] != nil || h.foundOnStart[guestKey] != nil || h.byIface[guestTap] != "" {
+				t.Error("an ended guest is still on the books")
+			}
+
+			scriptWith(t, f, "delete chain bridge billet_egress job_"+guestKey)
+
+			if own, err := h.recordOf(guestKey); err != nil || own {
+				t.Errorf("its file stayed: %v, %v", own, err)
+			}
+
+			// ITS JOB'S REPORT IS KEPT for a custody that ends after this.
+			if rec, ok := h.Take(guestKey); !ok || !rec.Listed {
+				t.Errorf("record = %+v, %v, want what was seen of it", rec, ok)
+			}
+		})
+	}
+}
+
+// ANOTHER GUEST'S DEVICE KEEPS NOTHING OF ONE THAT HAS ENDED, though it is on an interface that one's rules dispatch too.
+func TestAnInheritedGuestIsNotKeptForAnothersDevice(t *testing.T) {
+	t.Parallel()
+
+	const (
+		other  = "billet-another"
+		second = "bt-another"
+	)
+
+	for name, booked := range map[string]bool{"the inventory names it there": false, "it is served there": true} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			f := newFakeNft()
+			aFoundGuest(f, 0xb1e70009)
+
+			mine := true
+			h := aHost(t, f, WithLinkProbe(func(iface string) (bool, error) { return iface == second || mine, nil }))
+			keepFile(t, h, aGuest(), listed(t, "example.com"))
+			h.Prepare(t.Context())
+			h.Reconcile(t.Context(), map[string]bool{guestKey: true})
+
+			a := h.live[guestKey]
+			if a == nil || a.lost {
+				t.Fatalf("live = %+v, want it served, so this proves nothing", a)
+			}
+
+			var named map[string]Running
+			if booked {
+				guest := aGuest()
+				guest.Key, guest.Interface = other, second
+
+				if err := h.Attach(t.Context(), guest, listed(t, "example.com")); err != nil {
+					t.Fatalf("Attach: %v", err)
+				}
+			} else {
+				named = map[string]Running{other: {Interface: second, Kind: BridgePort}}
+			}
+
+			a.also = append(a.also, second)
+			mine = false
+
+			// WITH NOTHING SAID OF WHOSE IT IS, a device there may be its own.
+			if !booked {
+				h.Reconcile(t.Context(), map[string]bool{})
+
+				if h.live[guestKey] != a {
+					t.Fatal("its rules came off though a device holds one of its interfaces")
+				}
+			}
+
+			from := len(f.allScripts())
+			h.ReconcileNamed(t.Context(), map[string]bool{other: true}, named)
+
+			if h.live[guestKey] != nil || h.foundOnStart[guestKey] != nil {
+				t.Error("an ended guest is kept for another's device")
+			}
+
+			if booked && (h.live[other] == nil || h.byIface[second] != other) {
+				t.Errorf("the guest that runs there is not booked: %v", h.byIface)
+			}
+
+			for _, s := range f.allScripts()[from:] {
+				if strings.Contains(s, "job_"+other) && strings.Contains(s, "delete") {
+					t.Errorf("the rules of the guest that runs there were taken off:\n%s", s)
+				}
+			}
+		})
+	}
+}
+
+// ONE THIS PROCESS ATTACHED may be newer than the list, whatever its device says yet.
+func TestAGuestAttachedHereIsNotEndedByAList(t *testing.T) {
+	t.Parallel()
+
+	present := true
+	h := aHost(t, newFakeNft(), WithLinkProbe(func(string) (bool, error) { return present, nil }))
+	h.Prepare(t.Context())
+
+	if err := h.Attach(t.Context(), aGuest(), listed(t, "example.com")); err != nil {
+		t.Fatal(err)
+	}
+
+	present = false
+
+	h.Reconcile(t.Context(), map[string]bool{})
+
+	if h.live[guestKey] == nil {
+		t.Error("a guest attached since the list was ended by it")
 	}
 }
 
