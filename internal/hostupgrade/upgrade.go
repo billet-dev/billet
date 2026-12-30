@@ -103,6 +103,14 @@ type Host interface {
 	// StartServices installs the steady-state units and starts them.
 	StartServices(ctx context.Context) error
 
+	// ExcuseRefusedServer lets StartServices and ProveStable pass over a control plane
+	// whose own process, from the start they asked for, said the ledger refuses its
+	// release. Nothing else about the server is excused, and nothing about the node.
+	ExcuseRefusedServer()
+
+	// ServerRefused reports whether they passed over one.
+	ServerRefused() bool
+
 	// RestorePreserved puts the preserved binary, units and configuration back.
 	RestorePreserved(ctx context.Context, dir string) error
 
@@ -136,6 +144,11 @@ type Request struct {
 // cordoned. A caller that could not tell them apart would either retry a machine
 // nobody has looked at or cordon one that is fine.
 var ErrRolledBack = errors.New("hostupgrade: the upgrade failed and the previous release was restored")
+
+// ErrServerRefused marks a rollback whose control plane the ledger refuses, because a newer
+// release has served or migrated it (#2621). Always beside ErrRolledBack: the previous
+// release is back, and only an upgrade lets this host's control plane serve again.
+var ErrServerRefused = errors.New("hostupgrade: the ledger refuses this host's control plane until it is upgraded")
 
 // ErrCordoned means the upgrade failed AND the rollback could not be proved.
 //
@@ -231,7 +244,7 @@ func Run(ctx context.Context, req Request) error {
 				ErrCordoned, j.Failure, err)
 		}
 
-		return fmt.Errorf("%w: %s", ErrRolledBack, j.Failure)
+		return rolledBack(errors.New(j.Failure), req.Host)
 	}
 
 	// AN INTERRUPTED ROLLBACK RESUMES AS A ROLLBACK, NOT AS AN UPGRADE.
@@ -688,6 +701,15 @@ func rollBack(ctx context.Context, req Request, log *slog.Logger, cause error) e
 
 	log.Info("rolled back", "to", j.FromVersion, "cause", cause)
 
+	return rolledBack(cause, req.Host)
+}
+
+// rolledBack is a finished rollback's answer.
+func rolledBack(cause error, host Host) error {
+	if host.ServerRefused() {
+		return fmt.Errorf("%w: %w (%w)", ErrRolledBack, cause, ErrServerRefused)
+	}
+
 	return fmt.Errorf("%w: %w", ErrRolledBack, cause)
 }
 
@@ -723,6 +745,12 @@ func finishRollback(ctx context.Context, req Request, log *slog.Logger) error {
 	}
 
 	if j.Reached(StepStopped) {
+		// ONLY A LEDGER ANOTHER CONTROL PLANE SHARES can have moved past the release put
+		// back; one this host holds was put back with it.
+		if j.ExternalLedger() {
+			host.ExcuseRefusedServer()
+		}
+
 		if err := host.StartServices(ctx); err != nil {
 			return fmt.Errorf("starting the restored services: %w", err)
 		}
@@ -733,6 +761,13 @@ func finishRollback(ctx context.Context, req Request, log *slog.Logger) error {
 			// nothing has proved works.
 			return fmt.Errorf("proving the restored services stay up: %w", err)
 		}
+	}
+
+	if host.ServerRefused() {
+		log.Warn("the previous release is back, and the ledger refuses its control plane: a newer "+
+			"release has served or migrated it", "version", j.FromVersion)
+
+		return nil
 	}
 
 	log.Info("the restored services are back", "version", j.FromVersion)

@@ -24,6 +24,29 @@ type fakeAgents struct {
 	agentsDir string
 	// unproved makes every stop come back not proved gone.
 	unproved bool
+	// down is every agent that does not come up, and ended how the server's process does.
+	down  map[string]bool
+	ended int
+	// loaded is what LastStart answers.
+	loaded string
+}
+
+func (f *fakeAgents) LastStart(context.Context, string) (string, error) { return f.loaded, nil }
+
+func (f *fakeAgents) EndedWith(_ context.Context, label, after string, status int) (bool, error) {
+	if after != "" {
+		return false, errors.New("it was loaded already")
+	}
+
+	return f.down[label] && f.ended == status, nil
+}
+
+func (f *fakeAgents) up(label string) error {
+	if f.down[label] {
+		return errors.New("no process")
+	}
+
+	return nil
 }
 
 func (f *fakeAgents) Services() (string, string) {
@@ -47,13 +70,13 @@ func (f *fakeAgents) StopAndProve(_ context.Context, label string) (lifeops.Stop
 func (f *fakeAgents) StartAndProve(_ context.Context, label string) (string, error) {
 	f.asked = append(f.asked, "start "+label)
 
-	return "the same pid survived", nil
+	return "the same pid survived", f.up(label)
 }
 
 func (f *fakeAgents) ProveStable(_ context.Context, label string) error {
 	f.asked = append(f.asked, "prove "+label)
 
-	return nil
+	return f.up(label)
 }
 
 func macHost(t *testing.T, cfg *config.Config) (*launchdHost, *fakeAgents) {
