@@ -26,6 +26,8 @@
 #     -defaulthttp -forksafe -parallelshared -rawsql ./... for darwin/arm64 and
 #     linux/amd64, and the analyzers' own tests);
 #   - sqlc diff;
+#   - orders.sh, every order of what can happen to one job on a node, which the race run
+#     takes only some of;
 #   - the skills' tests, the reader map's tests and cmd/billet's CLI-reference
 #     tests, by name, whatever changed;
 #   - docs.sh when docs/ changed against BASE;
@@ -655,6 +657,8 @@ if [ "$pinned" -eq 1 ]; then
 	step sqlc sqlc diff
 fi
 step lint-custom "$here/lint-custom.sh"
+# IN THE GATE SLOT, not under the heavy lock: it is a plain test, without -race.
+step "every order of a job" "$here/orders.sh"
 step "the skills and the reader map" ${nice_cmd[@]+"${nice_cmd[@]}"} go test -count=1 \
 	-run '^(TestEverySkillSentenceIsKeptOrDroppedWithAReason|TestEverySkillFollowsTheRepositoryRules|TestTheSkillRulesRefuseWhatTheyDescribe|TestTheRepositorysReadersAreSelected|TestADirectoryReadCrossingANestedPackageIsARead|TestEveryDeclaredReaderExists|TestEveryInventoryOfTheTreeIsRunForAnyGoChange)$' ./scripts
 step "the CLI reference" ${nice_cmd[@]+"${nice_cmd[@]}"} go test -count=1 \

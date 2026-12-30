@@ -760,7 +760,7 @@ func (r *Runner) tendOne(ctx context.Context, c *custody) error {
 		}
 	}
 
-	inst, found, err := r.provider.Find(ctx, c.name)
+	inst, found, err := r.findHeld(ctx, c.name)
 	if err != nil {
 		// An error says nothing about presence. It breaks a run of negative
 		// observations rather than aging it toward a release.
@@ -1432,12 +1432,13 @@ func (r *Runner) Superseded() {
 // nothing else will ever hold it.
 func (r *Runner) Holding() bool {
 	// A GUEST NO LIST SHOWS MAY RUN HERE STILL (#2574), and this process is the one that says so.
-	if r.holdsUntold() {
-		return true
-	}
-
+	// BOTH AT ONE MOMENT (#2655): a job taken up goes from one to the other.
 	r.mu.Lock()
 	defer r.mu.Unlock()
+
+	if r.holdsUntoldLocked() {
+		return true
+	}
 
 	// RUNNING COUNTS, and leaving it out was the whole bug. Custody is compute
 	// billet cannot account for and launching is compute it is creating — but an

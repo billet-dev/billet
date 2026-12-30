@@ -154,9 +154,29 @@ func (h *heldCompute) Sweep(ctx context.Context) error {
 }
 
 func (h *heldCompute) Tend(ctx context.Context) error {
+	h.mu.Lock()
+	gate := h.launches[-2]
+	h.mu.Unlock()
+
 	h.record("tend")
 
+	if gate != nil {
+		<-gate
+		defer h.record("tend-done")
+	}
+
 	return h.fakeCompute.Tend(ctx)
+}
+
+func (h *heldCompute) Inventory(ctx context.Context) ([]string, error) {
+	h.record("inventory")
+
+	return h.fakeCompute.Inventory(ctx)
+}
+
+// holdTends makes every tend wait until the returned func runs.
+func (h *heldCompute) holdTends() func() {
+	return h.hold(h.launches, -2)
 }
 
 // holdCustody makes a lost report's custody take wait until the returned func runs.
@@ -656,6 +676,63 @@ func TestThePeriodicSweepTakesATurnBetweenDestroys(t *testing.T) {
 	if i := slices.Index(events, "destroy-start 81"); slices.Contains(events[i:done], "sweep") {
 		t.Fatalf("a sweep ran beside a destroy: %v", events)
 	}
+}
+
+// NO SWEEP BEGINS WHILE A TEND WAITS, the node's own or its plane's (#2655). The node's runtime rests on it: each
+// sweep's list begins a round, and an answer to a question asked before a round is not believed, so sweeps that kept
+// beginning beside a tend would keep a job that ended held for ever (node's newRound).
+func TestNoSweepBeginsWhileATendWaits(t *testing.T) {
+	t.Parallel()
+
+	p, compute, polls, node := heldHarness(t, 4, 10*time.Millisecond)
+	releaseDestroy := compute.holdDestroy(83)
+
+	commands := &compute.commands
+	destroyIn(t, commands, p, 83)
+	waitFor(t, func() bool { return compute.seen("destroy-start 83") })
+
+	// IN THE DESTROYS' LINE, where the loop goes on beside it.
+	releaseTends := compute.holdTends()
+
+	commands.Go(func() {
+		if err := p.NewRunner().Tend(t.Context()); err != nil {
+			t.Errorf("Tend: %v", err)
+		}
+	})
+	taken(t, p, node, 2)
+
+	before := len(compute.eventsNow())
+
+	releaseDestroy()
+	waitFor(t, func() bool { return slices.Contains(compute.eventsNow()[before:], "tend") })
+
+	commands.Go(func() {
+		if err := p.NewRunner().Sweep(t.Context()); err != nil {
+			t.Errorf("Sweep: %v", err)
+		}
+	})
+
+	// THE LOOP GOES ROUND with a sweep of its own long due and its plane's taken.
+	beside := func() []string {
+		events := compute.eventsNow()[before:]
+
+		return events[slices.Index(events, "tend")+1:]
+	}
+
+	n := polls.n.Load()
+	waitFor(t, func() bool { return polls.n.Load() >= n+3 || len(beside()) != 0 })
+
+	if began := beside(); len(began) != 0 {
+		t.Fatalf("%v began while a tend waited", began)
+	}
+
+	releaseTends()
+	commands.Wait()
+	waitFor(t, func() bool {
+		events := compute.eventsNow()[before:]
+
+		return slices.Contains(events[slices.Index(events, "tend-done"):], "sweep")
+	})
 }
 
 // A NODE IS GIVEN NO MORE DESTROYS THAN A POLL CAN NAME, and a launch still comes.

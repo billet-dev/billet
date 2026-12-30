@@ -155,7 +155,7 @@ func premergeFixture(t *testing.T, before ...func(root string)) (root, remote, b
 	executables["scripts/check-retirement-shards.py"] = "import os\nopen(os.environ['STEPS'], 'a').write('shards\\n')\n"
 	executables["scripts/gates/scenario.sh"] = premergeScenario
 
-	for _, step := range []string{"fmt-check", "build", "cross", "lint", "lint-custom", "docs"} {
+	for _, step := range []string{"fmt-check", "build", "cross", "lint", "lint-custom", "orders", "docs"} {
 		executables["scripts/gates/"+step+".sh"] = premergeStand(step)
 	}
 
@@ -278,7 +278,7 @@ func premergeSteps(base, changed string, docs bool, collection collectionChecks)
 		"go" + argv("vet", "./..."), "go" + argv("vet", "./..."),
 		"go" + argv("mod", "tidy", "-diff"),
 		"verify base=" + base + " held=yes inherited= cache=private changed=" + changed,
-		"lint", "sqlc" + argv("diff"), "lint-custom",
+		"lint", "sqlc" + argv("diff"), "lint-custom", "orders",
 		"go" + argv("test", "-count=1", "-run", "^(TestEverySkillSentenceIsKeptOrDroppedWithAReason|TestEverySkillFollowsTheRepositoryRules|"+
 			"TestTheSkillRulesRefuseWhatTheyDescribe|TestTheRepositorysReadersAreSelected|"+
 			"TestADirectoryReadCrossingANestedPackageIsARead|TestEveryDeclaredReaderExists|TestEveryInventoryOfTheTreeIsRunForAnyGoChange)$", "./scripts"),
