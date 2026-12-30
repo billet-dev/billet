@@ -1,9 +1,11 @@
 package nodeclient_test
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
+	"io"
 	"log/slog"
 	"maps"
 	"net/http"
@@ -36,6 +38,11 @@ type heldCompute struct {
 	releases []func()
 	// inLine is each command kind the loop ran in line, as it began to wait.
 	inLine []string
+	// turns is what the loop said of its own turns, and stop ends the node's context.
+	turns []string
+	// onDestroysTurn, if set, runs as a destroy's turn in the line comes, before it waits for a launch.
+	onDestroysTurn func()
+	stop           context.CancelFunc
 
 	// commands are the test's callers of the plane, joined when it ends.
 	commands sync.WaitGroup
@@ -147,6 +154,22 @@ func (h *heldCompute) Destroy(ctx context.Context, requestID int64) error {
 	return err
 }
 
+func (h *heldCompute) SweepWithin(
+	ctx context.Context, limit time.Duration, giveUp <-chan struct{}, listed func() error,
+) error {
+	if err := h.list(limit, giveUp); err != nil {
+		h.record("list given up")
+
+		return err
+	}
+
+	if err := listed(); err != nil {
+		return err
+	}
+
+	return h.Sweep(ctx)
+}
+
 func (h *heldCompute) Sweep(ctx context.Context) error {
 	h.record("sweep")
 
@@ -200,14 +223,45 @@ func (h *heldCompute) AssumeCustody(ctx context.Context, lease *alloc.Lease, req
 	return err
 }
 
-// pollCounter counts the polls a plane is asked.
-type pollCounter struct{ n atomic.Int64 }
+// pollCounter counts the polls a plane is asked, and loses the reports it is sent while loseReports is set.
+type pollCounter struct {
+	n           atomic.Int64
+	loseReports atomic.Bool
+
+	mu      sync.Mutex
+	results []nodeapi.CommandResult
+}
+
+// resultsNow is every answer to a command that was sent, as the wire carries it.
+func (p *pollCounter) resultsNow() []nodeapi.CommandResult {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+
+	return slices.Clone(p.results)
+}
 
 func (p *pollCounter) wrap(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Method == http.MethodPost && strings.HasSuffix(r.URL.Path, "/poll") {
 			p.n.Add(1)
 		}
+
+		if p.loseReports.Load() && strings.HasSuffix(r.URL.Path, "/result") {
+			panic(http.ErrAbortHandler)
+		}
+
+		if strings.HasSuffix(r.URL.Path, "/result") {
+			body, err := io.ReadAll(r.Body)
+			r.Body = io.NopCloser(bytes.NewReader(body))
+
+			var res nodeapi.CommandResult
+			if err == nil && json.Unmarshal(body, &res) == nil {
+				p.mu.Lock()
+				p.results = append(p.results, res)
+				p.mu.Unlock()
+			}
+		}
+
 		next.ServeHTTP(w, r)
 	})
 }
@@ -276,15 +330,26 @@ func heldHarnessFor(
 ) (*nodeplane.Plane, *heldCompute, *pollCounter, string) {
 	t.Helper()
 
+	return heldHarnessOf(t, newHeldCompute(), sweepEvery, version, commandTimeout, func(o *nodeclient.LoopOptions) {
+		o.LaunchConcurrency = concurrency
+	})
+}
+
+// heldHarnessOf is heldHarnessFor with the compute made by the test and its options changed by it.
+func heldHarnessOf(
+	t *testing.T, compute *heldCompute, sweepEvery time.Duration, version int, commandTimeout time.Duration,
+	change func(*nodeclient.LoopOptions),
+) (*nodeplane.Plane, *heldCompute, *pollCounter, string) {
+	t.Helper()
+
 	polls := &pollCounter{}
 	wrap := polls.wrap
 	if version > 0 {
 		wrap = func(h http.Handler) http.Handler { return answerVersion(t, version, polls.wrap(h)) }
 	}
 	p, c := harnessBehind(t, commandTimeout, wrap)
-	compute := newHeldCompute()
-
 	ctx, cancel := context.WithCancel(t.Context())
+	compute.stop = cancel
 
 	opts := nodeclient.LoopOptions{
 		VCPU:              testNodeVCPU,
@@ -294,13 +359,24 @@ func heldHarnessFor(
 		Deployment:        deployment,
 		Log:               slog.New(slog.DiscardHandler),
 		Backoff:           20 * time.Millisecond,
-		LaunchConcurrency: concurrency,
+		LaunchConcurrency: 1,
 		SweepEvery:        sweepEvery,
 	}
+	change(&opts)
 	nodeclient.SetInLineHookForTest(&opts, func(kind string) {
 		compute.mu.Lock()
 		compute.inLine = append(compute.inLine, kind)
 		compute.mu.Unlock()
+	})
+	nodeclient.SetTurnsHookForTest(&opts, func(turn string) {
+		compute.mu.Lock()
+		compute.turns = append(compute.turns, turn)
+		onDestroysTurn := compute.onDestroysTurn
+		compute.mu.Unlock()
+
+		if turn == "destroy waits" && onDestroysTurn != nil {
+			onDestroysTurn()
+		}
 	})
 	nodeclient.SetWaitsBehindHookForTest(&opts, func(request int64) {
 		compute.record("launch-waits " + strconv.FormatInt(request, 10))
@@ -987,60 +1063,4 @@ func TestADestroyBehindAWaitingLaunchWaitsForIt(t *testing.T) {
 		"destroy-start 91", "launch-waits 91", "destroy-done 91", "launch-start l1", "launch-done l1",
 		"destroy-start 91", "destroy-done 91",
 	})
-}
-
-// A SWEEP OF THE NODE'S OWN HOLDS THE POLL AND A NEW START until it ends, and no renewal, WHICH IS WHY a list has a limit
-// (internal/node's listTimeout, #2655). One that failed leaves the loop going on.
-func TestASweepHoldsAStartUntilItEndsAndNoRenewal(t *testing.T) {
-	t.Parallel()
-
-	began, end := make(chan struct{}), make(chan struct{})
-	release := sync.OnceFunc(func() { close(end) })
-
-	var once sync.Once
-
-	p, compute, polls, node := heldHarness(t, 4, time.Second)
-	// WHATEVER FAILS BELOW, or the harness waits for this sweep for ever.
-	t.Cleanup(release)
-
-	compute.fakeCompute.mu.Lock()
-	compute.onSweep = func(context.Context) error {
-		first := false
-		once.Do(func() { first = true })
-
-		if first {
-			close(began)
-			<-end
-
-			return errors.New("the list did not end in time")
-		}
-
-		return nil
-	}
-	compute.fakeCompute.mu.Unlock()
-
-	<-began
-
-	polled := polls.n.Load()
-	launchIn(t, &compute.commands, p, 1, 91)
-	waitFor(t, func() bool { return p.QueuedForTest(node) == 1 })
-
-	if n := polls.n.Load(); n != polled {
-		t.Errorf("the loop polled %d more times beside its own sweep", n-polled)
-	}
-
-	compute.fakeCompute.mu.Lock()
-	kept, ended := compute.keptAlive, compute.aliveReturned
-	compute.fakeCompute.mu.Unlock()
-
-	if kept != 1 || ended != 0 {
-		t.Errorf("the renewals began %d times and ended %d times, want them to go on", kept, ended)
-	}
-
-	release()
-	compute.commands.Wait()
-
-	if launched, _, _ := compute.snapshot(); !slices.Contains(launched, "launch") {
-		t.Errorf("launched %q once the sweep had ended, want the job", launched)
-	}
 }

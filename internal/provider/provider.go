@@ -567,6 +567,12 @@ type MachineFinder interface {
 	FindMachine(ctx context.Context, id string) (*Instance, bool, error)
 }
 
+// StartHoldingLister is implemented by a backend whose Launch waits while its List runs. It says only how long a list may
+// be given (#2762), never that anything is safe beside one.
+type StartHoldingLister interface {
+	ListHoldsStarts()
+}
+
 // Quota is a ceiling billet does not own, and cannot raise.
 //
 // EXTERNAL, WHICH IS WHY IT IS REPORTED RATHER THAN ENFORCED. A tier's own

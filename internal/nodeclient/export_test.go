@@ -106,3 +106,6 @@ func WaitForHoldingForTest(
 ) bool {
 	return waitForHolding(ctx, compute, log, opts, reportAfter, "")
 }
+
+// SetListPatienceForTest has the loop give up a list of the host once anything has waited d for it.
+func SetListPatienceForTest(opts *LoopOptions, d time.Duration) { opts.patience = d }

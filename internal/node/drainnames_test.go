@@ -51,7 +51,7 @@ func TestACallersEndIsSaidAsItsOwn(t *testing.T) {
 
 	p.listing(func() error { asked.Add(1); return nil })
 
-	if _, err := r.listInTime(pastContext{t.Context()}); !errors.Is(err, context.DeadlineExceeded) || asked.Load() != 0 {
+	if _, err := r.listInTime(pastContext{t.Context()}, 0, nil); !errors.Is(err, context.DeadlineExceeded) || asked.Load() != 0 {
 		t.Errorf("a list for a caller out of time = %v with %d asked, want its end and none", err, asked.Load())
 	}
 
@@ -62,7 +62,7 @@ func TestACallersEndIsSaidAsItsOwn(t *testing.T) {
 		ctx, stop := context.WithTimeout(t.Context(), time.Second)
 		defer stop()
 
-		if _, err := r.listInTime(ctx); !errors.Is(err, context.DeadlineExceeded) || errors.Is(err, errListNoAnswer) {
+		if _, err := r.listInTime(ctx, 0, nil); !errors.Is(err, context.DeadlineExceeded) || errors.Is(err, errListNoAnswer) {
 			t.Errorf("a list whose caller's time ran out = %v, want the caller's end", err)
 		}
 
@@ -127,8 +127,8 @@ func TestAListOutOfTimeSaysSo(t *testing.T) {
 	t.Parallel()
 
 	for _, want := range []string{listTimeout.String(), "docker ps", "billet check"} {
-		if !strings.Contains(errListNoAnswer.Error(), want) {
-			t.Errorf("%q does not say %q", errListNoAnswer, want)
+		if err := noAnswerWithin(listTimeout); !strings.Contains(err.Error(), want) {
+			t.Errorf("%q does not say %q", err, want)
 		}
 	}
 }

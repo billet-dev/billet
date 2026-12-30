@@ -22,6 +22,11 @@ const (
 	lifecycleExecDirName = ".billet-instance-executables"
 )
 
+var _ provider.StartHoldingLister = (*Provider)(nil)
+
+// ListHoldsStarts says that List and a launch exclude each other (lockLifecycle, lockLease).
+func (*Provider) ListHoldsStarts() {}
+
 // lockLifecycle takes the host-wide lifecycle lock EXCLUSIVELY, for a pass that
 // judges every lease at once: List reconciles lifecycle records that have no jail,
 // and a launch between its reservation and its jail looks exactly like that, so

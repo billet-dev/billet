@@ -2466,6 +2466,22 @@ func (r *Runner) purgeDiscarded(ctx context.Context) {
 // has not yet been written. It cannot race a starting job either — the list is
 // taken first, so anything in it predates the query that judges it.
 func (r *Runner) Sweep(ctx context.Context) error {
+	return r.SweepWithin(ctx, 0, nil, func() error { return nil })
+}
+
+// ListHoldsStarts says that this host starts nothing while its backend lists.
+func (r *Runner) ListHoldsStarts() bool {
+	_, holds := r.provider.(provider.StartHoldingLister)
+
+	return holds
+}
+
+// SweepWithin is Sweep whose list has limit to answer (zero for listTimeout) and is given up once giveUp closes. listed
+// is called once the list is in, before anything it shows is acted on, and nothing is if it fails: what a sweep must
+// not run beside is held from there on, so nothing waits for it while a list hangs (#2762).
+func (r *Runner) SweepWithin(
+	ctx context.Context, limit time.Duration, giveUp <-chan struct{}, listed func() error,
+) error {
 	// HELD HOMES' MARKS FIRST, whatever the backend answers: they are this node's own
 	// files, and a list that fails at every sweep must not keep one from its record (#513).
 	r.repairHeldMarks(ctx)
@@ -2474,9 +2490,13 @@ func (r *Runner) Sweep(ctx context.Context) error {
 	mark := r.alloc.InventoryMark()
 	asked := r.now()
 
-	instances, unproved, err := r.list(ctx)
+	instances, unproved, err := r.listWithin(ctx, limit, giveUp)
 	if err != nil {
 		return fmt.Errorf("node: list running instances: %w", err)
+	}
+
+	if err := listed(); err != nil {
+		return err
 	}
 
 	// REPORTED EVERY SWEEP, INCLUDING WHEN THERE IS NOTHING TO REPORT, and as soon as

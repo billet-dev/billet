@@ -23,7 +23,8 @@ const (
 	// heldAskTimeout is how long one compute held here is asked about (findHeld): longer, for a backend slow to
 	// answer must still be able to prove it gone.
 	heldAskTimeout = 2 * time.Minute
-	// listTimeout is how long the backend has to list what runs here before the reading has failed (#2655).
+	// listTimeout is how long the backend has to list what runs here before the reading has failed (#2655), but for the
+	// node loop's own sweep, which gives it longer (#2762), and how long a list runs before it is said to be slow.
 	listTimeout = 2 * time.Minute
 	// maxLists is how many lists may be out at once, whoever asked and whether their time is past or not.
 	maxLists = 8
@@ -750,11 +751,18 @@ func (r *Runner) forgetUntold(id string) {
 
 // list is the backend's list, with the instances it could not prove ended apart from it (#2574).
 func (r *Runner) list(ctx context.Context) ([]*provider.Instance, map[string]error, error) {
+	return r.listWithin(ctx, 0, nil)
+}
+
+// listWithin is list with limit to answer, zero for listTimeout, and given up once giveUp closes.
+func (r *Runner) listWithin(
+	ctx context.Context, limit time.Duration, giveUp <-chan struct{},
+) ([]*provider.Instance, map[string]error, error) {
 	// WHAT A ROUND BEFORE THIS ONE PROVED GONE IS PROVED AGAIN, or is missing: a start an earlier process sent may have
 	// landed since. A round that fails or runs out of time so leaves nothing said gone.
 	r.newRound()
 
-	instances, err := r.listInTime(ctx)
+	instances, err := r.listInTime(ctx, limit, giveUp)
 
 	unproved, err := provider.SplitUnproved(err)
 
@@ -771,8 +779,17 @@ func (r *Runner) list(ctx context.Context) ([]*provider.Instance, map[string]err
 }
 
 // errListNoAnswer is a backend that did not list what runs here in time.
-var errListNoAnswer = fmt.Errorf("the backend did not list what runs here within %s, so this reading has failed and the "+
-	"next asks anew; "+slowList, listTimeout)
+var errListNoAnswer = errors.New("the backend did not list what runs here in time")
+
+// noAnswerWithin is errListNoAnswer with the time it had, and what to look at.
+func noAnswerWithin(limit time.Duration) error {
+	return fmt.Errorf("%w, which was %s, so this reading has failed and the next asks anew; "+slowList,
+		errListNoAnswer, limit)
+}
+
+// errListGivenUp is a list given up for what waited for it.
+var errListGivenUp = errors.New("the list of what runs here was given up, since a command or this node's " +
+	"registration waited for it, so this reading has failed and the next asks anew; " + slowList)
 
 // errListsOut is a list that was not asked for, since maxLists before it have not returned.
 var errListsOut = fmt.Errorf("%d earlier lists of what runs here have not returned, so none was asked for; "+slowList,
@@ -783,17 +800,29 @@ const slowList = "if it goes on, see on this host how long the backend itself ta
 	"Firecracker a VMM that does not answer, each given 10 s and eight asked at once, or a launch, stop or suspension " +
 	"that hangs, which a list waits for) and what `billet check` says"
 
-// listInTime asks a backend on this host for its list within listBound. OUTSIDE THE CALLER, since a read of a file does
+// listInTime asks a backend on this host for its list within limit, zero for listTimeout, until giveUp closes. OUTSIDE THE CALLER, since a read of a file does
 // not end with its context, and one that never returned held every later sweep and a drain with it (#2655). What a late
 // one answers is dropped: the readings since are newer.
-func (r *Runner) listInTime(ctx context.Context) ([]*provider.Instance, error) {
+func (r *Runner) listInTime(
+	ctx context.Context, limit time.Duration, giveUp <-chan struct{},
+) ([]*provider.Instance, error) {
 	if !r.provider.Kind().RunsOnHost() {
-		return r.provider.List(ctx)
+		return r.listRemote(ctx, limit, giveUp)
+	}
+
+	if limit <= 0 {
+		limit = r.listBound()
 	}
 
 	// NOTHING IS ASKED FOR A CALLER WHOSE TIME IS UP, which would take a place.
 	if err := deadline.Passed(ctx, time.Now()); err != nil {
 		return nil, err
+	}
+
+	select {
+	case <-giveUp:
+		return nil, errListGivenUp
+	default:
 	}
 
 	r.mu.Lock()
@@ -812,7 +841,7 @@ func (r *Runner) listInTime(ctx context.Context) ([]*provider.Instance, error) {
 		err       error
 	}
 
-	asked, cancel := context.WithTimeoutCause(ctx, r.listBound(), errListNoAnswer)
+	asked, cancel := context.WithTimeout(ctx, limit)
 	defer cancel()
 
 	answered := make(chan answer, 1)
@@ -830,7 +859,18 @@ func (r *Runner) listInTime(ctx context.Context) ([]*provider.Instance, error) {
 		answered <- answer{instances, err}
 	}()
 
+	// SAID ONCE, while the list may still answer: a sweep's own has longer than listTimeout.
+	slow := time.AfterFunc(r.listBound(), func() {
+		if asked.Err() == nil {
+			r.log.Warn("still listing what runs on this host; nothing it lost sight of is recovered until that "+
+				"answers. "+slowList, "after", r.listBound(), "given", limit)
+		}
+	})
+	defer slow.Stop()
+
 	select {
+	case <-giveUp:
+		return nil, errListGivenUp
 	case a := <-answered:
 		// ONE THAT CAME AT ITS BOUND IS LATE, though the context has not been told yet (#2342).
 		if deadline.Passed(asked, time.Now()) == nil {
@@ -843,7 +883,40 @@ func (r *Runner) listInTime(ctx context.Context) ([]*provider.Instance, error) {
 		return nil, err
 	}
 
-	return nil, errListNoAnswer
+	return nil, noAnswerWithin(limit)
+}
+
+// listRemote asks a backend elsewhere, whose calls end with their context, until giveUp closes, and within limit where
+// one is given.
+func (r *Runner) listRemote(
+	ctx context.Context, limit time.Duration, giveUp <-chan struct{},
+) ([]*provider.Instance, error) {
+	bounded := ctx
+
+	if limit > 0 {
+		within, end := context.WithTimeoutCause(ctx, limit, noAnswerWithin(limit))
+		defer end()
+
+		bounded = within
+	}
+
+	asked, cancel := context.WithCancelCause(bounded)
+	defer cancel(nil)
+
+	go func() {
+		select {
+		case <-giveUp:
+			cancel(errListGivenUp)
+		case <-asked.Done():
+		}
+	}()
+
+	instances, err := r.provider.List(asked)
+	if cause := context.Cause(asked); err != nil && (errors.Is(cause, errListGivenUp) || errors.Is(cause, errListNoAnswer)) {
+		return nil, cause
+	}
+
+	return instances, err
 }
 
 func (r *Runner) listBound() time.Duration {

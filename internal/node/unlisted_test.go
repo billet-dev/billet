@@ -2355,7 +2355,7 @@ func TestListsAskedAtOnceAreBounded(t *testing.T) {
 		var wg sync.WaitGroup
 		for range maxLists + 3 {
 			wg.Go(func() {
-				_, err := r.listInTime(t.Context())
+				_, err := r.listInTime(t.Context(), 0, nil)
 				if errors.Is(err, errListsOut) {
 					refused.Add(1)
 				} else if !errors.Is(err, errListNoAnswer) {
