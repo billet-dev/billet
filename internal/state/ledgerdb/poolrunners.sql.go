@@ -70,6 +70,24 @@ func (q *Queries) BindPoolRunnerJob(ctx context.Context, arg BindPoolRunnerJobPa
 	return err
 }
 
+const claimIdlePoolRunnerForRetirement = `-- name: ClaimIdlePoolRunnerForRetirement :execresult
+UPDATE pool_runners SET status = 'retiring', updated_at = $1
+ WHERE lease_id = $2 AND status = 'idle'
+`
+
+type ClaimIdlePoolRunnerForRetirementParams struct {
+	UpdatedAt string
+	LeaseID   string
+}
+
+// Claim a member for teardown only while no job is known to have started on it.
+//
+// IN THE ONE STATEMENT, because a job can start between a read that says idle
+// and the claim, and a node asking about a retiring runner is told to end it.
+func (q *Queries) ClaimIdlePoolRunnerForRetirement(ctx context.Context, arg ClaimIdlePoolRunnerForRetirementParams) (sql.Result, error) {
+	return q.db.ExecContext(ctx, claimIdlePoolRunnerForRetirement, arg.UpdatedAt, arg.LeaseID)
+}
+
 const claimPoolRunnerForRetirement = `-- name: ClaimPoolRunnerForRetirement :execresult
 UPDATE pool_runners SET status = 'retiring', updated_at = $1
  WHERE lease_id = $2 AND status IN ('idle','busy')

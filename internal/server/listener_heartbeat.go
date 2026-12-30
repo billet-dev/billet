@@ -454,14 +454,17 @@ func (l *Listener) renewed(lease *alloc.Lease, err error, asked time.Time, launc
 		l.confirmed[lease.ID] = time.Now()
 	}
 
+	// A force under way answers, and says no: that is no silence, whatever the lease is and
+	// however lately it was renewed.
+	if errors.Is(err, alloc.ErrForceRelease) {
+		l.silence.answered = true
+	}
+
 	if seen && time.Since(last) > l.alloc.LeaseTTL() {
 		// SILENCE NEVER GIVES UP A RUNNING JOB'S LEASE. It is asked for again at the next
 		// pass, and renewed if nothing reaped it meanwhile.
 		if launched {
-			// A force under way answers, and says no: that is no silence.
-			if errors.Is(err, alloc.ErrForceRelease) {
-				l.silence.answered = true
-			} else {
+			if !errors.Is(err, alloc.ErrForceRelease) {
 				l.silence.kept(last, err)
 			}
 

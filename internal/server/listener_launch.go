@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"time"
 
 	"github.com/billet-dev/billet/internal/alloc"
 	"github.com/billet-dev/billet/internal/dispatch"
@@ -303,30 +304,21 @@ func (l *Listener) launchSettled(ctx context.Context, lease *alloc.Lease, job di
 
 	registrationCtx, registrationCancel := withoutCancelWithin(ctx, l.releaseGrace)
 	defer registrationCancel()
-	binding, bindingErr := l.alloc.PoolRunnerByLease(registrationCtx, lease.ID)
-	if bindingErr == nil {
-		if retireErr := l.alloc.RetirePoolRunner(registrationCtx, lease.ID); retireErr != nil {
-			l.log.Error("a failed launch's registration could not be claimed for cleanup; its capacity stays held",
-				"tier", l.tier, "request", job.RequestID, "lease", lease.ID, "error", retireErr)
-			return false, nil
-		}
-		// A JOB THAT STARTED ON IT says what became of the lease; one that ran none failed. WITH
-		// NO REASON: this one transaction is all that stands between the launch and its room, and a
-		// reason would steer what reads one (jobstranded.sql). The release report reads the outcome.
-		outcome := alloc.PhaseDone
-		if binding.ActualRequestID == 0 && binding.RunID == 0 && binding.JobID == "" {
-			outcome = alloc.PhaseFailed
-		}
-		binding.Status = alloc.PoolRunnerRetiring
-		l.retireMember(registrationCtx, binding, outcome)
+	registered, askErr := l.settleFailedLaunch(registrationCtx, lease)
+	if askErr != nil {
+		l.log.Error("the ledger could not say what a failed launch registered; its capacity stays held until "+
+			"this is retried",
+			"tier", l.tier, "request", job.RequestID, "lease", lease.ID, "launch_error", err, "error", askErr)
+		l.parkFailedLaunch(job, lease, errors.Is(err, dispatch.ErrWithdrawn))
+
 		return false, nil
 	}
-	if !errors.Is(bindingErr, alloc.ErrLeaseNotFound) {
-		l.log.Error("a failed launch's registration could not be resolved; its capacity stays held",
-			"tier", l.tier, "request", job.RequestID, "lease", lease.ID, "error", bindingErr)
+	if registered {
 		return false, nil
 	}
-	l.forgetRetired(lease.ID)
+	// LAST: until it has left `running`, a heartbeat that finds its lease lost would count it
+	// as a running job's.
+	defer l.forgetRetired(lease.ID)
 
 	withdrawn := errors.Is(err, dispatch.ErrWithdrawn)
 	if withdrawn {
@@ -410,6 +402,348 @@ func (l *Listener) launchSettled(ctx context.Context, lease *alloc.Lease, job di
 	l.mu.Unlock()
 
 	return false, nil
+}
+
+// settleFailedLaunch acts on what a failed launch registered, and reports whether it had
+// registered a runner. An error means the ledger could not say, or could not record what
+// was decided, and the caller asks again: nothing is released on it.
+//
+//	none     nothing can have run, and the caller releases the lease as failed.
+//	idle     claimed only while it is still idle, and retired as any pool member is.
+//	retiring claimed already, and retired again.
+//	busy     GitHub gave it a job, so the launch did start something: it is kept, renewed,
+//	         and its completion ends it.
+func (l *Listener) settleFailedLaunch(ctx context.Context, lease *alloc.Lease) (bool, error) {
+	member, err := l.claimFailedLaunch(ctx, lease.ID)
+	if errors.Is(err, alloc.ErrLeaseNotFound) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+
+	if member.Status != alloc.PoolRunnerBusy {
+		member.Status = alloc.PoolRunnerRetiring
+		l.retireMember(ctx, member, failedLaunchOutcome(member))
+
+		// READ AGAIN, since GitHub can refuse the removal of a runner it gave a job. One that
+		// is still retiring is the pool's journal's from here.
+		askCtx, cancel := context.WithTimeout(ctx, l.releaseGrace)
+		member, err = l.alloc.PoolRunnerByLease(askCtx, lease.ID)
+		cancel()
+
+		if errors.Is(err, alloc.ErrLeaseNotFound) {
+			return true, nil
+		}
+		if err != nil {
+			return true, fmt.Errorf("server: read a failed launch's runner after its retirement: %w", err)
+		}
+
+		l.mu.Lock()
+		dropped := l.running[member.LaunchRequestID] == nil
+		l.mu.Unlock()
+
+		// UNLESS ITS LEASE IS NO LONGER RENEWED HERE: the journal renews none, and GitHub can still
+		// say that the runner is busy.
+		if dropped && member.Status != alloc.PoolRunnerBusy {
+			return true, errRetirementUnfinished
+		}
+	}
+
+	if member.Status != alloc.PoolRunnerBusy {
+		return true, nil
+	}
+
+	return true, l.keepBusyLaunch(ctx, member)
+}
+
+// claimFailedLaunch reads the runner a failed launch registered, claiming it for
+// retirement if no job is known to have started on it.
+func (l *Listener) claimFailedLaunch(ctx context.Context, leaseID string) (alloc.PoolRunner, error) {
+	askCtx, cancel := context.WithTimeout(ctx, l.releaseGrace)
+	defer cancel()
+
+	member, err := l.alloc.PoolRunnerByLease(askCtx, leaseID)
+	if err != nil || member.Status != alloc.PoolRunnerIdle {
+		return member, err
+	}
+
+	err = l.alloc.RetireIdlePoolRunner(askCtx, leaseID)
+	if errors.Is(err, alloc.ErrConflict) {
+		// A JOB STARTED ON IT between the two.
+		return l.alloc.PoolRunnerByLease(askCtx, leaseID)
+	}
+
+	return member, err
+}
+
+// failedLaunchOutcome is how the lease of a failed launch that registered a runner is
+// archived: failed, unless a job started on it. WITH NO REASON: the transaction that ends
+// the lease is all that stands between the launch and its room, and a reason would steer
+// what reads one (jobstranded.sql). The release report reads the outcome.
+func failedLaunchOutcome(member alloc.PoolRunner) alloc.Phase {
+	if member.Status != alloc.PoolRunnerBusy && member.ActualRequestID == 0 && member.RunID == 0 &&
+		member.JobID == "" {
+		return alloc.PhaseFailed
+	}
+
+	return alloc.PhaseDone
+}
+
+// keepBusyLaunch keeps the runner of a launch reported as failed that is running a job.
+//
+// GITHUB'S WORD THAT IT RUNS OUTRANKS THE NODE'S THAT NOTHING DID, so its machine is no
+// longer taken for gone. AND ITS LEASE IS RENEWED AGAIN if a ledger outage outlasted it
+// here, before the question is closed: nobody else would.
+func (l *Listener) keepBusyLaunch(ctx context.Context, member alloc.PoolRunner) error {
+	l.foundBusy(member.LeaseID)
+
+	askCtx, cancel := context.WithTimeout(ctx, l.releaseGrace)
+	defer cancel()
+
+	lease, err := l.alloc.Lease(askCtx, member.LeaseID)
+	if err != nil && !errors.Is(err, alloc.ErrLeaseNotFound) {
+		return fmt.Errorf("server: read the lease of a failed launch's running job: %w", err)
+	}
+
+	renewed := err == nil && renewableHere(lease.Phase)
+	if renewed {
+		l.mu.Lock()
+		// NEVER IN PLACE OF A NEWER LEASE OF THE REQUEST, which nobody else renews: the ledger
+		// gave that one out because this one was over by then, so what is left is its node's.
+		if held := l.running[member.LaunchRequestID]; held != nil && held.ID != lease.ID {
+			renewed = false
+		} else {
+			l.running[member.LaunchRequestID] = lease
+			// NOT COUNTED TWICE: a lease lost here can have been taken for adopted compute.
+			delete(l.adopted, lease.ID)
+		}
+		l.mu.Unlock()
+	} else if err == nil {
+		// ITS NODE RENEWS IT, or its host's proof is waited for: renewed here too, a dead node's lease
+		// would never expire.
+		l.mu.Lock()
+		if held := l.running[member.LaunchRequestID]; held != nil && held.ID == lease.ID {
+			delete(l.running, member.LaunchRequestID)
+			delete(l.runningJobs, member.LaunchRequestID)
+			delete(l.confirmed, lease.ID)
+		}
+		l.mu.Unlock()
+	}
+
+	l.log.Warn("a launch reported as failed has a runner that is running a job; keeping it until that job ends",
+		"tier", l.tier, "request", member.LaunchRequestID, "lease", member.LeaseID, "runner", member.RunnerName,
+		"renewed_here", renewed)
+
+	return nil
+}
+
+// renewableHere says whether a lease in this phase is this listener's to renew. A
+// quarantined one waits for its host's proof, which a renewal would put off for ever, and
+// one in custody or teardown is its node's.
+func renewableHere(phase alloc.Phase) bool {
+	switch phase {
+	case alloc.PhaseAssigned, alloc.PhaseLaunching, alloc.PhaseOnline, alloc.PhaseBusy:
+		return true
+	default:
+		return false
+	}
+}
+
+// parkFailedLaunch keeps a failed launch the ledger could not answer for, so the cleanup
+// loop asks again (retryFailedLaunch).
+//
+// THE LEASE STAYS IN `running` MEANWHILE, which is what renews it: a runner may be
+// registered on it, and only the answer says whether its room can go.
+func (l *Listener) parkFailedLaunch(job dispatch.Job, lease *alloc.Lease, withdrawn bool) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+
+	// NOT OVER A NEWER LEASE OF THE REQUEST: the ledger gives a request a second one only once
+	// the first is over, so there is nothing left to ask, and the question would take the
+	// newer job's completion for its own.
+	if _, held := l.running[job.RequestID]; held && !l.runsLocked(job.RequestID, lease) {
+		return
+	}
+	// NOR OVER WHAT ANOTHER LEASE OF IT IS STILL OWED, a release that has not landed: the
+	// question would take its place, and nothing would ask for that release again.
+	if owed := l.cleanup[job.RequestID]; owed != nil && owed.lease != nil && owed.lease.ID != lease.ID {
+		return
+	}
+
+	if l.cleanup == nil {
+		l.cleanup = make(map[int64]*pendingCleanup)
+	}
+
+	entry, pending := l.cleanup[job.RequestID]
+	switch {
+	case !pending:
+		entry = &pendingCleanup{job: job}
+	case entry.retireOnly || entry.releaseOnly:
+		// AN ENTRY OF ITS OWN: an attempt still inside the old one deletes that one as it ends, and
+		// would take the question with it.
+		own := *entry
+		entry = &own
+	}
+	l.cleanup[job.RequestID] = entry
+	// ONE MADE FOR A LEASE THAT WAS LOST names no job, and what it knew came before this answer.
+	if entry.job.Result == "" && entry.job.JobID == "" {
+		entry.job = job
+	}
+	entry.lease = lease
+	entry.launchUnsettled, entry.releaseOnly, entry.retireOnly = true, false, false
+	entry.outcome, entry.failureReason, entry.withdrawn = alloc.PhaseFailed, alloc.LaunchFailedReason, withdrawn
+
+	l.wakeCleanup()
+}
+
+// retryFailedLaunch asks again what a failed launch registered.
+func (l *Listener) retryFailedLaunch(ctx context.Context, entry *pendingCleanup, requestID int64) {
+	l.mu.Lock()
+	job, lease := entry.job, entry.lease
+	l.mu.Unlock()
+
+	registered, err := l.settleFailedLaunch(ctx, lease)
+	if err != nil {
+		l.failedLaunchUnread(entry, requestID, err)
+
+		return
+	}
+	if !registered {
+		l.releaseUnstarted(ctx, entry, job, lease)
+
+		return
+	}
+
+	l.mu.Lock()
+	defer l.mu.Unlock()
+
+	// A COMPLETION THAT ARRIVED MEANWHILE KEEPS THE ENTRY, and is settled by its own path.
+	if l.cleanup[requestID] == entry && entry.job.Result == "" {
+		delete(l.cleanup, requestID)
+	}
+}
+
+func (l *Listener) failedLaunchUnread(entry *pendingCleanup, requestID int64, err error) {
+	l.mu.Lock()
+	entry.failed(time.Now(), l.retryFirst, l.retryMax)
+	leaseID := entry.lease.ID
+	l.mu.Unlock()
+
+	l.log.Error("what a failed launch registered is still not known; its capacity stays held until this is retried",
+		"tier", l.tier, "request", requestID, "lease", leaseID, "error", err)
+}
+
+// releaseUnstarted gives back the room of a failed launch that registered no runner.
+func (l *Listener) releaseUnstarted(ctx context.Context, entry *pendingCleanup, job dispatch.Job, lease *alloc.Lease) {
+	// THE JOB IT WAS BOUGHT FOR, ON ITS ROW, as launchSettled records it.
+	if job.JobID != "" {
+		l.recordJobIdentity(ctx, lease.ID, job, job.RunID)
+	}
+
+	l.mu.Lock()
+	entry.launchUnsettled, entry.releaseOnly, entry.registeredNone = false, true, true
+	entry.outcome, entry.failureReason = alloc.PhaseFailed, alloc.LaunchFailedReason
+	l.forgetBacking(job.RequestID)
+	l.mu.Unlock()
+	// ONCE IT HAS LEFT `running`, as in launchSettled.
+	l.forgetRetired(lease.ID)
+
+	l.log.Info("a failed launch registered no runner; handing its capacity back",
+		"tier", l.tier, "request", job.RequestID, "lease", lease.ID)
+
+	if handled, settled := l.releaseParked(ctx, job.RequestID); handled && settled {
+		l.settledRelease(ctx, entry)
+	}
+}
+
+// completesFailedLaunch turns a failed launch's open question into its completion's, and
+// reports whether this attempt is over. False leaves the completion to complete, with the
+// lease as the ledger has it: the parked copy is from before the launch, so it names no
+// node, and a destroy bound to none takes an absent node's silence for the machine's end.
+func (l *Listener) completesFailedLaunch(ctx context.Context, job dispatch.Job) bool {
+	l.mu.Lock()
+	entry := l.cleanup[job.RequestID]
+	if entry == nil || !entry.launchUnsettled || job.Result == "" {
+		l.mu.Unlock()
+
+		return false
+	}
+	// A LATER DELIVERY OWNS THE OBLIGATION, and the ledger refuses to settle this one. The next
+	// attempt takes that one up.
+	if entry.job.CompletionID > job.CompletionID {
+		l.mu.Unlock()
+
+		return true
+	}
+	entry.job = job
+	parked := entry.lease
+	l.mu.Unlock()
+
+	member, lease, err := l.failedLaunchRecord(ctx, parked.ID)
+	if err == nil && member != nil && lease != nil && cancelledUnstarted(job) &&
+		failedLaunchOutcome(*member) == alloc.PhaseFailed {
+		// NO JOB WAS EVER GIVEN TO IT: the job it was bought for was cancelled. It is retired as a
+		// question's answer is, since its node has said nothing runs and would not know it.
+		if _, err = l.settleFailedLaunch(ctx, parked); err == nil {
+			member, lease, err = l.failedLaunchRecord(ctx, parked.ID)
+		}
+		if err == nil && member != nil && lease != nil && member.Status != alloc.PoolRunnerBusy {
+			err = errRetirementUnfinished
+		}
+	}
+	if err != nil {
+		l.failedLaunchUnread(entry, job.RequestID, err)
+
+		return true
+	}
+
+	// NOTHING REGISTERED, OR THE LEASE IS OVER: there is no machine to ask for, and a destroy by
+	// the request could reach one bought for it since.
+	if member == nil || lease == nil {
+		l.releaseUnstarted(ctx, entry, job, parked)
+
+		return true
+	}
+
+	// A JOB RAN, so the node's word that nothing did no longer holds.
+	l.foundBusy(lease.ID)
+
+	l.mu.Lock()
+	defer l.mu.Unlock()
+
+	entry.launchUnsettled, entry.lease = false, lease
+	entry.outcome, entry.failureReason, entry.withdrawn = alloc.PhaseDone, "", false
+
+	return false
+}
+
+var errRetirementUnfinished = errors.New("server: the retirement of a failed launch's runner is not finished")
+
+// failedLaunchRecord reads what the ledger holds of a failed launch: its runner and its
+// lease, each nil where there is none.
+func (l *Listener) failedLaunchRecord(ctx context.Context, leaseID string) (*alloc.PoolRunner, *alloc.Lease, error) {
+	askCtx, cancel := context.WithTimeout(ctx, l.releaseGrace)
+	defer cancel()
+
+	var member *alloc.PoolRunner
+	row, err := l.alloc.PoolRunnerByLease(askCtx, leaseID)
+	switch {
+	case err == nil:
+		member = &row
+	case !errors.Is(err, alloc.ErrLeaseNotFound):
+		return nil, nil, fmt.Errorf("server: read a failed launch's runner: %w", err)
+	}
+
+	lease, err := l.alloc.Lease(askCtx, leaseID)
+	switch {
+	case errors.Is(err, alloc.ErrLeaseNotFound):
+		return member, nil, nil
+	case err != nil:
+		return nil, nil, fmt.Errorf("server: read a failed launch's lease: %w", err)
+	}
+
+	return member, lease, nil
 }
 
 // runsLocked reports whether lease is the one this listener runs request under. Caller

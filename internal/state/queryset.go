@@ -682,6 +682,7 @@ type WriteOps interface {
 	NumberUsage(ctx context.Context, arg ledgerdb.NumberUsageParams) (int64, error)
 	BumpTierReleases(ctx context.Context, tier string) error
 	ClaimController(ctx context.Context, arg ledgerdb.ClaimControllerParams) (int64, error)
+	ClaimIdlePoolRunnerForRetirement(ctx context.Context, arg ledgerdb.ClaimIdlePoolRunnerForRetirementParams) (sql.Result, error)
 	ClaimPoolRunnerForRetirement(ctx context.Context, arg ledgerdb.ClaimPoolRunnerForRetirementParams) (sql.Result, error)
 	CompleteForceDestroy(ctx context.Context, arg ledgerdb.CompleteForceDestroyParams) error
 	CompleteRetirement(ctx context.Context, arg ledgerdb.CompleteRetirementParams) (sql.Result, error)

@@ -382,13 +382,13 @@ func TestASilentLedgerDoesNotKeepAFailedLaunchsLease(t *testing.T) {
 			t.Fatalf("the failed launch = %v, %v", started, err)
 		}
 
-		if !f.held() || f.said("could not be resolved") != 1 {
+		if !f.held() || f.said("could not say what a failed launch registered") != 1 || !f.l.launchUnsettled(7) {
 			t.Fatal("the launch was settled, so nothing below is about one that could not be")
 		}
 
 		for range 2 {
 			time.Sleep(lostLeaseTTL)
-			f.pass(t, silent)
+			f.l.heartbeatPass(silent)
 		}
 
 		if f.held() {
@@ -398,6 +398,12 @@ func TestASilentLedgerDoesNotKeepAFailedLaunchsLease(t *testing.T) {
 		if f.said(saidSilent) != 0 || f.l.lostRunning() != 0 {
 			t.Fatalf("a failed launch was told as a running job:\n%s", f.log)
 		}
+
+		// ITS QUESTION OUTLIVES IT, and asks for nothing to be ended meanwhile.
+		if !f.l.launchUnsettled(7) {
+			t.Fatal("nothing will ask again what the launch registered")
+		}
+		f.untouched(t, "while the question was open")
 	})
 }
 
@@ -679,7 +685,7 @@ func TestAForceUnderWayIsNoSilence(t *testing.T) {
 			f.l.silence.begin()
 			defer f.l.saySilence()
 
-			return f.l.renewed(f.lease, err, time.Now(), true)
+			return f.l.renewed(f.lease, err, time.Now(), !f.l.gone[f.lease.ID])
 		}
 
 		if got := answer(alloc.ErrForceRelease); got != renewalUnknown || f.said(saidSilent) != 0 {
@@ -696,6 +702,35 @@ func TestAForceUnderWayIsNoSilence(t *testing.T) {
 
 		if f.said(saidBack) != 1 {
 			t.Fatalf("the ledger answered and the silence is still open:\n%s", f.log)
+		}
+
+		// THE SAME FOR A LEASE RENEWED A MOMENT AGO, whose refusal is as much of an answer.
+		answer(context.DeadlineExceeded)
+
+		f.l.mu.Lock()
+		f.l.confirmed[f.lease.ID] = time.Now()
+		f.l.mu.Unlock()
+
+		answer(alloc.ErrForceRelease)
+
+		if f.said(saidSilent) != 2 || f.said(saidBack) != 2 {
+			t.Fatalf("a refusal of a lately renewed lease left the silence open:\n%s", f.log)
+		}
+
+		// AND FOR ONE WHOSE MACHINE IS KNOWN TO BE GONE, which is no running job's.
+		f.l.mu.Lock()
+		f.l.confirmed[f.lease.ID] = time.Now().Add(-2 * lostLeaseTTL)
+		f.l.mu.Unlock()
+		answer(context.DeadlineExceeded)
+		f.l.provedGone(f.lease.ID)
+
+		f.l.mu.Lock()
+		f.l.confirmed[f.lease.ID] = time.Now()
+		f.l.mu.Unlock()
+		answer(alloc.ErrForceRelease)
+
+		if f.said(saidSilent) != 3 || f.said(saidBack) != 3 {
+			t.Fatalf("a refusal for a machine known gone left the silence open:\n%s", f.log)
 		}
 	})
 }

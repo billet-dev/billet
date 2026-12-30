@@ -120,6 +120,14 @@ UPDATE pool_runners SET status = 'retiring', updated_at = @updated_at
 UPDATE pool_runners SET status = 'retiring', updated_at = @updated_at
  WHERE lease_id = @lease_id AND status IN ('idle','busy');
 
+-- name: ClaimIdlePoolRunnerForRetirement :execresult
+-- Claim a member for teardown only while no job is known to have started on it.
+--
+-- IN THE ONE STATEMENT, because a job can start between a read that says idle
+-- and the claim, and a node asking about a retiring runner is told to end it.
+UPDATE pool_runners SET status = 'retiring', updated_at = @updated_at
+ WHERE lease_id = @lease_id AND status = 'idle';
+
 -- name: MarkPoolRunnerRetired :exec
 -- Record that compute settled while GitHub may still redeliver the completion.
 --

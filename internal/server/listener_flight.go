@@ -243,6 +243,11 @@ func (l *Listener) parkCompletion(ctx context.Context, job dispatch.Job) bool {
 		if entry.lease == nil {
 			entry.lease = lease
 		}
+		// A JOB RAN ON WHAT A FAILED LAUNCH STARTED, so its node's word that nothing did no longer
+		// holds, for a retirement of it under way too.
+		if entry.launchUnsettled && entry.lease != nil && (job.RunnerName != "" || job.RunnerID != 0) {
+			delete(l.gone, entry.lease.ID)
+		}
 		// NOT ONE ITS NODE HOLDS, whose teardown was timed when the node took it (parkInCustody).
 		if entry.parkedAt.IsZero() && !entry.inCustody {
 			entry.parkedAt = time.Now()

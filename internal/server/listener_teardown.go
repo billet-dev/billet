@@ -200,6 +200,12 @@ func (l *Listener) destroyAll(
 			continue
 		}
 
+		// NOTHING IS KNOWN YET OF A FAILED LAUNCH STILL UNSETTLED. The next process finds its lease,
+		// any registration and any completion in the ledger, as after a crash.
+		if entry.launchUnsettled && !includeRunning {
+			continue
+		}
+
 		// A HOLD OUTLIVES A SHUTDOWN, which says nothing about whether anyone has finished looking.
 		// Only a force, which is what includeRunning is, ends one here.
 		if entry.held && !includeRunning {
@@ -564,6 +570,12 @@ func (l *Listener) releaseAll(ctx context.Context, destroyed map[int64]bool) {
 		// runner. In particular, a completion restored before its holder registers
 		// must keep its authoritative result and lease unchanged across shutdown.
 		if !entry.releaseOnly && !destroyed[id] {
+			if entry.launchUnsettled {
+				l.log.Warn("leaving a failed launch's lease to its expiry: the ledger has not said whether it "+
+					"registered a runner", "tier", l.tier, "request", id, "lease", entry.lease.ID)
+
+				continue
+			}
 			if entry.inCustody {
 				l.log.Info("leaving a finished job's lease to the node holding it; the durable "+
 					"completion remains for the next process",
