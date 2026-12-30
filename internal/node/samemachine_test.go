@@ -658,9 +658,9 @@ func TestARecoveryLeavesTheCacheOfAJobStartedMeanwhile(t *testing.T) {
 	}
 }
 
-// A TART VM THAT ITS HOST FINDS BY NO NAME MAY HAVE BEEN RENAMED, so the job that this process started holds a drain
-// until its completion.
-func TestARunningJobOnTartIsNotOverForWantOfItsName(t *testing.T) {
+// A TART VM THAT ITS HOST SAYS IS NOT THERE IS OVER like any other backend's, since that answer covers one renamed by
+// hand too.
+func TestARunningJobOnTartIsOverOnceItsVMIsNotThere(t *testing.T) {
 	t.Parallel()
 
 	p, _, r, _ := startedJob(t)
@@ -670,7 +670,7 @@ func TestARunningJobOnTartIsNotOverForWantOfItsName(t *testing.T) {
 	look(t, r)
 	look(t, r)
 
-	if !r.Holding() {
-		t.Error("the node holds nothing, want the job counted until its completion")
+	if r.Holding() {
+		t.Error("the node holds a job whose VM its host says is not there")
 	}
 }

@@ -1462,9 +1462,8 @@ func (r *Runner) settle(ctx context.Context, name string, qs *questions, q *ques
 		r.learntLocked(id, recordGone, nil)
 
 		// ONE THIS PROCESS STARTED IS OVER FOR GOOD (#2655): it was here, by the id or the name that only its machine has,
-		// and its lease gets no other. Its entry stays for the completion. NOT ON TART, which knows a machine by its name
-		// alone and before 2.42 renames one that runs.
-		if r.runsLocked(id) && r.provider.Kind() != config.ProviderTart {
+		// and its lease gets no other. Its entry stays for the completion.
+		if r.runsLocked(id) {
 			r.stopConfirmedLocked(id)
 		}
 	}
