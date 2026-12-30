@@ -80,6 +80,8 @@ type signIn struct {
 	realm  string
 	frame  string
 	again  bool
+	// stopped is whether its last answer was not given for want of the edge's yes.
+	stopped bool
 	// main is a page's own, already cancelled, and shown once the 401 page it left has committed;
 	// a frame's is held as request on session. address is the document it was asked for, and loader
 	// the 401 page's.
@@ -131,6 +133,10 @@ type signInCall struct {
 	still     func() bool
 	written   func()
 	otherwise func() signInCall
+	// typed is the viewer whose password it carries, whose edge is asked before it is written, or nil for one
+	// that carries none; and stopped is called where that did not let it be.
+	typed   *viewer
+	stopped func()
 }
 
 // signInsOfLocked is the page session is of: its own session, or one of the engine's on it.
@@ -353,13 +359,58 @@ func (h *hub) deliver(ctx context.Context, c signInCall) error {
 	}()
 
 	var (
-		err     error
-		written bool
+		written, late bool
+		err           error
 	)
+
+	if c.typed == nil || !c.typed.confirms {
+		written, _, err = h.write(ctx, c, time.Time{})
+	} else {
+		// UNTIL IT IS ALL OVER, and not only while a question is open, or a second one would follow new pictures.
+		over := c.typed.holdPictures()
+		defer over()
+
+		// THE YES IS FOR NOW: a write whose turn came after it asks again, and has its time in all.
+		for end := time.Now().Add(confirmWait); ; {
+			var until time.Time
+			if until, err = h.confirm(ctx, c.typed, end); err != nil {
+				break
+			}
+
+			if written, late, err = h.write(ctx, c, until); written || !late || !time.Now().Before(end) {
+				break
+			}
+		}
+	}
+
+	if !written && c.stopped != nil && (late || errors.Is(err, errNotConfirmed)) {
+		c.stopped()
+	}
+
+	if !written && c.otherwise != nil {
+		return h.deliver(ctx, c.otherwise())
+	}
+
+	return err
+}
+
+// write sends c, unless its turn comes at until or later, when that is not zero. It says whether it was
+// written, and whether it was not for coming late.
+func (h *hub) write(ctx context.Context, c signInCall, until time.Time) (bool, bool, error) {
+	var (
+		written, late bool
+		err           error
+	)
+
+	still := func() bool {
+		late = !until.IsZero() && !time.Now().Before(until)
+
+		return !late && (c.still == nil || c.still())
+	}
 
 	for range signInTries {
 		cctx, cancel := context.WithTimeout(ctx, inputCallBound)
-		err = h.cdp.CallIf(cctx, &commit{by: c.by, still: c.still, done: func(whole bool) {
+		err = h.cdp.CallIf(cctx, &commit{by: c.by, still: still, done: func(whole bool) {
 			if written = whole; whole && c.written != nil {
 				c.written()
 			}
@@ -374,11 +425,7 @@ func (h *hub) deliver(ctx context.Context, c signInCall) error {
 		}
 	}
 
-	if !written && c.otherwise != nil {
-		return h.deliver(ctx, c.otherwise())
-	}
-
-	return err
+	return written, late, err
 }
 
 // holdsLocked says whether v holds the input still, and may act.
@@ -581,6 +628,7 @@ func (h *hub) giveLocked(s *signIns, ask *signIn, g *credential) signInCall {
 	wipe(g)
 
 	call.by = &g.by.act
+	call.typed, call.stopped = g.by, func() { h.signInStopped(s, ask) }
 	call.still = func() bool {
 		h.mu.Lock()
 		defer h.mu.Unlock()
@@ -713,6 +761,11 @@ func (h *hub) answerSignIn(ctx context.Context, v *viewer, a dialogAnswer) bool 
 
 		call := s.reply(ask.session, ask.request, with)
 		call.by = &v.act
+
+		if *a.Accept {
+			call.typed, call.stopped = v, func() { h.signInStopped(s, ask) }
+		}
+
 		call.still = func() bool {
 			h.mu.Lock()
 			defer h.mu.Unlock()
@@ -752,6 +805,19 @@ func (h *hub) answerSignIn(ctx context.Context, v *viewer, a dialogAnswer) bool 
 // given is what v answered ask with, for its reload's challenge.
 func given(v *viewer, ask *signIn, a dialogAnswer) *credential {
 	return &credential{origin: ask.origin, realm: ask.realm, user: a.User, password: a.Password, by: v}
+}
+
+// signInStopped has ask asked again, as one whose last answer was not given since nobody could say that its
+// person may still act.
+func (h *hub) signInStopped(s *signIns, ask *signIn) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+
+	if h.asksLocked(s, ask) {
+		h.dialogs++
+		ask.id, ask.stopped = h.dialogs, true
+		h.tellDialogLocked()
+	}
 }
 
 // signInNotDelivered says so, and names neither the site nor what a person typed.
@@ -877,5 +943,6 @@ func (h *hub) expireLocked(s *signIns, kept uint64) {
 // told is what a viewer is told of a sign-in: the origin that asks, as Chrome said it, and
 // nothing in the site's own words, which could be anyone's.
 func (a *signIn) told(page string) *toldDialog {
-	return &toldDialog{Page: page, ID: a.id, Type: kindSignIn, URL: clip(a.origin), Again: a.again}
+	return &toldDialog{Page: page, ID: a.id, Type: kindSignIn, URL: clip(a.origin), Again: a.again,
+		Stopped: a.stopped}
 }

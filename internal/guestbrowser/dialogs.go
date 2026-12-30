@@ -115,6 +115,9 @@ type toldDialog struct {
 	Text    string `json:"text"`
 	// Again is a sign-in whose last answer the site refused.
 	Again bool `json:"again,omitempty"`
+	// Stopped is a sign-in whose last answer was not given to the site: the edge did not say that its
+	// person might still act.
+	Stopped bool `json:"stopped,omitempty"`
 	// Accounts are those a person is asked to choose from.
 	Accounts []toldAccount `json:"accounts,omitempty"`
 }
@@ -440,7 +443,7 @@ func (h *hub) sendNeutral(ctx context.Context, session string, ev inputTarget, g
 
 		written := make([]bool, len(to))
 		for i, session := range to {
-			each.Go(func() { written[i], _ = send(session, method, params) }) //nolint:errcheck // one not written is owed still
+			each.Go(func() { written[i], _ = send(session, method, params, nil) }) //nolint:errcheck // one not written is owed still
 		}
 
 		each.Wait()

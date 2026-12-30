@@ -580,7 +580,7 @@ func TestTheWatchedPagesFocusIsToldToViewers(t *testing.T) {
 		}
 
 		if want := (Focus{Tag: "input", Type: "email", InputMode: "email", Autocomplete: "username", Page: "T1",
-			Doc: 1}); focus != want {
+			Doc: 1, Made: 1}); focus != want {
 			t.Errorf("focus %+v, want %+v", focus, want)
 		}
 
@@ -912,7 +912,11 @@ func TestAViewerSpeaksFramesOverItsConnection(t *testing.T) {
 			go func() {
 				defer close(served)
 
-				serveViewer(ctx, guest, h, input, quiet())
+				if input {
+					serveInput(ctx, guest, h, (&inputPlaces{}).take(), quiet())
+				} else {
+					serveViewer(ctx, guest, h, arrival{}, quiet())
+				}
 			}()
 
 			// BOTH, IN WHATEVER ORDER THE WRITER CHOSE: what must arrive and the latest pages
@@ -1140,7 +1144,7 @@ func TestAViewerIsToldTheBrowserEndedBeforeItsConnectionCloses(t *testing.T) {
 		go func() {
 			defer close(served)
 
-			serveViewer(t.Context(), guest, h, false, quiet())
+			serveViewer(t.Context(), guest, h, arrival{}, quiet())
 		}()
 
 		untilHeld(t, node)
@@ -1440,7 +1444,7 @@ func TestNothingFollowsTheEndedFrame(t *testing.T) {
 			go func() {
 				defer close(served)
 
-				serveViewer(ctx, guest, h, false, quiet())
+				serveViewer(ctx, guest, h, arrival{}, quiet())
 			}()
 
 			if _, _, err := readLiveFrame(node, maxEngineFrame); err != nil {

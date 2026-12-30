@@ -3547,3 +3547,10 @@ func closedChan(ch <-chan struct{}) bool {
 		return false
 	}
 }
+
+func callResult(ctx context.Context, c cdpCaller, session, method string, params, result any) error {
+	ctx, cancel := context.WithTimeout(ctx, castCallBound)
+	defer cancel()
+
+	return c.Call(ctx, session, method, params, result)
+}

@@ -8,6 +8,7 @@ import (
 	"crypto/tls"
 	"encoding/binary"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"html"
 	"io"
@@ -620,6 +621,31 @@ func (p *phoneStreams) OpenView(ctx context.Context, ref edge.ViewRef) (*edge.Vi
 
 	return &edge.ViewStream{Stream: &titledStream{Conn: c}, Life: p.life, End: func() {},
 		Abort: func() { _ = c.Close() }}, nil
+}
+
+func (p *phoneStreams) ConfirmView(ctx context.Context, ref edge.ViewRef, word []byte, still func() bool) error {
+	stands, err := p.ViewsStanding(ctx, []string{ref.ViewID}, time.Now())
+	if err != nil {
+		return err
+	}
+
+	if !stands[ref.ViewID] || !still() {
+		return edge.ErrViewEnded
+	}
+
+	c, refused := p.dial(ctx, ref.SessionID, guestbrowser.InputPort)
+	if refused != nil {
+		return errors.New(refused.Message)
+	}
+	defer c.Close()
+
+	if _, err := c.Write(word); err != nil {
+		return err
+	}
+
+	_, err = io.Copy(io.Discard, c)
+
+	return err
 }
 
 func (p *phoneStreams) Now() time.Time { return time.Now() }

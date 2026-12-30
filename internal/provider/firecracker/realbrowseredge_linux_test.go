@@ -624,6 +624,28 @@ func (r *realStreams) OpenView(ctx context.Context, ref edge.ViewRef) (*edge.Vie
 	return &edge.ViewStream{Stream: stream, Life: r.life, End: func() {}, Abort: func() { _ = stream.Close() }}, nil
 }
 
+// ConfirmView writes word to the engine on a stream of its own, as the control plane does, and ends once the engine
+// has read it.
+func (r *realStreams) ConfirmView(ctx context.Context, ref edge.ViewRef, word []byte, still func() bool) error {
+	if !still() {
+		return edge.ErrViewEnded
+	}
+
+	stream, refused := r.dial(ctx, ref.SessionID, guestbrowser.InputPort)
+	if refused != nil {
+		return errors.New(refused.Message)
+	}
+	defer stream.Close()
+
+	if _, err := stream.Write(word); err != nil {
+		return err
+	}
+
+	_, err := io.Copy(io.Discard, stream)
+
+	return err
+}
+
 func (r *realStreams) Now() time.Time { return time.Now() }
 
 // EmbedOrigins frames the one session's viewer page nowhere: this test opens its view

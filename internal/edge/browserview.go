@@ -40,6 +40,11 @@ type ViewSource interface {
 	// OpenView opens the view ref names, its token, its key and its session read again
 	// last, after its stream opened.
 	OpenView(ctx context.Context, ref ViewRef) (*ViewStream, *api.Refusal)
+	// ConfirmView writes word to the engine of the open view ref names, on a stream of its own, its
+	// token, its key and its session read last, after that stream opened and just before the write,
+	// and only while still holds. ErrViewEnded is a view proved ended; any error is a word not
+	// known to have arrived.
+	ConfirmView(ctx context.Context, ref ViewRef, word []byte, still func() bool) error
 	// ViewedSessionEnded says whether the session ref opens has ended, which takes its views'
 	// tokens with it. Only for a viewer whose token opened it.
 	ViewedSessionEnded(ctx context.Context, ref ViewRef) (bool, error)
@@ -106,7 +111,8 @@ const kindSession byte = 'n'
 
 // kindJoin is the frame the edge itself sends an engine on a view of input, once the view is admitted
 // (#2500). The engine was told to give nobody the input before it as the stream opened
-// (nodeapi.BrowserInputHold). An engine from before it reads it and drops it.
+// (nodeapi.BrowserInputHold). An engine from before it reads it and drops it. It says that this edge
+// answers kindConfirm, which an engine asks no other.
 const kindJoin byte = 'j'
 
 // kindHas is a viewer's word to its engine of how many pictures it has, and maxHas the longest one carried for a
@@ -607,7 +613,7 @@ func (s *Server) view(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	s.relayView(r.Context(), conn, read, g, st, ref.Input, ref.ApplicationID)
+	s.relayView(r.Context(), conn, read, g, st, ref)
 }
 
 // viewedSessionOver says the ledger proved a view's session over. A TOKEN THAT WENT WITH ITS
@@ -669,8 +675,10 @@ func (s *Server) viewSource() heldSource {
 // the session stops running, or the edge stops; then it resets the relay and closes
 // the WebSocket with the code that says why.
 func (s *Server) relayView(req context.Context, conn *websocket.Conn, read func() ([]byte, error),
-	g *webauth.Grant, st *ViewStream, input bool, application string,
+	g *webauth.Grant, st *ViewStream, ref ViewRef,
 ) {
+	input, application := ref.Input, ref.ApplicationID
+
 	authority, endAuthority := g.Bind(req)
 	defer endAuthority()
 
@@ -698,6 +706,8 @@ func (s *Server) relayView(req context.Context, conn *websocket.Conn, read func(
 	// frames other than by its end. It is read before the view's own reset, which a read
 	// it interrupts would otherwise count.
 	var broke atomic.Bool
+
+	confirms := newViewConfirms()
 
 	// THE ENGINE'S FRAMES, one a message, each within the engine's bound and copied
 	// through to the viewer as it is read, the whole of it within frameWait of its first
@@ -767,6 +777,13 @@ func (s *Server) relayView(req context.Context, conn *websocket.Conn, read func(
 
 				switch {
 				case err != nil:
+				case input && first[0] == kindConfirm:
+					// THE EDGE'S ALONE, and never its viewer's.
+					var word []byte
+
+					if word, err = confirms.asked(n, engine); err == nil {
+						wg.Go(func() { s.confirmView(authority, ref, confirms, word, ended) })
+					}
 				case !known:
 					// A KIND NO VIEWER READS (#1346): read whole and carried nowhere, under its view's
 					// own budget, since nothing went out.
@@ -832,7 +849,7 @@ func (s *Server) relayView(req context.Context, conn *websocket.Conn, read func(
 		// THE ENGINE GIVES THE INPUT ONLY TO A VIEW IT IS TOLD WAS ADMITTED (#2500), as this one has
 		// been by now. An engine from before that reads the frame and drops it.
 		if input {
-			if err := writeWithin(&wg, st.Stream, []byte{kindJoin, 0, 0, 0, 0}, s.views.frameWait, ended); err != nil {
+			if err := writeWithin(&wg, st.Stream, joinFrame, s.views.frameWait, ended); err != nil {
 				if !errors.Is(err, errViewEnded) {
 					broke.Store(true)
 				}
@@ -850,6 +867,10 @@ func (s *Server) relayView(req context.Context, conn *websocket.Conn, read func(
 			// A TOKEN OF VIEW SENDS NOTHING ON but how many pictures its viewer has.
 			if !input && (msg[0] != kindHas || len(msg) > maxHas) {
 				continue
+			}
+
+			if msg[0] == kindAnswer {
+				confirms.answering()
 			}
 
 			// A WRITE TO THE ENGINE WITHIN frameWait: one the relay holds past it ends the view,
