@@ -105,3 +105,29 @@ func TestAProcessNamesItsLeasesInOrder(t *testing.T) {
 		t.Fatalf("the process names %v, want all eight in order", got)
 	}
 }
+
+// A SUPERSEDED PROCESS CLAIMS WHAT ITS HOST'S EARLIER PROCESSES WERE GIVEN only where jobs run on the
+// host, since a remote backend's replacement lists the same machine and renews its lease, and never on a
+// node run with allow_unlocked_deployment. A backend nobody has classified claims nothing.
+func TestOnlyALockedHostsProcessClaimsItsPredecessors(t *testing.T) {
+	t.Parallel()
+
+	a, host := newAllocatorWithHost(t)
+
+	for _, tc := range []struct {
+		kind config.ProviderKind
+		opts []Option
+		want bool
+	}{
+		{config.ProviderDocker, nil, true},
+		{config.ProviderDocker, []Option{WithUnlockedCustody()}, false},
+		{config.ProviderEC2, nil, false},
+		{config.ProviderCodeBuild, nil, false},
+		{"unclassified", nil, false},
+	} {
+		r := New(a, host, &fakeJIT{setID: 7}, &fakeProvider{kind: tc.kind}, nil, tc.opts...)
+		if got := r.ClaimsPredecessors(); got != tc.want {
+			t.Errorf("%s with %d options: claims = %t, want %t", tc.kind, len(tc.opts), got, tc.want)
+		}
+	}
+}

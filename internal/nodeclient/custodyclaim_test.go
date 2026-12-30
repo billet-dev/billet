@@ -384,9 +384,13 @@ type followingCompute struct {
 	*askingCompute
 
 	leases []string
+	// proves is its answer to whether it may claim what an earlier process of its host was given.
+	proves bool
 }
 
 func (f *followingCompute) CustodyLeases() []string { return slices.Clone(f.leases) }
+
+func (f *followingCompute) ClaimsPredecessors() bool { return f.proves }
 
 func newFollowingCompute(c *nodeclient.Client) *followingCompute {
 	return &followingCompute{
@@ -1062,6 +1066,117 @@ func TestAClaimPresentsEverySecretItHas(t *testing.T) {
 			t.Errorf("%s: answered %v, want its refusal", tc.name, held)
 		case !tc.refuse && (err != nil || !slices.Equal(held, []string{"l1"})):
 			t.Errorf("%s: held %v (%v), want the lease", tc.name, held, err)
+		}
+	}
+}
+
+// A SUPERSEDED PROCESS CLAIMS ON ITS HOST'S PROOF WHAT THE PLAIN CLAIM DOES NOT MOVE: the job a crashed
+// process of this host was given is recorded as that process's, so the plain claim leaves it, and nobody
+// else renews a lease this process took over. What the plain claim held is not claimed again. A process
+// that may not claim it, and one whose plane is too old to read the proof, send the plain claim alone.
+func TestASupersededProcessClaimsWhatItsCrashedPredecessorWasGiven(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		proves  bool
+		version int
+		want    bool
+	}{
+		{"its host's", true, nodeapi.VersionPredecessorCustody, true},
+		{"not its to claim", false, nodeapi.Version, false},
+		{"a plane too old", true, nodeapi.VersionPredecessorCustody - 1, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) { claimsPredecessors(t, tc.proves, tc.version, tc.want) })
+	}
+}
+
+func claimsPredecessors(t *testing.T, proves bool, version int, want bool) {
+	t.Helper()
+
+	_, predecessor := custodySecrets(t)
+	a := newController(t)
+
+	var (
+		mu     sync.Mutex
+		plain  [][]string
+		proved []nodeapi.ClaimCustodyRequest
+	)
+
+	a.mu.Lock()
+	a.supersede = func(path string, _ int) bool { return path == pollRoute }
+	a.respond = func(w http.ResponseWriter, r *http.Request) bool {
+		if r.URL.Path != custodyRoute {
+			return false
+		}
+
+		var req nodeapi.ClaimCustodyRequest
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			w.WriteHeader(http.StatusBadRequest)
+
+			return true
+		}
+
+		res := nodeapi.ClaimCustodyResponse{Version: version, Held: []string{"own"}}
+
+		mu.Lock()
+		if req.ProvedOnly {
+			proved = append(proved, req)
+			res.Held = req.LeaseIDs
+		} else {
+			plain = append(plain, req.LeaseIDs)
+		}
+		mu.Unlock()
+
+		w.Header().Set("Content-Type", "application/json")
+
+		if err := json.NewEncoder(w).Encode(res); err != nil {
+			http.Error(w, err.Error(), http.StatusInternalServerError)
+		}
+
+		return true
+	}
+	a.mu.Unlock()
+
+	c, err := nodeclient.New(nodeclient.Options{Node: "n1", Base: a.srv.URL,
+		Predecessors: []nodeending.CustodySecret{predecessor}})
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+
+	compute := newFollowingCompute(c)
+	compute.leases = []string{"crashed", "own"}
+	compute.proves = proves
+
+	_, done, _ := runDraining(t, c, compute)
+
+	waitFor(t, func() bool {
+		mu.Lock()
+		defer mu.Unlock()
+
+		return len(proved) >= 2 || (!want && len(plain) >= 4)
+	})
+	compute.setHolding(false)
+
+	select {
+	case <-done:
+	case <-time.After(15 * time.Second):
+		t.Fatal("the process did not stop once it held nothing")
+	}
+
+	mu.Lock()
+	defer mu.Unlock()
+
+	if !slices.Equal(plain[0], []string{"crashed", "own"}) {
+		t.Errorf("the plain claim named %v, want everything held", plain[0])
+	}
+
+	if !want && len(proved) != 0 {
+		t.Errorf("made %d proved claims, want none", len(proved))
+	}
+
+	for _, req := range proved {
+		if !slices.Equal(req.LeaseIDs, []string{"crashed"}) || !slices.Equal(req.Predecessors, []string{predecessor.Reveal()}) {
+			t.Errorf("the proved claim named %v with %d secrets, want only the lease the plain one left, on its proof",
+				req.LeaseIDs, len(req.Predecessors))
 		}
 	}
 }

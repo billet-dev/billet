@@ -1503,6 +1503,14 @@ func (r *Runner) CustodyLeases() []string {
 	return slices.Compact(leases)
 }
 
+// ClaimsPredecessors is whether this process, once superseded, claims what its host's earlier
+// processes were given. NOT ON A REMOTE BACKEND, whose replacement lists the same machines, takes the
+// lease over and renews it; and not on a node run with allow_unlocked_deployment, whose copy of a state
+// directory could hold a live process's secret.
+func (r *Runner) ClaimsPredecessors() bool {
+	return !r.unlockedCustody && r.provider.Kind().RunsOnHost()
+}
+
 // HoldsInCustodyForTest reports whether a lease is in custody here, which a running
 // job is not until this process knows it was superseded.
 func (r *Runner) HoldsInCustodyForTest(leaseID string) bool {

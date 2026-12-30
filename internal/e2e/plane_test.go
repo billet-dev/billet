@@ -1278,6 +1278,9 @@ type nodeProcess struct {
 	// controllers, when set, are every control-plane address the node dials
 	// (node.server_addrs), in place of the one startNodeLoop is given.
 	controllers []string
+	// custody is the process's custody secret and those of its host's earlier processes, as `billet
+	// node` reads them from its state directory. None says and proves nothing.
+	custody app.NodeCustody
 }
 
 // nodeLoop is one running node process: its runner, the incarnation it minted,
@@ -1332,7 +1335,7 @@ func startNodeLoop(t *testing.T, log *slog.Logger, addr string, np nodeProcess) 
 		}
 	}
 
-	nc, err := app.NewNodeClient(&config.Config{Node: nodeCfg}, np.identity, app.NodeCustody{})
+	nc, err := app.NewNodeClient(&config.Config{Node: nodeCfg}, np.identity, np.custody)
 	if err != nil {
 		t.Fatalf("app.NewNodeClient: %v", err)
 	}

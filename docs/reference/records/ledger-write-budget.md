@@ -110,7 +110,7 @@ The `fdatasync` column is a probe, 300 4 KiB writes each followed by `fdatasync`
 
 **A commit is what a write costs on network block storage.** One renewal held the slot 3.8 to 4.1 ms on SQLite on gp3 and 3.0 to 3.8 ms on PostgreSQL on gp3, against 0.09 ms of billet's own work (tmpfs). On NVMe it held the slot 0.25 ms (SQLite) and 1.1 to 1.4 ms (PostgreSQL, a network round trip per statement). The 2026-10-08 laptop's 0.1 ms was its `fsync`, not the ledger.
 
-**One renewal at a time was half the slot at the target, on either engine on gp3**, before anything was scheduled: 137 renewals a second at about 4 ms each. A listener's pass now renews its leases 256 to a transaction, in one statement that answers each lease exactly as its own renewal would. Per lease, that holds the slot for:
+**One renewal at a time was half the slot at the target, on either engine on gp3**, before anything was scheduled: 137 renewals a second at about 4 ms each. A listener's pass now renews its leases 256 to a transaction, in one statement that answers each lease exactly as its own renewal would. (Since #2652 it leaves a lease in custody, teardown or quarantine to its node, which renews it alone; the figures here are from before that.) Per lease, that holds the slot for:
 
 | | SQLite gp3 | SQLite tmpfs | SQLite NVMe | PostgreSQL gp3 | PostgreSQL NVMe |
 |---|---|---|---|---|---|

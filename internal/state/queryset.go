@@ -160,6 +160,7 @@ type ReadOps interface {
 	ListRunningLeasesWithReplacedHolder(ctx context.Context, arg ledgerdb.ListRunningLeasesWithReplacedHolderParams) ([]ledgerdb.ListRunningLeasesWithReplacedHolderRow, error)
 	ListScaleSets(ctx context.Context, org string) ([]ledgerdb.ListScaleSetsRow, error)
 	ListAllScaleSets(ctx context.Context) ([]ledgerdb.ListAllScaleSetsRow, error)
+	ListNodeRenewedLeases(ctx context.Context, packed string) ([]ledgerdb.ListNodeRenewedLeasesRow, error)
 	ListServiceableRunnerLeaseIDs(ctx context.Context, tier string) ([]string, error)
 	ListTierReleases(ctx context.Context) ([]ledgerdb.TierRelease, error)
 	LiveCertsFor(ctx context.Context, arg ledgerdb.LiveCertsForParams) ([]ledgerdb.IssuedCert, error)

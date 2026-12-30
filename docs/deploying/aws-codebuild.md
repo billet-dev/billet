@@ -89,6 +89,7 @@ They leave active builds **running**. This is the same contract as every other b
 
 - `billet drain`, a control-plane restart, a node restart, a release rollout and a `terraform apply` never call `StopBuild`. A drain has no billet-imposed deadline, because elapsed time is not evidence that a job stopped making progress.
 - A restart **re-adopts**: the build keeps running, its lease stays charged, and the node's inventory recovers it by exact deployment, project and lease identity. GitHub does not requeue a job whose runner vanished mid-execution, so tearing one down would be a deliberate job failure.
+- Let the builds finish before you change `node.codebuild.project`. After the change the node lists only the new project's builds, so the capacity of a build still running in the old one can be given back early ([#2764](https://github.com/billet-dev/billet/issues/2764)).
 - The only routes to `StopBuild` are ordinary completed-job cleanup, an authoritative GitHub cancellation or terminal outcome, and `billet force-destroy`, which refuses unless admission is already sealed by an operator.
 - A build CodeBuild timed out is reported **distinctly** from an ordinary failure, so a 36-hour cap is not filed as somebody's broken test.
 

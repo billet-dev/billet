@@ -536,7 +536,8 @@ func (l *Listener) keepBusyLaunch(ctx context.Context, member alloc.PoolRunner) 
 
 // renewableHere says whether a lease in this phase is this listener's to renew. A
 // quarantined one waits for its host's proof, which a renewal would put off for ever, and
-// one in custody or teardown is its node's.
+// one in custody or teardown is its node's; the ledger refuses to renew those three here
+// too (alloc.ErrNodeRenews).
 func renewableHere(phase alloc.Phase) bool {
 	switch phase {
 	case alloc.PhaseAssigned, alloc.PhaseLaunching, alloc.PhaseOnline, alloc.PhaseBusy:

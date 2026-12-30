@@ -1962,6 +1962,11 @@ func (a *Allocator) Bind(ctx context.Context, leaseID string, epoch int64, node 
 	})
 }
 
+// ErrNodeRenews is HeartbeatMany's answer for a lease in custody, teardown or quarantine, which
+// its node renews alone: a node records the first two of what it tends, and the third waits for
+// its host's proof. It is neither lost nor renewed here.
+var ErrNodeRenews = errors.New("alloc: the lease is its node's to renew")
+
 // Heartbeat extends a lease's expiry. A holder that stops calling this loses the
 // lease to Reap.
 func (a *Allocator) Heartbeat(ctx context.Context, leaseID string, epoch int64) error {
@@ -2009,8 +2014,9 @@ type LeaseRef struct {
 const heartbeatBatch = 256
 
 // HeartbeatMany renews leases, heartbeatBatch to a transaction, and answers one
-// error a lease in refs' order: nil for one renewed, and for one that was not
-// exactly what Heartbeat would have answered for it. A transaction that fails
+// error a lease in refs' order: nil for one renewed, ErrNodeRenews for one that is
+// its node's to renew, and for any other that was not renewed exactly what Heartbeat
+// would have answered for it. A transaction that fails
 // answers its error for every lease in it, none of which was renewed, so a
 // write that fails for one lease's own renewal costs the others in its batch
 // their answer for this pass, where one transaction a lease cost only that
@@ -2043,9 +2049,9 @@ func (a *Allocator) HeartbeatMany(ctx context.Context, refs []LeaseRef) []error 
 }
 
 // heartbeatManyTx renews refs in one statement inside the caller's
-// transaction, writing each lease's answer into answers, and asks the one-lease
-// renewal of every lease the statement did not renew: it says why, exactly as
-// Heartbeat would, and renews any the statement could not name.
+// transaction, writing each lease's answer into answers, reads in one more which of the
+// rest their nodes renew, and asks the one-lease renewal of every other: it says why,
+// exactly as Heartbeat would, and renews any the statement could not name.
 func (a *Allocator) heartbeatManyTx(ctx context.Context, tx *sql.Tx, refs []LeaseRef, answers []error) error {
 	now := a.now().UTC()
 
@@ -2068,9 +2074,28 @@ func (a *Allocator) heartbeatManyTx(ctx context.Context, tx *sql.Tx, refs []Leas
 		}
 	}
 
+	nodes := make(map[LeaseRef]bool)
+
+	if len(renewed) < count {
+		rows, err := state.ReadQueries(tx).ListNodeRenewedLeases(ctx, packed)
+		if err != nil {
+			return fmt.Errorf("alloc: read which of %d leases their nodes renew: %w", count, err)
+		}
+
+		for _, row := range rows {
+			nodes[LeaseRef{ID: row.ID, Epoch: row.Epoch}] = true
+		}
+	}
+
 	for i, ref := range refs {
 		if packable[i] && renewed[ref] {
 			answers[i] = nil
+
+			continue
+		}
+
+		if packable[i] && nodes[ref] {
+			answers[i] = fmt.Errorf("%w: lease %s", ErrNodeRenews, ref.ID)
 
 			continue
 		}
@@ -3505,10 +3530,11 @@ func (a *Allocator) NodeGone(ctx context.Context, name string, epoch int64) erro
 		}
 
 		// GIVING UP ON A HOST IS AN OBSERVATION ABOUT THE JOBS ON IT, and this is
-		// the only place it can be recorded. A lease whose host vanishes does not
-		// expire — this control plane goes on renewing it — so it is never
-		// quarantined and no inventory ever reports its guest absent. Nothing
-		// later can reconstruct the moment either: the host re-registers, live
+		// the only place it can be recorded. A job this control plane started goes on
+		// being renewed here, so its lease never expires, is never quarantined, and
+		// no inventory ever reports its guest absent. One in its node's custody does
+		// expire, and its quarantine says when the renewals ended, not when the host
+		// went. Nothing later can reconstruct the moment either: the host re-registers, live
 		// goes back to 1, and the fact is gone.
 		//
 		// DELIBERATELY NOT DONE BY ForgetEveryNode. That marks the whole fleet

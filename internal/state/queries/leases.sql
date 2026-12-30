@@ -123,7 +123,8 @@ UPDATE leases SET heartbeat_at = @heartbeat_at, expires_at = @expires_at
 
 -- name: HeartbeatLeases :many
 -- Push out the expiry of every lease named, at the epoch named beside it, that
--- is still open and that no operator has asked to be released, and return the
+-- is still open, that is not its node's to renew (custody, teardown and
+-- quarantine) and that no operator has asked to be released, and return the
 -- ones it renewed; the caller says why each other one was not, as one renewal
 -- would (internal/alloc HeartbeatMany).
 --
@@ -167,10 +168,34 @@ WITH RECURSIVE part (rec) AS (
 )
 UPDATE leases SET heartbeat_at = @heartbeat_at, expires_at = @expires_at
  WHERE phase NOT IN ('done','failed')
+   AND phase NOT IN ('custody','teardown','quarantine')
    AND force_release = 0
    AND (id, epoch) IN (SELECT rtrim(substr(rec, 1, 64)), CAST(substr(rec, 65, 19) AS BIGINT)
                          FROM part WHERE length(rec) = 83)
 RETURNING id, epoch;
+
+-- name: ListNodeRenewedLeases :many
+-- Of the leases named, at the epoch named beside each, the ones whose node renews
+-- them (custody, teardown and quarantine) and that no operator has asked to be
+-- released: what HeartbeatLeases left alone for that reason, read in one statement
+-- so a fleet whose nodes all restarted costs a pass one read, not one a lease. The
+-- string is HeartbeatLeases's, cut the same way.
+WITH RECURSIVE part (rec) AS (
+    SELECT CAST(@packed AS TEXT)
+     WHERE length(CAST(@packed AS TEXT)) >= 83 AND length(CAST(@packed AS TEXT)) % 83 = 0
+       AND length(CAST(@packed AS TEXT) || 'x') = length(CAST(@packed AS TEXT)) + 1
+    UNION ALL
+    SELECT CASE h.side WHEN 0 THEN substr(rec, 1, length(rec) / 166 * 83)
+                       ELSE substr(rec, length(rec) / 166 * 83 + 1) END
+      FROM part CROSS JOIN (SELECT 0 AS side UNION ALL SELECT 1) AS h
+     WHERE length(rec) >= 166
+)
+SELECT id, epoch FROM leases
+ WHERE phase NOT IN ('done','failed')
+   AND phase IN ('custody','teardown','quarantine')
+   AND force_release = 0
+   AND (id, epoch) IN (SELECT rtrim(substr(rec, 1, 64)), CAST(substr(rec, 65, 19) AS BIGINT)
+                         FROM part WHERE length(rec) = 83);
 
 -- name: MarkLeaseFailure :exec
 -- Record why a still-open lease is destined to fail.
