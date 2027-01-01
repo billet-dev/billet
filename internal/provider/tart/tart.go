@@ -1726,8 +1726,9 @@ looks() {
       echo addressed
     fi
     if ip -4 route show default | grep . >/dev/null; then echo route yes; else echo route no; fi
-  elif command -v ifconfig >/dev/null 2>&1; then
-    if all=$(ifconfig -a); then
+  # BY ITS PATH TOO: what tart runs in a macOS guest has no /sbin on its PATH.
+  elif list=$(command -v ifconfig || command -v /sbin/ifconfig); then
+    if all=$("$list" -a); then
       echo "$all" | sed -n 's|^[[:space:]]*inet6* \([^ ]*\).*|address \1|p'
       echo addressed
     fi

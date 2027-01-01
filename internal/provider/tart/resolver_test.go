@@ -216,6 +216,38 @@ func TestAGuestThatCannotResolveSaysWhatItSaw(t *testing.T) {
 	}
 }
 
+// A MACOS GUEST'S ADDRESS IS READ THOUGH /sbin IS NOT ON ITS PATH, as tart's guest agent leaves it.
+func TestAMacGuestWithoutSbinOnItsPathSaysItsAddress(t *testing.T) {
+	t.Parallel()
+
+	for _, shell := range guestShells(t) {
+		t.Run(shell, func(t *testing.T) {
+			t.Parallel()
+
+			dir, sbin := failingGuest(t), t.TempDir()
+			fakeCommand(t, sbin, "ifconfig", "#!/bin/sh\nprintf 'en0: flags\\n\\tinet 192.168.64.9 netmask 0xffffff00\\n'\n")
+			fakeCommand(t, dir, "netstat", "#!/bin/sh\necho 'default 192.168.64.1'\n")
+
+			given := []string{"1.1.1.1"}
+			script := resolverScript(given, 1)
+			if !strings.Contains(script, "/sbin/ifconfig") {
+				t.Fatal("the script names no /sbin/ifconfig")
+			}
+
+			out, _, err := runGuestScript(t, shell, dir, strings.ReplaceAll(script, "/sbin/ifconfig", sbin+"/ifconfig"))
+			if err == nil {
+				t.Fatalf("the script succeeded: %q", out)
+			}
+
+			seen, failed := readGuestNetwork(out)
+			said := seen.unresolved(given).Error()
+			if !failed || !strings.Contains(said, "address was 192.168.64.9,") || !strings.Contains(said, "default route: yes") {
+				t.Fatalf("the failure says %q, want the guest's address and its route (the guest said %q)", said, out)
+			}
+		})
+	}
+}
+
 // NOTHING A GUEST WRITES IS QUOTED: only an address that parses, with no zone, and a yes or a no.
 func TestAGuestsNetworkIsNeverQuoted(t *testing.T) {
 	t.Parallel()
