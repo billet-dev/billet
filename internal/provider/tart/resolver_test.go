@@ -65,6 +65,8 @@ func TestTheResolverScriptEndsInTimeWhenACommandHangs(t *testing.T) {
 				t.Parallel()
 
 				dir := failingGuest(t)
+				// NOT THE HOST'S OWN, whose time the bound below has no room for.
+				fakeCommand(t, dir, "ifconfig", "#!/bin/sh\nexit 1\n")
 				// IGNORING THE KILL, as root's sudo does one of this account's.
 				fakeCommand(t, dir, hangs, "#!/bin/sh\ntrap '' TERM\nsleep 120\n")
 
@@ -234,7 +236,7 @@ func TestAMacGuestWithoutSbinOnItsPathSaysItsAddress(t *testing.T) {
 				t.Fatal("the script names no /sbin/ifconfig")
 			}
 
-			out, _, err := runGuestScript(t, shell, dir, strings.ReplaceAll(script, "/sbin/ifconfig", sbin+"/ifconfig"))
+			out, _, err := runGuestScript(t, shell, dir, strings.ReplaceAll(script, "/sbin/ifconfig", shellQuote(sbin+"/ifconfig")))
 			if err == nil {
 				t.Fatalf("the script succeeded: %q", out)
 			}
